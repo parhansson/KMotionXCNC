@@ -13,13 +13,16 @@ import {
   controllerAxesToMm,
   createKeyboardAdapter,
   deriveMachineState,
+  detectProgramDialect,
   formatAxisValue,
   formatCoord,
   fromDisplayUnit,
   inchesToMm,
   mmToInches,
   parseMachineConfig,
+  parseToolTable,
   parseUiLayout,
+  serializeToolTable,
   type MachineState,
 } from './index';
 
@@ -314,6 +317,218 @@ describe('CncController deadman jog, callbacks, DRO & keyboard adapter', () => {
     expect(jogSpy).toHaveBeenLastCalledWith(0, 0);
 
     detach();
+    controller.dispose();
+  });
+});
+
+describe('parseToolTable (KMotionX Default.tbl)', () => {
+  it('parses real machines/laser/data/Default.tbl and machines/minirouter/data/Default.tbl', () => {
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const laserTbl = fs.readFileSync(path.join(repoRoot, 'machines/laser/data/Default.tbl'), 'utf8');
+    const laserTools = parseToolTable(laserTbl);
+
+    // machines/laser/data/Default.tbl may be edited during live testing; assert structure
+    expect(laserTools.length).toBeGreaterThanOrEqual(4);
+    expect(laserTools.every((t) => Number.isFinite(t.number) && Number.isFinite(t.diameter))).toBe(
+      true,
+    );
+
+    const routerTbl = fs.readFileSync(
+      path.join(repoRoot, 'machines/minirouter/data/Default.tbl'),
+      'utf8',
+    );
+    const routerTools = parseToolTable(routerTbl);
+    expect(routerTools).toHaveLength(4);
+    expect(routerTools[0]).toMatchObject({
+      number: 1,
+      id: 1001,
+      type: 'flat',
+      diameter: 6.35, // 0.25 in -> 6.35 mm
+      length: 0,
+    });
+    expect(routerTools[2]).toMatchObject({
+      number: 3,
+      id: 1003,
+      type: 'flat',
+      diameter: 12.7, // 0.5 in -> 12.7 mm
+      length: 76.2, // 3.0 in -> 76.2 mm
+      shapeFile: 'EndMill-z.wrl',
+    });
+    expect(routerTools[3]).toMatchObject({
+      number: 7,
+      id: 2000,
+      type: 'flat',
+      diameter: 0,
+      length: 0,
+      xOffset: 25.4,
+      yOffset: 50.8,
+      name: 'Front NPTF Lathe tool',
+      shapeFile: 'NPTF Front.wrl',
+    });
+  });
+
+  it('infers IgmToolType from comments and respects mm units', () => {
+    const tbl = [
+      'SLOT ID LENGTH DIAMETER XOFFSET YOFFSET COMMENT IMAGE',
+      '1 1001 50 6 0 0 "6mm Ball Nose" "ball6.stl"',
+      '2 1002 45 8 0 0 "8mm Bullnose R1" ""',
+      '3 1003 40 12 0 0 "90deg V-Bit" "vbit.wrl"',
+      '4 1004 35 10 0 0 "Vbit Chamfer" ""',
+      '5 1005 60 5 0 0 "5mm HSS Drill" ""',
+      '6 1006 10 0.2 0 0 "CO2 Laser Spot" ""',
+      '7 1007 55 10 "Plain Flat Endmill" "flat.wrl"',
+    ].join('\n');
+
+    const tools = parseToolTable(tbl, 'mm');
+    expect(tools.map((t) => t.type)).toEqual([
+      'ball',
+      'bullnose',
+      'vbit',
+      'vbit',
+      'drill',
+      'laser',
+      'flat',
+    ]);
+    expect(tools[0]?.diameter).toBe(6);
+    expect(tools[0]?.length).toBe(50);
+    expect(tools[0]?.shapeFile).toBe('ball6.stl');
+    expect(tools[6]?.name).toBe('Plain Flat Endmill');
+    expect(tools[6]?.shapeFile).toBe('flat.wrl');
+  });
+
+  it('round-trips Default.tbl via serializeToolTable without losing offsets or wear counters', () => {
+    const sample = [
+      'SLOT    ID        LENGTH         DIAMETER        XOFFSET        YOFFSET        FEEDTIME        FEEDDIST   COMMENT     IMAGE',
+      '',
+      '  1   1001        0.000000        0.250000        0.000000        0.000000           430.4            56.2 "1/4 Flat Endmill" ""',
+      '  7   2000        3.000000        0.500000        1.000000        2.000000            12.5             4.2 "Ball Endmill" "EndMill-z.wrl"',
+    ].join('\n');
+
+    const parsed = parseToolTable(sample, 'in');
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]?.feedTime).toBeCloseTo(430.4, 3);
+    expect(parsed[0]?.feedDist).toBeCloseTo(56.2, 3);
+    expect(parsed[1]?.id).toBe(2000);
+    expect(parsed[1]?.xOffset).toBeCloseTo(25.4, 3);
+    expect(parsed[1]?.yOffset).toBeCloseTo(50.8, 3);
+
+    const serialized = serializeToolTable(parsed, 'in');
+    const reparsed = parseToolTable(serialized, 'in');
+    expect(reparsed).toHaveLength(2);
+    expect(reparsed[0]?.diameter).toBeCloseTo(parsed[0]!.diameter, 4);
+    expect(reparsed[0]?.feedTime).toBeCloseTo(430.4, 1);
+    expect(reparsed[0]?.feedDist).toBeCloseTo(56.2, 1);
+    expect(reparsed[1]?.id).toBe(2000);
+    expect(reparsed[1]?.type).toBe('ball');
+    expect(reparsed[1]?.xOffset).toBeCloseTo(25.4, 3);
+    expect(reparsed[1]?.yOffset).toBeCloseTo(50.8, 3);
+    expect(reparsed[1]?.shapeFile).toBe('EndMill-z.wrl');
+  });
+});
+
+describe('Program dialect detection & Heidenhain shadow .h.ngc execution', () => {
+  it('detects Heidenhain (.h / .H) vs RS274 G-code dialects', () => {
+    expect(detectProgramDialect('gcode/part.h')).toBe('heidenhain');
+    expect(detectProgramDialect('DEMO.H')).toBe('heidenhain');
+    expect(detectProgramDialect('gcode/part.ngc')).toBe('gcode');
+    expect(detectProgramDialect('gcode/part.nc')).toBe('gcode');
+    expect(detectProgramDialect('gcode/part.gcode')).toBe('gcode');
+    expect(detectProgramDialect('')).toBe('gcode');
+  });
+
+  it('loads .h without selecting it on backend, and uploads shadow .h.ngc on saveGcodeFile and cycleStart/step', async () => {
+    const storage = new MockFileStorage();
+    await storage.writeFile('gcode/pocket.h', '0 BEGIN PGM POCKET MM\n1 END PGM POCKET MM');
+    await storage.writeFile(
+      'data/Default.tbl',
+      'SLOT ID LENGTH DIAMETER COMMENT IMAGE\n1 1001 2.0 0.5 "1/2 Ball Endmill" "ball.wrl"\n',
+    );
+
+    const transport = new MockTransport({ storage, tickIntervalMs: 0 });
+    const setGcodeFileSpy = vi.spyOn(transport, 'setGcodeFile');
+    const writeFileSpy = vi.spyOn(storage, 'writeFile');
+    const invokeSpy = vi.spyOn(transport, 'invoke');
+
+    const controller = new CncController({ transport, storage });
+    await controller.connect();
+
+    // Loading .h detects dialect and does NOT call transport.setGcodeFile('gcode/pocket.h')
+    await controller.loadGcodeFile('gcode/pocket.h', true);
+    expect(controller.store.getState().gcode.dialect).toBe('heidenhain');
+    expect(setGcodeFileSpy).not.toHaveBeenCalled();
+
+    // setCompiledProgram & setTranspileMode update store state
+    controller.setCompiledProgram({
+      compiledGcode: 'G21 G90\nG1 X10 Y20 F500\nM30',
+      lineMap: { 2: 1 },
+      warnings: ['Approx cycle'],
+      transpileMode: 'flattened',
+    });
+    expect(controller.store.getState().gcode.compiledGcode).toContain('G1 X10 Y20 F500');
+    expect(controller.store.getState().gcode.lineMap).toEqual({ 2: 1 });
+    expect(controller.store.getState().gcode.transpileWarnings).toEqual(['Approx cycle']);
+    expect(controller.store.getState().gcode.transpileMode).toBe('flattened');
+
+    controller.setTranspileMode('structured');
+    expect(controller.store.getState().gcode.transpileMode).toBe('structured');
+
+    // saveGcodeFile writes real .h source AND uploads & selects shadow .h.ngc
+    writeFileSpy.mockClear();
+    setGcodeFileSpy.mockClear();
+    await controller.saveGcodeFile('gcode/pocket.h', '0 BEGIN PGM POCKET MM\n1 L X10 Y20 F500\n2 END PGM POCKET MM');
+    expect(writeFileSpy).toHaveBeenCalledWith(
+      'gcode/pocket.h',
+      '0 BEGIN PGM POCKET MM\n1 L X10 Y20 F500\n2 END PGM POCKET MM',
+    );
+    expect(writeFileSpy).toHaveBeenCalledWith(
+      'gcode/pocket.h.ngc',
+      'G21 G90\nG1 X10 Y20 F500\nM30',
+    );
+    expect(setGcodeFileSpy).toHaveBeenCalledWith('gcode/pocket.h.ngc');
+
+    // cycleStart on clean .h ensures shadow .h.ngc is uploaded & selected before onCycleStart
+    writeFileSpy.mockClear();
+    setGcodeFileSpy.mockClear();
+    invokeSpy.mockClear();
+    await controller.cycleStart();
+    expect(writeFileSpy).toHaveBeenCalledWith(
+      'gcode/pocket.h.ngc',
+      'G21 G90\nG1 X10 Y20 F500\nM30',
+    );
+    expect(setGcodeFileSpy).toHaveBeenCalledWith('gcode/pocket.h.ngc');
+    expect(invokeSpy).toHaveBeenCalledWith('onCycleStart');
+
+    // Halt back to idle/halted then test step() with shadow .h.ngc
+    await controller.halt();
+    writeFileSpy.mockClear();
+    setGcodeFileSpy.mockClear();
+    invokeSpy.mockClear();
+    await controller.step();
+    expect(writeFileSpy).toHaveBeenCalledWith(
+      'gcode/pocket.h.ngc',
+      'G21 G90\nG1 X10 Y20 F500\nM30',
+    );
+    expect(setGcodeFileSpy).toHaveBeenCalledWith('gcode/pocket.h.ngc');
+    expect(invokeSpy).toHaveBeenCalledWith('onStep');
+
+    // setGcodeText updates dialect when filename is provided
+    controller.setGcodeText('G0 X0 Y0', 'gcode/plain.ngc');
+    expect(controller.store.getState().gcode.dialect).toBe('gcode');
+
+    // loadToolTable populates store.toolTable
+    const tools = await controller.loadToolTable();
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({
+      number: 1,
+      id: 1001,
+      type: 'ball',
+      diameter: 12.7,
+      length: 50.8,
+      name: '1/2 Ball Endmill',
+      shapeFile: 'ball.wrl',
+    });
+    expect(controller.store.getState().toolTable).toEqual(tools);
+
     controller.dispose();
   });
 });

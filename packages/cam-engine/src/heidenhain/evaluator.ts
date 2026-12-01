@@ -2,7 +2,10 @@ import {
   type ArcSegment,
   type IgmDocument,
   type IgmSegment,
+  type IgmStock,
+  type IgmTool,
   type LineSegment,
+  type RadiusCompMode,
   type SourceRef,
   type StockBounds,
   type Vec8,
@@ -239,6 +242,18 @@ export function evaluateHeidenhainToIgm(
   let blkP1: { x: number; y: number; z: number } | undefined;
   let blkP2: { x: number; y: number; z: number } | undefined;
 
+  let activeToolNumber: number | undefined;
+  let activeComp: RadiusCompMode = 'none';
+  const toolsMap = new Map<number, IgmTool>();
+  const namedToolNumbers = new Map<string, number>();
+
+  const updateActiveComp = (comp: 'R0' | 'RL' | 'RR' | undefined): void => {
+    if (!comp) return;
+    if (comp === 'RL') activeComp = 'left';
+    else if (comp === 'RR') activeComp = 'right';
+    else activeComp = 'none';
+  };
+
   let activeCycle: CyclDefNode | undefined;
   let activeDrillCycle: CyclDefNode | undefined;
   let pendingAutoCycle220 = false;
@@ -286,6 +301,8 @@ export function evaluateHeidenhainToIgm(
       layer: layerId,
       sourceRef: currentSourceRef(line),
       ...(kind === 'cut' ? { feedRate: (feedProg ?? feedRateProg) * unitScale } : {}),
+      ...(activeToolNumber !== undefined ? { toolNumber: activeToolNumber } : {}),
+      ...(kind === 'cut' && activeComp !== 'none' ? { comp: activeComp } : {}),
     };
     segments.push(seg);
   };
@@ -316,6 +333,8 @@ export function evaluateHeidenhainToIgm(
       clockwise,
       plane: 'G17',
       feedRate: (feedProg ?? feedRateProg) * unitScale,
+      ...(activeToolNumber !== undefined ? { toolNumber: activeToolNumber } : {}),
+      ...(activeComp !== 'none' ? { comp: activeComp } : {}),
       layer: layerId,
       sourceRef: currentSourceRef(line),
     };
@@ -625,6 +644,39 @@ export function evaluateHeidenhainToIgm(
       }
 
       case 'tool_call': {
+        if (typeof stmt.tool === 'number') {
+          if (stmt.tool > 0) {
+            activeToolNumber = stmt.tool;
+            if (!toolsMap.has(stmt.tool)) {
+              toolsMap.set(stmt.tool, {
+                number: stmt.tool,
+                type: 'flat',
+                diameter: toolDiameterMm,
+                length: 40,
+                name: `T${stmt.tool}`,
+              });
+            }
+          } else {
+            activeToolNumber = undefined;
+          }
+        } else {
+          let num = namedToolNumbers.get(stmt.tool);
+          if (num === undefined) {
+            num = 1;
+            while (toolsMap.has(num)) num++;
+            namedToolNumbers.set(stmt.tool, num);
+          }
+          activeToolNumber = num;
+          if (!toolsMap.has(num)) {
+            toolsMap.set(num, {
+              number: num,
+              type: 'flat',
+              diameter: toolDiameterMm,
+              length: 40,
+              name: stmt.tool,
+            });
+          }
+        }
         if (stmt.feedRate) {
           const f = evalHeidenhainExpr(stmt.feedRate, qParams);
           if (f > 0) feedRateProg = f;
@@ -634,6 +686,7 @@ export function evaluateHeidenhainToIgm(
       }
 
       case 'linear': {
+        updateActiveComp(stmt.comp);
         if (stmt.feedRate) {
           const f = evalHeidenhainExpr(stmt.feedRate, qParams);
           if (f > 0) feedRateProg = f;
@@ -695,6 +748,7 @@ export function evaluateHeidenhainToIgm(
       }
 
       case 'arc': {
+        updateActiveComp(stmt.comp);
         if (stmt.feedRate) {
           const f = evalHeidenhainExpr(stmt.feedRate, qParams);
           if (f > 0) feedRateProg = f;
@@ -721,6 +775,7 @@ export function evaluateHeidenhainToIgm(
       }
 
       case 'arc_radius': {
+        updateActiveComp(stmt.comp);
         if (stmt.feedRate) {
           const f = evalHeidenhainExpr(stmt.feedRate, qParams);
           if (f > 0) feedRateProg = f;
@@ -759,6 +814,7 @@ export function evaluateHeidenhainToIgm(
       }
 
       case 'polar_linear': {
+        updateActiveComp(stmt.comp);
         if (stmt.feedRate) {
           const f = evalHeidenhainExpr(stmt.feedRate, qParams);
           if (f > 0) feedRateProg = f;
@@ -794,6 +850,7 @@ export function evaluateHeidenhainToIgm(
       }
 
       case 'polar_arc': {
+        updateActiveComp(stmt.comp);
         if (stmt.feedRate) {
           const f = evalHeidenhainExpr(stmt.feedRate, qParams);
           if (f > 0) feedRateProg = f;
@@ -1036,6 +1093,17 @@ export function evaluateHeidenhainToIgm(
   };
 
   const doc = createEmptyDocument(true, metadata);
+  if (stockBounds) {
+    const stock: IgmStock = {
+      type: 'box',
+      min: { ...stockBounds.min },
+      max: { ...stockBounds.max },
+    };
+    doc.stock = stock;
+  }
+  if (toolsMap.size > 0) {
+    doc.tools = Array.from(toolsMap.values());
+  }
   if (segments.length > 0) {
     doc.layers.push({
       id: layerId,

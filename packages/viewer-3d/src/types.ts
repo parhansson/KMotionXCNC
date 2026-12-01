@@ -1,6 +1,12 @@
-import type { MoveKind, SourceRef } from '@kmxcnc/igm';
+import type {
+  IgmStock,
+  IgmTool,
+  IgmToolType,
+  MoveKind,
+  SourceRef,
+} from '@kmxcnc/igm';
 
-export type { MoveKind, SourceRef };
+export type { IgmStock, IgmTool, IgmToolType, MoveKind, SourceRef };
 
 export interface Vec3 {
   x: number;
@@ -15,6 +21,11 @@ export interface MachineBounds {
   maxY: number;
   minZ: number;
   maxZ: number;
+}
+
+export interface MeshGeometryData {
+  positions: Float32Array;
+  normals: Float32Array;
 }
 
 export interface RenderLayerBuffer {
@@ -60,6 +71,9 @@ export interface ToolpathRenderer {
   setHighlight(source: SourceRef | null): void;
   setCameraPreset(preset: CameraPreset): void;
   setTheme?(theme: ViewerTheme): void;
+  setStock?(stock: IgmStock | null, mesh?: MeshGeometryData | null): void;
+  setTool?(tool: IgmTool | null, mesh?: MeshGeometryData | null): void;
+  setExecutedProgress?(completedSegmentCount: number | null): void;
   onSelect(handler: (source: SourceRef | null) => void): () => void;
   onHover(handler: (source: SourceRef | null) => void): () => void;
 }

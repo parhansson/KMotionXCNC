@@ -27,14 +27,53 @@ export type SourceRef =
   | { kind: 'dxf'; handle: string }
   | { kind: 'pdf'; page: number; opIndex: number };
 
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type IgmStock =
+  | { type: 'box'; min: Vec3; max: Vec3 }
+  | { type: 'cylinder'; center: Vec3; radius: number; height: number; axis: 'X' | 'Y' | 'Z' }
+  | { type: 'mesh'; sourceFile: string; format: 'stl' | '3mf' | 'vrml' | 'step' | 'obj'; offset?: Vec3 };
+
+export type IgmToolType = 'flat' | 'ball' | 'bullnose' | 'vbit' | 'drill' | 'laser' | 'custom';
+
+export interface IgmTool {
+  number: number;
+  /** Optional controller tool ID (KMotionX `Default.tbl` `ID` column). */
+  id?: number;
+  type: IgmToolType;
+  /** Tool diameter in mm (canonical). */
+  diameter: number;
+  /** Tool length in mm (canonical). */
+  length: number;
+  /** Optional X tool offset in mm (canonical). */
+  xOffset?: number;
+  /** Optional Y tool offset in mm (canonical). */
+  yOffset?: number;
+  /** Preserved KMotionX tool wear counter (`FEEDTIME`). */
+  feedTime?: number;
+  /** Preserved KMotionX tool wear counter (`FEEDDIST`). */
+  feedDist?: number;
+  cornerRadius?: number;
+  tipAngleDeg?: number;
+  name?: string;
+  shapeFile?: string;
+}
+
 export interface StockBounds {
-  min: { x: number; y: number; z: number };
-  max: { x: number; y: number; z: number };
+  min: Vec3;
+  max: Vec3;
 }
 
 export type MoveKind = 'geometry' | 'rapid' | 'cut';
 
 export type ArcPlane = 'G17' | 'G18' | 'G19';
+
+/** Cutter radius compensation mode (`G40`/`R0`, `G41`/`RL`, `G42`/`RR`). */
+export type RadiusCompMode = 'none' | 'left' | 'right';
 
 export interface LineSegment {
   type: 'line';
@@ -43,6 +82,12 @@ export interface LineSegment {
   end: Vec8;
   /** Feed rate in mm/min (canonical). */
   feedRate?: number;
+  /** Active tool number (matches T<n>, TOOL CALL, and Default.tbl). */
+  toolNumber?: number;
+  /** Active cutter radius compensation mode for this segment. */
+  comp?: RadiusCompMode;
+  /** Optional cutter compensation tool/offset number (`G41 D<n>` / `G42 D<n>`). */
+  compToolNumber?: number;
   layer: string;
   sourceRef?: SourceRef;
 }
@@ -58,6 +103,12 @@ export interface ArcSegment {
   plane: ArcPlane;
   /** Feed rate in mm/min (canonical). */
   feedRate?: number;
+  /** Active tool number (matches T<n>, TOOL CALL, and Default.tbl). */
+  toolNumber?: number;
+  /** Active cutter radius compensation mode for this segment. */
+  comp?: RadiusCompMode;
+  /** Optional cutter compensation tool/offset number (`G41 D<n>` / `G42 D<n>`). */
+  compToolNumber?: number;
   layer: string;
   sourceRef?: SourceRef;
 }
@@ -84,6 +135,8 @@ export interface IgmDocument {
   executable: boolean;
   layers: IgmLayer[];
   bounds: Bounds8;
+  stock?: IgmStock;
+  tools?: IgmTool[];
   metadata?: Record<string, unknown>;
 }
 

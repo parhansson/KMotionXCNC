@@ -92,7 +92,14 @@ export const GeneratorsView: React.FC<GeneratorsViewProps> = ({ onLoadGcode }) =
     );
   }
 
-  const sortedFields = [...activeGen.params].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  const sortedFields = [...activeGen.params]
+    .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+    .filter((field) => {
+      if (!field.visibleWhen) return true;
+      const depField = activeGen.params.find((p) => p.name === field.visibleWhen!.field);
+      const depVal = activeParams[field.visibleWhen.field] ?? depField?.defaultValue;
+      return field.visibleWhen.values.includes(depVal as string | number | boolean);
+    });
 
   return (
     <div className="grid h-full grid-cols-1 gap-4 overflow-y-auto p-4 lg:grid-cols-12">

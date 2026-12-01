@@ -62,6 +62,7 @@ export const PATTERN_PARAMS: ParamField[] = [
     max: 200,
     step: 1,
     order: 4,
+    visibleWhen: { field: 'patternType', values: ['grid', 'hex'] },
   },
   {
     name: 'rings',
@@ -72,6 +73,7 @@ export const PATTERN_PARAMS: ParamField[] = [
     max: 100,
     step: 1,
     order: 5,
+    visibleWhen: { field: 'patternType', values: ['concentric'] },
   },
   {
     name: 'spiroR',
@@ -83,6 +85,7 @@ export const PATTERN_PARAMS: ParamField[] = [
     max: 500,
     step: 1,
     order: 6,
+    visibleWhen: { field: 'patternType', values: ['spirograph'] },
   },
   {
     name: 'spiroSmallR',
@@ -94,6 +97,7 @@ export const PATTERN_PARAMS: ParamField[] = [
     max: 200,
     step: 1,
     order: 7,
+    visibleWhen: { field: 'patternType', values: ['spirograph'] },
   },
   {
     name: 'spiroD',
@@ -105,6 +109,7 @@ export const PATTERN_PARAMS: ParamField[] = [
     max: 300,
     step: 1,
     order: 8,
+    visibleWhen: { field: 'patternType', values: ['spirograph'] },
   },
 ];
 

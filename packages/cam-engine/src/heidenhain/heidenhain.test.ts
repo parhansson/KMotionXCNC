@@ -416,4 +416,128 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     expect(roundTripIgm.bounds.min.z).toBeCloseTo(evalRes.document.bounds.min.z, 3);
     expect(roundTripIgm.bounds.max.z).toBeCloseTo(evalRes.document.bounds.max.z, 3);
   });
+
+  it('populates document.stock from BLK FORM and document.tools + segment.toolNumber from TOOL CALL', () => {
+    const src = [
+      '0 BEGIN PGM STOCK_TOOL MM',
+      '1 BLK FORM 0.1 Z X+0 Y+0 Z-20',
+      '2 BLK FORM 0.2 X+120 Y+80 Z+0',
+      '3 TOOL CALL 1 Z S6000 F400',
+      '4 L X+10 Y+10 Z+5 R0 FMAX',
+      '5 L Z-2 F200',
+      '6 CC X+20 Y+10',
+      '7 C X+30 Y+10 DR+ F400',
+      '8 TOOL CALL 3 Z S12000 F800',
+      '9 L X+50 Y+10 F800',
+      '10 END PGM STOCK_TOOL MM',
+    ].join('\n');
+
+    const res = parseHeidenhainToIgm(src, { toolDiameter: 8 });
+    expect(res.document.stock).toEqual({
+      type: 'box',
+      min: { x: 0, y: 0, z: -20 },
+      max: { x: 120, y: 80, z: 0 },
+    });
+    expect(res.document.metadata?.stockBounds).toEqual({
+      min: { x: 0, y: 0, z: -20 },
+      max: { x: 120, y: 80, z: 0 },
+    });
+    expect(res.document.tools).toEqual([
+      { number: 1, type: 'flat', diameter: 8, length: 40, name: 'T1' },
+      { number: 3, type: 'flat', diameter: 8, length: 40, name: 'T3' },
+    ]);
+
+    const segs = res.document.layers[0]!.segments;
+    expect(segs.length).toBe(4);
+    expect(segs[0]!.toolNumber).toBe(1); // rapid line
+    expect(segs[1]!.toolNumber).toBe(1); // plunge line
+    expect(segs[2]!.type).toBe('arc');
+    expect(segs[2]!.toolNumber).toBe(1); // arc
+    expect(segs[3]!.toolNumber).toBe(3); // line after TOOL CALL 3
+  });
+
+  it('produces exact 1-based lineMap in both structured (including O<n> subroutines) and flattened modes', () => {
+    const srcLines = [
+      '0 BEGIN PGM LINEMAP_TEST MM', // line 1
+      '1 TOOL CALL 2 Z S8000', // line 2
+      '2 L X+0 Y+0 Z+5 R0 FMAX', // line 3
+      '3 CALL LBL 10 REP 1', // line 4
+      '4 L Z+10 R0 FMAX', // line 5
+      '5 M30', // line 6
+      '6 LBL 10', // line 7
+      '7 L IX+10 F500', // line 8
+      '8 L IY+5 F500', // line 9
+      '9 LBL 0', // line 10
+      '10 END PGM LINEMAP_TEST MM', // line 11
+    ];
+    const ast = parseHeidenhainToAst(srcLines.join('\n'));
+
+    // 1. Structured mode
+    const structured = transpileHeidenhainToGcode(ast, { mode: 'structured' });
+    expect(structured.usedMode).toBe('structured');
+    const sLines = structured.gcode.trimEnd().split('\n');
+    const findLine = (lines: string[], needle: string): number => {
+      const idx = lines.findIndex((l) => l.includes(needle));
+      expect(idx).toBeGreaterThanOrEqual(0);
+      return idx + 1;
+    };
+
+    expect(structured.lineMap[findLine(sLines, 'T2 M6')]).toBe(2);
+    expect(structured.lineMap[findLine(sLines, 'S8000 M3')]).toBe(2);
+    expect(structured.lineMap[findLine(sLines, 'G0 X0 Y0 Z5')]).toBe(3);
+    expect(structured.lineMap[findLine(sLines, 'M98 P10 L2')]).toBe(4);
+    expect(structured.lineMap[findLine(sLines, 'G0 Z10')]).toBe(5);
+    expect(structured.lineMap[findLine(sLines, 'M30')]).toBe(6);
+    // Subroutine lines after blank separator line
+    expect(structured.lineMap[findLine(sLines, 'O10')]).toBe(7);
+    expect(structured.lineMap[findLine(sLines, 'G1 X10 F500')]).toBe(8);
+    expect(structured.lineMap[findLine(sLines, 'G1 Y5 F500')]).toBe(9);
+    expect(structured.lineMap[findLine(sLines, 'M99')]).toBe(10);
+
+    // 2. Flattened mode
+    const flattened = transpileHeidenhainToGcode(ast, { mode: 'flattened' });
+    expect(flattened.usedMode).toBe('flattened');
+    const fLines = flattened.gcode.trimEnd().split('\n');
+
+    expect(flattened.lineMap[findLine(fLines, 'T2 M6')]).toBe(2);
+    expect(flattened.lineMap[findLine(fLines, 'G0 X0 Y0 Z5')]).toBe(3);
+    // First execution of LBL 10: IX+10 -> X10 Y0 Z5 (line 8), IY+5 -> X10 Y5 Z5 (line 9)
+    expect(flattened.lineMap[findLine(fLines, 'G1 X10 Y0 Z5')]).toBe(8);
+    expect(flattened.lineMap[findLine(fLines, 'G1 X10 Y5 Z5')]).toBe(9);
+    // Second execution of LBL 10: IX+10 -> X20 Y5 Z5 (line 8), IY+5 -> X20 Y10 Z5 (line 9)
+    expect(flattened.lineMap[findLine(fLines, 'G1 X20 Y5 Z5')]).toBe(8);
+    expect(flattened.lineMap[findLine(fLines, 'G1 X20 Y10 Z5')]).toBe(9);
+    expect(flattened.lineMap[findLine(fLines, 'G0 X20 Y10 Z10')]).toBe(5);
+  });
+
+  it('parses G-code T<n> tools, segment.toolNumber, and STOCK/BLOCK comments into IgmDocument', () => {
+    const gcode = [
+      '(STOCK/BLOCK, 100, 80, 20, 0, 0, 20)',
+      'G21 G90 G17',
+      'T1 M6',
+      'G0 X10 Y10 Z5',
+      'G1 Z-2 F200',
+      'G2 X20 Y10 I5 J0 F400',
+      'T4 M6',
+      'G1 X30 Y10 F600',
+      'M30',
+    ].join('\n');
+
+    const doc = parseGcodeToIgm(gcode);
+    expect(doc.stock).toEqual({
+      type: 'box',
+      min: { x: 0, y: 0, z: -20 },
+      max: { x: 100, y: 80, z: 0 },
+    });
+    expect(doc.tools).toEqual([
+      { number: 1, type: 'flat', diameter: 6, length: 40, name: 'T1' },
+      { number: 4, type: 'flat', diameter: 6, length: 40, name: 'T4' },
+    ]);
+    const segs = doc.layers[0]!.segments;
+    expect(segs).toHaveLength(4);
+    expect(segs[0]!.toolNumber).toBe(1);
+    expect(segs[1]!.toolNumber).toBe(1);
+    expect(segs[2]!.toolNumber).toBe(1);
+    expect(segs[3]!.toolNumber).toBe(4);
+  });
 });

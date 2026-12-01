@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   type ArcSegment,
   type IgmDocument,
+  type IgmStock,
+  type IgmTool,
   type LineSegment,
+  type StockBounds,
   analyzePreflight,
   computeBounds,
   computeSegmentLength,
@@ -166,5 +169,79 @@ describe('@kmxcnc/igm preflight', () => {
     const res = analyzePreflight(empty, { dimX: 100, dimY: 100 });
     expect(res.ok).toBe(true);
     expect(res.warnings.some((w) => w.code === 'EMPTY_DOCUMENT')).toBe(true);
+  });
+});
+
+describe('@kmxcnc/igm stock and tools', () => {
+  it('supports IgmStock variants, IgmTool definitions, segment toolNumber, and backwards-compat StockBounds', () => {
+    const boxStock: IgmStock = {
+      type: 'box',
+      min: { x: 0, y: 0, z: -20 },
+      max: { x: 100, y: 80, z: 0 },
+    };
+    const cylStock: IgmStock = {
+      type: 'cylinder',
+      center: { x: 0, y: 0, z: -25 },
+      radius: 30,
+      height: 50,
+      axis: 'Z',
+    };
+    const meshStock: IgmStock = {
+      type: 'mesh',
+      sourceFile: 'models/blank.stl',
+      format: 'stl',
+      offset: { x: 0, y: 0, z: -10 },
+    };
+    const legacyBounds: StockBounds = {
+      min: { x: 0, y: 0, z: -20 },
+      max: { x: 100, y: 80, z: 0 },
+    };
+
+    const tools: IgmTool[] = [
+      { number: 1, type: 'flat', diameter: 6, length: 50, name: '6mm Flat Endmill' },
+      { number: 2, type: 'ball', diameter: 4, length: 45, cornerRadius: 2, shapeFile: 'ball4.wrl' },
+      { number: 3, type: 'vbit', diameter: 12, length: 40, tipAngleDeg: 90 },
+    ];
+
+    const lineSeg: LineSegment = {
+      type: 'line',
+      kind: 'cut',
+      start: { x: 0, y: 0, z: -2 },
+      end: { x: 40, y: 0, z: -2 },
+      feedRate: 800,
+      toolNumber: 1,
+      layer: 'contour',
+      sourceRef: { kind: 'heidenhain', line: 5 },
+    };
+    const arcSeg: ArcSegment = {
+      type: 'arc',
+      kind: 'cut',
+      start: { x: 40, y: 0, z: -2 },
+      end: { x: 40, y: 20, z: -2 },
+      center: { x: 40, y: 10, z: -2 },
+      clockwise: false,
+      plane: 'G17',
+      toolNumber: 2,
+      layer: 'contour',
+      sourceRef: { kind: 'heidenhain', line: 6 },
+    };
+
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: true,
+      stock: boxStock,
+      tools,
+      layers: [{ id: 'contour', name: 'Contour', visible: true, segments: [lineSeg, arcSeg] }],
+      bounds: computeBounds([lineSeg, arcSeg]),
+    };
+
+    expect(doc.stock?.type).toBe('box');
+    expect(cylStock.type).toBe('cylinder');
+    expect(meshStock.format).toBe('stl');
+    expect(legacyBounds.max.x).toBe(100);
+    expect(doc.tools).toHaveLength(3);
+    expect(doc.layers[0]?.segments[0]?.toolNumber).toBe(1);
+    expect(doc.layers[0]?.segments[1]?.toolNumber).toBe(2);
   });
 });

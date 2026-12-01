@@ -15,6 +15,7 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { cpp } from '@codemirror/lang-cpp';
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { gcodeLanguageExtension } from './gcode-language';
+import { heidenhainLanguageExtension } from './heidenhain-language';
 
 const setHighlightLinesEffect = StateEffect.define<{
   activeExecLine: number | null;
@@ -91,7 +92,7 @@ function buildEditorTheme(theme: 'dark' | 'light'): Extension {
 export interface CodeMirrorEditorProps {
   value: string;
   onChange?: (value: string) => void;
-  language: 'gcode' | 'cpp';
+  language: 'gcode' | 'heidenhain' | 'cpp';
   theme: 'dark' | 'light';
   readOnly?: boolean;
   /** 1-based line number currently executing */
@@ -133,7 +134,9 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     const langExt =
       language === 'gcode'
         ? gcodeLanguageExtension(theme)
-        : [cpp(), syntaxHighlighting(defaultHighlightStyle)];
+        : language === 'heidenhain'
+          ? heidenhainLanguageExtension(theme)
+          : [cpp(), syntaxHighlighting(defaultHighlightStyle)];
 
     const state = EditorState.create({
       doc: value,
@@ -193,7 +196,9 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     const langExt =
       language === 'gcode'
         ? gcodeLanguageExtension(theme)
-        : [cpp(), syntaxHighlighting(defaultHighlightStyle)];
+        : language === 'heidenhain'
+          ? heidenhainLanguageExtension(theme)
+          : [cpp(), syntaxHighlighting(defaultHighlightStyle)];
     view.dispatch({
       effects: [
         themeCompartment.current.reconfigure(buildEditorTheme(theme)),

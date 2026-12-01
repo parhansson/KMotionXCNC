@@ -1,7 +1,11 @@
 export {
   sourceRefEquals,
   type CameraPreset,
+  type IgmStock,
+  type IgmTool,
+  type IgmToolType,
   type MachineBounds,
+  type MeshGeometryData,
   type MoveKind,
   type RenderLayerBuffer,
   type RenderSceneData,
@@ -23,6 +27,26 @@ export {
 } from './tessellate.worker';
 
 export {
+  evaluateRadialProfileZ,
+  evaluateToolProfileZ,
+  extractRadialToolProfile,
+  simulateStockRemoval,
+  type RadialToolProfile,
+  type StockSimOptions,
+} from './stock-sim';
+
+export {
+  createStockSimWorkerClient,
+  type StockSimWorkerClient,
+  type StockSimWorkerRequest,
+  type StockSimWorkerResponse,
+} from './stock-sim.worker';
+
+export { load3dMeshFile } from './mesh-loaders';
+
+export {
   ThreeToolpathRenderer,
   type ThreeToolpathRendererOptions,
 } from './three-renderer';
+
+export { ToolPreviewRenderer } from './tool-preview-renderer';

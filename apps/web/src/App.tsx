@@ -59,6 +59,7 @@ const AppShell: React.FC = () => {
   const simulate = useCncStore((s) => s.simulate);
   const pendingCallback = useCncStore((s) => s.pendingCallback);
   const machineConfig = useCncStore((s) => s.machineConfig);
+  const toolTable = useCncStore((s) => s.toolTable);
   const mainStatus = useCncStore((s) => s.mainStatus);
   const gcodeFilename = useCncStore((s) => s.gcode.filename);
 
@@ -273,7 +274,21 @@ const AppShell: React.FC = () => {
               theme={theme}
               mainStatus={mainStatus}
               machineConfig={editableMachineConfig}
+              toolTable={toolTable}
+              storage={controller.getStorage()}
               canSaveMachineConfig={canExecute(machineState, 'saveMachineJson')}
+              onSaveToolTable={async (nextTools) => {
+                await controller.saveToolTable(nextTools);
+                controller.store
+                  .getState()
+                  .appendLog('console', `Saved ${nextTools.length} tools to data/Default.tbl`);
+              }}
+              onReloadToolTable={async () => {
+                const reloaded = await controller.loadToolTable();
+                controller.store
+                  .getState()
+                  .appendLog('console', `Reloaded ${reloaded.length} tools from data/Default.tbl`);
+              }}
               onSaveMachineConfig={async (next) => {
                 if (!machineConfig) return;
                 const updatedAxes = machineConfig.axes.map((ax) => {

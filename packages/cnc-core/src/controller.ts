@@ -1,3 +1,4 @@
+import type { IgmTool } from '@kmxcnc/igm';
 import {
   AXIS_NAMES,
   CB_COMPLETE,
@@ -25,7 +26,10 @@ import {
   fixtureNameToIndex,
   type CncStore,
   type FixtureName,
+  type ProgramDialect,
+  type TranspileMode,
 } from './store';
+import { parseToolTable, serializeToolTable } from './tool-table';
 import {
   DEFAULT_ROTARY_AXES,
   controllerAxesToMm,
@@ -33,6 +37,14 @@ import {
   mmToInches,
   type LengthUnit,
 } from './units';
+
+/**
+ * Detects the CNC program dialect from a filename extension.
+ * `.h` / `.H` files are treated as Heidenhain Klartext; everything else defaults to RS274 G-code.
+ */
+export function detectProgramDialect(filename: string): ProgramDialect {
+  return /\.(h)$/i.test(filename.trim()) ? 'heidenhain' : 'gcode';
+}
 
 /**
  * Offset in KMotionX `Interpreter->McodeActions[]` where `userActions[0..9]` begin.
@@ -299,10 +311,19 @@ export class CncController {
       }
     }
 
-    // Auto-load active G-code file when backend reports a new file or timestamp (unless user has unsaved edits)
+    // Auto-load active G-code file when backend reports a new file or timestamp (unless user has unsaved edits
+    // or backend is reporting the shadow compiled `.h.ngc` file for the currently open Heidenhain program)
     if (status.gcodeFile) {
+      const shadowPath =
+        s.gcode.dialect === 'heidenhain' && s.gcode.filename
+          ? `${s.gcode.filename}.ngc`
+          : null;
       const gcodeKey = `${status.gcodeFile}:${status.gcodeFileTimestamp}`;
-      if (gcodeKey !== this.lastLoadedGcodeKey && !s.gcode.dirty) {
+      if (
+        status.gcodeFile !== shadowPath &&
+        gcodeKey !== this.lastLoadedGcodeKey &&
+        !s.gcode.dirty
+      ) {
         this.lastLoadedGcodeKey = gcodeKey;
         void this.loadGcodeFile(status.gcodeFile, false).catch(() => {
           // Non-fatal
@@ -396,13 +417,27 @@ export class CncController {
     }
   }
 
+  private async syncProgramBeforeRun(): Promise<void> {
+    const s = this.store.getState();
+    if (s.gcode.dirty && s.gcode.text.trim().length > 0 && canExecute(s.machineState, 'saveGcode')) {
+      const defaultName =
+        s.gcode.dialect === 'heidenhain' ? 'gcode/program.h' : 'gcode/unsaved.ngc';
+      await this.saveGcodeFile(s.gcode.filename || defaultName, s.gcode.text);
+      return;
+    }
+    if (s.gcode.dialect === 'heidenhain' && s.gcode.compiledGcode !== null) {
+      const shadowPath = `${s.gcode.filename || 'gcode/program.h'}.ngc`;
+      await this.storage.writeFile(shadowPath, s.gcode.compiledGcode);
+      if (this.store.getState().connectionState === 'connected') {
+        await this.transport.setGcodeFile(shadowPath);
+      }
+    }
+  }
+
   async cycleStart(): Promise<void> {
     this.assertCanExecute('cycleStart');
     await this.stopAllJogs();
-    const s = this.store.getState();
-    if (s.gcode.dirty && s.gcode.text.trim().length > 0 && canExecute(s.machineState, 'saveGcode')) {
-      await this.saveGcodeFile(s.gcode.filename || 'gcode/unsaved.ngc', s.gcode.text);
-    }
+    await this.syncProgramBeforeRun();
     this.haltedLatched = false;
     await this.transport.invoke('onCycleStart');
   }
@@ -428,10 +463,7 @@ export class CncController {
   async step(): Promise<void> {
     this.assertCanExecute('step');
     await this.stopAllJogs();
-    const s = this.store.getState();
-    if (s.gcode.dirty && s.gcode.text.trim().length > 0 && canExecute(s.machineState, 'saveGcode')) {
-      await this.saveGcodeFile(s.gcode.filename || 'gcode/unsaved.ngc', s.gcode.text);
-    }
+    await this.syncProgramBeforeRun();
     await this.transport.invoke('onStep');
   }
 
@@ -694,6 +726,7 @@ export class CncController {
   async loadGcodeFile(path: string, notifyBackend = true): Promise<string> {
     this.assertCanExecute('loadGcode');
     const text = await this.storage.readFile(path);
+    const dialect = detectProgramDialect(path);
     this.store.getState().setGcode({
       filename: path,
       text,
@@ -701,8 +734,16 @@ export class CncController {
       currentLine: 0,
       selectedLine: null,
       timestamp: Date.now(),
+      dialect,
+      compiledGcode: null,
+      transpileWarnings: [],
+      lineMap: {},
     });
-    if (notifyBackend && this.store.getState().connectionState === 'connected') {
+    if (
+      notifyBackend &&
+      dialect !== 'heidenhain' &&
+      this.store.getState().connectionState === 'connected'
+    ) {
       await this.transport.setGcodeFile(path);
     }
     return text;
@@ -710,11 +751,33 @@ export class CncController {
 
   setGcodeText(text: string, filename?: string): void {
     const s = this.store.getState();
+    const nextFilename = filename ?? s.gcode.filename;
+    const nextDialect =
+      filename !== undefined ? detectProgramDialect(filename) : s.gcode.dialect;
     s.setGcode({
       text,
-      filename: filename ?? s.gcode.filename,
+      filename: nextFilename,
+      dialect: nextDialect,
       dirty: true,
     });
+  }
+
+  setCompiledProgram(payload: {
+    compiledGcode: string;
+    lineMap: Record<number, number>;
+    warnings: string[];
+    transpileMode?: TranspileMode;
+  }): void {
+    this.store.getState().setGcode({
+      compiledGcode: payload.compiledGcode,
+      lineMap: payload.lineMap,
+      transpileWarnings: payload.warnings,
+      ...(payload.transpileMode !== undefined ? { transpileMode: payload.transpileMode } : {}),
+    });
+  }
+
+  setTranspileMode(mode: TranspileMode): void {
+    this.store.getState().setGcode({ transpileMode: mode });
   }
 
   async saveGcodeFile(path?: string, text?: string): Promise<void> {
@@ -725,11 +788,44 @@ export class CncController {
       throw new Error('No G-code filename specified');
     }
     const content = text ?? s.gcode.text;
+    const dialect = path !== undefined ? detectProgramDialect(targetPath) : s.gcode.dialect;
     await this.storage.writeFile(targetPath, content);
-    s.setGcode({ filename: targetPath, text: content, dirty: false, timestamp: Date.now() });
-    if (this.store.getState().connectionState === 'connected') {
+    s.setGcode({
+      filename: targetPath,
+      text: content,
+      dialect,
+      dirty: false,
+      timestamp: Date.now(),
+    });
+
+    if (dialect === 'heidenhain') {
+      const compiledGcode = this.store.getState().gcode.compiledGcode;
+      if (compiledGcode !== null) {
+        const shadowPath = `${targetPath}.ngc`;
+        await this.storage.writeFile(shadowPath, compiledGcode);
+        if (this.store.getState().connectionState === 'connected') {
+          await this.transport.setGcodeFile(shadowPath);
+        }
+      }
+    } else if (this.store.getState().connectionState === 'connected') {
       await this.transport.setGcodeFile(targetPath);
     }
+  }
+
+  async loadToolTable(path = 'data/Default.tbl'): Promise<IgmTool[]> {
+    const raw = await this.storage.readFile(path);
+    const tools = parseToolTable(raw, 'in');
+    this.store.getState().setToolTable(tools);
+    return tools;
+  }
+
+  async saveToolTable(tools: readonly IgmTool[], path = 'data/Default.tbl'): Promise<IgmTool[]> {
+    this.assertCanExecute('saveMachineJson');
+    const normalized = [...tools].sort((a, b) => a.number - b.number);
+    const serialized = serializeToolTable(normalized, 'in');
+    await this.storage.writeFile(path, serialized);
+    this.store.getState().setToolTable(normalized);
+    return normalized;
   }
 
   async loadMachineConfig(path = 'settings/machine.json'): Promise<MachineConfig> {
@@ -737,6 +833,9 @@ export class CncController {
     const parsed = parseMachineConfig(JSON.parse(raw));
     this.store.getState().setMachineConfig(parsed);
     this.store.getState().setDisplayUnit(parsed.defaultUnit);
+    void this.loadToolTable().catch(() => {
+      // Non-fatal if data/Default.tbl is absent
+    });
     return parsed;
   }
 

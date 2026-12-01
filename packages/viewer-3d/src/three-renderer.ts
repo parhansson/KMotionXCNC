@@ -6,6 +6,7 @@ import {
   BufferGeometry,
   Color,
   ConeGeometry,
+  CylinderGeometry,
   DirectionalLight,
   EdgesGeometry,
   Float32BufferAttribute,
@@ -20,16 +21,18 @@ import {
   Raycaster,
   Scene,
   Sphere,
+  SphereGeometry,
   Vector2,
   Vector3,
   WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { MoveKind, SourceRef } from '@kmxcnc/igm';
+import type { IgmStock, IgmTool, MoveKind, SourceRef } from '@kmxcnc/igm';
 import {
   sourceRefEquals,
   type CameraPreset,
   type MachineBounds,
+  type MeshGeometryData,
   type RenderLayerBuffer,
   type RenderSceneData,
   type ToolpathRenderer,
@@ -46,8 +49,13 @@ interface ThemePalette {
   cut: number;
   geometry: number;
   highlight: number;
+  executed: number;
   tool: number;
+  toolShank: number;
   toolCrosshair: number;
+  stockSolid: number;
+  stockTranslucent: number;
+  stockWire: number;
 }
 
 const THEME_PALETTES: Record<ViewerTheme, ThemePalette> = {
@@ -60,8 +68,13 @@ const THEME_PALETTES: Record<ViewerTheme, ThemePalette> = {
     cut: 0x22d3ee,
     geometry: 0xa78bfa,
     highlight: 0xf43f5e,
+    executed: 0x10b981,
     tool: 0x10b981,
+    toolShank: 0xcbd5e1,
     toolCrosshair: 0x34d399,
+    stockSolid: 0x94a3b8,
+    stockTranslucent: 0x38bdf8,
+    stockWire: 0x64748b,
   },
   light: {
     background: 0xf8fafc,
@@ -72,8 +85,13 @@ const THEME_PALETTES: Record<ViewerTheme, ThemePalette> = {
     cut: 0x0284c7,
     geometry: 0x7c3aed,
     highlight: 0xe11d48,
+    executed: 0x059669,
     tool: 0x059669,
+    toolShank: 0x64748b,
     toolCrosshair: 0x10b981,
+    stockSolid: 0x64748b,
+    stockTranslucent: 0x0284c7,
+    stockWire: 0x475569,
   },
 };
 
@@ -84,10 +102,29 @@ export interface ThreeToolpathRendererOptions {
   antialias?: boolean;
 }
 
+function disposeGroupResources(group: Group): void {
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    if (!child) break;
+    group.remove(child);
+    if (child instanceof Group) {
+      disposeGroupResources(child);
+    } else if (child instanceof Mesh || child instanceof LineSegments) {
+      child.geometry.dispose();
+      if (Array.isArray(child.material)) {
+        for (const mat of child.material) mat.dispose();
+      } else {
+        child.material.dispose();
+      }
+    }
+  }
+}
+
 /**
  * Three.js implementation of ToolpathRenderer with Z-up CNC coordinates,
- * on-demand rendering, work-envelope wireframe, live tool marker, and
- * bidirectional SourceRef raycast picking.
+ * on-demand rendering, work-envelope wireframe, 3D stock & cut simulation mesh,
+ * realistic 3D tool geometry, executed progress overlay, and bidirectional
+ * SourceRef raycast picking.
  */
 export class ThreeToolpathRenderer implements ToolpathRenderer {
   private container: HTMLElement | null = null;
@@ -98,10 +135,12 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   private toolpathGroup: Group | null = null;
   private highlightLine: LineSegments | null = null;
+  private executedProgressLine: LineSegments | null = null;
   private boundsLine: LineSegments | null = null;
   private gridHelper: GridHelper | null = null;
   private axesHelper: AxesHelper | null = null;
   private toolMarker: Group | null = null;
+  private stockGroup: Group | null = null;
 
   private theme: ViewerTheme;
   private antialias: boolean;
@@ -109,6 +148,11 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private currentBounds: MachineBounds | null = null;
   private currentToolPos: Vec3 = { x: 0, y: 0, z: 0 };
   private currentHighlight: SourceRef | null = null;
+  private currentStock: IgmStock | null = null;
+  private currentStockMesh: MeshGeometryData | null = null;
+  private currentTool: IgmTool | null = null;
+  private currentToolMesh: MeshGeometryData | null = null;
+  private currentExecutedProgress: number | null = null;
   private lastHovered: SourceRef | null = null;
 
   private readonly selectHandlers = new Set<(source: SourceRef | null) => void>();
@@ -167,11 +211,13 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     controls.addEventListener('change', this.handleControlsChange);
     this.controls = controls;
 
-    // Subtle lighting for 3D tool cone
-    const ambient = new AmbientLight(0xffffff, 0.8);
-    const dirLight = new DirectionalLight(0xffffff, 0.9);
-    dirLight.position.set(150, -150, 300);
-    scene.add(ambient, dirLight);
+    // Ambient + key + fill directional lighting for crisp machined stock & 3D tools
+    const ambient = new AmbientLight(0xffffff, 0.65);
+    const keyLight = new DirectionalLight(0xffffff, 0.95);
+    keyLight.position.set(180, -180, 320);
+    const fillLight = new DirectionalLight(0xdbeafe, 0.45);
+    fillLight.position.set(-160, 200, 120);
+    scene.add(ambient, keyLight, fillLight);
 
     // Axes helper at world origin
     const axes = new AxesHelper(30);
@@ -184,11 +230,13 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     scene.add(toolpathGroup);
     this.toolpathGroup = toolpathGroup;
 
-    // Build grid, bounds, tool marker, and any already-set scene data
+    // Build grid, bounds, stock, tool marker, and any already-set scene data
     this.rebuildGridAndBounds();
+    this.rebuildStock();
     this.rebuildToolMarker();
     if (this.currentScene) {
       this.rebuildToolpaths(this.currentScene);
+      this.rebuildExecutedProgress();
       this.rebuildHighlight();
     }
 
@@ -230,7 +278,9 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     }
 
     this.disposeToolpaths();
+    this.disposeExecutedProgress();
     this.disposeHighlight();
+    this.disposeStock();
     this.disposeBounds();
     this.disposeGrid();
     this.disposeToolMarker();
@@ -275,6 +325,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.currentScene = data;
     if (this.mounted) {
       this.rebuildToolpaths(data);
+      this.rebuildExecutedProgress();
       this.rebuildHighlight();
       this.requestRender();
     }
@@ -305,6 +356,33 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     }
   }
 
+  setStock(stock: IgmStock | null, mesh?: MeshGeometryData | null): void {
+    this.currentStock = stock;
+    this.currentStockMesh = mesh ?? null;
+    if (this.mounted) {
+      this.rebuildStock();
+      this.requestRender();
+    }
+  }
+
+  setTool(tool: IgmTool | null, mesh?: MeshGeometryData | null): void {
+    this.currentTool = tool;
+    this.currentToolMesh = mesh ?? null;
+    if (this.mounted) {
+      this.rebuildToolMarker();
+      this.requestRender();
+    }
+  }
+
+  setExecutedProgress(completedSegmentCount: number | null): void {
+    if (this.currentExecutedProgress === completedSegmentCount) return;
+    this.currentExecutedProgress = completedSegmentCount;
+    if (this.mounted) {
+      this.rebuildExecutedProgress();
+      this.requestRender();
+    }
+  }
+
   setTheme(theme: ViewerTheme): void {
     if (this.theme === theme) return;
     this.theme = theme;
@@ -313,9 +391,11 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     const palette = THEME_PALETTES[theme];
     this.scene.background = new Color(palette.background);
     this.rebuildGridAndBounds();
+    this.rebuildStock();
     this.rebuildToolMarker();
     if (this.currentScene) {
       this.rebuildToolpaths(this.currentScene);
+      this.rebuildExecutedProgress();
       this.rebuildHighlight();
     }
     this.requestRender();
@@ -402,6 +482,8 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       const { min, max } = this.currentScene.bounds;
       box.min.set(min.x, min.y, min.z);
       box.max.set(max.x, max.y, max.z);
+    } else if (this.stockGroup && this.stockGroup.children.length > 0) {
+      box.setFromObject(this.stockGroup);
     } else if (this.currentBounds) {
       const b = this.currentBounds;
       box.min.set(b.minX, b.minY, b.minZ);
@@ -465,6 +547,131 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.gridHelper = grid;
   }
 
+  private rebuildStock(): void {
+    if (!this.scene) return;
+    this.disposeStock();
+
+    const stock = this.currentStock;
+    const meshData = this.currentStockMesh;
+    if (!stock && !meshData) return;
+
+    const palette = THEME_PALETTES[this.theme];
+    const group = new Group();
+    group.name = 'stock';
+
+    if (meshData && meshData.positions.length > 0) {
+      const geom = new BufferGeometry();
+      geom.setAttribute('position', new Float32BufferAttribute(meshData.positions, 3));
+      if (meshData.normals.length === meshData.positions.length) {
+        geom.setAttribute('normal', new Float32BufferAttribute(meshData.normals, 3));
+      } else {
+        geom.computeVertexNormals();
+      }
+
+      const mat = new MeshStandardMaterial({
+        color: palette.stockSolid,
+        metalness: 0.45,
+        roughness: 0.42,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      });
+      const mesh = new Mesh(geom, mat);
+      if (stock?.type === 'mesh' && stock.offset) {
+        mesh.position.set(stock.offset.x, stock.offset.y, stock.offset.z);
+      }
+      group.add(mesh);
+
+      // Subtle wireframe outline for box stock when rendering carved mesh
+      if (stock?.type === 'box') {
+        const sizeX = Math.max(Math.abs(stock.max.x - stock.min.x), 0.1);
+        const sizeY = Math.max(Math.abs(stock.max.y - stock.min.y), 0.1);
+        const sizeZ = Math.max(Math.abs(stock.max.z - stock.min.z), 0.1);
+        const boxGeom = new BoxGeometry(sizeX, sizeY, sizeZ);
+        const edgesGeom = new EdgesGeometry(boxGeom);
+        boxGeom.dispose();
+        const wireMat = new LineBasicMaterial({
+          color: palette.stockWire,
+          transparent: true,
+          opacity: 0.45,
+        });
+        const wire = new LineSegments(edgesGeom, wireMat);
+        wire.position.set(
+          (stock.min.x + stock.max.x) / 2,
+          (stock.min.y + stock.max.y) / 2,
+          (stock.min.z + stock.max.z) / 2,
+        );
+        group.add(wire);
+      }
+    } else if (stock?.type === 'box') {
+      const sizeX = Math.max(Math.abs(stock.max.x - stock.min.x), 0.1);
+      const sizeY = Math.max(Math.abs(stock.max.y - stock.min.y), 0.1);
+      const sizeZ = Math.max(Math.abs(stock.max.z - stock.min.z), 0.1);
+      const cx = (stock.min.x + stock.max.x) / 2;
+      const cy = (stock.min.y + stock.max.y) / 2;
+      const cz = (stock.min.z + stock.max.z) / 2;
+
+      const boxGeom = new BoxGeometry(sizeX, sizeY, sizeZ);
+      const boxMat = new MeshStandardMaterial({
+        color: palette.stockTranslucent,
+        transparent: true,
+        opacity: 0.18,
+        roughness: 0.5,
+        metalness: 0.2,
+        depthWrite: false,
+      });
+      const solidBox = new Mesh(boxGeom, boxMat);
+      solidBox.position.set(cx, cy, cz);
+      group.add(solidBox);
+
+      const edgesGeom = new EdgesGeometry(boxGeom);
+      const wireMat = new LineBasicMaterial({
+        color: palette.stockTranslucent,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const wire = new LineSegments(edgesGeom, wireMat);
+      wire.position.set(cx, cy, cz);
+      group.add(wire);
+    } else if (stock?.type === 'cylinder') {
+      const radius = Math.max(stock.radius, 0.5);
+      const height = Math.max(stock.height, 0.5);
+      const cylGeom = new CylinderGeometry(radius, radius, height, 36);
+      if (stock.axis === 'Z') {
+        cylGeom.rotateX(Math.PI / 2);
+      } else if (stock.axis === 'X') {
+        cylGeom.rotateZ(Math.PI / 2);
+      }
+
+      const cylMat = new MeshStandardMaterial({
+        color: palette.stockTranslucent,
+        transparent: true,
+        opacity: 0.18,
+        roughness: 0.5,
+        metalness: 0.2,
+        depthWrite: false,
+      });
+      const solidCyl = new Mesh(cylGeom, cylMat);
+      solidCyl.position.set(stock.center.x, stock.center.y, stock.center.z);
+      group.add(solidCyl);
+
+      const edgesGeom = new EdgesGeometry(cylGeom);
+      const wireMat = new LineBasicMaterial({
+        color: palette.stockTranslucent,
+        transparent: true,
+        opacity: 0.8,
+      });
+      const wire = new LineSegments(edgesGeom, wireMat);
+      wire.position.set(stock.center.x, stock.center.y, stock.center.z);
+      group.add(wire);
+    }
+
+    if (group.children.length > 0) {
+      this.scene.add(group);
+      this.stockGroup = group;
+    }
+  }
+
   private rebuildToolMarker(): void {
     if (!this.scene) return;
     this.disposeToolMarker();
@@ -473,20 +680,145 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     const group = new Group();
     group.name = 'tool-marker';
 
-    // Inverted cone: tip at (0,0,0), base at z = +coneHeight
-    const coneHeight = 14;
-    const coneRadius = 3.5;
-    const coneGeom = new ConeGeometry(coneRadius, coneHeight, 16);
-    // ConeGeometry points along +Y with center at origin; rotate so tip points -Z and sits at z=0
-    coneGeom.rotateX(-Math.PI / 2);
-    coneGeom.translate(0, 0, coneHeight / 2);
-    const coneMat = new MeshStandardMaterial({
-      color: palette.tool,
-      roughness: 0.35,
-      metalness: 0.3,
-    });
-    const cone = new Mesh(coneGeom, coneMat);
-    group.add(cone);
+    if (this.currentToolMesh && this.currentToolMesh.positions.length > 0) {
+      const geom = new BufferGeometry();
+      geom.setAttribute('position', new Float32BufferAttribute(this.currentToolMesh.positions, 3));
+      if (this.currentToolMesh.normals.length === this.currentToolMesh.positions.length) {
+        geom.setAttribute('normal', new Float32BufferAttribute(this.currentToolMesh.normals, 3));
+      } else {
+        geom.computeVertexNormals();
+      }
+      const mat = new MeshStandardMaterial({
+        color: palette.tool,
+        roughness: 0.3,
+        metalness: 0.5,
+      });
+      group.add(new Mesh(geom, mat));
+    } else if (this.currentTool) {
+      const tool = this.currentTool;
+      const radius = Math.max(tool.diameter / 2, 0.5);
+      const totalLen = Math.max(tool.length, Math.max(tool.diameter * 2, 16));
+
+      const tipMat = new MeshStandardMaterial({
+        color: palette.tool,
+        roughness: 0.3,
+        metalness: 0.45,
+      });
+      const shankMat = new MeshStandardMaterial({
+        color: palette.toolShank,
+        roughness: 0.35,
+        metalness: 0.65,
+      });
+
+      switch (tool.type) {
+        case 'ball': {
+          // Bottom hemisphere: tip at z=0, equator at z=radius
+          const hemiGeom = new SphereGeometry(radius, 24, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+          hemiGeom.rotateX(Math.PI / 2);
+          hemiGeom.translate(0, 0, radius);
+          group.add(new Mesh(hemiGeom, tipMat));
+
+          const shaftLen = Math.max(totalLen - radius, 1);
+          const shaftGeom = new CylinderGeometry(radius, radius, shaftLen, 24);
+          shaftGeom.rotateX(Math.PI / 2);
+          shaftGeom.translate(0, 0, radius + shaftLen / 2);
+          group.add(new Mesh(shaftGeom, shankMat));
+          break;
+        }
+
+        case 'drill':
+        case 'vbit': {
+          const defaultAngle = tool.type === 'drill' ? 118 : 90;
+          const angleDeg = Math.max(10, Math.min(170, tool.tipAngleDeg ?? defaultAngle));
+          const halfRad = (angleDeg * Math.PI) / 360;
+          const tipHeight = Math.min(totalLen, Math.max(0.5, radius / Math.tan(halfRad)));
+
+          const coneGeom = new ConeGeometry(radius, tipHeight, 24);
+          coneGeom.rotateX(-Math.PI / 2);
+          coneGeom.translate(0, 0, tipHeight / 2);
+          group.add(new Mesh(coneGeom, tipMat));
+
+          const shaftLen = totalLen - tipHeight;
+          if (shaftLen > 0.5) {
+            const shaftGeom = new CylinderGeometry(radius, radius, shaftLen, 24);
+            shaftGeom.rotateX(Math.PI / 2);
+            shaftGeom.translate(0, 0, tipHeight + shaftLen / 2);
+            group.add(new Mesh(shaftGeom, shankMat));
+          } else {
+            shankMat.dispose();
+          }
+          break;
+        }
+
+        case 'laser': {
+          tipMat.dispose();
+          shankMat.dispose();
+          const beamRadius = Math.max(radius, 1.5);
+          const beamGeom = new ConeGeometry(beamRadius, totalLen, 20);
+          beamGeom.rotateX(-Math.PI / 2);
+          beamGeom.translate(0, 0, totalLen / 2);
+          const beamMat = new MeshStandardMaterial({
+            color: 0xef4444,
+            emissive: 0xdc2626,
+            emissiveIntensity: 0.6,
+            transparent: true,
+            opacity: 0.6,
+            roughness: 0.2,
+          });
+          group.add(new Mesh(beamGeom, beamMat));
+          break;
+        }
+
+        case 'bullnose': {
+          const cr = Math.min(Math.max(tool.cornerRadius ?? radius * 0.25, 0.2), radius * 0.9);
+          const bevelGeom = new CylinderGeometry(radius, Math.max(radius - cr, 0.1), cr, 24);
+          bevelGeom.rotateX(Math.PI / 2);
+          bevelGeom.translate(0, 0, cr / 2);
+          group.add(new Mesh(bevelGeom, tipMat));
+
+          const shaftLen = Math.max(totalLen - cr, 1);
+          const shaftGeom = new CylinderGeometry(radius, radius, shaftLen, 24);
+          shaftGeom.rotateX(Math.PI / 2);
+          shaftGeom.translate(0, 0, cr + shaftLen / 2);
+          group.add(new Mesh(shaftGeom, shankMat));
+          break;
+        }
+
+        case 'flat':
+        case 'custom':
+        default: {
+          const fluteLen = Math.min(totalLen * 0.55, Math.max(radius * 4, 8));
+          const fluteGeom = new CylinderGeometry(radius, radius, fluteLen, 24);
+          fluteGeom.rotateX(Math.PI / 2);
+          fluteGeom.translate(0, 0, fluteLen / 2);
+          group.add(new Mesh(fluteGeom, tipMat));
+
+          const shaftLen = totalLen - fluteLen;
+          if (shaftLen > 0.5) {
+            const shaftGeom = new CylinderGeometry(radius, radius, shaftLen, 24);
+            shaftGeom.rotateX(Math.PI / 2);
+            shaftGeom.translate(0, 0, fluteLen + shaftLen / 2);
+            group.add(new Mesh(shaftGeom, shankMat));
+          } else {
+            shankMat.dispose();
+          }
+          break;
+        }
+      }
+    } else {
+      // Default inverted cone: tip at (0,0,0), base at z = +coneHeight
+      const coneHeight = 14;
+      const coneRadius = 3.5;
+      const coneGeom = new ConeGeometry(coneRadius, coneHeight, 16);
+      coneGeom.rotateX(-Math.PI / 2);
+      coneGeom.translate(0, 0, coneHeight / 2);
+      const coneMat = new MeshStandardMaterial({
+        color: palette.tool,
+        roughness: 0.35,
+        metalness: 0.3,
+      });
+      group.add(new Mesh(coneGeom, coneMat));
+    }
 
     // Crosshair at tool tip
     const r = 6;
@@ -529,6 +861,53 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
       this.toolpathGroup.add(line);
     }
+  }
+
+  private rebuildExecutedProgress(): void {
+    if (!this.scene) return;
+    this.disposeExecutedProgress();
+
+    const completed = this.currentExecutedProgress;
+    const data = this.currentScene;
+    if (completed === null || completed <= 0 || !data) return;
+
+    let remaining = Math.floor(completed);
+    const chunks: Float32Array[] = [];
+    let totalFloats = 0;
+
+    for (const layer of data.layers) {
+      if (layer.kind !== 'cut' && layer.kind !== 'rapid') continue;
+      if (remaining <= 0) break;
+
+      const take = Math.min(layer.segmentCount, remaining);
+      if (take > 0) {
+        const floatCount = take * 6;
+        chunks.push(layer.positions.subarray(0, floatCount));
+        totalFloats += floatCount;
+        remaining -= take;
+      }
+    }
+
+    if (totalFloats === 0) return;
+
+    const merged = new Float32Array(totalFloats);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+
+    const palette = THEME_PALETTES[this.theme];
+    const geom = new BufferGeometry();
+    geom.setAttribute('position', new Float32BufferAttribute(merged, 3));
+    const mat = new LineBasicMaterial({
+      color: palette.executed,
+      depthTest: false,
+    });
+    const line = new LineSegments(geom, mat);
+    line.renderOrder = 8;
+    this.scene.add(line);
+    this.executedProgressLine = line;
   }
 
   private createLayerMaterial(
@@ -673,19 +1052,19 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   private disposeToolpaths(): void {
     if (!this.toolpathGroup) return;
-    while (this.toolpathGroup.children.length > 0) {
-      const child = this.toolpathGroup.children[0];
-      if (!child) break;
-      this.toolpathGroup.remove(child);
-      if (child instanceof LineSegments) {
-        child.geometry.dispose();
-        if (Array.isArray(child.material)) {
-          for (const mat of child.material) mat.dispose();
-        } else {
-          child.material.dispose();
-        }
-      }
+    disposeGroupResources(this.toolpathGroup);
+  }
+
+  private disposeExecutedProgress(): void {
+    if (!this.executedProgressLine) return;
+    this.scene?.remove(this.executedProgressLine);
+    this.executedProgressLine.geometry.dispose();
+    if (Array.isArray(this.executedProgressLine.material)) {
+      for (const mat of this.executedProgressLine.material) mat.dispose();
+    } else {
+      this.executedProgressLine.material.dispose();
     }
+    this.executedProgressLine = null;
   }
 
   private disposeHighlight(): void {
@@ -698,6 +1077,13 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       this.highlightLine.material.dispose();
     }
     this.highlightLine = null;
+  }
+
+  private disposeStock(): void {
+    if (!this.stockGroup) return;
+    this.scene?.remove(this.stockGroup);
+    disposeGroupResources(this.stockGroup);
+    this.stockGroup = null;
   }
 
   private disposeBounds(): void {
@@ -727,16 +1113,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private disposeToolMarker(): void {
     if (!this.toolMarker) return;
     this.scene?.remove(this.toolMarker);
-    for (const child of this.toolMarker.children) {
-      if (child instanceof Mesh || child instanceof LineSegments) {
-        child.geometry.dispose();
-        if (Array.isArray(child.material)) {
-          for (const mat of child.material) mat.dispose();
-        } else {
-          child.material.dispose();
-        }
-      }
-    }
+    disposeGroupResources(this.toolMarker);
     this.toolMarker = null;
   }
 }

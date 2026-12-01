@@ -1,4 +1,5 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
+import type { IgmTool } from '@kmxcnc/igm';
 import {
   createEmptyMainStatus,
   createZeroAxes8,
@@ -77,6 +78,10 @@ export interface OverridesState {
   sso: number;
 }
 
+export type ProgramDialect = 'gcode' | 'heidenhain';
+
+export type TranspileMode = 'structured' | 'flattened';
+
 export interface GcodeBufferState {
   filename: string;
   text: string;
@@ -84,6 +89,12 @@ export interface GcodeBufferState {
   currentLine: number;
   selectedLine: number | null;
   timestamp: number;
+  dialect: ProgramDialect;
+  compiledGcode: string | null;
+  transpileMode: TranspileMode;
+  transpileWarnings: string[];
+  /** Maps compiled RS274 G-code line number -> source program line number. */
+  lineMap: Record<number, number>;
 }
 
 export interface LogEntry {
@@ -144,6 +155,7 @@ export interface CncState {
   overrides: OverridesState;
   gcode: GcodeBufferState;
   machineConfig: MachineConfig | null;
+  toolTable: IgmTool[];
   logs: LogsState;
   pendingCallbacks: ControlMessage[];
   pendingCallback: ControlMessage | null;
@@ -165,6 +177,7 @@ export interface CncStoreActions {
   setOverrides(patch: Partial<OverridesState>): void;
   setGcode(patch: Partial<GcodeBufferState>): void;
   setMachineConfig(config: MachineConfig | null): void;
+  setToolTable(tools: IgmTool[]): void;
   appendLog(stream: 'console' | 'error' | 'status', message: string, meta?: { line?: number; status?: number }): void;
   appendRawLog(entry: RawLogEntry): void;
   clearLogs(stream?: 'console' | 'error' | 'status' | 'raw'): void;
@@ -242,8 +255,14 @@ export function createCncStore(initialConfig?: Partial<ConnectionConfig>): CncSt
       currentLine: -1,
       selectedLine: null,
       timestamp: 0,
+      dialect: 'gcode',
+      compiledGcode: null,
+      transpileMode: 'structured',
+      transpileWarnings: [],
+      lineMap: {},
     },
     machineConfig: null,
+    toolTable: [],
     logs: {
       console: [],
       error: [],
@@ -311,6 +330,10 @@ export function createCncStore(initialConfig?: Partial<ConnectionConfig>): CncSt
 
     setMachineConfig(machineConfig) {
       set({ machineConfig });
+    },
+
+    setToolTable(toolTable) {
+      set({ toolTable });
     },
 
     appendLog(stream, message, meta) {

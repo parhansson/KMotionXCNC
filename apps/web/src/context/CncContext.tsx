@@ -19,8 +19,19 @@ import {
   createKeyboardAdapter,
   type CncStoreState,
 } from '@kmxcnc/cnc-core';
-import { analyzePreflight, type IgmDocument, type PreflightResult } from '@kmxcnc/igm';
-import { parseGcodeToIgm } from '@kmxcnc/cam-engine';
+import {
+  analyzePreflight,
+  type IgmDocument,
+  type IgmTool,
+  type PreflightResult,
+} from '@kmxcnc/igm';
+import {
+  applyRadiusCompensation,
+  evaluateHeidenhainToIgm,
+  parseGcodeToIgm,
+  parseHeidenhainToAst,
+  transpileHeidenhainToGcode,
+} from '@kmxcnc/cam-engine';
 import { PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
@@ -84,7 +95,11 @@ export interface CncRuntimeContextValue {
   keyboardEnabled: boolean;
   setKeyboardEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   igm: IgmDocument | null;
+  rawIgm: IgmDocument | null;
+  hasRadiusComp: boolean;
+  compWarnings: string[];
   preflight: PreflightResult | null;
+  activeTool: IgmTool | null;
 }
 
 const CncRuntimeContext = createContext<CncRuntimeContextValue | null>(null);
@@ -186,10 +201,18 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [controller]);
 
-  // Reactive G-code -> IGM -> Preflight pipeline
+  // Reactive dialect-aware Program -> IGM -> Preflight (+ Heidenhain RS274 transpiler) pipeline
   const gcodeText = useSyncExternalStore(
     controller.store.subscribe,
     () => controller.store.getState().gcode.text,
+  );
+  const dialect = useSyncExternalStore(
+    controller.store.subscribe,
+    () => controller.store.getState().gcode.dialect,
+  );
+  const transpileMode = useSyncExternalStore(
+    controller.store.subscribe,
+    () => controller.store.getState().gcode.transpileMode,
   );
   const blockDelete = useSyncExternalStore(
     controller.store.subscribe,
@@ -199,12 +222,67 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     controller.store.subscribe,
     () => controller.store.getState().machineConfig,
   );
+  const toolTable = useSyncExternalStore(
+    controller.store.subscribe,
+    () => controller.store.getState().toolTable,
+  );
+  const activeToolNumber = useSyncExternalStore(
+    controller.store.subscribe,
+    () => controller.store.getState().modalState.activeTool,
+  );
 
-  const { igm, preflight } = useMemo(() => {
+  const { igm, rawIgm, hasRadiusComp, compWarnings, preflight, compiled } = useMemo(() => {
     if (!gcodeText.trim()) {
-      return { igm: null, preflight: null };
+      return {
+        igm: null,
+        rawIgm: null,
+        hasRadiusComp: false,
+        compWarnings: [] as string[],
+        preflight: null,
+        compiled: null,
+      };
     }
-    const parsed = parseGcodeToIgm(gcodeText, { blockDelete });
+
+    let parsed: IgmDocument;
+    let compiledOut: {
+      compiledGcode: string;
+      lineMap: Record<number, number>;
+      warnings: string[];
+    } | null = null;
+
+    if (dialect === 'heidenhain') {
+      const ast = parseHeidenhainToAst(gcodeText);
+      const evalResult = evaluateHeidenhainToIgm(ast);
+      const transpileResult = transpileHeidenhainToGcode(ast, { mode: transpileMode });
+      const warningSet = new Set<string>([...evalResult.warnings, ...transpileResult.warnings]);
+      parsed = evalResult.document;
+      compiledOut = {
+        compiledGcode: transpileResult.gcode,
+        lineMap: transpileResult.lineMap,
+        warnings: Array.from(warningSet),
+      };
+    } else {
+      parsed = parseGcodeToIgm(gcodeText, { blockDelete });
+    }
+
+    // Merge machine tool table (Default.tbl) with program-referenced tools (tool table geometry wins)
+    const mergedToolMap = new Map<number, IgmTool>();
+    for (const tool of parsed.tools ?? []) {
+      mergedToolMap.set(tool.number, tool);
+    }
+    for (const tool of toolTable) {
+      mergedToolMap.set(tool.number, tool);
+    }
+    const mergedTools = Array.from(mergedToolMap.values()).sort((a, b) => a.number - b.number);
+    const mergedIgm: IgmDocument =
+      mergedTools.length > 0 ? { ...parsed, tools: mergedTools } : parsed;
+
+    const compResult = applyRadiusCompensation(mergedIgm, {
+      tools: mergedTools,
+      includeProgrammedContourLayer: true,
+    });
+    const effectiveIgm = compResult.document;
+
     const dimX = machineConfig ? machineConfig.dimX * 25.4 : 300;
     const dimY = machineConfig ? machineConfig.dimY * 25.4 : 210;
     const dimZ = machineConfig ? machineConfig.dimZ * 25.4 : 60;
@@ -226,9 +304,37 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    const pf = analyzePreflight(parsed, { dimX, dimY, dimZ, softLimitNeg, softLimitPos });
-    return { igm: parsed, preflight: pf };
-  }, [gcodeText, blockDelete, machineConfig]);
+    const pf = analyzePreflight(effectiveIgm, { dimX, dimY, dimZ, softLimitNeg, softLimitPos });
+    return {
+      igm: effectiveIgm,
+      rawIgm: mergedIgm,
+      hasRadiusComp: compResult.compensated,
+      compWarnings: compResult.warnings,
+      preflight: pf,
+      compiled: compiledOut,
+    };
+  }, [gcodeText, dialect, transpileMode, blockDelete, machineConfig, toolTable]);
+
+  // Sync compiled Heidenhain RS274 output into controller store outside render
+  useEffect(() => {
+    if (dialect !== 'heidenhain') return;
+    if (!compiled) {
+      controller.setCompiledProgram({ compiledGcode: '', lineMap: {}, warnings: [] });
+      return;
+    }
+    controller.setCompiledProgram({
+      compiledGcode: compiled.compiledGcode,
+      lineMap: compiled.lineMap,
+      warnings: compiled.warnings,
+    });
+  }, [controller, dialect, compiled]);
+
+  // Resolve active tool geometry from merged IGM tools / tool table
+  const activeTool = useMemo<IgmTool | null>(() => {
+    const tools = igm?.tools ?? toolTable;
+    if (!tools || tools.length === 0) return null;
+    return tools.find((t) => t.number === activeToolNumber) ?? tools[0] ?? null;
+  }, [igm?.tools, toolTable, activeToolNumber]);
 
   const value = useMemo<CncRuntimeContextValue>(
     () => ({
@@ -239,10 +345,25 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       keyboardEnabled,
       setKeyboardEnabled,
       igm,
+      rawIgm,
+      hasRadiusComp,
+      compWarnings,
       preflight,
+      activeTool,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [controller, pluginRegistry, connectionSettings, keyboardEnabled, igm, preflight],
+    [
+      controller,
+      pluginRegistry,
+      connectionSettings,
+      keyboardEnabled,
+      igm,
+      rawIgm,
+      hasRadiusComp,
+      compWarnings,
+      preflight,
+      activeTool,
+    ],
   );
 
   return <CncRuntimeContext.Provider value={value}>{children}</CncRuntimeContext.Provider>;

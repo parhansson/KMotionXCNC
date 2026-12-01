@@ -1,51 +1,271 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Box, Compass, Layers, Maximize2, Rotate3d } from 'lucide-react';
-import type { IgmDocument, SourceRef } from '@kmxcnc/igm';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box,
+  Compass,
+  Cuboid,
+  Layers,
+  Loader2,
+  Maximize2,
+  Rotate3d,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { IgmDocument, IgmStock, IgmTool, SourceRef } from '@kmxcnc/igm';
+import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
+import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import {
   ThreeToolpathRenderer,
+  createStockSimWorkerClient,
+  extractRadialToolProfile,
+  load3dMeshFile,
   tessellateIgm,
   type CameraPreset,
   type MachineBounds,
+  type MeshGeometryData,
+  type StockSimWorkerClient,
   type Vec3,
 } from '@kmxcnc/viewer-3d';
 
+type SimQuality = 'fast' | 'high' | 'ultra';
+type CompViewMode = 'both' | 'compensated' | 'original';
+const SIM_QUALITY_RES: Record<SimQuality, number> = {
+  fast: 200,
+  high: 384,
+  ultra: 512,
+};
+
 export interface Viewer3DPanelProps {
   igm: IgmDocument | null;
+  rawIgm?: IgmDocument | null;
+  hasRadiusComp?: boolean;
+  compWarnings?: string[];
   machineBounds: MachineBounds;
   toolPosition: Vec3;
   highlight: SourceRef | null;
   theme: 'dark' | 'light';
   rotary4thAxis: boolean;
   rotaryRadiusMm?: number;
+  activeTool?: IgmTool | null;
+  activeToolMesh?: MeshGeometryData | null;
+  isRunning?: boolean;
+  activeExecSource?: SourceRef | null;
+  programDialect?: 'gcode' | 'heidenhain';
+  displayUnit?: 'mm' | 'in';
+  onApplyStockToProgram?: (stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>) => void;
   onToggleRotary?: () => void;
   onSelectSource?: (source: SourceRef | null) => void;
   onHoverSource?: (source: SourceRef | null) => void;
 }
 
+function detectMeshFormat(filename: string): 'stl' | '3mf' | 'vrml' | 'obj' {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.3mf')) return '3mf';
+  if (lower.endsWith('.wrl') || lower.endsWith('.vrml')) return 'vrml';
+  if (lower.endsWith('.obj')) return 'obj';
+  return 'stl';
+}
+
+function sourceRefMatches(a: SourceRef | undefined, b: SourceRef): boolean {
+  if (!a || a.kind !== b.kind) return false;
+  if (a.kind === 'gcode' && b.kind === 'gcode') return a.line === b.line;
+  if (a.kind === 'heidenhain' && b.kind === 'heidenhain') return a.line === b.line;
+  return false;
+}
+
 export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   igm,
+  rawIgm = null,
+  hasRadiusComp = false,
+  compWarnings = [],
   machineBounds,
   toolPosition,
   highlight,
   theme,
   rotary4thAxis,
   rotaryRadiusMm = 25,
+  activeTool = null,
+  activeToolMesh = null,
+  isRunning = false,
+  activeExecSource = null,
+  programDialect = 'gcode',
+  displayUnit = 'mm',
+  onApplyStockToProgram,
   onToggleRotary,
   onSelectSource,
   onHoverSource,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<ThreeToolpathRenderer | null>(null);
+  const simClientRef = useRef<StockSimWorkerClient | null>(null);
+  const simSeqRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [hoveredRef, setHoveredRef] = useState<SourceRef | null>(null);
   const [segmentCount, setSegmentCount] = useState(0);
   const [webglError, setWebglError] = useState<string | null>(null);
+
+  // Stock cut simulation & reference 3D model state
+  const [compViewMode, setCompViewMode] = useState<CompViewMode>('both');
+  const [cutSimEnabled, setCutSimEnabled] = useState(false);
+  const [simQuality, setSimQuality] = useState<SimQuality>('high');
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [simProgress, setSimProgress] = useState(1);
+  const [simulating, setSimulating] = useState(false);
+  const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
+  const [loadedModel, setLoadedModel] = useState<{
+    filename: string;
+    geometry: MeshGeometryData;
+  } | null>(null);
+  const [modelError, setModelError] = useState<string | null>(null);
+
+  // Stock definition popover state (equivalent to BLK FORM in G-code mode)
+  const [stockPopoverOpen, setStockPopoverOpen] = useState(false);
+  const [stockOverride, setStockOverride] = useState<Extract<
+    IgmStock,
+    { type: 'box' | 'cylinder' }
+  > | null>(null);
+  const [stockKind, setStockKind] = useState<'box' | 'cylinder'>('box');
+  // Box fields in canonical mm: width/depth/height + origin offset (min = -orig)
+  const [boxW, setBoxW] = useState(100);
+  const [boxD, setBoxD] = useState(100);
+  const [boxH, setBoxH] = useState(20);
+  const [boxOx, setBoxOx] = useState(0);
+  const [boxOy, setBoxOy] = useState(0);
+  const [boxOz, setBoxOz] = useState(20);
+  // Cylinder fields in canonical mm
+  const [cylDia, setCylDia] = useState(80);
+  const [cylH, setCylH] = useState(25);
+  const [cylCx, setCylCx] = useState(0);
+  const [cylCy, setCylCy] = useState(0);
+  const [cylZTop, setCylZTop] = useState(0);
+  const [cylAxis, setCylAxis] = useState<'X' | 'Y' | 'Z'>('Z');
+
+  const effectiveStock: IgmStock | null = stockOverride ?? igm?.stock ?? null;
+
+  const toUiLen = (mm: number): number =>
+    Number((displayUnit === 'in' ? mmToInches(mm) : mm).toFixed(displayUnit === 'in' ? 4 : 3));
+  const fromUiLen = (val: number): number => {
+    if (!Number.isFinite(val)) return 0;
+    return displayUnit === 'in' ? inchesToMm(val) : val;
+  };
+
+  const syncFormFromStock = (st: IgmStock | null) => {
+    if (!st || st.type === 'mesh') return;
+    if (st.type === 'box') {
+      setStockKind('box');
+      setBoxW(Math.max(0.1, st.max.x - st.min.x));
+      setBoxD(Math.max(0.1, st.max.y - st.min.y));
+      setBoxH(Math.max(0.1, st.max.z - st.min.z));
+      setBoxOx(-st.min.x);
+      setBoxOy(-st.min.y);
+      setBoxOz(-st.min.z);
+    } else if (st.type === 'cylinder') {
+      setStockKind('cylinder');
+      setCylDia(Math.max(0.1, st.radius * 2));
+      setCylH(Math.max(0.1, st.height));
+      setCylCx(st.center.x);
+      setCylCy(st.center.y);
+      setCylZTop(st.center.z + (st.axis === 'Z' ? st.height / 2 : 0));
+      setCylAxis(st.axis);
+    }
+  };
+
+  const buildDraftStock = (): Extract<IgmStock, { type: 'box' | 'cylinder' }> => {
+    if (stockKind === 'cylinder') {
+      const h = Math.max(0.1, cylH);
+      return {
+        type: 'cylinder',
+        center: { x: cylCx, y: cylCy, z: cylZTop - (cylAxis === 'Z' ? h / 2 : 0) },
+        radius: Math.max(0.1, cylDia / 2),
+        height: h,
+        axis: cylAxis,
+      };
+    }
+    const w = Math.max(0.1, boxW);
+    const d = Math.max(0.1, boxD);
+    const h = Math.max(0.1, boxH);
+    return {
+      type: 'box',
+      min: { x: -boxOx, y: -boxOy, z: -boxOz },
+      max: { x: w - boxOx, y: d - boxOy, z: h - boxOz },
+    };
+  };
+
+  const handleAutoFitStock = () => {
+    if (!igm || igm.bounds.empty) return;
+    const marginXY = 5;
+    const minX = igm.bounds.min.x - marginXY;
+    const maxX = igm.bounds.max.x + marginXY;
+    const minY = igm.bounds.min.y - marginXY;
+    const maxY = igm.bounds.max.y + marginXY;
+    const topZ = igm.bounds.min.z < 0 ? 0 : Math.max(igm.bounds.max.z, 10);
+    const botZ = Math.min(igm.bounds.min.z - 2, topZ - 10);
+
+    if (stockKind === 'cylinder') {
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const dia = Math.max(10, Math.hypot(maxX - minX, maxY - minY));
+      const h = Math.max(5, topZ - botZ);
+      setCylDia(Number(dia.toFixed(2)));
+      setCylH(Number(h.toFixed(2)));
+      setCylCx(Number(cx.toFixed(2)));
+      setCylCy(Number(cy.toFixed(2)));
+      setCylZTop(Number(topZ.toFixed(2)));
+      setCylAxis('Z');
+    } else {
+      setBoxW(Number(Math.max(10, maxX - minX).toFixed(2)));
+      setBoxD(Number(Math.max(10, maxY - minY).toFixed(2)));
+      setBoxH(Number(Math.max(5, topZ - botZ).toFixed(2)));
+      setBoxOx(Number((-minX).toFixed(2)));
+      setBoxOy(Number((-minY).toFixed(2)));
+      setBoxOz(Number((-botZ).toFixed(2)));
+    }
+  };
 
   const onSelectRef = useRef(onSelectSource);
   const onHoverRef = useRef(onHoverSource);
   onSelectRef.current = onSelectSource;
   onHoverRef.current = onHoverSource;
 
-  // Mount ThreeToolpathRenderer once
+  const hasCutSegments = useMemo(() => {
+    if (!igm) return false;
+    for (const layer of igm.layers) {
+      if (!layer.visible) continue;
+      for (const seg of layer.segments) {
+        if (seg.kind === 'cut') return true;
+      }
+    }
+    return false;
+  }, [igm]);
+
+  // Compute live execution progress from activeExecSource when running
+  const liveProgressInfo = useMemo(() => {
+    if (!igm || !isRunning || !activeExecSource) return null;
+    let total = 0;
+    let lastMatched = -1;
+    for (const layer of igm.layers) {
+      if (!layer.visible) continue;
+      for (const seg of layer.segments) {
+        if (seg.kind === 'cut' || seg.kind === 'rapid') {
+          if (sourceRefMatches(seg.sourceRef, activeExecSource)) {
+            lastMatched = total;
+          }
+          total++;
+        }
+      }
+    }
+    if (total === 0 || lastMatched < 0) return null;
+    const completed = lastMatched + 1;
+    return {
+      completed,
+      fraction: Math.min(1, Math.max(0, completed / total)),
+    };
+  }, [igm, isRunning, activeExecSource]);
+
+  const effectiveProgress =
+    isRunning && liveProgressInfo ? liveProgressInfo.fraction : simProgress;
+
+  // Mount ThreeToolpathRenderer & stock-sim worker client once
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
@@ -60,6 +280,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       setWebglError(err instanceof Error ? err.message : 'WebGL initialization failed');
       return;
     }
+
+    simClientRef.current = createStockSimWorkerClient();
 
     const unsubSelect = renderer.onSelect((src) => {
       onSelectRef.current?.(src);
@@ -81,6 +303,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       ro.disconnect();
       unsubSelect();
       unsubHover();
+      simClientRef.current?.dispose();
+      simClientRef.current = null;
       renderer?.unmount();
       rendererRef.current = null;
     };
@@ -97,11 +321,29 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setMachineBounds(machineBounds);
   }, [machineBounds]);
 
+  // Select which IGM document to render in 3D based on radius compensation view mode
+  const displayIgm = useMemo<IgmDocument | null>(() => {
+    if (!igm) return null;
+    if (!hasRadiusComp) return igm;
+    if (compViewMode === 'original' && rawIgm) {
+      return rawIgm;
+    }
+    if (compViewMode === 'compensated') {
+      return {
+        ...igm,
+        layers: igm.layers.map((layer) =>
+          layer.id === PROGRAMMED_CONTOUR_LAYER_ID ? { ...layer, visible: false } : layer,
+        ),
+      };
+    }
+    return igm; // 'both': compensated toolpath + programmed-contour overlay
+  }, [igm, rawIgm, hasRadiusComp, compViewMode]);
+
   // Tessellate IGM -> RenderSceneData
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer || !igm) return;
-    const sceneData = tessellateIgm(igm, {
+    if (!renderer || !displayIgm) return;
+    const sceneData = tessellateIgm(displayIgm, {
       arcToleranceMm: 0.25,
       rotaryAxisA: rotary4thAxis
         ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
@@ -109,9 +351,13 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     });
     renderer.setScene(sceneData);
     setSegmentCount(sceneData.totalSegments);
-  }, [igm, rotary4thAxis, rotaryRadiusMm]);
+  }, [displayIgm, rotary4thAxis, rotaryRadiusMm]);
 
-  // Live tool position from DRO
+  // Live tool geometry & position from DRO
+  useEffect(() => {
+    rendererRef.current?.setTool(activeTool, activeToolMesh);
+  }, [activeTool, activeToolMesh]);
+
   useEffect(() => {
     rendererRef.current?.setToolPosition(toolPosition);
   }, [toolPosition]);
@@ -121,12 +367,139 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setHighlight(highlight);
   }, [highlight]);
 
+  // Extract rotationally symmetric cutting profile from loaded 3D tool mesh (if any)
+  const activeToolProfile = useMemo(
+    () => (activeToolMesh ? extractRadialToolProfile(activeToolMesh) : null),
+    [activeToolMesh],
+  );
+
+  // Run Web Worker 2.5D heightmap stock cut simulation when enabled (with Progressive LOD)
+  useEffect(() => {
+    if (!cutSimEnabled || !igm || !hasCutSegments) {
+      setSimMesh(null);
+      setSimulating(false);
+      return;
+    }
+
+    const client = simClientRef.current;
+    if (!client) return;
+
+    const seq = ++simSeqRef.current;
+    setSimulating(true);
+
+    const resolution = isScrubbing ? 160 : SIM_QUALITY_RES[simQuality];
+    const debounceMs = isScrubbing ? 25 : 60;
+
+    const timer = window.setTimeout(() => {
+      void client
+        .simulate(igm, {
+          stock: effectiveStock ?? undefined,
+          tools: igm.tools,
+          defaultTool: activeTool ?? undefined,
+          defaultToolProfile: activeToolProfile ?? undefined,
+          toolProfiles:
+            activeTool && activeToolProfile
+              ? { [activeTool.number]: activeToolProfile }
+              : undefined,
+          resolution,
+          progress: effectiveProgress,
+        })
+        .then((mesh) => {
+          if (simSeqRef.current === seq) {
+            setSimMesh(mesh);
+            setSimulating(false);
+          }
+        })
+        .catch(() => {
+          if (simSeqRef.current === seq) {
+            setSimulating(false);
+          }
+        });
+    }, debounceMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    cutSimEnabled,
+    igm,
+    hasCutSegments,
+    activeTool,
+    activeToolProfile,
+    effectiveProgress,
+    effectiveStock,
+    simQuality,
+    isScrubbing,
+  ]);
+
+  // Sync stock / carved billet / loaded 3D reference model to ThreeToolpathRenderer
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+
+    if (cutSimEnabled && simMesh) {
+      renderer.setStock(
+        effectiveStock ?? { type: 'mesh', sourceFile: 'cut-sim', format: 'stl' },
+        simMesh,
+      );
+    } else if (loadedModel) {
+      renderer.setStock(
+        {
+          type: 'mesh',
+          sourceFile: loadedModel.filename,
+          format: detectMeshFormat(loadedModel.filename),
+        },
+        loadedModel.geometry,
+      );
+    } else if (effectiveStock) {
+      renderer.setStock(effectiveStock, null);
+    } else {
+      renderer.setStock(null, null);
+    }
+  }, [cutSimEnabled, simMesh, loadedModel, effectiveStock]);
+
+  // Sync executed toolpath progress overlay
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+
+    if (isRunning && liveProgressInfo) {
+      renderer.setExecutedProgress(liveProgressInfo.completed);
+    } else if (cutSimEnabled && segmentCount > 0) {
+      renderer.setExecutedProgress(Math.round(effectiveProgress * segmentCount));
+    } else {
+      renderer.setExecutedProgress(null);
+    }
+  }, [isRunning, liveProgressInfo, cutSimEnabled, effectiveProgress, segmentCount]);
+
   const applyPreset = (preset: CameraPreset) => {
     rendererRef.current?.setCameraPreset(preset);
   };
 
+  const handleLoad3dFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setModelError(null);
+      const buffer = await file.arrayBuffer();
+      const geometry = await load3dMeshFile(buffer, file.name);
+      setLoadedModel({ filename: file.name, geometry });
+      setCutSimEnabled(false);
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : 'Failed to load 3D model');
+    }
+  };
+
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]">
+      {/* Hidden 3D model file input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".stl,.3mf,.wrl,.vrml,.obj"
+        className="hidden"
+        onChange={handleLoad3dFile}
+      />
+
       {/* Floating Toolbar */}
       <div className="pointer-events-none absolute left-2 right-2 top-2 z-10 flex flex-wrap items-center justify-between gap-2">
         <div className="pointer-events-auto flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 p-1 shadow backdrop-blur-sm">
@@ -148,7 +521,122 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           ))}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          {/* Cutter Radius Comp View Toggle (Both / Comp / Original) */}
+          {hasRadiusComp && (
+            <div
+              className="flex items-center overflow-hidden rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 text-[11px] font-semibold backdrop-blur-sm"
+              title="Toggle programmed contour vs cutter radius compensated path (G41/G42 / RL/RR)"
+            >
+              {(
+                [
+                  { id: 'both', label: 'Comp+Orig' },
+                  { id: 'compensated', label: 'Comp' },
+                  { id: 'original', label: 'Orig' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setCompViewMode(opt.id)}
+                  className={`px-2 py-1 transition ${
+                    compViewMode === opt.id
+                      ? 'bg-emerald-500/25 text-emerald-300'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Stock / BLK FORM Popover Trigger */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!stockPopoverOpen) {
+                syncFormFromStock(effectiveStock);
+              }
+              setStockPopoverOpen((v) => !v);
+            }}
+            title="Define Stock / Blank (BLK FORM equivalent for G-code & Cut Sim)"
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition ${
+              stockPopoverOpen || effectiveStock
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                : 'border-[var(--border-default)] bg-[var(--bg-panel)]/90 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Box className="h-3.5 w-3.5" />
+            Stock
+          </button>
+
+          {/* Stock / Cut Sim Toggle */}
+          <button
+            type="button"
+            disabled={!hasCutSegments}
+            onClick={() => setCutSimEnabled((v) => !v)}
+            title={
+              hasCutSegments
+                ? 'Toggle 3D Stock & Cut Removal Simulation'
+                : 'Load a program with cut moves to simulate material removal'
+            }
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition disabled:cursor-not-allowed disabled:opacity-45 ${
+              cutSimEnabled
+                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                : 'border-[var(--border-default)] bg-[var(--bg-panel)]/90 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {simulating ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Cuboid className="h-3.5 w-3.5" />
+            )}
+            Cut Sim
+          </button>
+
+          {/* Cut Sim Quality Selector (Fast / High / Ultra) */}
+          {cutSimEnabled && (
+            <select
+              aria-label="Cut simulation quality"
+              value={simQuality}
+              onChange={(e) => setSimQuality(e.target.value as SimQuality)}
+              title="Cut simulation grid resolution (auto-uses fast preview while scrubbing)"
+              className="rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-emerald-300 backdrop-blur-sm"
+            >
+              <option value="fast">Fast (200)</option>
+              <option value="high">High (384)</option>
+              <option value="ultra">Ultra (512)</option>
+            </select>
+          )}
+
+          {/* Load 3D Reference Model (.stl / .3mf / .wrl / .obj) */}
+          {loadedModel ? (
+            <div className="flex items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-300 backdrop-blur-sm">
+              <span className="max-w-[110px] truncate" title={loadedModel.filename}>
+                {loadedModel.filename}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLoadedModel(null)}
+                title="Remove 3D model"
+                className="rounded p-0.5 hover:bg-cyan-500/25"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Overlay a 3D reference part/stock (.stl, .3mf, .wrl, .obj)"
+              className="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-2 py-1 text-[11px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm transition hover:text-[var(--text-primary)]"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              3D Model
+            </button>
+          )}
+
           {onToggleRotary && (
             <button
               type="button"
@@ -167,6 +655,299 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         </div>
       </div>
 
+      {/* Stock / BLK FORM Popover */}
+      {stockPopoverOpen && (
+        <div className="pointer-events-auto absolute right-2 top-12 z-20 w-72 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)]/95 p-3 text-xs shadow-xl backdrop-blur-md">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="font-bold text-[var(--text-primary)]">
+              Stock / Blank ({displayUnit})
+            </span>
+            <button
+              type="button"
+              onClick={() => setStockPopoverOpen(false)}
+              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Shape selector */}
+          <div className="mb-2.5 grid grid-cols-2 gap-1 rounded bg-[var(--bg-surface)] p-0.5 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setStockKind('box')}
+              className={`rounded py-1 transition ${
+                stockKind === 'box'
+                  ? 'bg-[var(--accent-primary)] text-slate-950'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Box (BLK FORM)
+            </button>
+            <button
+              type="button"
+              onClick={() => setStockKind('cylinder')}
+              className={`rounded py-1 transition ${
+                stockKind === 'cylinder'
+                  ? 'bg-[var(--accent-primary)] text-slate-950'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Cylinder
+            </button>
+          </div>
+
+          {stockKind === 'box' ? (
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Width X</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    value={toUiLen(boxW)}
+                    onChange={(e) => setBoxW(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Depth Y</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    value={toUiLen(boxD)}
+                    onChange={(e) => setBoxD(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Height Z</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    value={toUiLen(boxH)}
+                    onChange={(e) => setBoxH(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Origin X</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={toUiLen(boxOx)}
+                    onChange={(e) => setBoxOx(fromUiLen(Number(e.target.value)))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Origin Y</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={toUiLen(boxOy)}
+                    onChange={(e) => setBoxOy(fromUiLen(Number(e.target.value)))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Origin Z</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={toUiLen(boxOz)}
+                    onChange={(e) => setBoxOz(fromUiLen(Number(e.target.value)))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+              </div>
+              {/* Quick origin presets */}
+              <div className="flex flex-wrap gap-1 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setBoxOz(boxH)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Z=0 Top
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoxOz(0)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Z=0 Bottom
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBoxOx(boxW / 2);
+                    setBoxOy(boxD / 2);
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Center XY
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBoxOx(0);
+                    setBoxOy(0);
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Corner XY
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Diameter</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    value={toUiLen(cylDia)}
+                    onChange={(e) => setCylDia(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Height</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    value={toUiLen(cylH)}
+                    onChange={(e) => setCylH(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Axis</span>
+                  <select
+                    value={cylAxis}
+                    onChange={(e) => setCylAxis(e.target.value as 'X' | 'Y' | 'Z')}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 text-[11px]"
+                  >
+                    <option value="Z">Z</option>
+                    <option value="X">X</option>
+                    <option value="Y">Y</option>
+                  </select>
+                </label>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Center X</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={toUiLen(cylCx)}
+                    onChange={(e) => setCylCx(fromUiLen(Number(e.target.value)))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Center Y</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={toUiLen(cylCy)}
+                    onChange={(e) => setCylCy(fromUiLen(Number(e.target.value)))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">Z Top</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={toUiLen(cylZTop)}
+                    onChange={(e) => setCylZTop(fromUiLen(Number(e.target.value)))}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* Action buttons */}
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!igm || igm.bounds.empty}
+              onClick={handleAutoFitStock}
+              className="btn-workshop !min-h-7 !px-2 !text-[11px] disabled:opacity-45"
+              title="Compute stock dimensions from current toolpath bounds"
+            >
+              Auto-Fit
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStockOverride(buildDraftStock());
+                setLoadedModel(null);
+              }}
+              className="btn-workshop !min-h-7 !px-2 !text-[11px] !bg-[var(--accent-primary)] !text-slate-950 !border-transparent"
+            >
+              Apply Live
+            </button>
+            {onApplyStockToProgram && (
+              <button
+                type="button"
+                disabled={programDialect === 'heidenhain' && stockKind !== 'box'}
+                onClick={() => {
+                  const st = buildDraftStock();
+                  onApplyStockToProgram(st);
+                  setStockOverride(null);
+                  setLoadedModel(null);
+                  setStockPopoverOpen(false);
+                }}
+                className="btn-workshop !min-h-7 !px-2 !text-[11px] !bg-emerald-600 !text-white !border-transparent disabled:opacity-45"
+                title={
+                  programDialect === 'heidenhain'
+                    ? 'Insert/update BLK FORM 0.1 / 0.2 in Klartext program'
+                    : 'Insert/update (STOCK/...) comment in G-code program'
+                }
+              >
+                Insert in {programDialect === 'heidenhain' ? 'BLK FORM' : 'G-Code'}
+              </button>
+            )}
+            {stockOverride && (
+              <button
+                type="button"
+                onClick={() => setStockOverride(null)}
+                className="btn-workshop !min-h-7 !px-2 !text-[11px] text-red-300"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Model load error or radius-comp warning toast */}
+      {modelError && (
+        <div className="absolute left-2 top-12 z-10 flex items-center gap-2 rounded border border-red-500/40 bg-red-950/90 px-2.5 py-1 text-[11px] text-red-200 shadow">
+          <span>{modelError}</span>
+          <button type="button" onClick={() => setModelError(null)} className="hover:text-white">
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+      {!modelError && compWarnings.length > 0 && (
+        <div className="absolute left-2 top-12 z-10 max-w-md rounded border border-amber-500/40 bg-amber-950/90 px-2.5 py-1 text-[11px] text-amber-200 shadow">
+          {compWarnings[0]}
+          {compWarnings.length > 1 ? ` (+${compWarnings.length - 1} more)` : ''}
+        </div>
+      )}
+
       {/* Canvas Container */}
       <div ref={hostRef} className="h-full w-full flex-1">
         {webglError && (
@@ -178,6 +959,32 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         )}
       </div>
 
+      {/* Cut Progress Scrubber (shown when Cut Sim is active or running) */}
+      {(cutSimEnabled || isRunning) && segmentCount > 0 && (
+        <div className="pointer-events-auto absolute bottom-10 left-2 right-2 z-10 flex items-center gap-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-3 py-1.5 text-[11px] shadow backdrop-blur-sm">
+          <span className="shrink-0 font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            {isRunning ? 'Live Cut' : 'Cut Progress'}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={Math.round(effectiveProgress * 100)}
+            disabled={isRunning}
+            onPointerDown={() => setIsScrubbing(true)}
+            onPointerUp={() => setIsScrubbing(false)}
+            onPointerCancel={() => setIsScrubbing(false)}
+            onBlur={() => setIsScrubbing(false)}
+            onChange={(e) => setSimProgress(Number(e.target.value) / 100)}
+            className="h-1.5 flex-1 cursor-pointer accent-emerald-400 disabled:cursor-default"
+          />
+          <span className="w-9 shrink-0 text-right font-mono-tabular font-bold text-emerald-400">
+            {Math.round(effectiveProgress * 100)}%
+          </span>
+        </div>
+      )}
+
       {/* Bottom HUD Legend & Hover SourceRef */}
       <div className="pointer-events-none absolute bottom-2 left-2 right-2 z-10 flex items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)]/85 px-2.5 py-1 text-[var(--text-secondary)] backdrop-blur-sm">
@@ -187,8 +994,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-cyan-400" /> Cut
           </span>
+          {hasRadiusComp && compViewMode === 'both' && (
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-violet-400" /> Contour
+            </span>
+          )}
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-emerald-400" /> Tool
+            {activeTool ? ` T${activeTool.number} Ø${activeTool.diameter.toFixed(1)}` : ''}
           </span>
           <span className="hidden items-center gap-1 text-[var(--text-muted)] sm:inline-flex">
             <Layers className="h-3 w-3" /> {segmentCount.toLocaleString()} segs

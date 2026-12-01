@@ -28,6 +28,8 @@ export interface HeidenhainTranspileOptions {
 
 export interface HeidenhainTranspileResult {
   gcode: string;
+  /** Maps 1-based compiled RS274 G-code line numbers to 1-based Heidenhain Klartext source line numbers. */
+  lineMap: Record<number, number>;
   requestedMode: HeidenhainTranspileMode;
   usedMode: HeidenhainTranspileMode;
   fellBack: boolean;
@@ -201,6 +203,11 @@ function detectStructuredBlockers(program: HeidenhainProgram): string[] {
   return reasons;
 }
 
+interface EmittedGcode {
+  gcode: string;
+  lineMap: Record<number, number>;
+}
+
 /**
  * Emits clean, deterministic RS274 G-code from an evaluated flat IGM document.
  */
@@ -208,25 +215,33 @@ function emitFlattenedGcode(
   program: HeidenhainProgram,
   doc: IgmDocument,
   digits: number,
-): string {
+): EmittedGcode {
   const fmt = (v: number) => formatNum(v, digits);
   const lines: string[] = [];
-  lines.push(rs274Comment(`Transpiled from Heidenhain Klartext: ${program.name} - flattened`));
-  lines.push('G21');
-  lines.push('G90');
-  lines.push('G17');
+  const lineMap: Record<number, number> = {};
+  const emit = (text: string, srcLine?: number): void => {
+    lines.push(text);
+    if (srcLine !== undefined) {
+      lineMap[lines.length] = srcLine;
+    }
+  };
+
+  emit(rs274Comment(`Transpiled from Heidenhain Klartext: ${program.name} - flattened`));
+  emit('G21');
+  emit('G90');
+  emit('G17');
 
   // Emit initial tool call / spindle speed if present before first move
   let spindleStarted = false;
   for (const stmt of program.statements) {
     if (stmt.type === 'tool_call') {
       if (typeof stmt.tool === 'number') {
-        lines.push(`T${stmt.tool} M6`);
+        emit(`T${stmt.tool} M6`, stmt.line);
       } else {
-        lines.push(rs274Comment(`Tool: ${stmt.tool}`));
+        emit(rs274Comment(`Tool: ${stmt.tool}`), stmt.line);
       }
       if (stmt.spindleSpeed && stmt.spindleSpeed.type === 'number' && stmt.spindleSpeed.value > 0) {
-        lines.push(`S${fmt(stmt.spindleSpeed.value)} M3`);
+        emit(`S${fmt(stmt.spindleSpeed.value)} M3`, stmt.line);
         spindleStarted = true;
       }
       break;
@@ -247,6 +262,7 @@ function emitFlattenedGcode(
   for (const layer of doc.layers) {
     if (!layer.visible) continue;
     for (const seg of layer.segments) {
+      const srcLine = seg.sourceRef?.kind === 'heidenhain' ? seg.sourceRef.line : undefined;
       if (seg.type === 'line') {
         const cmd = seg.kind === 'rapid' ? 'G0' : 'G1';
         const parts = [cmd, `X${fmt(seg.end.x)}`, `Y${fmt(seg.end.y)}`, `Z${fmt(seg.end.z)}`];
@@ -260,7 +276,7 @@ function emitFlattenedGcode(
             currentFeed = rounded;
           }
         }
-        lines.push(parts.join(' '));
+        emit(parts.join(' '), srcLine);
       } else {
         const cmd = seg.clockwise ? 'G2' : 'G3';
         const iOff = seg.center.x - seg.start.x;
@@ -280,50 +296,60 @@ function emitFlattenedGcode(
             currentFeed = rounded;
           }
         }
-        lines.push(parts.join(' '));
+        emit(parts.join(' '), srcLine);
       }
     }
   }
 
   if (spindleStarted) {
-    lines.push('M5');
+    emit('M5');
   }
-  lines.push('M30');
-  return lines.join('\n') + '\n';
+  emit('M30');
+  return {
+    gcode: lines.join('\n') + '\n',
+    lineMap,
+  };
 }
 
 /**
  * Emits structured KMotionX RS274 G-code preserving subroutines (O/M98/M99),
  * #-parameters, radius compensation (G41/G42/G40), and simple drilling cycles (G81/G83/G80).
  */
-function emitStructuredGcode(program: HeidenhainProgram, digits: number): string {
+function emitStructuredGcode(program: HeidenhainProgram, digits: number): EmittedGcode {
   const fmt = (v: number) => formatNum(v, digits);
-  const mainLines: string[] = [];
-  const subLines: string[] = [];
+  interface EmittedLine {
+    text: string;
+    srcLine?: number;
+  }
+  const mainLines: EmittedLine[] = [];
+  const subLines: EmittedLine[] = [];
 
   const usesPolar = program.statements.some(
     (s) => s.type === 'polar_linear' || s.type === 'polar_arc',
   );
 
-  mainLines.push(rs274Comment(`Transpiled from Heidenhain Klartext: ${program.name} - structured`));
-  mainLines.push(program.units === 'in' ? 'G20' : 'G21');
-  mainLines.push('G90');
-  mainLines.push('G17');
+  mainLines.push({
+    text: rs274Comment(`Transpiled from Heidenhain Klartext: ${program.name} - structured`),
+  });
+  mainLines.push({ text: program.units === 'in' ? 'G20' : 'G21' });
+  mainLines.push({ text: 'G90' });
+  mainLines.push({ text: 'G17' });
   if (usesPolar) {
     // Reserved runtime parameters for polar moves (LP/CP):
     // #4901/#4902 = pole X/Y (CC), #4903 = PR, #4904 = PA (deg),
     // #4906/#4907 = current X/Y, #4910 = current Z (for helical IZ on CP/LP)
-    mainLines.push('#4901 = 0');
-    mainLines.push('#4902 = 0');
-    mainLines.push('#4903 = 0');
-    mainLines.push('#4904 = 0');
-    mainLines.push('#4906 = 0');
-    mainLines.push('#4907 = 0');
-    mainLines.push('#4910 = 0');
+    mainLines.push({ text: '#4901 = 0' });
+    mainLines.push({ text: '#4902 = 0' });
+    mainLines.push({ text: '#4903 = 0' });
+    mainLines.push({ text: '#4904 = 0' });
+    mainLines.push({ text: '#4906 = 0' });
+    mainLines.push({ text: '#4907 = 0' });
+    mainLines.push({ text: '#4910 = 0' });
   }
 
   let inSubroutine = false;
   let mainEnded = false;
+  let endPgmLine: number | undefined;
   let activeComp: RadiusComp = 'R0';
   let activeDrillCycle: CyclDefNode | undefined;
   // Track static numeric position & circle center for CC + C I/J emission
@@ -333,17 +359,19 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
   let ccY = 0;
   const staticQ: Record<number, number> = {};
 
-  const targetOut = (): string[] => (inSubroutine ? subLines : mainLines);
+  const emitTo = (text: string, srcLine?: number): void => {
+    (inSubroutine ? subLines : mainLines).push({ text, srcLine });
+  };
 
-  const emitCompIfChanged = (comp: RadiusComp | undefined, out: string[]): void => {
+  const emitCompIfChanged = (comp: RadiusComp | undefined, srcLine: number): void => {
     if (!comp || comp === activeComp) return;
-    if (comp === 'RL') out.push('G41');
-    else if (comp === 'RR') out.push('G42');
-    else out.push('G40');
+    if (comp === 'RL') emitTo('G41', srcLine);
+    else if (comp === 'RR') emitTo('G42', srcLine);
+    else emitTo('G40', srcLine);
     activeComp = comp;
   };
 
-  const emitDrillCall = (out: string[]): void => {
+  const emitDrillCall = (srcLine: number): void => {
     if (!activeDrillCycle) return;
     const getVal = (q: number, def: number): number => {
       const expr = activeDrillCycle!.params[q];
@@ -360,11 +388,11 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
     const zFinal = surfaceZ + depth;
 
     if (peck > 1e-6 && peck < Math.abs(depth) - 1e-6) {
-      out.push(`G83 Z${fmt(zFinal)} R${fmt(rPlane)} Q${fmt(peck)} F${fmt(feed)}`);
+      emitTo(`G83 Z${fmt(zFinal)} R${fmt(rPlane)} Q${fmt(peck)} F${fmt(feed)}`, srcLine);
     } else {
-      out.push(`G81 Z${fmt(zFinal)} R${fmt(rPlane)} F${fmt(feed)}`);
+      emitTo(`G81 Z${fmt(zFinal)} R${fmt(rPlane)} F${fmt(feed)}`, srcLine);
     }
-    out.push('G80');
+    emitTo('G80', srcLine);
   };
 
   for (const stmt of program.statements) {
@@ -374,27 +402,26 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
         break;
 
       case 'end_pgm':
+        endPgmLine = stmt.line;
         break;
 
       case 'tool_call': {
-        const out = targetOut();
         if (typeof stmt.tool === 'number') {
-          out.push(`T${stmt.tool} M6`);
+          emitTo(`T${stmt.tool} M6`, stmt.line);
         } else {
-          out.push(rs274Comment(`TOOL CALL ${stmt.tool}`));
+          emitTo(rs274Comment(`TOOL CALL ${stmt.tool}`), stmt.line);
         }
         if (stmt.spindleSpeed) {
-          out.push(`S${exprToRs274WordValue(stmt.spindleSpeed, digits)} M3`);
+          emitTo(`S${exprToRs274WordValue(stmt.spindleSpeed, digits)} M3`, stmt.line);
         }
         if (stmt.feedRate) {
-          out.push(`F${exprToRs274WordValue(stmt.feedRate, digits)}`);
+          emitTo(`F${exprToRs274WordValue(stmt.feedRate, digits)}`, stmt.line);
         }
         break;
       }
 
       case 'linear': {
-        const out = targetOut();
-        emitCompIfChanged(stmt.comp, out);
+        emitCompIfChanged(stmt.comp, stmt.line);
         const isInc =
           Boolean(stmt.incremental.x) ||
           Boolean(stmt.incremental.y) ||
@@ -403,7 +430,7 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
           Boolean(stmt.incremental.b) ||
           Boolean(stmt.incremental.c);
 
-        if (isInc) out.push('G91');
+        if (isInc) emitTo('G91', stmt.line);
 
         const parts: string[] = [stmt.fMax ? 'G0' : 'G1'];
         if (stmt.x) {
@@ -430,31 +457,32 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
             parts.push(`M${m}`);
           }
         }
-        out.push(parts.join(' '));
+        emitTo(parts.join(' '), stmt.line);
 
-        if (isInc) out.push('G90');
+        if (isInc) emitTo('G90', stmt.line);
         if (usesPolar && (stmt.x || stmt.y || stmt.z)) {
           if (stmt.x) {
             const xVal = exprToRs274(stmt.x, digits);
-            out.push(isInc ? `#4906 = [#4906 + ${xVal}]` : `#4906 = ${xVal}`);
+            emitTo(isInc ? `#4906 = [#4906 + ${xVal}]` : `#4906 = ${xVal}`, stmt.line);
           }
           if (stmt.y) {
             const yVal = exprToRs274(stmt.y, digits);
-            out.push(isInc ? `#4907 = [#4907 + ${yVal}]` : `#4907 = ${yVal}`);
+            emitTo(isInc ? `#4907 = [#4907 + ${yVal}]` : `#4907 = ${yVal}`, stmt.line);
           }
           if (stmt.z) {
             const zVal = exprToRs274(stmt.z, digits);
-            out.push(isInc ? `#4910 = [#4910 + ${zVal}]` : `#4910 = ${zVal}`);
+            emitTo(isInc ? `#4910 = [#4910 + ${zVal}]` : `#4910 = ${zVal}`, stmt.line);
           }
           if (stmt.x || stmt.y) {
-            out.push(
+            emitTo(
               '#4903 = SQRT[[[#4906 - #4901] * [#4906 - #4901]] + [[#4907 - #4902] * [#4907 - #4902]]]',
+              stmt.line,
             );
-            out.push('#4904 = ATAN[#4907 - #4902]/[#4906 - #4901]');
+            emitTo('#4904 = ATAN[#4907 - #4902]/[#4906 - #4901]', stmt.line);
           }
         }
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
-          emitDrillCall(out);
+          emitDrillCall(stmt.line);
         }
         break;
       }
@@ -473,43 +501,42 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
           ccY = curY;
         }
         if (usesPolar) {
-          const out = targetOut();
           if (stmt.x) {
             const xv = exprToRs274(stmt.x, digits);
-            out.push(stmt.incremental.x ? `#4901 = [#4906 + ${xv}]` : `#4901 = ${xv}`);
+            emitTo(stmt.incremental.x ? `#4901 = [#4906 + ${xv}]` : `#4901 = ${xv}`, stmt.line);
           } else {
-            out.push('#4901 = #4906');
+            emitTo('#4901 = #4906', stmt.line);
           }
           if (stmt.y) {
             const yv = exprToRs274(stmt.y, digits);
-            out.push(stmt.incremental.y ? `#4902 = [#4907 + ${yv}]` : `#4902 = ${yv}`);
+            emitTo(stmt.incremental.y ? `#4902 = [#4907 + ${yv}]` : `#4902 = ${yv}`, stmt.line);
           } else {
-            out.push('#4902 = #4907');
+            emitTo('#4902 = #4907', stmt.line);
           }
-          out.push(
+          emitTo(
             '#4903 = SQRT[[[#4906 - #4901] * [#4906 - #4901]] + [[#4907 - #4902] * [#4907 - #4902]]]',
+            stmt.line,
           );
-          out.push('#4904 = ATAN[#4907 - #4902]/[#4906 - #4901]');
+          emitTo('#4904 = ATAN[#4907 - #4902]/[#4906 - #4901]', stmt.line);
         }
         break;
       }
 
       case 'polar_linear': {
-        const out = targetOut();
-        emitCompIfChanged(stmt.comp, out);
+        emitCompIfChanged(stmt.comp, stmt.line);
         if (stmt.pr) {
           const rv = exprToRs274(stmt.pr, digits);
-          out.push(stmt.incrementalPr ? `#4903 = [#4903 + ${rv}]` : `#4903 = ${rv}`);
+          emitTo(stmt.incrementalPr ? `#4903 = [#4903 + ${rv}]` : `#4903 = ${rv}`, stmt.line);
         }
         if (stmt.pa) {
           const av = exprToRs274(stmt.pa, digits);
-          out.push(stmt.incrementalPa ? `#4904 = [#4904 + ${av}]` : `#4904 = ${av}`);
+          emitTo(stmt.incrementalPa ? `#4904 = [#4904 + ${av}]` : `#4904 = ${av}`, stmt.line);
         }
-        out.push('#4906 = [#4901 + [#4903 * COS[#4904]]]');
-        out.push('#4907 = [#4902 + [#4903 * SIN[#4904]]]');
+        emitTo('#4906 = [#4901 + [#4903 * COS[#4904]]]', stmt.line);
+        emitTo('#4907 = [#4902 + [#4903 * SIN[#4904]]]', stmt.line);
         if (stmt.z) {
           const zv = exprToRs274(stmt.z, digits);
-          out.push(stmt.incrementalZ ? `#4910 = [#4910 + ${zv}]` : `#4910 = ${zv}`);
+          emitTo(stmt.incrementalZ ? `#4910 = [#4910 + ${zv}]` : `#4910 = ${zv}`, stmt.line);
         }
 
         const parts: string[] = [stmt.fMax ? 'G0' : 'G1', 'X#4906', 'Y#4907'];
@@ -526,33 +553,32 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
             parts.push(`M${m}`);
           }
         }
-        out.push(parts.join(' '));
+        emitTo(parts.join(' '), stmt.line);
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
-          emitDrillCall(out);
+          emitDrillCall(stmt.line);
         }
         break;
       }
 
       case 'polar_arc': {
-        const out = targetOut();
-        emitCompIfChanged(stmt.comp, out);
+        emitCompIfChanged(stmt.comp, stmt.line);
         const cmd = stmt.dr === '-' ? 'G2' : 'G3';
         if (stmt.pa) {
           const av = exprToRs274(stmt.pa, digits);
-          out.push(stmt.incrementalPa ? `#4905 = [#4904 + ${av}]` : `#4905 = ${av}`);
+          emitTo(stmt.incrementalPa ? `#4905 = [#4904 + ${av}]` : `#4905 = ${av}`, stmt.line);
         } else {
-          out.push('#4905 = #4904');
+          emitTo('#4905 = #4904', stmt.line);
         }
         // Center offset (I, J) from current point (#4906, #4907) to pole (#4901, #4902)
-        out.push('#4908 = [#4901 - #4906]');
-        out.push('#4909 = [#4902 - #4907]');
+        emitTo('#4908 = [#4901 - #4906]', stmt.line);
+        emitTo('#4909 = [#4902 - #4907]', stmt.line);
         // End point on circle at target angle #4905
-        out.push('#4906 = [#4901 + [#4903 * COS[#4905]]]');
-        out.push('#4907 = [#4902 + [#4903 * SIN[#4905]]]');
-        out.push('#4904 = #4905');
+        emitTo('#4906 = [#4901 + [#4903 * COS[#4905]]]', stmt.line);
+        emitTo('#4907 = [#4902 + [#4903 * SIN[#4905]]]', stmt.line);
+        emitTo('#4904 = #4905', stmt.line);
         if (stmt.z) {
           const zv = exprToRs274(stmt.z, digits);
-          out.push(stmt.incrementalZ ? `#4910 = [#4910 + ${zv}]` : `#4910 = ${zv}`);
+          emitTo(stmt.incrementalZ ? `#4910 = [#4910 + ${zv}]` : `#4910 = ${zv}`, stmt.line);
         }
 
         const parts: string[] = [cmd, 'X#4906', 'Y#4907'];
@@ -570,16 +596,15 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
             parts.push(`M${m}`);
           }
         }
-        out.push(parts.join(' '));
+        emitTo(parts.join(' '), stmt.line);
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
-          emitDrillCall(out);
+          emitDrillCall(stmt.line);
         }
         break;
       }
 
       case 'arc': {
-        const out = targetOut();
-        emitCompIfChanged(stmt.comp, out);
+        emitCompIfChanged(stmt.comp, stmt.line);
         const cmd = stmt.dr === '-' ? 'G2' : 'G3';
         const iOff = ccX - curX;
         const jOff = ccY - curY;
@@ -597,16 +622,15 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
         if (stmt.feedRate) {
           parts.push(`F${exprToRs274WordValue(stmt.feedRate, digits)}`);
         }
-        out.push(parts.join(' '));
+        emitTo(parts.join(' '), stmt.line);
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
-          emitDrillCall(out);
+          emitDrillCall(stmt.line);
         }
         break;
       }
 
       case 'arc_radius': {
-        const out = targetOut();
-        emitCompIfChanged(stmt.comp, out);
+        emitCompIfChanged(stmt.comp, stmt.line);
         const cmd = stmt.dr === '-' ? 'G2' : 'G3';
         const parts = [cmd];
         if (stmt.x) {
@@ -622,13 +646,12 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
         if (stmt.feedRate) {
           parts.push(`F${exprToRs274WordValue(stmt.feedRate, digits)}`);
         }
-        out.push(parts.join(' '));
+        emitTo(parts.join(' '), stmt.line);
         break;
       }
 
       case 'qparam_assign': {
-        const out = targetOut();
-        out.push(fnAssignToRs274(stmt, digits));
+        emitTo(fnAssignToRs274(stmt, digits), stmt.line);
         // Best-effort static tracking for cycle params / CC offsets
         const v1 = evalHeidenhainExpr(stmt.expr, staticQ);
         const v2 = stmt.operand2 ? evalHeidenhainExpr(stmt.operand2, staticQ) : 0;
@@ -647,27 +670,26 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
       case 'label_def': {
         if (stmt.label === 0) {
           if (inSubroutine) {
-            subLines.push('M99');
+            subLines.push({ text: 'M99', srcLine: stmt.line });
             inSubroutine = false;
           }
         } else {
           inSubroutine = true;
-          subLines.push(`O${stmt.label}`);
+          subLines.push({ text: `O${stmt.label}`, srcLine: stmt.line });
         }
         break;
       }
 
       case 'call_label': {
-        const out = targetOut();
         if (stmt.repeat) {
           if (stmt.repeat.type === 'number') {
             const loops = Math.max(1, Math.floor(stmt.repeat.value) + 1);
-            out.push(`M98 P${stmt.label} L${loops}`);
+            emitTo(`M98 P${stmt.label} L${loops}`, stmt.line);
           } else {
-            out.push(`M98 P${stmt.label} L[${exprToRs274(stmt.repeat, digits)} + 1]`);
+            emitTo(`M98 P${stmt.label} L[${exprToRs274(stmt.repeat, digits)} + 1]`, stmt.line);
           }
         } else {
-          out.push(`M98 P${stmt.label}`);
+          emitTo(`M98 P${stmt.label}`, stmt.line);
         }
         break;
       }
@@ -680,20 +702,18 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
       }
 
       case 'cycl_call': {
-        const out = targetOut();
-        emitDrillCall(out);
+        emitDrillCall(stmt.line);
         break;
       }
 
       case 'm_code': {
-        const out = targetOut();
         if (stmt.code === 99) {
-          emitDrillCall(out);
+          emitDrillCall(stmt.line);
         } else {
           if (!inSubroutine && (stmt.code === 30 || stmt.code === 2)) {
             mainEnded = true;
           }
-          out.push(`M${stmt.code}`);
+          emitTo(`M${stmt.code}`, stmt.line);
         }
         break;
       }
@@ -704,11 +724,23 @@ function emitStructuredGcode(program: HeidenhainProgram, digits: number): string
   }
 
   if (!mainEnded) {
-    mainLines.push('M30');
+    mainLines.push({ text: 'M30', srcLine: endPgmLine });
   }
 
-  const allLines = subLines.length > 0 ? [...mainLines, '', ...subLines] : mainLines;
-  return allLines.join('\n') + '\n';
+  const allEntries: EmittedLine[] =
+    subLines.length > 0 ? [...mainLines, { text: '' }, ...subLines] : mainLines;
+  const lineMap: Record<number, number> = {};
+  for (let i = 0; i < allEntries.length; i++) {
+    const srcLine = allEntries[i]!.srcLine;
+    if (srcLine !== undefined) {
+      lineMap[i + 1] = srcLine;
+    }
+  }
+
+  return {
+    gcode: allEntries.map((e) => e.text).join('\n') + '\n',
+    lineMap,
+  };
 }
 
 /**
@@ -730,9 +762,10 @@ export function transpileHeidenhainToGcode(
   if (requestedMode === 'structured') {
     const blockers = detectStructuredBlockers(program);
     if (blockers.length === 0) {
-      const gcode = emitStructuredGcode(program, digits);
+      const { gcode, lineMap } = emitStructuredGcode(program, digits);
       return {
         gcode,
+        lineMap,
         requestedMode,
         usedMode: 'structured',
         fellBack: false,
@@ -748,9 +781,10 @@ export function transpileHeidenhainToGcode(
     for (const w of evalRes.warnings) {
       if (!warnings.includes(w)) warnings.push(w);
     }
-    const gcode = emitFlattenedGcode(program, evalRes.document, digits);
+    const { gcode, lineMap } = emitFlattenedGcode(program, evalRes.document, digits);
     return {
       gcode,
+      lineMap,
       requestedMode,
       usedMode: 'flattened',
       fellBack: true,
@@ -763,9 +797,10 @@ export function transpileHeidenhainToGcode(
   for (const w of evalRes.warnings) {
     if (!warnings.includes(w)) warnings.push(w);
   }
-  const gcode = emitFlattenedGcode(program, evalRes.document, digits);
+  const { gcode, lineMap } = emitFlattenedGcode(program, evalRes.document, digits);
   return {
     gcode,
+    lineMap,
     requestedMode,
     usedMode: 'flattened',
     fellBack: false,

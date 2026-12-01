@@ -9,7 +9,10 @@ import {
   Play,
   Save,
   Settings2,
+  Wrench,
 } from 'lucide-react';
+import type { IgmTool } from '@kmxcnc/igm';
+import type { FileStorage } from '@kmxcnc/kmx-protocol';
 import {
   ALL_CONNECTORS,
   decodeAnalogIo,
@@ -30,6 +33,7 @@ import {
   type LengthUnit,
 } from '@kmxcnc/cnc-core';
 import { CodeMirrorEditor } from '../components/editor/CodeMirrorEditor';
+import { ToolTableTab } from '../components/settings/ToolTableTab';
 
 const SAMPLE_C_PROGRAM = `#include "KMotionDef.h"
 
@@ -184,8 +188,12 @@ export interface KflopConfigViewProps {
   theme: 'dark' | 'light';
   mainStatus: MainStatusLike | null;
   machineConfig: MachineConfigEditable;
+  toolTable: IgmTool[];
+  storage: FileStorage;
   canSaveMachineConfig: boolean;
   onSaveMachineConfig: (next: MachineConfigEditable) => Promise<void> | void;
+  onSaveToolTable: (next: IgmTool[]) => Promise<void>;
+  onReloadToolTable: () => Promise<void>;
   onLogMessage?: (msg: string) => void;
 }
 
@@ -193,8 +201,12 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
   theme,
   mainStatus,
   machineConfig,
+  toolTable,
+  storage,
   canSaveMachineConfig,
   onSaveMachineConfig,
+  onSaveToolTable,
+  onReloadToolTable,
   onLogMessage,
 }) => {
   const [draft, setDraft] = useState<MachineConfigEditable>(machineConfig);
@@ -246,6 +258,13 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
           >
             <Settings2 className="h-3.5 w-3.5" />
             Machine Settings (machine.json)
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="tools"
+            className="flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2.5 text-xs font-bold text-[var(--text-secondary)] data-[state=active]:border-[var(--accent-primary)] data-[state=active]:text-[var(--text-primary)]"
+          >
+            <Wrench className="h-3.5 w-3.5" />
+            Tools (Default.tbl)
           </Tabs.Trigger>
           <Tabs.Trigger
             value="diagnostics"
@@ -781,6 +800,19 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
             theme={theme}
           />
         </div>
+      </Tabs.Content>
+
+      {/* Tab 4: Tool Table Editor & 3D Preview */}
+      <Tabs.Content value="tools" className="min-h-0 flex-1 overflow-hidden">
+        <ToolTableTab
+          theme={theme}
+          unit={unit}
+          tools={toolTable}
+          storage={storage}
+          canSave={canSaveMachineConfig}
+          onSaveTools={onSaveToolTable}
+          onReloadTools={onReloadToolTable}
+        />
       </Tabs.Content>
     </Tabs.Root>
   );

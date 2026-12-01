@@ -5,8 +5,10 @@ import {
   type DockviewReadyEvent,
   type IDockviewPanelProps,
 } from 'dockview';
-import type { SourceRef } from '@kmxcnc/igm';
-import type { MachineBounds } from '@kmxcnc/viewer-3d';
+import type { IgmStock, SourceRef } from '@kmxcnc/igm';
+import { formatStockGcodeComment } from '@kmxcnc/cam-engine';
+import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
+import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
 import { canExecute, type FixtureName } from '@kmxcnc/cnc-core';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
 import {
@@ -152,21 +154,92 @@ const ViewerDockPanel: React.FC<{
   theme: 'dark' | 'light';
   machineBounds: MachineBounds;
 }> = ({ profileId, theme, machineBounds }) => {
-  const { controller, igm } = useCncRuntime();
+  const { controller, igm, rawIgm, hasRadiusComp, compWarnings, activeTool } = useCncRuntime();
   const profile = UI_PROFILES[profileId];
   const [rotary, setRotary] = useState(profile.defaultRotary4thAxis);
+  const [activeToolMesh, setActiveToolMesh] = useState<MeshGeometryData | null>(null);
   const workPos = useCncStore((s) => s.dro.workPos);
-  const currentLine = useCncStore((s) => s.gcode.currentLine);
-  const selectedLine = useCncStore((s) => s.gcode.selectedLine);
+  const displayUnit = useCncStore((s) => s.displayUnit);
+  const gcode = useCncStore((s) => s.gcode);
+  const machineState = useCncStore((s) => s.machineState);
+  const isRunning = machineState === 'running' || machineState === 'simulating';
+
+  // Auto-load 3D tool mesh from data/ToolImages/<shapeFile> for the active tool
+  const activeShapeFile = activeTool?.shapeFile?.trim() ?? '';
+  useEffect(() => {
+    if (!activeShapeFile) {
+      setActiveToolMesh(null);
+      return;
+    }
+    let cancelled = false;
+    void loadToolShapeFromStorage(controller.getStorage(), activeShapeFile)
+      .then((mesh) => {
+        if (!cancelled) setActiveToolMesh(mesh);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveToolMesh(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [controller, activeShapeFile]);
+
+  const handleApplyStockToProgram = (
+    stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>,
+  ) => {
+    const lines = gcode.text.split(/\r?\n/);
+    if (gcode.dialect === 'heidenhain' && stock.type === 'box') {
+      const fmt = (n: number) => {
+        const r = Math.round(n * 1000) / 1000;
+        return r >= 0 ? `+${r}` : String(r);
+      };
+      const blk1 = `1 BLK FORM 0.1 Z X${fmt(stock.min.x)} Y${fmt(stock.min.y)} Z${fmt(stock.min.z)}`;
+      const blk2 = `2 BLK FORM 0.2 X${fmt(stock.max.x)} Y${fmt(stock.max.y)} Z${fmt(stock.max.z)}`;
+      const filtered = lines.filter((l) => !/^\s*\d*\s*BLK\s+FORM\b/i.test(l));
+      const beginIdx = filtered.findIndex((l) => /\bBEGIN\s+PGM\b/i.test(l));
+      if (beginIdx >= 0) {
+        filtered.splice(beginIdx + 1, 0, blk1, blk2);
+      } else {
+        filtered.unshift(blk1, blk2);
+      }
+      controller.setGcodeText(filtered.join('\n'));
+      return;
+    }
+
+    const commentLine = formatStockGcodeComment(stock, displayUnit);
+    const stockRe = /^\s*\(\s*STOCK\s*\/\s*(?:BLOCK|CYLINDER)\b.*\)\s*$/i;
+    const existingIdx = lines.findIndex((l) => stockRe.test(l));
+    if (existingIdx >= 0) {
+      lines[existingIdx] = commentLine;
+    } else if (lines[0]?.trim() === '%') {
+      lines.splice(1, 0, commentLine);
+    } else {
+      lines.unshift(commentLine);
+    }
+    controller.setGcodeText(lines.join('\n'));
+  };
 
   useEffect(() => {
     setRotary(profile.defaultRotary4thAxis);
   }, [profile.defaultRotary4thAxis]);
 
+  const sourceExecLine = useMemo(() => {
+    if (gcode.currentLine <= 0) return null;
+    if (gcode.dialect === 'heidenhain') {
+      return gcode.lineMap[gcode.currentLine] ?? null;
+    }
+    return gcode.currentLine;
+  }, [gcode.currentLine, gcode.dialect, gcode.lineMap]);
+
+  const activeExecSource: SourceRef | null = useMemo(
+    () => (sourceExecLine != null ? { kind: gcode.dialect, line: sourceExecLine } : null),
+    [sourceExecLine, gcode.dialect],
+  );
+
   const highlight: SourceRef | null = useMemo(() => {
-    const line = selectedLine ?? (currentLine > 0 ? currentLine : null);
-    return line ? { kind: 'gcode', line } : null;
-  }, [selectedLine, currentLine]);
+    const line = gcode.selectedLine ?? sourceExecLine;
+    return line ? { kind: gcode.dialect, line } : null;
+  }, [gcode.selectedLine, sourceExecLine, gcode.dialect]);
 
   const toolPosition = useMemo(
     () => ({ x: workPos.X, y: workPos.Y, z: workPos.Z }),
@@ -176,14 +249,24 @@ const ViewerDockPanel: React.FC<{
   return (
     <Viewer3DPanel
       igm={igm}
+      rawIgm={rawIgm}
+      hasRadiusComp={hasRadiusComp}
+      compWarnings={compWarnings}
       machineBounds={machineBounds}
       toolPosition={toolPosition}
       highlight={highlight}
       theme={theme}
       rotary4thAxis={rotary}
+      activeTool={activeTool}
+      activeToolMesh={activeToolMesh}
+      isRunning={isRunning}
+      activeExecSource={activeExecSource}
+      programDialect={gcode.dialect}
+      displayUnit={displayUnit}
+      onApplyStockToProgram={handleApplyStockToProgram}
       onToggleRotary={() => setRotary((r) => !r)}
       onSelectSource={(src) => {
-        if (src?.kind === 'gcode') {
+        if (src?.kind === 'gcode' || src?.kind === 'heidenhain') {
           controller.store.getState().setGcode({ selectedLine: src.line });
         } else {
           controller.store.getState().setGcode({ selectedLine: null });
@@ -207,11 +290,17 @@ const GcodeDockPanel: React.FC<{
       filename={gcode.filename}
       text={gcode.text}
       dirty={gcode.dirty}
+      dialect={gcode.dialect}
+      compiledGcode={gcode.compiledGcode}
+      transpileMode={gcode.transpileMode}
+      transpileWarnings={gcode.transpileWarnings}
+      lineMap={gcode.lineMap}
       activeExecLine={gcode.currentLine > 0 ? gcode.currentLine : null}
       selectedLine={gcode.selectedLine}
       theme={theme}
       readOnly={isRunning}
       onChangeText={(text) => controller.setGcodeText(text)}
+      onChangeTranspileMode={(mode) => controller.setTranspileMode(mode)}
       onCursorLineChange={(line) => {
         if (!isRunning) {
           controller.store.getState().setGcode({ selectedLine: line });

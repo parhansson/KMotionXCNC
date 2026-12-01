@@ -3,7 +3,10 @@ import {
   type ArcSegment,
   type IgmDocument,
   type IgmSegment,
+  type IgmStock,
+  type IgmTool,
   type LineSegment,
+  type RadiusCompMode,
   type SourceRef,
   type Vec8,
   cloneVec8,
@@ -359,6 +362,112 @@ class LineEvaluator {
   }
 }
 
+const STOCK_BLOCK_RE =
+  /\(\s*STOCK\s*\/\s*BLOCK\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+)))?\s*\)/i;
+
+const STOCK_CYLINDER_RE =
+  /\(\s*STOCK\s*\/\s*CYLINDER\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*,\s*([XYZ]))?)?\s*\)/i;
+
+function parseStockComment(rawLine: string, unitScale: number): IgmStock | null {
+  const m = STOCK_BLOCK_RE.exec(rawLine);
+  if (m) {
+    const w = Number.parseFloat(m[1]!);
+    const d = Number.parseFloat(m[2]!);
+    const h = Number.parseFloat(m[3]!);
+    const ox = m[4] !== undefined ? Number.parseFloat(m[4]) : 0;
+    const oy = m[5] !== undefined ? Number.parseFloat(m[5]) : 0;
+    const oz = m[6] !== undefined ? Number.parseFloat(m[6]) : 0;
+    if (
+      !Number.isFinite(w) ||
+      !Number.isFinite(d) ||
+      !Number.isFinite(h) ||
+      !Number.isFinite(ox) ||
+      !Number.isFinite(oy) ||
+      !Number.isFinite(oz)
+    ) {
+      return null;
+    }
+    const x1 = -ox * unitScale;
+    const x2 = (w - ox) * unitScale;
+    const y1 = -oy * unitScale;
+    const y2 = (d - oy) * unitScale;
+    const z1 = -oz * unitScale;
+    const z2 = (h - oz) * unitScale;
+    return {
+      type: 'box',
+      min: { x: Math.min(x1, x2) + 0, y: Math.min(y1, y2) + 0, z: Math.min(z1, z2) + 0 },
+      max: { x: Math.max(x1, x2) + 0, y: Math.max(y1, y2) + 0, z: Math.max(z1, z2) + 0 },
+    };
+  }
+
+  const c = STOCK_CYLINDER_RE.exec(rawLine);
+  if (c) {
+    const dia = Math.abs(Number.parseFloat(c[1]!));
+    const height = Math.abs(Number.parseFloat(c[2]!));
+    const cx = c[3] !== undefined ? Number.parseFloat(c[3]) : 0;
+    const cy = c[4] !== undefined ? Number.parseFloat(c[4]) : 0;
+    const zTop = c[5] !== undefined ? Number.parseFloat(c[5]) : 0;
+    const axis = (c[6]?.toUpperCase() as 'X' | 'Y' | 'Z' | undefined) ?? 'Z';
+    if (
+      !Number.isFinite(dia) ||
+      !Number.isFinite(height) ||
+      dia <= 0 ||
+      height <= 0 ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(zTop)
+    ) {
+      return null;
+    }
+    const hMm = height * unitScale;
+    return {
+      type: 'cylinder',
+      center: {
+        x: cx * unitScale,
+        y: cy * unitScale,
+        z: zTop * unitScale - (axis === 'Z' ? hMm / 2 : 0),
+      },
+      radius: (dia / 2) * unitScale,
+      height: hMm,
+      axis,
+    };
+  }
+
+  return null;
+}
+
+function fmtStockNum(v: number): string {
+  const rounded = Math.round(v * 1000) / 1000;
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+/**
+ * Formats an `IgmStock` (`box` or `cylinder`) into a KMotionX-safe RS274
+ * `(STOCK/BLOCK, ...)` or `(STOCK/CYLINDER, ...)` comment line.
+ */
+export function formatStockGcodeComment(
+  stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>,
+  unit: 'mm' | 'in' = 'mm',
+): string {
+  const scale = unit === 'in' ? 1 / MM_PER_INCH : 1;
+  if (stock.type === 'box') {
+    const w = (stock.max.x - stock.min.x) * scale;
+    const d = (stock.max.y - stock.min.y) * scale;
+    const h = (stock.max.z - stock.min.z) * scale;
+    const ox = -stock.min.x * scale;
+    const oy = -stock.min.y * scale;
+    const oz = -stock.min.z * scale;
+    return `(STOCK/BLOCK, ${fmtStockNum(w)}, ${fmtStockNum(d)}, ${fmtStockNum(h)}, ${fmtStockNum(ox)}, ${fmtStockNum(oy)}, ${fmtStockNum(oz)})`;
+  }
+  const dia = stock.radius * 2 * scale;
+  const h = stock.height * scale;
+  const cx = stock.center.x * scale;
+  const cy = stock.center.y * scale;
+  const zTop = (stock.center.z + (stock.axis === 'Z' ? stock.height / 2 : 0)) * scale;
+  const axisSuffix = stock.axis !== 'Z' ? `, ${stock.axis}` : '';
+  return `(STOCK/CYLINDER, ${fmtStockNum(dia)}, ${fmtStockNum(h)}, ${fmtStockNum(cx)}, ${fmtStockNum(cy)}, ${fmtStockNum(zTop)}${axisSuffix})`;
+}
+
 /**
  * Extracts a leading subroutine label `O<num>` from a cleaned uppercase line, if present.
  */
@@ -433,6 +542,11 @@ export function parseGcodeToIgm(
   let absoluteArcCenters = false; // G91.1 default
   let motionMode: 'G0' | 'G1' | 'G2' | 'G3' | null = 'G0';
   let feedRate: number | undefined;
+  let activeToolNumber: number | undefined;
+  let activeComp: RadiusCompMode = 'none';
+  let activeCompToolNumber: number | undefined;
+  const toolsMap = new Map<number, IgmTool>();
+  let stock: IgmStock | undefined;
 
   // Canned drilling cycle modal state
   let cannedCycle: CannedCycle | null = null;
@@ -501,6 +615,7 @@ export function parseGcodeToIgm(
       layer: layerId,
       sourceRef: makeSourceRef(lineNum),
       ...(kind === 'cut' && feedRate !== undefined ? { feedRate } : {}),
+      ...(activeToolNumber !== undefined ? { toolNumber: activeToolNumber } : {}),
     };
     segments.push(seg);
     pos.x = target.x;
@@ -521,6 +636,13 @@ export function parseGcodeToIgm(
     }
 
     const lineNum = pc + 1;
+    const rawLine = lines[pc] ?? '';
+    if (!stock && rawLine.includes('(')) {
+      const parsedStock = parseStockComment(rawLine, unitScale);
+      if (parsedStock) {
+        stock = parsedStock;
+      }
+    }
     const clean = cleanedLines[pc] ?? '';
     if (!clean) {
       pc += 1;
@@ -587,6 +709,16 @@ export function parseGcodeToIgm(
           case 21:
             unitScale = 1;
             break;
+          case 40:
+            activeComp = 'none';
+            activeCompToolNumber = undefined;
+            break;
+          case 41:
+            activeComp = 'left';
+            break;
+          case 42:
+            activeComp = 'right';
+            break;
           case 73:
             if (cannedCycle === null) cycleInitialZ = pos.z;
             cannedCycle = 'G73';
@@ -649,6 +781,29 @@ export function parseGcodeToIgm(
       } else if (w.letter === 'F') {
         if (w.value > 0) {
           feedRate = w.value * unitScale;
+        }
+      } else if (w.letter === 'D') {
+        const dNum = Math.round(w.value);
+        if (Number.isFinite(dNum) && dNum > 0) {
+          activeCompToolNumber = dNum;
+        } else if (dNum === 0) {
+          activeCompToolNumber = undefined;
+        }
+      } else if (w.letter === 'T') {
+        const toolNum = Math.round(w.value);
+        if (toolNum > 0) {
+          activeToolNumber = toolNum;
+          if (!toolsMap.has(toolNum)) {
+            toolsMap.set(toolNum, {
+              number: toolNum,
+              type: 'flat',
+              diameter: 6,
+              length: 40,
+              name: `T${toolNum}`,
+            });
+          }
+        } else if (toolNum === 0) {
+          activeToolNumber = undefined;
         }
       } else if (
         w.letter === 'X' ||
@@ -835,6 +990,11 @@ export function parseGcodeToIgm(
             layer: layerId,
             sourceRef: makeSourceRef(lineNum),
             ...(activeMotion === 'G1' && feedRate !== undefined ? { feedRate } : {}),
+            ...(activeToolNumber !== undefined ? { toolNumber: activeToolNumber } : {}),
+            ...(activeMotion === 'G1' && activeComp !== 'none' ? { comp: activeComp } : {}),
+            ...(activeMotion === 'G1' && activeComp !== 'none' && activeCompToolNumber !== undefined
+              ? { compToolNumber: activeCompToolNumber }
+              : {}),
           };
           segments.push(seg);
         } else {
@@ -891,6 +1051,11 @@ export function parseGcodeToIgm(
             layer: layerId,
             sourceRef: makeSourceRef(lineNum),
             ...(feedRate !== undefined ? { feedRate } : {}),
+            ...(activeToolNumber !== undefined ? { toolNumber: activeToolNumber } : {}),
+            ...(activeComp !== 'none' ? { comp: activeComp } : {}),
+            ...(activeComp !== 'none' && activeCompToolNumber !== undefined
+              ? { compToolNumber: activeCompToolNumber }
+              : {}),
           };
           segments.push(seg);
         }
@@ -988,6 +1153,8 @@ export function parseGcodeToIgm(
     executable: true,
     layers,
     bounds: computeBounds(layers),
+    ...(stock ? { stock } : {}),
+    ...(toolsMap.size > 0 ? { tools: Array.from(toolsMap.values()) } : {}),
     metadata: {
       source: 'gcode',
       lineCount: lines.length,

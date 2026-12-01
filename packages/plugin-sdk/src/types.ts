@@ -7,6 +7,11 @@ export interface FormFieldOption {
   label: string;
 }
 
+export interface FormFieldVisibilityRule {
+  field: string;
+  values: readonly (string | number | boolean)[];
+}
+
 export interface FormFieldSchema {
   name: string;
   label: string;
@@ -21,6 +26,8 @@ export interface FormFieldSchema {
   step?: number;
   options?: FormFieldOption[];
   order?: number;
+  /** Optional declarative rule controlling when this field is shown in generated forms. */
+  visibleWhen?: FormFieldVisibilityRule;
 }
 
 /** Alias used by parametric generators for declarative parameter definitions. */
