@@ -52,6 +52,16 @@ export const AxisConfigSchema = z
 
 export type AxisConfig = z.infer<typeof AxisConfigSchema>;
 
+export const ActuatorLimitSchema = z.object({
+  scale: OptionalNumericSchema,
+  maxVel: OptionalNumericSchema,
+  maxAccel: OptionalNumericSchema,
+  maxJerk: OptionalNumericSchema,
+  degrees: z.boolean().optional(),
+});
+
+export type ActuatorLimitConfig = z.infer<typeof ActuatorLimitSchema>;
+
 export const TrajectoryPlannerSchema = z
   .object({
     breakangle: NumericValueSchema.default(5),
@@ -62,12 +72,16 @@ export const TrajectoryPlannerSchema = z
     /** Extended 3rd-order & planner options */
     thirdOrderTP: z.boolean().optional(),
     cubicKnots: z.boolean().optional(),
+    logSegments: z.boolean().optional(),
     arcsToSegs: z.boolean().optional(),
     useOnlyLinearSegments: z.boolean().optional(),
     doRapidsAsFeeds: z.boolean().optional(),
     maxRapidFRO: OptionalNumericSchema,
     maxLinearLength: OptionalNumericSchema,
     maxAngularChange: OptionalNumericSchema,
+    /** Actuator-space constraints (slots 0..7) */
+    actuatorLimits: z.boolean().optional(),
+    actuators: z.array(ActuatorLimitSchema).max(8).optional(),
     tcpActive: z.boolean().optional(),
     tcpX: OptionalNumericSchema,
     tcpY: OptionalNumericSchema,

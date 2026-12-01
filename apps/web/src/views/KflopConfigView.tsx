@@ -61,11 +61,20 @@ export interface MachineAxisSettings {
   countsPerUnit: number;
   maxVel: number;
   maxAccel: number;
+  maxJerk?: number;
   jogVel: number;
   softLimitNeg?: number;
   softLimitPos?: number;
   degrees?: boolean;
   radius?: number;
+}
+
+export interface MachineActuatorSettings {
+  scale: number;
+  maxVel: number;
+  maxAccel: number;
+  maxJerk: number;
+  degrees: boolean;
 }
 
 export interface MachineActionEditable {
@@ -94,6 +103,14 @@ export interface MachineConfigEditable {
     lookahead: number;
     collineartolerance: number;
     facetangle: number;
+    thirdOrderTP?: boolean;
+    cubicKnots?: boolean;
+    logSegments?: boolean;
+    arcsToSegs?: boolean;
+    doRapidsAsFeeds?: boolean;
+    maxRapidFRO?: number;
+    actuatorLimits?: boolean;
+    actuators?: MachineActuatorSettings[];
   };
   actions: MachineActionEditable[];
   specialActions: MachineActionEditable[];
@@ -499,94 +516,309 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
           ))}
         </div>
 
-        {/* 8-Axis MOTION_PARAMS Table */}
+        {/* 8-Axis MOTION_PARAMS or Actuator-Space Limits Table */}
         <div className="overflow-x-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
-          <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-            8-Axis Motion Parameters &amp; Soft Limits (Linear: {unit}, Rotary A–C: deg)
-          </h3>
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-[var(--border-subtle)] text-[11px] uppercase text-[var(--text-muted)]">
-              <tr>
-                <th className="px-2 py-1.5">Axis</th>
-                <th className="px-2 py-1.5">Counts/{unit}</th>
-                <th className="px-2 py-1.5">Max Vel ({unit}/s)</th>
-                <th className="px-2 py-1.5">Max Accel ({unit}/s²)</th>
-                <th className="px-2 py-1.5">Jog Vel ({unit}/s)</th>
-                <th className="px-2 py-1.5">Soft Lim - ({unit})</th>
-                <th className="px-2 py-1.5">Soft Lim + ({unit})</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)] font-mono-tabular">
-              {KFLOP_AXES_8.map((axis) => {
-                const ax = draft.axes[axis] ?? {
-                  countsPerUnit: 2540,
-                  maxVel: 10,
-                  maxAccel: 20,
-                  jogVel: 5,
-                  softLimitNeg: -1000,
-                  softLimitPos: 1000,
-                };
-                const isRotary =
-                  ax.degrees === true ||
-                  (ax.degrees === undefined && (axis === 'A' || axis === 'B' || axis === 'C'));
-                const updateAx = (patch: Partial<MachineAxisSettings>) =>
-                  setDraft((d) => ({
-                    ...d,
-                    axes: { ...d.axes, [axis]: { ...ax, ...patch } },
-                  }));
-                return (
-                  <tr key={axis}>
-                    <td className="px-2 py-1.5 font-bold text-[var(--accent-primary)]">
-                      {axis}
-                      {isRotary && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              {draft.tplanner.actuatorLimits
+                ? `Actuator Limits (Slots 0–7, Linear: ${unit}, Rotary: deg)`
+                : `8-Axis Motion Parameters & Soft Limits (Linear: ${unit}, Rotary A–C: deg)`}
+            </h3>
+            <div className="flex items-center gap-3 text-xs">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.tplanner.actuatorLimits)}
+                  onChange={(e) =>
+                    setDraft((d) => ({
+                      ...d,
+                      tplanner: { ...d.tplanner, actuatorLimits: e.target.checked },
+                    }))
+                  }
+                  className="accent-[var(--accent-primary)]"
+                />
+                Actuator Space Limits
+              </label>
+              {draft.tplanner.actuatorLimits && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const seeded: MachineActuatorSettings[] = KFLOP_AXES_8.map((axis) => {
+                      const ax = draft.axes[axis];
+                      const isRot =
+                        ax?.degrees === true ||
+                        (ax?.degrees === undefined && (axis === 'A' || axis === 'B' || axis === 'C'));
+                      return {
+                        scale: ax?.countsPerUnit ?? 2540,
+                        maxVel: ax?.maxVel ?? 10,
+                        maxAccel: ax?.maxAccel ?? 20,
+                        maxJerk: ax?.maxJerk ?? 0,
+                        degrees: isRot,
+                      };
+                    });
+                    setDraft((d) => ({
+                      ...d,
+                      tplanner: { ...d.tplanner, actuators: seeded },
+                    }));
+                  }}
+                  className="btn-workshop !min-h-7 !px-2.5 !text-[11px]"
+                  title="Seed actuator slots 0–7 from current CAD axis parameters"
+                >
+                  Copy from CAD
+                </button>
+              )}
+            </div>
+          </div>
+
+          {draft.tplanner.actuatorLimits ? (
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[var(--border-subtle)] text-[11px] uppercase text-[var(--text-muted)]">
+                <tr>
+                  <th className="px-2 py-1.5">Slot</th>
+                  <th className="px-2 py-1.5">Scale (cnt/u)</th>
+                  <th className="px-2 py-1.5">Max Vel (u/s)</th>
+                  <th className="px-2 py-1.5">Max Accel (u/s²)</th>
+                  {draft.tplanner.thirdOrderTP && (
+                    <th className="px-2 py-1.5">Max Jerk (u/s³)</th>
+                  )}
+                  <th className="px-2 py-1.5">Degrees</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)] font-mono-tabular">
+                {Array.from({ length: 8 }, (_, slot) => {
+                  const list = draft.tplanner.actuators ?? [];
+                  const act: MachineActuatorSettings = list[slot] ?? {
+                    scale: 2540,
+                    maxVel: 10,
+                    maxAccel: 20,
+                    maxJerk: 0,
+                    degrees: slot >= 3 && slot <= 5,
+                  };
+                  const updateAct = (patch: Partial<MachineActuatorSettings>) => {
+                    setDraft((d) => {
+                      const nextList = Array.from({ length: 8 }, (__, idx) => {
+                        const existing = d.tplanner.actuators?.[idx] ?? {
+                          scale: 2540,
+                          maxVel: 10,
+                          maxAccel: 20,
+                          maxJerk: 0,
+                          degrees: idx >= 3 && idx <= 5,
+                        };
+                        return idx === slot ? { ...existing, ...patch } : existing;
+                      });
+                      return { ...d, tplanner: { ...d.tplanner, actuators: nextList } };
+                    });
+                  };
+                  const isRot = act.degrees;
+                  return (
+                    <tr key={slot}>
+                      <td className="px-2 py-1.5 font-bold text-[var(--accent-primary)]">
+                        Act {slot}
                         <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
-                          deg
+                          {isRot ? 'deg' : unit}
                         </span>
+                      </td>
+                      <td className="px-1.5 py-1">
+                        <input
+                          type="number"
+                          step="any"
+                          value={countsToUi(act.scale, isRot)}
+                          onChange={(e) =>
+                            updateAct({ scale: countsFromUi(Number(e.target.value), isRot) })
+                          }
+                          className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
+                        />
+                      </td>
+                      <td className="px-1.5 py-1">
+                        <input
+                          type="number"
+                          step="any"
+                          value={isRot ? roundDisplay(act.maxVel, 4) : lengthToUi(act.maxVel, 4)}
+                          onChange={(e) =>
+                            updateAct({
+                              maxVel: isRot
+                                ? Number(e.target.value)
+                                : lengthFromUi(Number(e.target.value)),
+                            })
+                          }
+                          className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
+                        />
+                      </td>
+                      <td className="px-1.5 py-1">
+                        <input
+                          type="number"
+                          step="any"
+                          value={isRot ? roundDisplay(act.maxAccel, 4) : lengthToUi(act.maxAccel, 4)}
+                          onChange={(e) =>
+                            updateAct({
+                              maxAccel: isRot
+                                ? Number(e.target.value)
+                                : lengthFromUi(Number(e.target.value)),
+                            })
+                          }
+                          className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
+                        />
+                      </td>
+                      {draft.tplanner.thirdOrderTP && (
+                        <td className="px-1.5 py-1">
+                          <input
+                            type="number"
+                            step="any"
+                            min={0}
+                            value={isRot ? roundDisplay(act.maxJerk, 4) : lengthToUi(act.maxJerk, 4)}
+                            onChange={(e) =>
+                              updateAct({
+                                maxJerk: Math.max(
+                                  0,
+                                  isRot
+                                    ? Number(e.target.value)
+                                    : lengthFromUi(Number(e.target.value)),
+                                ),
+                              })
+                            }
+                            className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
+                          />
+                        </td>
                       )}
-                    </td>
-                    {(
-                      [
+                      <td className="px-2 py-1">
+                        <input
+                          type="checkbox"
+                          checked={act.degrees}
+                          onChange={(e) => updateAct({ degrees: e.target.checked })}
+                          className="accent-[var(--accent-primary)]"
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[var(--border-subtle)] text-[11px] uppercase text-[var(--text-muted)]">
+                <tr>
+                  <th className="px-2 py-1.5">Axis</th>
+                  <th className="px-2 py-1.5">Counts/{unit}</th>
+                  <th className="px-2 py-1.5">Max Vel ({unit}/s)</th>
+                  <th className="px-2 py-1.5">Max Accel ({unit}/s²)</th>
+                  {draft.tplanner.thirdOrderTP && (
+                    <th className="px-2 py-1.5">Max Jerk ({unit}/s³)</th>
+                  )}
+                  <th className="px-2 py-1.5">Jog Vel ({unit}/s)</th>
+                  <th className="px-2 py-1.5">Soft Lim - ({unit})</th>
+                  <th className="px-2 py-1.5">Soft Lim + ({unit})</th>
+                  <th className="px-2 py-1.5">Deg / Radius</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)] font-mono-tabular">
+                {KFLOP_AXES_8.map((axis) => {
+                  const ax = draft.axes[axis] ?? {
+                    countsPerUnit: 2540,
+                    maxVel: 10,
+                    maxAccel: 20,
+                    maxJerk: 0,
+                    jogVel: 5,
+                    softLimitNeg: -1000,
+                    softLimitPos: 1000,
+                  };
+                  const isABC = axis === 'A' || axis === 'B' || axis === 'C';
+                  const isRotary =
+                    ax.degrees === true || (ax.degrees === undefined && isABC);
+                  const updateAx = (patch: Partial<MachineAxisSettings>) =>
+                    setDraft((d) => ({
+                      ...d,
+                      axes: { ...d.axes, [axis]: { ...ax, ...patch } },
+                    }));
+                  const numericFields = draft.tplanner.thirdOrderTP
+                    ? ([
+                        'countsPerUnit',
+                        'maxVel',
+                        'maxAccel',
+                        'maxJerk',
+                        'jogVel',
+                        'softLimitNeg',
+                        'softLimitPos',
+                      ] as const)
+                    : ([
                         'countsPerUnit',
                         'maxVel',
                         'maxAccel',
                         'jogVel',
                         'softLimitNeg',
                         'softLimitPos',
-                      ] as const
-                    ).map((field) => {
-                      const rawVal = ax[field] ?? 0;
-                      const displayVal =
-                        field === 'countsPerUnit'
-                          ? countsToUi(rawVal, isRotary)
-                          : isRotary
-                            ? roundDisplay(rawVal, 4)
-                            : lengthToUi(rawVal, 4);
-                      return (
-                        <td key={field} className="px-1.5 py-1">
-                          <input
-                            type="number"
-                            step="any"
-                            value={displayVal}
-                            onChange={(e) => {
-                              const num = Number(e.target.value);
-                              const stored =
-                                field === 'countsPerUnit'
-                                  ? countsFromUi(num, isRotary)
-                                  : isRotary
-                                    ? num
-                                    : lengthFromUi(num);
-                              updateAx({ [field]: stored });
-                            }}
-                            className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                          />
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      ] as const);
+                  return (
+                    <tr key={axis}>
+                      <td className="px-2 py-1.5 font-bold text-[var(--accent-primary)]">
+                        {axis}
+                        {isRotary && (
+                          <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
+                            deg
+                          </span>
+                        )}
+                      </td>
+                      {numericFields.map((field) => {
+                        const rawVal = ax[field] ?? 0;
+                        const displayVal =
+                          field === 'countsPerUnit'
+                            ? countsToUi(rawVal, isRotary)
+                            : isRotary
+                              ? roundDisplay(rawVal, 4)
+                              : lengthToUi(rawVal, 4);
+                        return (
+                          <td key={field} className="px-1.5 py-1">
+                            <input
+                              type="number"
+                              step="any"
+                              value={displayVal}
+                              onChange={(e) => {
+                                const num = Number(e.target.value);
+                                const stored =
+                                  field === 'countsPerUnit'
+                                    ? countsFromUi(num, isRotary)
+                                    : isRotary
+                                      ? num
+                                      : lengthFromUi(num);
+                                updateAx({ [field]: stored });
+                              }}
+                              className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
+                            />
+                          </td>
+                        );
+                      })}
+                      <td className="px-1.5 py-1">
+                        {isABC ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={isRotary}
+                              title={`Treat ${axis} as rotary degrees`}
+                              onChange={(e) => updateAx({ degrees: e.target.checked })}
+                              className="accent-[var(--accent-primary)]"
+                            />
+                            <input
+                              type="number"
+                              step="any"
+                              min={0}
+                              placeholder="R"
+                              title={`Radius${axis} (${unit})`}
+                              value={lengthToUi(ax.radius ?? 0, 3)}
+                              onChange={(e) =>
+                                updateAx({ radius: Math.max(0, lengthFromUi(Number(e.target.value))) })
+                              }
+                              className="w-16 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 text-xs"
+                            />
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-[var(--text-muted)]">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
         </div>
 
         {/* Trajectory Planner & M-Code Reference */}
@@ -625,6 +857,126 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
                   />
                 </label>
               ))}
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-secondary)]">Max Rapid FRO</span>
+                <input
+                  type="number"
+                  step="any"
+                  min={0.1}
+                  value={draft.tplanner.maxRapidFRO ?? 1.0}
+                  onChange={(e) =>
+                    setDraft((d) => ({
+                      ...d,
+                      tplanner: {
+                        ...d.tplanner,
+                        maxRapidFRO: Math.max(0.1, Number(e.target.value) || 1.0),
+                      },
+                    }))
+                  }
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+                />
+              </label>
+            </div>
+
+            {/* 3rd-Order Planner & TP Mode Checkboxes (mirrors KMotionCNC ToolSetupTPPage) */}
+            <div className="mt-3 grid grid-cols-2 gap-2 border-t border-[var(--border-subtle)] pt-3">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.tplanner.thirdOrderTP)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setDraft((d) => ({
+                      ...d,
+                      tplanner: {
+                        ...d.tplanner,
+                        thirdOrderTP: checked,
+                        ...(checked ? { arcsToSegs: true, doRapidsAsFeeds: true } : {}),
+                      },
+                    }));
+                  }}
+                  className="accent-[var(--accent-primary)]"
+                />
+                3rd Order Planner
+              </label>
+
+              <label
+                className={`inline-flex items-center gap-1.5 ${
+                  draft.tplanner.thirdOrderTP
+                    ? 'cursor-pointer text-[var(--text-secondary)]'
+                    : 'cursor-not-allowed opacity-50 text-[var(--text-muted)]'
+                }`}
+                title="Download 3rd-order TP knots as cubic polynomials (CHex8/TRAJECTORY_CUBIC8)"
+              >
+                <input
+                  type="checkbox"
+                  disabled={!draft.tplanner.thirdOrderTP}
+                  checked={Boolean(draft.tplanner.cubicKnots)}
+                  onChange={(e) =>
+                    setDraft((d) => ({
+                      ...d,
+                      tplanner: { ...d.tplanner, cubicKnots: e.target.checked },
+                    }))
+                  }
+                  className="accent-[var(--accent-primary)]"
+                />
+                Cubic Knots
+              </label>
+
+              <label
+                className={`inline-flex items-center gap-1.5 ${
+                  draft.tplanner.thirdOrderTP
+                    ? 'cursor-not-allowed opacity-65 text-[var(--text-muted)]'
+                    : 'cursor-pointer text-[var(--text-secondary)]'
+                }`}
+                title="Convert G2/G3 arcs to linear segments (always enabled in 3rd Order Planner)"
+              >
+                <input
+                  type="checkbox"
+                  disabled={Boolean(draft.tplanner.thirdOrderTP)}
+                  checked={draft.tplanner.thirdOrderTP ? true : draft.tplanner.arcsToSegs !== false}
+                  onChange={(e) =>
+                    setDraft((d) => ({
+                      ...d,
+                      tplanner: { ...d.tplanner, arcsToSegs: e.target.checked },
+                    }))
+                  }
+                  className="accent-[var(--accent-primary)]"
+                />
+                Arcs to Segments
+              </label>
+
+              {!draft.tplanner.thirdOrderTP && (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.tplanner.doRapidsAsFeeds)}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        tplanner: { ...d.tplanner, doRapidsAsFeeds: e.target.checked },
+                      }))
+                    }
+                    className="accent-[var(--accent-primary)]"
+                  />
+                  Rapids as Feeds
+                </label>
+              )}
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.tplanner.logSegments)}
+                  onChange={(e) =>
+                    setDraft((d) => ({
+                      ...d,
+                      tplanner: { ...d.tplanner, logSegments: e.target.checked },
+                    }))
+                  }
+                  className="accent-[var(--accent-primary)]"
+                />
+                Log Segments
+              </label>
             </div>
           </div>
 
