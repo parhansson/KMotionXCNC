@@ -60,6 +60,7 @@ const AppShell: React.FC = () => {
   const pendingCallback = useCncStore((s) => s.pendingCallback);
   const machineConfig = useCncStore((s) => s.machineConfig);
   const toolTable = useCncStore((s) => s.toolTable);
+  const kinematics = useCncStore((s) => s.kinematics);
   const mainStatus = useCncStore((s) => s.mainStatus);
   const gcodeFilename = useCncStore((s) => s.gcode.filename);
 
@@ -275,8 +276,21 @@ const AppShell: React.FC = () => {
               mainStatus={mainStatus}
               machineConfig={editableMachineConfig}
               toolTable={toolTable}
+              kinematics={kinematics}
               storage={controller.getStorage()}
               canSaveMachineConfig={canExecute(machineState, 'saveMachineJson')}
+              onSaveKinematics={async (nextKin) => {
+                await controller.saveKinematics(nextKin);
+                controller.store
+                  .getState()
+                  .appendLog('console', `Updated kinematics: ${nextKin.type}`);
+              }}
+              onReloadKinematics={async () => {
+                const reloaded = await controller.loadKinematics();
+                controller.store
+                  .getState()
+                  .appendLog('console', `Loaded kinematics: ${reloaded.type}`);
+              }}
               onSaveToolTable={async (nextTools) => {
                 await controller.saveToolTable(nextTools);
                 controller.store

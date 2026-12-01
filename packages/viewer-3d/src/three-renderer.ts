@@ -18,6 +18,7 @@ import {
   Mesh,
   MeshStandardMaterial,
   PerspectiveCamera,
+  Quaternion,
   Raycaster,
   Scene,
   Sphere,
@@ -141,12 +142,15 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private axesHelper: AxesHelper | null = null;
   private toolMarker: Group | null = null;
   private stockGroup: Group | null = null;
+  private kinematicsLinksLine: LineSegments | null = null;
 
   private theme: ViewerTheme;
   private antialias: boolean;
   private currentScene: RenderSceneData | null = null;
   private currentBounds: MachineBounds | null = null;
   private currentToolPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private currentToolAxis: Vec3 = { x: 0, y: 0, z: 1 };
+  private currentKinematicsLinks: Array<[Vec3, Vec3]> | null = null;
   private currentHighlight: SourceRef | null = null;
   private currentStock: IgmStock | null = null;
   private currentStockMesh: MeshGeometryData | null = null;
@@ -234,6 +238,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.rebuildGridAndBounds();
     this.rebuildStock();
     this.rebuildToolMarker();
+    this.rebuildKinematicsLinks();
     if (this.currentScene) {
       this.rebuildToolpaths(this.currentScene);
       this.rebuildExecutedProgress();
@@ -284,6 +289,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.disposeBounds();
     this.disposeGrid();
     this.disposeToolMarker();
+    this.disposeKinematicsLinks();
 
     if (this.axesHelper) {
       this.axesHelper.geometry.dispose();
@@ -370,6 +376,27 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.currentToolMesh = mesh ?? null;
     if (this.mounted) {
       this.rebuildToolMarker();
+      this.requestRender();
+    }
+  }
+
+  setToolAxis(axis: Vec3 | null): void {
+    const next = axis ?? { x: 0, y: 0, z: 1 };
+    const len = Math.hypot(next.x, next.y, next.z);
+    this.currentToolAxis =
+      len > 1e-6
+        ? { x: next.x / len, y: next.y / len, z: next.z / len }
+        : { x: 0, y: 0, z: 1 };
+    if (this.toolMarker) {
+      this.applyToolOrientation(this.toolMarker);
+      this.requestRender();
+    }
+  }
+
+  setKinematicsLinks(segments: Array<[Vec3, Vec3]> | null): void {
+    this.currentKinematicsLinks = segments;
+    if (this.mounted) {
+      this.rebuildKinematicsLinks();
       this.requestRender();
     }
   }
@@ -835,8 +862,62 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     group.add(cross);
 
     group.position.set(this.currentToolPos.x, this.currentToolPos.y, this.currentToolPos.z);
+    this.applyToolOrientation(group);
     this.scene.add(group);
     this.toolMarker = group;
+  }
+
+  private applyToolOrientation(group: Group): void {
+    const zUp = new Vector3(0, 0, 1);
+    const target = new Vector3(
+      this.currentToolAxis.x,
+      this.currentToolAxis.y,
+      this.currentToolAxis.z,
+    ).normalize();
+    const q = new Quaternion().setFromUnitVectors(zUp, target);
+    group.quaternion.copy(q);
+  }
+
+  private disposeKinematicsLinks(): void {
+    if (this.kinematicsLinksLine && this.scene) {
+      this.scene.remove(this.kinematicsLinksLine);
+      this.kinematicsLinksLine.geometry.dispose();
+      if (Array.isArray(this.kinematicsLinksLine.material)) {
+        for (const m of this.kinematicsLinksLine.material) m.dispose();
+      } else {
+        this.kinematicsLinksLine.material.dispose();
+      }
+      this.kinematicsLinksLine = null;
+    }
+  }
+
+  private rebuildKinematicsLinks(): void {
+    if (!this.scene) return;
+    this.disposeKinematicsLinks();
+    const links = this.currentKinematicsLinks;
+    if (!links || links.length === 0) return;
+
+    const positions = new Float32Array(links.length * 6);
+    for (let i = 0; i < links.length; i++) {
+      const [a, b] = links[i]!;
+      const base = i * 6;
+      positions[base] = a.x;
+      positions[base + 1] = a.y;
+      positions[base + 2] = a.z;
+      positions[base + 3] = b.x;
+      positions[base + 4] = b.y;
+      positions[base + 5] = b.z;
+    }
+
+    const geom = new BufferGeometry();
+    geom.setAttribute('position', new Float32BufferAttribute(positions, 3));
+    const mat = new LineBasicMaterial({
+      color: this.theme === 'dark' ? 0x38bdf8 : 0x0284c7,
+    });
+    const line = new LineSegments(geom, mat);
+    line.renderOrder = 9;
+    this.scene.add(line);
+    this.kinematicsLinksLine = line;
   }
 
   private rebuildToolpaths(data: RenderSceneData): void {

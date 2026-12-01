@@ -4,6 +4,7 @@ import {
   Activity,
   CheckCircle2,
   Code2,
+  Compass,
   Cpu,
   Gauge,
   Play,
@@ -30,10 +31,12 @@ import {
 import {
   inchesToMm,
   mmToInches,
+  type KinematicsConfig,
   type LengthUnit,
 } from '@kmxcnc/cnc-core';
 import { CodeMirrorEditor } from '../components/editor/CodeMirrorEditor';
 import { ToolTableTab } from '../components/settings/ToolTableTab';
+import { KinematicsTab } from '../components/settings/KinematicsTab';
 
 const SAMPLE_C_PROGRAM = `#include "KMotionDef.h"
 
@@ -189,11 +192,14 @@ export interface KflopConfigViewProps {
   mainStatus: MainStatusLike | null;
   machineConfig: MachineConfigEditable;
   toolTable: IgmTool[];
+  kinematics: KinematicsConfig;
   storage: FileStorage;
   canSaveMachineConfig: boolean;
   onSaveMachineConfig: (next: MachineConfigEditable) => Promise<void> | void;
   onSaveToolTable: (next: IgmTool[]) => Promise<void>;
   onReloadToolTable: () => Promise<void>;
+  onSaveKinematics: (next: KinematicsConfig) => Promise<void>;
+  onReloadKinematics: () => Promise<void>;
   onLogMessage?: (msg: string) => void;
 }
 
@@ -202,11 +208,14 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
   mainStatus,
   machineConfig,
   toolTable,
+  kinematics,
   storage,
   canSaveMachineConfig,
   onSaveMachineConfig,
   onSaveToolTable,
   onReloadToolTable,
+  onSaveKinematics,
+  onReloadKinematics,
   onLogMessage,
 }) => {
   const [draft, setDraft] = useState<MachineConfigEditable>(machineConfig);
@@ -265,6 +274,13 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
           >
             <Wrench className="h-3.5 w-3.5" />
             Tools (Default.tbl)
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="kinematics"
+            className="flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2.5 text-xs font-bold text-[var(--text-secondary)] data-[state=active]:border-[var(--accent-primary)] data-[state=active]:text-[var(--text-primary)]"
+          >
+            <Compass className="h-3.5 w-3.5" />
+            Kinematics
           </Tabs.Trigger>
           <Tabs.Trigger
             value="diagnostics"
@@ -812,6 +828,16 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
           canSave={canSaveMachineConfig}
           onSaveTools={onSaveToolTable}
           onReloadTools={onReloadToolTable}
+        />
+      </Tabs.Content>
+
+      {/* Tab 5: Kinematics (data/Kinematics.txt) */}
+      <Tabs.Content value="kinematics" className="min-h-0 flex-1 overflow-hidden">
+        <KinematicsTab
+          kinematics={kinematics}
+          canSave={canSaveMachineConfig}
+          onSaveKinematics={onSaveKinematics}
+          onReloadKinematics={onReloadKinematics}
         />
       </Tabs.Content>
     </Tabs.Root>

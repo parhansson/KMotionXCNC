@@ -41,6 +41,9 @@ export interface Viewer3DPanelProps {
   compWarnings?: string[];
   machineBounds: MachineBounds;
   toolPosition: Vec3;
+  toolAxis?: Vec3 | null;
+  kinematicsLinks?: Array<[Vec3, Vec3]> | null;
+  kinematicsLabel?: string | null;
   highlight: SourceRef | null;
   theme: 'dark' | 'light';
   rotary4thAxis: boolean;
@@ -79,6 +82,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   compWarnings = [],
   machineBounds,
   toolPosition,
+  toolAxis = null,
+  kinematicsLinks = null,
+  kinematicsLabel = null,
   highlight,
   theme,
   rotary4thAxis,
@@ -361,6 +367,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   useEffect(() => {
     rendererRef.current?.setToolPosition(toolPosition);
   }, [toolPosition]);
+
+  useEffect(() => {
+    rendererRef.current?.setToolAxis(toolAxis);
+  }, [toolAxis]);
+
+  useEffect(() => {
+    rendererRef.current?.setKinematicsLinks(kinematicsLinks);
+  }, [kinematicsLinks]);
 
   // Highlighted sourceRef (active execution line or selected line)
   useEffect(() => {
@@ -1006,6 +1020,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           <span className="hidden items-center gap-1 text-[var(--text-muted)] sm:inline-flex">
             <Layers className="h-3 w-3" /> {segmentCount.toLocaleString()} segs
           </span>
+          {kinematicsLabel && (
+            <span
+              className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300"
+              title="Active KMotionX kinematics model (data/Kinematics.txt)"
+            >
+              <Compass className="h-3 w-3" /> {kinematicsLabel}
+            </span>
+          )}
         </div>
 
         {hoveredRef && (

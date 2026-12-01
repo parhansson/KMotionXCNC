@@ -9,7 +9,13 @@ import type { IgmStock, SourceRef } from '@kmxcnc/igm';
 import { formatStockGcodeComment } from '@kmxcnc/cam-engine';
 import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
 import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
-import { canExecute, type FixtureName } from '@kmxcnc/cnc-core';
+import {
+  canExecute,
+  getKinematicsLinkSegments,
+  getKinematicsModel,
+  getKinematicsToolPose,
+  type FixtureName,
+} from '@kmxcnc/cnc-core';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
 import {
   applyDefaultDockviewLayout,
@@ -160,6 +166,7 @@ const ViewerDockPanel: React.FC<{
   const [activeToolMesh, setActiveToolMesh] = useState<MeshGeometryData | null>(null);
   const workPos = useCncStore((s) => s.dro.workPos);
   const displayUnit = useCncStore((s) => s.displayUnit);
+  const kinematics = useCncStore((s) => s.kinematics);
   const gcode = useCncStore((s) => s.gcode);
   const machineState = useCncStore((s) => s.machineState);
   const isRunning = machineState === 'running' || machineState === 'simulating';
@@ -241,9 +248,33 @@ const ViewerDockPanel: React.FC<{
     return line ? { kind: gcode.dialect, line } : null;
   }, [gcode.selectedLine, sourceExecLine, gcode.dialect]);
 
-  const toolPosition = useMemo(
-    () => ({ x: workPos.X, y: workPos.Y, z: workPos.Z }),
-    [workPos.X, workPos.Y, workPos.Z],
+  const workVec8 = useMemo(
+    () => ({
+      x: workPos.X,
+      y: workPos.Y,
+      z: workPos.Z,
+      a: workPos.A,
+      b: workPos.B,
+      c: workPos.C,
+      u: workPos.U,
+      v: workPos.V,
+    }),
+    [workPos.X, workPos.Y, workPos.Z, workPos.A, workPos.B, workPos.C, workPos.U, workPos.V],
+  );
+
+  const toolPose = useMemo(
+    () => getKinematicsToolPose(kinematics, workVec8),
+    [kinematics, workVec8],
+  );
+
+  const kinematicsLinks = useMemo(
+    () => getKinematicsLinkSegments(kinematics, workVec8),
+    [kinematics, workVec8],
+  );
+
+  const kinematicsLabel = useMemo(
+    () => (kinematics.type !== 'Cartesian' ? getKinematicsModel(kinematics.type).shortLabel : null),
+    [kinematics.type],
   );
 
   return (
@@ -253,7 +284,10 @@ const ViewerDockPanel: React.FC<{
       hasRadiusComp={hasRadiusComp}
       compWarnings={compWarnings}
       machineBounds={machineBounds}
-      toolPosition={toolPosition}
+      toolPosition={toolPose.tip}
+      toolAxis={toolPose.axis}
+      kinematicsLinks={kinematicsLinks}
+      kinematicsLabel={kinematicsLabel}
       highlight={highlight}
       theme={theme}
       rotary4thAxis={rotary}

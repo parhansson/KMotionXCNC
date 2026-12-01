@@ -31,6 +31,11 @@ import {
 } from './store';
 import { parseToolTable, serializeToolTable } from './tool-table';
 import {
+  parseKinematicsTxt,
+  serializeKinematicsTxt,
+  type KinematicsConfig,
+} from './kinematics';
+import {
   DEFAULT_ROTARY_AXES,
   controllerAxesToMm,
   inchesToMm,
@@ -828,6 +833,37 @@ export class CncController {
     return normalized;
   }
 
+  async loadKinematics(path = 'data/Kinematics.txt'): Promise<KinematicsConfig> {
+    try {
+      const raw = await this.storage.readFile(path);
+      const parsed = parseKinematicsTxt(raw);
+      this.store.getState().setKinematics(parsed);
+      return parsed;
+    } catch {
+      const fallback: KinematicsConfig = { type: 'Cartesian', params: {}, fromFile: false };
+      this.store.getState().setKinematics(fallback);
+      return fallback;
+    }
+  }
+
+  async saveKinematics(
+    config: KinematicsConfig,
+    path = 'data/Kinematics.txt',
+  ): Promise<KinematicsConfig> {
+    this.assertCanExecute('saveMachineJson');
+    if (config.type === 'Cartesian') {
+      // Do not write an unrecognized "Cartesian" string to data/Kinematics.txt (KMotionX warns on unknown names).
+      const next: KinematicsConfig = { type: 'Cartesian', params: {}, fromFile: false };
+      this.store.getState().setKinematics(next);
+      return next;
+    }
+    const content = serializeKinematicsTxt(config);
+    await this.storage.writeFile(path, content);
+    const saved: KinematicsConfig = { ...config, fromFile: true };
+    this.store.getState().setKinematics(saved);
+    return saved;
+  }
+
   async loadMachineConfig(path = 'settings/machine.json'): Promise<MachineConfig> {
     const raw = await this.storage.readFile(path);
     const parsed = parseMachineConfig(JSON.parse(raw));
@@ -835,6 +871,9 @@ export class CncController {
     this.store.getState().setDisplayUnit(parsed.defaultUnit);
     void this.loadToolTable().catch(() => {
       // Non-fatal if data/Default.tbl is absent
+    });
+    void this.loadKinematics().catch(() => {
+      // Non-fatal if data/Kinematics.txt is absent (defaults to Cartesian)
     });
     return parsed;
   }

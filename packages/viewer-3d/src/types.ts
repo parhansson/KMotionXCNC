@@ -73,6 +73,8 @@ export interface ToolpathRenderer {
   setTheme?(theme: ViewerTheme): void;
   setStock?(stock: IgmStock | null, mesh?: MeshGeometryData | null): void;
   setTool?(tool: IgmTool | null, mesh?: MeshGeometryData | null): void;
+  setToolAxis?(axis: Vec3 | null): void;
+  setKinematicsLinks?(segments: Array<[Vec3, Vec3]> | null): void;
   setExecutedProgress?(completedSegmentCount: number | null): void;
   onSelect(handler: (source: SourceRef | null) => void): () => void;
   onHover(handler: (source: SourceRef | null) => void): () => void;

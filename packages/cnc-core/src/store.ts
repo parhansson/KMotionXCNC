@@ -1,5 +1,6 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { IgmTool } from '@kmxcnc/igm';
+import type { KinematicsConfig } from './kinematics';
 import {
   createEmptyMainStatus,
   createZeroAxes8,
@@ -156,6 +157,7 @@ export interface CncState {
   gcode: GcodeBufferState;
   machineConfig: MachineConfig | null;
   toolTable: IgmTool[];
+  kinematics: KinematicsConfig;
   logs: LogsState;
   pendingCallbacks: ControlMessage[];
   pendingCallback: ControlMessage | null;
@@ -178,6 +180,7 @@ export interface CncStoreActions {
   setGcode(patch: Partial<GcodeBufferState>): void;
   setMachineConfig(config: MachineConfig | null): void;
   setToolTable(tools: IgmTool[]): void;
+  setKinematics(kinematics: KinematicsConfig): void;
   appendLog(stream: 'console' | 'error' | 'status', message: string, meta?: { line?: number; status?: number }): void;
   appendRawLog(entry: RawLogEntry): void;
   clearLogs(stream?: 'console' | 'error' | 'status' | 'raw'): void;
@@ -263,6 +266,7 @@ export function createCncStore(initialConfig?: Partial<ConnectionConfig>): CncSt
     },
     machineConfig: null,
     toolTable: [],
+    kinematics: { type: 'Cartesian', params: {}, fromFile: false },
     logs: {
       console: [],
       error: [],
@@ -334,6 +338,10 @@ export function createCncStore(initialConfig?: Partial<ConnectionConfig>): CncSt
 
     setToolTable(toolTable) {
       set({ toolTable });
+    },
+
+    setKinematics(kinematics) {
+      set({ kinematics });
     },
 
     appendLog(stream, message, meta) {
