@@ -32,8 +32,30 @@ export {
   extractRadialToolProfile,
   simulateStockRemoval,
   type RadialToolProfile,
+  type StockSimKinematicsOptions,
   type StockSimOptions,
 } from './stock-sim';
+
+export { simulateCylindricalStockRemoval } from './stock-sim-cylindrical';
+export { simulateVoxelStockRemoval } from './stock-sim-voxel';
+
+export {
+  CYLINDRICAL_4AXIS_ENGINE,
+  HEIGHTMAP_25D_ENGINE,
+  StockSimEngineRegistry,
+  VOXEL_SDF_3D_ENGINE,
+  defaultStockSimRegistry,
+  getStockSimEngine,
+  listStockSimEngines,
+  registerStockSimEngine,
+  resolveAutoStockSimEngineId,
+  simulateStockWithEngine,
+  type BuiltinStockSimEngineId,
+  type StockSimCapability,
+  type StockSimEngine,
+  type StockSimEngineId,
+  type StockSimQualityPresets,
+} from './stock-sim-registry';
 
 export {
   createStockSimWorkerClient,
@@ -48,5 +70,20 @@ export {
   ThreeToolpathRenderer,
   type ThreeToolpathRendererOptions,
 } from './three-renderer';
+
+export {
+  THREE_WEBGL_RENDERER_PROVIDER,
+  THREE_WEBGPU_RENDERER_PROVIDER,
+  ToolpathRendererRegistry,
+  createToolpathRenderer,
+  defaultRendererRegistry,
+  getToolpathRendererProvider,
+  isWebGpuSupported,
+  listToolpathRenderers,
+  registerToolpathRenderer,
+  type RendererBackendId,
+  type RendererBackendKind,
+  type ToolpathRendererProvider,
+} from './renderer-registry';
 
 export { ToolPreviewRenderer } from './tool-preview-renderer';

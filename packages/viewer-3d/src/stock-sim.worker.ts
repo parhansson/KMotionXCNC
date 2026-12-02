@@ -1,11 +1,16 @@
 import type { IgmDocument } from '@kmxcnc/igm';
-import { simulateStockRemoval, type StockSimOptions } from './stock-sim';
+import type { StockSimOptions } from './stock-sim';
+import {
+  simulateStockWithEngine,
+  type StockSimEngineId,
+} from './stock-sim-registry';
 import type { MeshGeometryData } from './types';
 
 export interface StockSimWorkerRequest {
   id: number;
   doc: IgmDocument;
   options?: StockSimOptions;
+  engineId?: StockSimEngineId;
 }
 
 export type StockSimWorkerResponse =
@@ -13,7 +18,11 @@ export type StockSimWorkerResponse =
   | { id: number; error: string };
 
 export interface StockSimWorkerClient {
-  simulate(doc: IgmDocument, options?: StockSimOptions): Promise<MeshGeometryData>;
+  simulate(
+    doc: IgmDocument,
+    options?: StockSimOptions,
+    engineId?: StockSimEngineId,
+  ): Promise<MeshGeometryData>;
   dispose(): void;
 }
 
@@ -34,12 +43,19 @@ function isDedicatedWorkerContext(): boolean {
 if (isDedicatedWorkerContext()) {
   const workerSelf = self as unknown as WorkerScopeLike;
   workerSelf.onmessage = (event: MessageEvent<StockSimWorkerRequest>) => {
-    const { id, doc, options } = event.data;
+    const { id, doc, options, engineId } = event.data;
     try {
-      const result = simulateStockRemoval(doc, options);
+      const result = simulateStockWithEngine(engineId, doc, options);
       const transfer: ArrayBuffer[] = [result.positions.buffer as ArrayBuffer];
       if (result.normals.buffer !== result.positions.buffer) {
         transfer.push(result.normals.buffer as ArrayBuffer);
+      }
+      if (
+        result.indices &&
+        result.indices.buffer !== result.positions.buffer &&
+        result.indices.buffer !== result.normals.buffer
+      ) {
+        transfer.push(result.indices.buffer as ArrayBuffer);
       }
       workerSelf.postMessage({ id, result }, transfer);
     } catch (err) {
@@ -110,7 +126,11 @@ export function createStockSimWorkerClient(
   };
 
   return {
-    simulate(doc: IgmDocument, options?: StockSimOptions): Promise<MeshGeometryData> {
+    simulate(
+      doc: IgmDocument,
+      options?: StockSimOptions,
+      engineId?: StockSimEngineId,
+    ): Promise<MeshGeometryData> {
       if (disposed) {
         return Promise.reject(new Error('StockSimWorkerClient has been disposed'));
       }
@@ -118,7 +138,7 @@ export function createStockSimWorkerClient(
       const activeWorker = tryInitWorker();
       if (!activeWorker) {
         try {
-          return Promise.resolve(simulateStockRemoval(doc, options));
+          return Promise.resolve(simulateStockWithEngine(engineId, doc, options));
         } catch (err) {
           return Promise.reject(err instanceof Error ? err : new Error(String(err)));
         }
@@ -127,7 +147,7 @@ export function createStockSimWorkerClient(
       const id = nextId++;
       return new Promise<MeshGeometryData>((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        const request: StockSimWorkerRequest = { id, doc, options };
+        const request: StockSimWorkerRequest = { id, doc, options, engineId };
         activeWorker.postMessage(request);
       });
     },

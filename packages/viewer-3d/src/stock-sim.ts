@@ -5,7 +5,16 @@ import type {
   IgmStock,
   IgmTool,
 } from '@kmxcnc/igm';
-import type { MeshGeometryData, Vec3 } from './types';
+import type { MeshGeometryData, RotaryAxisAOptions, Vec3 } from './types';
+
+/**
+ * Serializable kinematics specification passed to 4/5-axis stock simulation engines.
+ * Matches KMotionX `KinematicsType` identifiers from `@kmxcnc/cnc-core`.
+ */
+export interface StockSimKinematicsOptions {
+  type: string;
+  params?: Record<string, number>;
+}
 
 /**
  * Rotationally symmetric 1D radial height profile extracted from a 3D tool mesh
@@ -32,12 +41,16 @@ export interface StockSimOptions {
   toolProfiles?: Record<number, RadialToolProfile>;
   /** Fallback radial cutting profile when `defaultTool` has a loaded 3D mesh. */
   defaultToolProfile?: RadialToolProfile;
-  /** Number of heightmap cells along the longest XY axis (default: 256, max: 768). */
+  /** Number of grid cells along the primary axis (engine-specific defaults/clamps). */
   resolution?: number;
   /** Fraction of cut segments to simulate in [0, 1] (default: 1). */
   progress?: number;
-  /** Maximum chord error in mm when tessellating non-G17 arcs (default: 0.05). */
+  /** Maximum chord error in mm when tessellating arcs/rotary moves (default: 0.05). */
   arcToleranceMm?: number;
+  /** Optional 4th-axis cylindrical rotary A projection parameters (used by cylindrical & voxel engines). */
+  rotaryAxisA?: RotaryAxisAOptions;
+  /** Optional 4/5-axis machine kinematics model (used by the 3D voxel SDF engine). */
+  kinematics?: StockSimKinematicsOptions;
 }
 
 interface StockBox {

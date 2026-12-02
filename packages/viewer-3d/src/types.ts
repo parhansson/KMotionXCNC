@@ -26,6 +26,8 @@ export interface MachineBounds {
 export interface MeshGeometryData {
   positions: Float32Array;
   normals: Float32Array;
+  /** Optional triangle vertex indices for compact indexed BufferGeometry. */
+  indices?: Uint32Array;
 }
 
 export interface RenderLayerBuffer {

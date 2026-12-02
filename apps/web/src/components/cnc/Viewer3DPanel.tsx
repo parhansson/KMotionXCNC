@@ -14,25 +14,28 @@ import type { IgmDocument, IgmStock, IgmTool, SourceRef } from '@kmxcnc/igm';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import {
-  ThreeToolpathRenderer,
   createStockSimWorkerClient,
+  createToolpathRenderer,
+  defaultStockSimRegistry,
   extractRadialToolProfile,
+  listStockSimEngines,
+  listToolpathRenderers,
   load3dMeshFile,
+  resolveAutoStockSimEngineId,
   tessellateIgm,
   type CameraPreset,
   type MachineBounds,
   type MeshGeometryData,
+  type RendererBackendId,
+  type StockSimEngineId,
+  type StockSimKinematicsOptions,
   type StockSimWorkerClient,
+  type ToolpathRenderer,
   type Vec3,
 } from '@kmxcnc/viewer-3d';
 
 type SimQuality = 'fast' | 'high' | 'ultra';
 type CompViewMode = 'both' | 'compensated' | 'original';
-const SIM_QUALITY_RES: Record<SimQuality, number> = {
-  fast: 200,
-  high: 384,
-  ultra: 512,
-};
 
 export interface Viewer3DPanelProps {
   igm: IgmDocument | null;
@@ -42,8 +45,10 @@ export interface Viewer3DPanelProps {
   machineBounds: MachineBounds;
   toolPosition: Vec3;
   toolAxis?: Vec3 | null;
+  kinematics?: StockSimKinematicsOptions | null;
   kinematicsLinks?: Array<[Vec3, Vec3]> | null;
   kinematicsLabel?: string | null;
+  rendererBackend?: RendererBackendId;
   highlight: SourceRef | null;
   theme: 'dark' | 'light';
   rotary4thAxis: boolean;
@@ -83,8 +88,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   machineBounds,
   toolPosition,
   toolAxis = null,
+  kinematics = null,
   kinematicsLinks = null,
   kinematicsLabel = null,
+  rendererBackend = 'three-webgl',
   highlight,
   theme,
   rotary4thAxis,
@@ -101,7 +108,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   onHoverSource,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const rendererRef = useRef<ThreeToolpathRenderer | null>(null);
+  const rendererRef = useRef<ToolpathRenderer | null>(null);
   const simClientRef = useRef<StockSimWorkerClient | null>(null);
   const simSeqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -109,10 +116,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [hoveredRef, setHoveredRef] = useState<SourceRef | null>(null);
   const [segmentCount, setSegmentCount] = useState(0);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [selectedRendererId, setSelectedRendererId] = useState<RendererBackendId>(rendererBackend);
+  const [rendererNotice, setRendererNotice] = useState<string | null>(null);
+  const [rendererEpoch, setRendererEpoch] = useState(0);
 
   // Stock cut simulation & reference 3D model state
   const [compViewMode, setCompViewMode] = useState<CompViewMode>('both');
   const [cutSimEnabled, setCutSimEnabled] = useState(false);
+  const [simEngineId, setSimEngineId] = useState<StockSimEngineId>('auto');
   const [simQuality, setSimQuality] = useState<SimQuality>('high');
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [simProgress, setSimProgress] = useState(1);
@@ -271,19 +282,40 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const effectiveProgress =
     isRunning && liveProgressInfo ? liveProgressInfo.fraction : simProgress;
 
-  // Mount ThreeToolpathRenderer & stock-sim worker client once
+  const simEngines = useMemo(() => listStockSimEngines(), []);
+  const rendererProviders = useMemo(() => listToolpathRenderers(), []);
+
+  const resolvedSimEngine = useMemo(() => {
+    const resolvedId =
+      simEngineId === 'auto' && igm
+        ? resolveAutoStockSimEngineId(igm, {
+            rotaryAxisA: rotary4thAxis
+              ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
+              : { enabled: false, radiusMm: rotaryRadiusMm },
+            kinematics: kinematics ?? undefined,
+          })
+        : simEngineId === 'auto'
+          ? 'heightmap-25d'
+          : simEngineId;
+    return defaultStockSimRegistry.get(resolvedId) ?? simEngines[0]!;
+  }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, kinematics, simEngines]);
+
+  // Mount pluggable ToolpathRenderer (WebGL / future WebGPU) & stock-sim worker client
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
 
-    let renderer: ThreeToolpathRenderer | null = null;
+    let renderer: ToolpathRenderer | null = null;
     try {
-      renderer = new ThreeToolpathRenderer({ theme, antialias: true });
+      const created = createToolpathRenderer(selectedRendererId, { theme, antialias: true });
+      renderer = created.renderer;
       renderer.mount(el);
       rendererRef.current = renderer;
       setWebglError(null);
+      setRendererNotice(created.fallbackReason ?? null);
+      setRendererEpoch((n) => n + 1);
     } catch (err) {
-      setWebglError(err instanceof Error ? err.message : 'WebGL initialization failed');
+      setWebglError(err instanceof Error ? err.message : '3D renderer initialization failed');
       return;
     }
 
@@ -315,17 +347,17 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       rendererRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [selectedRendererId]);
 
   // Theme sync
   useEffect(() => {
-    rendererRef.current?.setTheme(theme);
-  }, [theme]);
+    rendererRef.current?.setTheme?.(theme);
+  }, [theme, rendererEpoch]);
 
   // Machine bounds sync
   useEffect(() => {
     rendererRef.current?.setMachineBounds(machineBounds);
-  }, [machineBounds]);
+  }, [machineBounds, rendererEpoch]);
 
   // Select which IGM document to render in 3D based on radius compensation view mode
   const displayIgm = useMemo<IgmDocument | null>(() => {
@@ -357,29 +389,29 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     });
     renderer.setScene(sceneData);
     setSegmentCount(sceneData.totalSegments);
-  }, [displayIgm, rotary4thAxis, rotaryRadiusMm]);
+  }, [displayIgm, rotary4thAxis, rotaryRadiusMm, rendererEpoch]);
 
   // Live tool geometry & position from DRO
   useEffect(() => {
-    rendererRef.current?.setTool(activeTool, activeToolMesh);
-  }, [activeTool, activeToolMesh]);
+    rendererRef.current?.setTool?.(activeTool, activeToolMesh);
+  }, [activeTool, activeToolMesh, rendererEpoch]);
 
   useEffect(() => {
     rendererRef.current?.setToolPosition(toolPosition);
-  }, [toolPosition]);
+  }, [toolPosition, rendererEpoch]);
 
   useEffect(() => {
-    rendererRef.current?.setToolAxis(toolAxis);
-  }, [toolAxis]);
+    rendererRef.current?.setToolAxis?.(toolAxis);
+  }, [toolAxis, rendererEpoch]);
 
   useEffect(() => {
-    rendererRef.current?.setKinematicsLinks(kinematicsLinks);
-  }, [kinematicsLinks]);
+    rendererRef.current?.setKinematicsLinks?.(kinematicsLinks);
+  }, [kinematicsLinks, rendererEpoch]);
 
   // Highlighted sourceRef (active execution line or selected line)
   useEffect(() => {
     rendererRef.current?.setHighlight(highlight);
-  }, [highlight]);
+  }, [highlight, rendererEpoch]);
 
   // Extract rotationally symmetric cutting profile from loaded 3D tool mesh (if any)
   const activeToolProfile = useMemo(
@@ -387,7 +419,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     [activeToolMesh],
   );
 
-  // Run Web Worker 2.5D heightmap stock cut simulation when enabled (with Progressive LOD)
+  // Run Web Worker stock cut simulation using the selected pluggable engine (with Progressive LOD)
   useEffect(() => {
     if (!cutSimEnabled || !igm || !hasCutSegments) {
       setSimMesh(null);
@@ -401,34 +433,72 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     const seq = ++simSeqRef.current;
     setSimulating(true);
 
-    const resolution = isScrubbing ? 160 : SIM_QUALITY_RES[simQuality];
+    const presets = resolvedSimEngine.qualityResolutions;
+    const targetResolution = isScrubbing ? presets.scrub : presets[simQuality];
     const debounceMs = isScrubbing ? 25 : 60;
 
+    const baseOpts = {
+      stock: effectiveStock ?? undefined,
+      tools: igm.tools,
+      defaultTool: activeTool ?? undefined,
+      defaultToolProfile: activeToolProfile ?? undefined,
+      toolProfiles:
+        activeTool && activeToolProfile
+          ? { [activeTool.number]: activeToolProfile }
+          : undefined,
+      progress: effectiveProgress,
+      rotaryAxisA: rotary4thAxis
+        ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
+        : { enabled: false, radiusMm: rotaryRadiusMm },
+      kinematics: kinematics ?? undefined,
+    };
+
+    // For high-res 3D voxel passes, render an instant preview first, then refine in background
+    const useProgressiveRefine =
+      !isScrubbing &&
+      resolvedSimEngine.id === 'voxel-sdf-3d' &&
+      targetResolution > 112;
+
     const timer = window.setTimeout(() => {
-      void client
-        .simulate(igm, {
-          stock: effectiveStock ?? undefined,
-          tools: igm.tools,
-          defaultTool: activeTool ?? undefined,
-          defaultToolProfile: activeToolProfile ?? undefined,
-          toolProfiles:
-            activeTool && activeToolProfile
-              ? { [activeTool.number]: activeToolProfile }
-              : undefined,
-          resolution,
-          progress: effectiveProgress,
-        })
-        .then((mesh) => {
-          if (simSeqRef.current === seq) {
-            setSimMesh(mesh);
-            setSimulating(false);
-          }
-        })
-        .catch(() => {
-          if (simSeqRef.current === seq) {
-            setSimulating(false);
-          }
-        });
+      if (useProgressiveRefine) {
+        const previewRes = Math.min(80, presets.scrub + 16);
+        void client
+          .simulate(igm, { ...baseOpts, resolution: previewRes }, simEngineId)
+          .then((previewMesh) => {
+            if (simSeqRef.current !== seq) return;
+            setSimMesh(previewMesh);
+            return client.simulate(
+              igm,
+              { ...baseOpts, resolution: targetResolution },
+              simEngineId,
+            );
+          })
+          .then((fullMesh) => {
+            if (fullMesh && simSeqRef.current === seq) {
+              setSimMesh(fullMesh);
+              setSimulating(false);
+            }
+          })
+          .catch(() => {
+            if (simSeqRef.current === seq) {
+              setSimulating(false);
+            }
+          });
+      } else {
+        void client
+          .simulate(igm, { ...baseOpts, resolution: targetResolution }, simEngineId)
+          .then((mesh) => {
+            if (simSeqRef.current === seq) {
+              setSimMesh(mesh);
+              setSimulating(false);
+            }
+          })
+          .catch(() => {
+            if (simSeqRef.current === seq) {
+              setSimulating(false);
+            }
+          });
+      }
     }, debounceMs);
 
     return () => window.clearTimeout(timer);
@@ -440,14 +510,20 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     activeToolProfile,
     effectiveProgress,
     effectiveStock,
+    simEngineId,
+    resolvedSimEngine,
     simQuality,
     isScrubbing,
+    rotary4thAxis,
+    rotaryRadiusMm,
+    kinematics,
+    rendererEpoch,
   ]);
 
-  // Sync stock / carved billet / loaded 3D reference model to ThreeToolpathRenderer
+  // Sync stock / carved billet / loaded 3D reference model to ToolpathRenderer
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer) return;
+    if (!renderer?.setStock) return;
 
     if (cutSimEnabled && simMesh) {
       renderer.setStock(
@@ -468,12 +544,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     } else {
       renderer.setStock(null, null);
     }
-  }, [cutSimEnabled, simMesh, loadedModel, effectiveStock]);
+  }, [cutSimEnabled, simMesh, loadedModel, effectiveStock, rendererEpoch]);
 
   // Sync executed toolpath progress overlay
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer) return;
+    if (!renderer?.setExecutedProgress) return;
 
     if (isRunning && liveProgressInfo) {
       renderer.setExecutedProgress(liveProgressInfo.completed);
@@ -482,7 +558,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     } else {
       renderer.setExecutedProgress(null);
     }
-  }, [isRunning, liveProgressInfo, cutSimEnabled, effectiveProgress, segmentCount]);
+  }, [isRunning, liveProgressInfo, cutSimEnabled, effectiveProgress, segmentCount, rendererEpoch]);
 
   const applyPreset = (preset: CameraPreset) => {
     rendererRef.current?.setCameraPreset(preset);
@@ -609,20 +685,53 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             Cut Sim
           </button>
 
-          {/* Cut Sim Quality Selector (Fast / High / Ultra) */}
+          {/* Cut Sim Engine & Quality Selectors */}
           {cutSimEnabled && (
-            <select
-              aria-label="Cut simulation quality"
-              value={simQuality}
-              onChange={(e) => setSimQuality(e.target.value as SimQuality)}
-              title="Cut simulation grid resolution (auto-uses fast preview while scrubbing)"
-              className="rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-emerald-300 backdrop-blur-sm"
-            >
-              <option value="fast">Fast (200)</option>
-              <option value="high">High (384)</option>
-              <option value="ultra">Ultra (512)</option>
-            </select>
+            <>
+              <select
+                aria-label="Cut simulation engine"
+                value={simEngineId}
+                onChange={(e) => setSimEngineId(e.target.value as StockSimEngineId)}
+                title={resolvedSimEngine.description}
+                className="rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-emerald-300 backdrop-blur-sm"
+              >
+                <option value="auto">Auto ({resolvedSimEngine.shortLabel})</option>
+                {simEngines.map((eng) => (
+                  <option key={eng.id} value={eng.id}>
+                    {eng.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Cut simulation quality"
+                value={simQuality}
+                onChange={(e) => setSimQuality(e.target.value as SimQuality)}
+                title="Cut simulation grid resolution (auto-uses fast preview while scrubbing)"
+                className="rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-emerald-300 backdrop-blur-sm"
+              >
+                <option value="fast">Fast ({resolvedSimEngine.qualityResolutions.fast})</option>
+                <option value="high">High ({resolvedSimEngine.qualityResolutions.high})</option>
+                <option value="ultra">Ultra ({resolvedSimEngine.qualityResolutions.ultra})</option>
+              </select>
+            </>
           )}
+
+          {/* 3D Renderer Backend Selector (WebGL / future WebGPU) */}
+          <select
+            aria-label="3D renderer backend"
+            value={selectedRendererId}
+            onChange={(e) => setSelectedRendererId(e.target.value as RendererBackendId)}
+            title={rendererNotice ?? 'Select 3D rendering backend (WebGL active; WebGPU ready for future backend)'}
+            className="rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm"
+          >
+            {rendererProviders.map((prov) => (
+              <option key={prov.id} value={prov.id}>
+                {prov.shortLabel}
+                {prov.status === 'planned' ? ' (Planned)' : ''}
+              </option>
+            ))}
+          </select>
 
           {/* Load 3D Reference Model (.stl / .3mf / .wrl / .obj) */}
           {loadedModel ? (

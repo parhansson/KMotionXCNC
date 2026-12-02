@@ -286,6 +286,7 @@ const ViewerDockPanel: React.FC<{
       machineBounds={machineBounds}
       toolPosition={toolPose.tip}
       toolAxis={toolPose.axis}
+      kinematics={kinematics}
       kinematicsLinks={kinematicsLinks}
       kinematicsLabel={kinematicsLabel}
       highlight={highlight}

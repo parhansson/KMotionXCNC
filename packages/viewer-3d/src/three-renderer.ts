@@ -23,6 +23,7 @@ import {
   Scene,
   Sphere,
   SphereGeometry,
+  Uint32BufferAttribute,
   Vector2,
   Vector3,
   WebGLRenderer,
@@ -593,6 +594,9 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         geom.setAttribute('normal', new Float32BufferAttribute(meshData.normals, 3));
       } else {
         geom.computeVertexNormals();
+      }
+      if (meshData.indices && meshData.indices.length > 0) {
+        geom.setIndex(new Uint32BufferAttribute(meshData.indices, 1));
       }
 
       const mat = new MeshStandardMaterial({
