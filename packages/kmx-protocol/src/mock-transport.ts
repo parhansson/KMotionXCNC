@@ -303,6 +303,50 @@ export class MockFileStorage implements FileStorage {
   getResourceUrl(path: string): string {
     return `mock://${this.normalizePath(path)}`;
   }
+
+  async getMachineConfig(): Promise<string> {
+    return this.readFile('settings/machine.json');
+  }
+
+  async putMachineConfig(jsonText: string): Promise<void> {
+    await this.writeFile('settings/machine.json', jsonText);
+  }
+
+  async getToolTable(): Promise<string> {
+    return this.readFile('data/Default.tbl');
+  }
+
+  async putToolTable(tblText: string): Promise<void> {
+    await this.writeFile('data/Default.tbl', tblText);
+  }
+
+  async getKinematics(): Promise<string | null> {
+    if (!this.files.has('data/Kinematics.txt')) return null;
+    return this.readFile('data/Kinematics.txt');
+  }
+
+  async putKinematics(txt: string): Promise<void> {
+    await this.writeFile('data/Kinematics.txt', txt);
+  }
+
+  async deleteKinematics(): Promise<void> {
+    this.files.delete('data/Kinematics.txt');
+  }
+
+  async listToolImages(): Promise<string[]> {
+    const listing = await this.listDir('data/tool-images');
+    return listing.files.filter((f) => !f.isDirectory).map((f) => f.name);
+  }
+
+  async getToolImage(name: string): Promise<ArrayBuffer> {
+    const clean = name.trim().replace(/^.*[\\/]/, '');
+    return this.readBinary(`data/tool-images/${clean}`);
+  }
+
+  async putToolImage(name: string, data: ArrayBuffer | Uint8Array): Promise<void> {
+    const clean = name.trim().replace(/^.*[\\/]/, '');
+    await this.uploadFile(`data/tool-images/${clean}`, data);
+  }
 }
 
 export interface MockTransportOptions {

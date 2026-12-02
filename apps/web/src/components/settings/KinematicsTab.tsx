@@ -130,8 +130,8 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
       setDirty(false);
       setStatusMsg(
         draft.type === 'Cartesian'
-          ? 'Applied Cartesian in UI (remove data/Kinematics.txt on disk for KMotionX default).'
-          : 'Saved data/Kinematics.txt (restart kmxWeb to activate in C++).',
+          ? 'Cleared kinematics config (Cartesian default; restart kmxWeb if previously non-Cartesian).'
+          : 'Saved kinematics config (restart kmxWeb to activate in C++).',
       );
       setTimeout(() => setStatusMsg(null), 5000);
     } catch (err) {

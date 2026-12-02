@@ -305,13 +305,13 @@ export class CncController {
       s.setGcode({ currentLine: status.currentLine });
     }
 
-    // Auto-load settings/machine.json when backend reports a new file or timestamp
+    // Auto-load machine configuration when backend reports a new file or timestamp
     if (status.settingsFile) {
       const settingsKey = `${status.settingsFile}:${status.settingsFileTimestamp}`;
       if (settingsKey !== this.lastLoadedSettingsKey) {
         this.lastLoadedSettingsKey = settingsKey;
-        void this.loadMachineConfig(status.settingsFile).catch(() => {
-          // Non-fatal if settings file cannot be fetched immediately
+        void this.loadMachineConfig().catch(() => {
+          // Non-fatal if settings cannot be fetched immediately
         });
       }
     }
@@ -817,25 +817,25 @@ export class CncController {
     }
   }
 
-  async loadToolTable(path = 'data/Default.tbl'): Promise<IgmTool[]> {
-    const raw = await this.storage.readFile(path);
+  async loadToolTable(): Promise<IgmTool[]> {
+    const raw = await this.storage.getToolTable();
     const tools = parseToolTable(raw, 'in');
     this.store.getState().setToolTable(tools);
     return tools;
   }
 
-  async saveToolTable(tools: readonly IgmTool[], path = 'data/Default.tbl'): Promise<IgmTool[]> {
+  async saveToolTable(tools: readonly IgmTool[]): Promise<IgmTool[]> {
     this.assertCanExecute('saveMachineJson');
     const normalized = [...tools].sort((a, b) => a.number - b.number);
     const serialized = serializeToolTable(normalized, 'in');
-    await this.storage.writeFile(path, serialized);
+    await this.storage.putToolTable(serialized);
     this.store.getState().setToolTable(normalized);
     return normalized;
   }
 
-  async loadKinematics(path = 'data/Kinematics.txt'): Promise<KinematicsConfig> {
+  async loadKinematics(): Promise<KinematicsConfig> {
     try {
-      const raw = await this.storage.readFile(path);
+      const raw = await this.storage.getKinematics();
       const parsed = parseKinematicsTxt(raw);
       this.store.getState().setKinematics(parsed);
       return parsed;
@@ -846,46 +846,41 @@ export class CncController {
     }
   }
 
-  async saveKinematics(
-    config: KinematicsConfig,
-    path = 'data/Kinematics.txt',
-  ): Promise<KinematicsConfig> {
+  async saveKinematics(config: KinematicsConfig): Promise<KinematicsConfig> {
     this.assertCanExecute('saveMachineJson');
     if (config.type === 'Cartesian') {
-      // Do not write an unrecognized "Cartesian" string to data/Kinematics.txt (KMotionX warns on unknown names).
+      await this.storage.deleteKinematics();
       const next: KinematicsConfig = { type: 'Cartesian', params: {}, fromFile: false };
       this.store.getState().setKinematics(next);
       return next;
     }
     const content = serializeKinematicsTxt(config);
-    await this.storage.writeFile(path, content);
+    await this.storage.putKinematics(content);
     const saved: KinematicsConfig = { ...config, fromFile: true };
     this.store.getState().setKinematics(saved);
     return saved;
   }
 
-  async loadMachineConfig(path = 'settings/machine.json'): Promise<MachineConfig> {
-    const raw = await this.storage.readFile(path);
+  async loadMachineConfig(): Promise<MachineConfig> {
+    const raw = await this.storage.getMachineConfig();
     const parsed = parseMachineConfig(JSON.parse(raw));
     this.store.getState().setMachineConfig(parsed);
     this.store.getState().setDisplayUnit(parsed.defaultUnit);
     void this.loadToolTable().catch(() => {
-      // Non-fatal if data/Default.tbl is absent
+      // Non-fatal if tool table is absent
     });
     void this.loadKinematics().catch(() => {
-      // Non-fatal if data/Kinematics.txt is absent (defaults to Cartesian)
+      // Non-fatal if kinematics config is absent (defaults to Cartesian)
     });
     return parsed;
   }
 
-  async saveMachineConfig(config: MachineConfig, path = 'settings/machine.json'): Promise<void> {
+  async saveMachineConfig(config: MachineConfig): Promise<void> {
     this.assertCanExecute('saveMachineJson');
     const validated = parseMachineConfig(config);
-    await this.storage.writeFile(path, JSON.stringify(validated, null, 2));
+    const jsonText = JSON.stringify(validated, null, 2);
+    await this.storage.putMachineConfig(jsonText);
     this.store.getState().setMachineConfig(validated);
-    if (this.store.getState().connectionState === 'connected') {
-      await this.transport.invoke('onUpdateMotionParams');
-    }
   }
 }
 

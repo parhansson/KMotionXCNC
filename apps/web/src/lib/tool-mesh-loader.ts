@@ -1,7 +1,6 @@
 import type { FileStorage } from '@kmxcnc/kmx-protocol';
 import { load3dMeshFile, type MeshGeometryData } from '@kmxcnc/viewer-3d';
 
-export const TOOL_IMAGES_DIR = 'data/ToolImages';
 const SUPPORTED_3D_TOOL_RE = /\.(?:wrl|vrml|stl|3mf|obj)$/i;
 const MM_PER_INCH = 25.4;
 
@@ -9,15 +8,6 @@ const meshCache = new Map<string, MeshGeometryData>();
 
 export function isSupportedToolMeshFile(filename: string | undefined): boolean {
   return Boolean(filename && SUPPORTED_3D_TOOL_RE.test(filename.trim()));
-}
-
-export function resolveToolImagePath(shapeFile: string): string {
-  const clean = shapeFile.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!clean) return '';
-  if (clean.includes('/')) {
-    return clean;
-  }
-  return `${TOOL_IMAGES_DIR}/${clean}`;
 }
 
 function scaleMeshGeometry(geom: MeshGeometryData, scale: number): MeshGeometryData {
@@ -33,11 +23,8 @@ function scaleMeshGeometry(geom: MeshGeometryData, scale: number): MeshGeometryD
 }
 
 /**
- * Loads a tool's 3D mesh (`.wrl`, `.stl`, `.3mf`, `.obj`) from `data/ToolImages/<shapeFile>`
- * via `FileStorage`, caching the parsed `MeshGeometryData`.
- *
- * KMotionX `ToolImages` VRML/OBJ models are authored in inches, so `.wrl`/`.vrml`
- * files loaded from `ToolImages` are scaled to canonical mm (`* 25.4`).
+ * Loads a tool's 3D mesh (`.wrl`, `.stl`, `.3mf`, `.obj`) via the semantic
+ * `FileStorage.getToolImage()` API, caching the parsed `MeshGeometryData`.
  */
 export async function loadToolShapeFromStorage(
   storage: FileStorage,
@@ -47,51 +34,36 @@ export async function loadToolShapeFromStorage(
     return null;
   }
 
-  const primaryPath = resolveToolImagePath(shapeFile);
-  const cached = meshCache.get(primaryPath);
+  const baseName = shapeFile.trim().replace(/^.*[\\/]/, '');
+  const cacheKey = baseName.toLowerCase();
+  const cached = meshCache.get(cacheKey);
   if (cached) {
     return cached;
   }
 
-  const candidates = primaryPath.startsWith(`${TOOL_IMAGES_DIR}/`)
-    ? [primaryPath, `data/${shapeFile.trim()}`]
-    : [primaryPath];
+  const buffer = await storage.getToolImage(baseName);
+  if (buffer.byteLength === 0) return null;
 
-  let lastErr: unknown = null;
-  for (const candidate of candidates) {
-    try {
-      const buffer = await storage.readBinary(candidate);
-      if (buffer.byteLength === 0) continue;
-      let geom = await load3dMeshFile(buffer, shapeFile);
-      if (geom.positions.length < 9) continue;
+  let geom = await load3dMeshFile(buffer, baseName);
+  if (geom.positions.length < 9) return null;
 
-      // KMotionX ToolImages .wrl models are authored in inches; convert to canonical mm
-      if (/\.wrl$|\.vrml$/i.test(shapeFile.trim())) {
-        geom = scaleMeshGeometry(geom, MM_PER_INCH);
-      }
-
-      meshCache.set(primaryPath, geom);
-      return geom;
-    } catch (err) {
-      lastErr = err;
-    }
+  // KMotionX ToolImages .wrl models are authored in inches; convert to canonical mm
+  if (/\.wrl$|\.vrml$/i.test(baseName)) {
+    geom = scaleMeshGeometry(geom, MM_PER_INCH);
   }
 
-  if (lastErr) {
-    throw lastErr;
-  }
-  return null;
+  meshCache.set(cacheKey, geom);
+  return geom;
 }
 
 /**
- * Lists supported 3D tool mesh files in `data/ToolImages`.
+ * Lists supported 3D tool mesh files via the semantic tool-images API.
  */
 export async function listToolImageFiles(storage: FileStorage): Promise<string[]> {
   try {
-    const listing = await storage.listDir(TOOL_IMAGES_DIR);
-    return listing.files
-      .filter((f) => !f.isDirectory && isSupportedToolMeshFile(f.name))
-      .map((f) => f.name)
+    const names = await storage.listToolImages();
+    return names
+      .filter((name) => isSupportedToolMeshFile(name))
       .sort((a, b) => a.localeCompare(b));
   } catch {
     return [];
@@ -99,8 +71,8 @@ export async function listToolImageFiles(storage: FileStorage): Promise<string[]
 }
 
 /**
- * Parses a locally selected 3D tool mesh file, uploads it to `data/ToolImages/<name>`
- * so it persists across reloads, and caches the parsed geometry.
+ * Parses a locally selected 3D tool mesh file, uploads it via the semantic tool-images
+ * API so it persists across reloads, and caches the parsed geometry.
  */
 export async function uploadToolImageFile(
   storage: FileStorage,
@@ -115,8 +87,7 @@ export async function uploadToolImageFile(
     geometry = scaleMeshGeometry(geometry, MM_PER_INCH);
   }
 
-  const targetPath = resolveToolImagePath(file.name);
-  await storage.uploadFile(targetPath, buffer);
-  meshCache.set(targetPath, geometry);
+  await storage.putToolImage(file.name, buffer);
+  meshCache.set(file.name.trim().toLowerCase(), geometry);
   return { filename: file.name, geometry };
 }

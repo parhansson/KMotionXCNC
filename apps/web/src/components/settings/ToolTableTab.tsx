@@ -119,14 +119,14 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
         setSelectedMesh(geom);
         setLoadingMesh(false);
         setMeshStatus(
-          geom ? `Loaded data/ToolImages/${selectedShapeFile}` : null,
+          geom ? `Loaded tool model: ${selectedShapeFile}` : null,
         );
       })
       .catch(() => {
         if (cancelled) return;
         setSelectedMesh(null);
         setLoadingMesh(false);
-        setMeshStatus(`Not found: data/ToolImages/${selectedShapeFile} (using parametric)`);
+        setMeshStatus(`Tool model not found: ${selectedShapeFile} (using parametric)`);
       });
 
     return () => {
@@ -265,7 +265,7 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
     try {
       const { filename, geometry } = await uploadToolImageFile(storage, file);
       setSelectedMesh(geometry);
-      setMeshStatus(`Uploaded data/ToolImages/${filename}`);
+      setMeshStatus(`Uploaded tool model: ${filename}`);
       setAvailableToolImages((prev) =>
         prev.includes(filename) ? prev : [...prev, filename].sort((a, b) => a.localeCompare(b)),
       );
@@ -554,7 +554,7 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
                   disabled={loadingMesh}
                   onClick={() => meshInputRef.current?.click()}
                   className="btn-workshop !min-h-7 !px-2 !text-[11px]"
-                  title="Upload a 3D tool mesh (.wrl, .stl, .3mf, .obj) to data/ToolImages/"
+                  title="Upload a 3D tool mesh (.wrl, .stl, .3mf, .obj) to the machine"
                 >
                   {loadingMesh ? (
                     <Loader2 className="h-3 w-3 animate-spin" />

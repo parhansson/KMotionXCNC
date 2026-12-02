@@ -143,10 +143,10 @@ describe('CNC FSM safety rules', () => {
 });
 
 describe('Zod schemas (machine.json & ui-layout.json)', () => {
-  it('parses real machines/laser/settings/machine.json and machines/minirouter/settings/machine.json', () => {
-    const repoRoot = path.resolve(__dirname, '../../..');
+  it('parses real laser and minirouter machine.json fixtures', () => {
+    const fixturesDir = path.resolve(__dirname, '__fixtures__');
     const laserRaw = JSON.parse(
-      fs.readFileSync(path.join(repoRoot, 'machines/laser/settings/machine.json'), 'utf8'),
+      fs.readFileSync(path.join(fixturesDir, 'laser-machine.json'), 'utf8'),
     );
     const laser = parseMachineConfig(laserRaw);
     expect(laser.name).toBe('laser');
@@ -156,7 +156,7 @@ describe('Zod schemas (machine.json & ui-layout.json)', () => {
     expect(laser.userActions[2]?.action).toBe(4); // coerced from string "4"
 
     const routerRaw = JSON.parse(
-      fs.readFileSync(path.join(repoRoot, 'machines/minirouter/settings/machine.json'), 'utf8'),
+      fs.readFileSync(path.join(fixturesDir, 'minirouter-machine.json'), 'utf8'),
     );
     const router = parseMachineConfig(routerRaw);
     expect(router.name).toBe('Minirouter');
@@ -322,21 +322,9 @@ describe('CncController deadman jog, callbacks, DRO & keyboard adapter', () => {
 });
 
 describe('parseToolTable (KMotionX Default.tbl)', () => {
-  it('parses real machines/laser/data/Default.tbl and machines/minirouter/data/Default.tbl', () => {
-    const repoRoot = path.resolve(__dirname, '../../..');
-    const laserTbl = fs.readFileSync(path.join(repoRoot, 'machines/laser/data/Default.tbl'), 'utf8');
-    const laserTools = parseToolTable(laserTbl);
-
-    // machines/laser/data/Default.tbl may be edited during live testing; assert structure
-    expect(laserTools.length).toBeGreaterThanOrEqual(4);
-    expect(laserTools.every((t) => Number.isFinite(t.number) && Number.isFinite(t.diameter))).toBe(
-      true,
-    );
-
-    const routerTbl = fs.readFileSync(
-      path.join(repoRoot, 'machines/minirouter/data/Default.tbl'),
-      'utf8',
-    );
+  it('parses real KMotionX Default.tbl fixture', () => {
+    const fixturesDir = path.resolve(__dirname, '__fixtures__');
+    const routerTbl = fs.readFileSync(path.join(fixturesDir, 'Default.tbl'), 'utf8');
     const routerTools = parseToolTable(routerTbl);
     expect(routerTools).toHaveLength(4);
     expect(routerTools[0]).toMatchObject({

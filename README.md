@@ -32,7 +32,6 @@ npm run dev
 - [Architecture](doc/architecture.md)
 - [Tech Stack](doc/tech-stack.md)
 - [PWA & LAN Deployment Plan](doc/pwa-lan-plan.md)
-- [Machine Configuration](machines/README.md)
 
 ---
 
@@ -88,47 +87,30 @@ cd "$HOME/src/KMotionXCNC"
 $HOME/.local/share/kmx/web/
 ```
 
-### 4. Prepare your machine configuration
+### 4. Machine configuration (managed by KMotionX)
 
-The repository includes two example machine directories:
-
-```text
-machines/laser/
-machines/minirouter/
-```
-
-These describe specific machines, not universal defaults. Review kinematics, axis calibration, limits, tool table, and configured actions (especially startup actions) before starting the backend.
-
-Keep your working configuration outside the source checkout. For example, to start from a copy of `machines/laser`:
-
-```sh
-cd "$HOME/src/KMotionXCNC"
-mkdir -p "$HOME/.kmotionx"
-test ! -e "$HOME/.kmotionx/laser" &&
-  cp -R machines/laser "$HOME/.kmotionx/laser"
-```
-
-The machine root contains:
+`make install` in **KMotionX** automatically seeds a default machine root at:
 
 ```text
-$HOME/.kmotionx/laser/
-├── data/                    # emc.var, Default.tbl, optional Kinematics.txt
-├── c-programs/              # Controller C programs
-├── gcode/                   # G-code files
+$HOME/.kmotionx/default-machine/
+├── data/                    # emc.var, Default.tbl, tool-images/ (optional Kinematics.txt)
+├── c-programs/              # Controller C programs (e.g. BlinkKFLOP.c)
+├── gcode/                   # CNC programs (.ngc, .h)
 └── settings/
-    ├── machine.json         # Machine settings and actions
-    ├── importcnf.json       # Import/CAM settings
-    ├── fonts/               # Optional .ttf/.otf fonts (Text generator & PDF text)
-    └── textures/
+    └── machine.json         # Machine settings and actions
 ```
 
-Create or edit `$HOME/.kmxrc` and set `machineDataPath` to the **absolute path** of your machine root (do not use `$HOME`, `~`, or quotes):
+Shared default 3D tool models are installed under `$HOME/.local/share/kmx/tool-images/` and served automatically as fallback by `kmxWeb`.
+
+> Review kinematics, axis calibration, soft limits, tool table, and actions before connecting physical hardware.
+
+To use a different machine root, create or edit `$HOME/.kmxrc` and set `machineDataPath` to the **absolute path** of your machine root (do not use `$HOME`, `~`, or quotes):
 
 ```ini
-machineDataPath=/Users/alex/.kmotionx/laser
+machineDataPath=/Users/alex/.kmotionx/my-mill
 ```
 
-You can print the exact path with `printf '%s\n' "$HOME/.kmotionx/laser"`. See [Machine configuration](machines/README.md) for more detail.
+See the [KMotionX Machine configuration guide](https://github.com/parhansson/KMotionX#machine-configuration) for more detail.
 
 ### 5. Start the backend bound to loopback
 

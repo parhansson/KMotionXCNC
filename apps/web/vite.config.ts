@@ -37,23 +37,14 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         navigateFallback: 'index.html',
-        // NEVER cache or intercept backend API, uploads, settings, or WebSocket endpoints
+        // NEVER cache or intercept backend API, uploads, settings, or WebSocket endpoints.
+        // Leaving runtimeCaching empty ensures the Service Worker does not call
+        // event.respondWith() for /api/* requests at all — the browser handles them directly.
         navigateFallbackDenylist: [
           /^\/api\//,
           /^\/upload/,
           /^\/settings\//,
           /^\/ws/,
-        ],
-        // Explicit network-only rules with zero background sync for all backend routes
-        runtimeCaching: [
-          {
-            urlPattern: ({ url }) =>
-              url.pathname.startsWith('/api/') ||
-              url.pathname.startsWith('/upload') ||
-              url.pathname.startsWith('/settings/') ||
-              url.pathname.startsWith('/ws'),
-            handler: 'NetworkOnly',
-          },
         ],
         cleanupOutdatedCaches: true,
         skipWaiting: false,

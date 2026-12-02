@@ -51,8 +51,8 @@ const STATE_BADGE_STYLES: Record<string, string> = {
 
 const NAV_TABS: { id: AppViewId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'cnc', label: 'CNC Control', icon: Sliders },
-  { id: 'cam', label: 'Import & CAM', icon: FolderInput },
   { id: 'kflop', label: 'KFLOP & Config', icon: Settings },
+  { id: 'cam', label: 'Import & CAM', icon: FolderInput },
   { id: 'generators', label: 'Generators', icon: Sparkles },
   { id: 'laser', label: 'Laser', icon: Flame },
 ];

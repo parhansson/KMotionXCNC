@@ -34,4 +34,16 @@ export interface FileStorage {
   writeFile(path: string, content: string | ArrayBuffer | Uint8Array | Blob): Promise<void>;
   uploadFile(path: string, content: string | ArrayBuffer | Uint8Array | Blob): Promise<string>;
   getResourceUrl(path: string): string;
+
+  /** Semantic machine resource APIs (backend owns all disk paths). */
+  getMachineConfig(): Promise<string>;
+  putMachineConfig(jsonText: string): Promise<void>;
+  getToolTable(): Promise<string>;
+  putToolTable(tblText: string): Promise<void>;
+  getKinematics(): Promise<string | null>;
+  putKinematics(txt: string): Promise<void>;
+  deleteKinematics(): Promise<void>;
+  listToolImages(): Promise<string[]>;
+  getToolImage(name: string): Promise<ArrayBuffer>;
+  putToolImage(name: string, data: ArrayBuffer | Uint8Array): Promise<void>;
 }

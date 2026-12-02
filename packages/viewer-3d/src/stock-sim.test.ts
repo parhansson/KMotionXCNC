@@ -280,9 +280,8 @@ describe('simulateStockRemoval', () => {
   });
 
   it('loads KMotionX VRML (.wrl) tool models without the giant Background skybox sphere', async () => {
-    const repoRoot = path.resolve(__dirname, '../../..');
     const wrlBuf = fs.readFileSync(
-      path.join(repoRoot, 'machines/laser/data/ToolImages/EndMill-z.wrl'),
+      path.resolve(__dirname, '__fixtures__/EndMill-z.wrl'),
     );
     const arrayBuffer = wrlBuf.buffer.slice(
       wrlBuf.byteOffset,

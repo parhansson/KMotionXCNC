@@ -1,12 +1,10 @@
 import { decodeStatusBinary, decodeTextMessage, encodeCallbackAck } from './decoder';
 import type { StatusWorkerRequest, StatusWorkerResponse } from './status.worker';
-import type { FileStorage, KmxTransport } from './transport';
+import type { KmxTransport } from './transport';
 import type {
   BackendCapabilities,
   ConnectionState,
   ControlMessage,
-  DirEntry,
-  DirListing,
   KmxRpcResponse,
   KmxStatus,
   RawLogEntry,
@@ -452,126 +450,5 @@ export class HttpWsTransport implements KmxTransport {
   onRawLog(listener: (entry: RawLogEntry) => void): () => void {
     this.rawLogListeners.add(listener);
     return () => this.rawLogListeners.delete(listener);
-  }
-}
-
-export interface HttpFileStorageOptions {
-  baseUrl?: string;
-  authToken?: string;
-  fetchImpl?: typeof fetch;
-}
-
-export class HttpFileStorage implements FileStorage {
-  private readonly baseUrl: string;
-  private authToken: string | undefined;
-  private readonly fetchImpl: typeof fetch;
-
-  constructor(options: HttpFileStorageOptions = {}) {
-    this.baseUrl = normalizeBaseUrl(options.baseUrl);
-    this.authToken = options.authToken;
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  }
-
-  setAuthToken(token: string | undefined): void {
-    this.authToken = token;
-  }
-
-  private buildHeaders(extra?: Record<string, string>): Record<string, string> {
-    const headers: Record<string, string> = { ...extra };
-    if (this.authToken) {
-      headers['Authorization'] = `Bearer ${this.authToken}`;
-    }
-    return headers;
-  }
-
-  async listDir(path: string): Promise<DirListing> {
-    const res = await this.fetchImpl(`${this.baseUrl}/api/kmx/listDir`, {
-      method: 'POST',
-      headers: this.buildHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ params: path }),
-    });
-    if (!res.ok) {
-      throw new Error(`listDir(${path}) failed (${res.status})`);
-    }
-    const raw = (await res.json()) as {
-      dir?: string;
-      files?: Array<{ name: string; type: number }>;
-      error?: string;
-    };
-    const files: DirEntry[] = (raw.files ?? []).map((entry) => ({
-      name: entry.name,
-      type: entry.type,
-      isDirectory: entry.type === 4,
-    }));
-    return {
-      dir: raw.dir ?? path,
-      files,
-      error: raw.error,
-    };
-  }
-
-  async readFile(path: string): Promise<string> {
-    const res = await this.fetchImpl(`${this.baseUrl}/api/kmx/openFile`, {
-      method: 'POST',
-      headers: this.buildHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ params: path }),
-    });
-    if (!res.ok) {
-      throw new Error(`openFile(${path}) failed (${res.status})`);
-    }
-    return res.text();
-  }
-
-  async readBinary(path: string): Promise<ArrayBuffer> {
-    const res = await this.fetchImpl(`${this.baseUrl}/api/kmx/openFile`, {
-      method: 'POST',
-      headers: this.buildHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ params: path }),
-    });
-    if (!res.ok) {
-      throw new Error(`openFile(${path}) failed (${res.status})`);
-    }
-    return res.arrayBuffer();
-  }
-
-  async writeFile(
-    path: string,
-    content: string | ArrayBuffer | Uint8Array | Blob,
-  ): Promise<void> {
-    await this.uploadFile(path, content);
-  }
-
-  async uploadFile(
-    path: string,
-    content: string | ArrayBuffer | Uint8Array | Blob,
-  ): Promise<string> {
-    const formData = new FormData();
-    let blob: Blob;
-    if (content instanceof Blob) {
-      blob = content;
-    } else if (typeof content === 'string') {
-      blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    } else if (content instanceof Uint8Array) {
-      blob = new Blob([content.slice().buffer], { type: 'application/octet-stream' });
-    } else {
-      blob = new Blob([content], { type: 'application/octet-stream' });
-    }
-    formData.append('file', blob, path);
-
-    const res = await this.fetchImpl(`${this.baseUrl}/upload`, {
-      method: 'POST',
-      headers: this.buildHeaders(),
-      body: formData,
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`uploadFile(${path}) failed (${res.status}): ${text}`);
-    }
-    return res.text();
-  }
-
-  getResourceUrl(path: string): string {
-    const clean = path.replace(/^\/+/, '');
-    return `${this.baseUrl}/${clean}`;
   }
 }
