@@ -315,6 +315,19 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [gcodeText, dialect, transpileMode, blockDelete, machineConfig, toolTable]);
 
+  // Log cutter radius compensation warnings to the Logs panel (deduplicated per unique warning set)
+  const lastCompWarnKeyRef = useRef('');
+  useEffect(() => {
+    const key = compWarnings.join('\n');
+    if (key === lastCompWarnKeyRef.current) return;
+    lastCompWarnKeyRef.current = key;
+    if (compWarnings.length === 0) return;
+    const store = controller.store.getState();
+    for (const warning of compWarnings) {
+      store.appendLog('error', `[Radius Comp] ${warning}`);
+    }
+  }, [controller, compWarnings]);
+
   // Sync compiled Heidenhain RS274 output into controller store outside render
   useEffect(() => {
     if (dialect !== 'heidenhain') return;

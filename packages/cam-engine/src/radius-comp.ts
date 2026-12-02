@@ -40,6 +40,9 @@ interface Vec2 {
 interface OffsetEntry {
   original: IgmSegment;
   offset: IgmSegment;
+  /** Immutable untrimmed offset endpoints used for exact line-line intersection math. */
+  rawStart: Vec8;
+  rawEnd: Vec8;
   comp: 'left' | 'right';
   radius: number;
   /** Outgoing tangent unit vector at `original.start`. */
@@ -103,6 +106,8 @@ function buildOffsetEntry(
       return {
         original: seg,
         offset: { ...seg, start: offStart, end: offEnd },
+        rawStart: cloneVec8(offStart),
+        rawEnd: cloneVec8(offEnd),
         comp,
         radius: r,
         tStart: { x: 0, y: 0 },
@@ -131,6 +136,8 @@ function buildOffsetEntry(
     return {
       original: seg,
       offset: { ...seg, start: offStart, end: offEnd },
+      rawStart: cloneVec8(offStart),
+      rawEnd: cloneVec8(offEnd),
       comp,
       radius: r,
       tStart: { x: tx, y: ty },
@@ -141,9 +148,13 @@ function buildOffsetEntry(
 
   // Arc segment (G17 XY plane)
   if (seg.plane !== 'G17') {
+    const s = cloneVec8(seg.start);
+    const e = cloneVec8(seg.end);
     return {
       original: seg,
-      offset: { ...seg, start: cloneVec8(seg.start), end: cloneVec8(seg.end) },
+      offset: { ...seg, start: s, end: e },
+      rawStart: cloneVec8(s),
+      rawEnd: cloneVec8(e),
       comp,
       radius: r,
       tStart: { x: 1, y: 0 },
@@ -161,9 +172,13 @@ function buildOffsetEntry(
   const R = Math.hypot(rsx, rsy);
 
   if (R < EPS) {
+    const s = cloneVec8(seg.start);
+    const e = cloneVec8(seg.end);
     return {
       original: seg,
-      offset: { ...seg, start: cloneVec8(seg.start), end: cloneVec8(seg.end) },
+      offset: { ...seg, start: s, end: e },
+      rawStart: cloneVec8(s),
+      rawEnd: cloneVec8(e),
       comp,
       radius: r,
       tStart: { x: 1, y: 0 },
@@ -214,6 +229,8 @@ function buildOffsetEntry(
       end: offEnd,
       center: { ...seg.center },
     },
+    rawStart: cloneVec8(offStart),
+    rawEnd: cloneVec8(offEnd),
     comp,
     radius: r,
     tStart,
@@ -377,86 +394,237 @@ export function applyRadiusCompensation(
         );
       }
 
-      // Stitch consecutive entries with inside-corner intersection or outside-corner arc
-      for (let eIdx = 0; eIdx < entries.length; eIdx++) {
-        const curr = entries[eIdx]!;
-        const next = eIdx + 1 < entries.length ? entries[eIdx + 1]! : null;
+      // Stitch consecutive entries using a stack-based trimmer so tight inside corners
+      // (e.g. G41/G42 on concave polyline fillets where R_fillet < tool_radius) never invert
+      // segments into backwards bowtie/inverted arcs.
+      type StitchedItem =
+        | { kind: 'entry'; entry: OffsetEntry; origIndex: number }
+        | { kind: 'bridge'; seg: IgmSegment };
 
-        if (!next) {
-          outSegments.push(curr.offset);
+      const stack: StitchedItem[] = [];
+      let gougeCollapsedWarned = false;
+
+      // Only pop the top entry if it belongs to the current concave run (never pop past a bridge/outside corner/vertical move)
+      const canPopTopEntry = (): boolean => {
+        if (stack.length < 2) return false;
+        const prev = stack[stack.length - 2]!;
+        return prev.kind === 'entry' && !prev.entry.isVerticalOnly && prev.entry.original.kind !== 'rapid';
+      };
+
+      const popTopEntry = () => {
+        if (stack.length > 0 && stack[stack.length - 1]!.kind === 'entry') {
+          stack.pop();
+        }
+      };
+
+      for (let eIdx = 0; eIdx < entries.length; eIdx++) {
+        const next = entries[eIdx]!;
+
+        if (stack.length === 0) {
+          stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
           continue;
         }
 
-        // Pure vertical move: connect directly to next start
-        if (curr.isVerticalOnly || next.isVerticalOnly) {
-          outSegments.push(curr.offset);
+        let placed = false;
+        while (stack.length > 0) {
+          const topItem = stack[stack.length - 1]!;
+          if (topItem.kind !== 'entry') {
+            stack.pop();
+            continue;
+          }
+          const curr = topItem.entry;
+
+          // Pure vertical move or rapid move: break planar corner trimming cleanly
+          if (
+            curr.isVerticalOnly ||
+            next.isVerticalOnly ||
+            curr.original.kind === 'rapid' ||
+            next.original.kind === 'rapid'
+          ) {
+            if (next.isVerticalOnly && !curr.isVerticalOnly) {
+              next.offset.start = {
+                ...next.offset.start,
+                x: curr.offset.end.x,
+                y: curr.offset.end.y,
+              };
+              next.offset.end = {
+                ...next.offset.end,
+                x: curr.offset.end.x,
+                y: curr.offset.end.y,
+              };
+            } else {
+              const gap = Math.hypot(
+                next.offset.start.x - curr.offset.end.x,
+                next.offset.start.y - curr.offset.end.y,
+              );
+              if (gap > EPS) {
+                stack.push({
+                  kind: 'bridge',
+                  seg: makeConnectorLine(curr.offset.end, next.offset.start, next.original),
+                });
+              }
+            }
+            stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
+            placed = true;
+            break;
+          }
+
+          const side = curr.comp === 'left' ? 1 : -1;
+          const cross = curr.tEnd.x * next.tStart.y - curr.tEnd.y * next.tStart.x;
+          const isAdjacent = topItem.origIndex === eIdx - 1;
           const gap = Math.hypot(
             next.offset.start.x - curr.offset.end.x,
             next.offset.start.y - curr.offset.end.y,
           );
-          if (gap > EPS) {
-            outSegments.push(makeConnectorLine(curr.offset.end, next.offset.start, next.original));
+
+          if (isAdjacent && gap < 1e-4) {
+            stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
+            placed = true;
+            break;
           }
-          continue;
+
+          const dot = curr.tEnd.x * next.tStart.x + curr.tEnd.y * next.tStart.y;
+
+          if (
+            side * cross > 1e-4 &&
+            dot > -0.98 &&
+            curr.offset.type === 'line' &&
+            next.offset.type === 'line'
+          ) {
+            // Inside line-line corner: intersect immutable untrimmed offset lines
+            const ix = intersectLines2D(
+              curr.rawStart,
+              curr.rawEnd,
+              next.rawStart,
+              next.rawEnd,
+            );
+            if (ix) {
+              const currRawLen = Math.hypot(
+                curr.rawEnd.x - curr.rawStart.x,
+                curr.rawEnd.y - curr.rawStart.y,
+              );
+              const nextRawLen = Math.hypot(
+                next.rawEnd.x - next.rawStart.x,
+                next.rawEnd.y - next.rawStart.y,
+              );
+              const currFromRawStart =
+                (ix.x - curr.rawStart.x) * curr.tStart.x +
+                (ix.y - curr.rawStart.y) * curr.tStart.y;
+              const nextFromRawStart =
+                (ix.x - next.rawStart.x) * next.tStart.x +
+                (ix.y - next.rawStart.y) * next.tStart.y;
+              const miterTol = Math.max(curr.radius, next.radius) * 2;
+
+              // On a genuine inside-corner trim, ix must lie at/before curr.rawEnd and
+              // at/after next.rawStart, and remain local to the corner (never a far-away near-parallel spike).
+              const isLocalInsideTrim =
+                currFromRawStart <= currRawLen + 1e-3 &&
+                nextFromRawStart >= -1e-3 &&
+                currFromRawStart >= -miterTol &&
+                nextFromRawStart <= nextRawLen + miterTol;
+
+              if (isLocalInsideTrim) {
+                const currLen =
+                  (ix.x - curr.offset.start.x) * curr.tStart.x +
+                  (ix.y - curr.offset.start.y) * curr.tStart.y;
+                const nextLen =
+                  (next.rawEnd.x - ix.x) * next.tStart.x +
+                  (next.rawEnd.y - ix.y) * next.tStart.y;
+
+                if (currLen <= EPS) {
+                  // Trimming curr to ix would invert curr -> pop curr if within the same concave run
+                  if (canPopTopEntry()) {
+                    if (!gougeCollapsedWarned) {
+                      gougeCollapsedWarned = true;
+                      const lineInfo =
+                        curr.original.sourceRef && 'line' in curr.original.sourceRef
+                          ? `Line ${curr.original.sourceRef.line}: `
+                          : '';
+                      warnings.push(
+                        `${lineInfo}Cutter radius (${curr.radius.toFixed(2)} mm) exceeds tight inside corner curvature — collapsed inverted segments to prevent gouge.`,
+                      );
+                    }
+                    popTopEntry();
+                    continue;
+                  }
+                  // Cannot pop further back (boundary of concave run): fall through to clean connector
+                } else if (nextLen <= EPS) {
+                  // next is completely swallowed behind ix (would invert) -> skip next, keep curr
+                  if (!gougeCollapsedWarned) {
+                    gougeCollapsedWarned = true;
+                    const lineInfo =
+                      next.original.sourceRef && 'line' in next.original.sourceRef
+                        ? `Line ${next.original.sourceRef.line}: `
+                        : '';
+                    warnings.push(
+                      `${lineInfo}Cutter radius (${next.radius.toFixed(2)} mm) exceeds tight inside corner curvature — collapsed inverted segments to prevent gouge.`,
+                    );
+                  }
+                  placed = true;
+                  break;
+                } else {
+                  curr.offset.end = { ...curr.offset.end, x: ix.x, y: ix.y };
+                  next.offset.start = { ...next.offset.start, x: ix.x, y: ix.y };
+                  stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
+                  placed = true;
+                  break;
+                }
+              }
+            }
+          }
+
+          if (side * cross < -1e-4) {
+            // Outside corner: roll smoothly around programmed corner with a G17 arc of radius r
+            if (gap >= 1e-4) {
+              stack.push({
+                kind: 'bridge',
+                seg: isAdjacent
+                  ? makeCornerArc(
+                      curr.offset.end,
+                      next.offset.start,
+                      curr.original.end,
+                      side > 0, // Left comp turning right rolls CW; right comp turning left rolls CCW
+                      next.original,
+                    )
+                  : makeConnectorLine(curr.offset.end, next.offset.start, next.original),
+              });
+            }
+            stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
+            placed = true;
+            break;
+          }
+
+          // Tangent / inside arc-line / anti-parallel / miter-clamped: connect cleanly
+          if (gap >= 1e-4) {
+            stack.push({
+              kind: 'bridge',
+              seg: makeConnectorLine(curr.offset.end, next.offset.start, next.original),
+            });
+          }
+          stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
+          placed = true;
+          break;
         }
 
-        const gap = Math.hypot(
-          next.offset.start.x - curr.offset.end.x,
-          next.offset.start.y - curr.offset.end.y,
-        );
-
-        if (gap < 1e-4) {
-          outSegments.push(curr.offset);
-          continue;
+        if (!placed) {
+          stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
         }
+      }
 
-        const side = curr.comp === 'left' ? 1 : -1;
-        const cross = curr.tEnd.x * next.tStart.y - curr.tEnd.y * next.tStart.x;
-
-        if (side * cross < -1e-4) {
-          // Outside corner: roll smoothly around programmed corner with a G17 arc of radius r
-          outSegments.push(curr.offset);
-          outSegments.push(
-            makeCornerArc(
-              curr.offset.end,
-              next.offset.start,
-              curr.original.end,
-              side > 0, // Left comp turning right rolls CW; right comp turning left rolls CCW
-              next.original,
-            ),
-          );
-        } else if (
-          side * cross > 1e-4 &&
-          curr.offset.type === 'line' &&
-          next.offset.type === 'line'
-        ) {
-          // Inside line-line corner: trim both offset lines to their exact intersection
-          const ix = intersectLines2D(
-            curr.offset.start,
-            curr.offset.end,
-            next.offset.start,
-            next.offset.end,
-          );
-          const corner = curr.original.end;
-          const miterLimit = Math.max(curr.radius, next.radius) * 4;
-          if (ix && Math.hypot(ix.x - corner.x, ix.y - corner.y) <= miterLimit) {
-            curr.offset.end = { ...curr.offset.end, x: ix.x, y: ix.y };
-            next.offset.start = { ...next.offset.start, x: ix.x, y: ix.y };
-            outSegments.push(curr.offset);
-          } else {
-            outSegments.push(curr.offset);
-            outSegments.push(makeConnectorLine(curr.offset.end, next.offset.start, next.original));
-          }
+      // Emit stitched segments from stack
+      let lastEmittedEntry: OffsetEntry | null = null;
+      for (const item of stack) {
+        if (item.kind === 'entry') {
+          outSegments.push(item.entry.offset);
+          lastEmittedEntry = item.entry;
         } else {
-          // Tangent / inside arc-line / radius change: connect cleanly
-          outSegments.push(curr.offset);
-          outSegments.push(makeConnectorLine(curr.offset.end, next.offset.start, next.original));
+          outSegments.push(item.seg);
         }
       }
 
       // Lead-out: if next segment is uncompensated, update its start to the last offset end
       // (or emit a smooth ramp line if the chain ends the program)
-      const lastEntry = entries[entries.length - 1]!;
+      const lastEntry = lastEmittedEntry ?? entries[entries.length - 1]!;
       const afterSeg = i < segs.length ? segs[i]! : null;
       if (afterSeg) {
         const afterGap = Math.hypot(

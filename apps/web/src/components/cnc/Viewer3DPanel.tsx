@@ -134,6 +134,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     geometry: MeshGeometryData;
   } | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
+  const [compWarningsDismissed, setCompWarningsDismissed] = useState(false);
+
+  const compWarningsKey = compWarnings.join('\n');
+  useEffect(() => {
+    setCompWarningsDismissed(false);
+  }, [compWarningsKey]);
 
   // Stock definition popover state (equivalent to BLK FORM in G-code mode)
   const [stockPopoverOpen, setStockPopoverOpen] = useState(false);
@@ -590,9 +596,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         onChange={handleLoad3dFile}
       />
 
-      {/* Floating Toolbar */}
-      <div className="pointer-events-none absolute left-2 right-2 top-2 z-10 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 p-1 shadow backdrop-blur-sm">
+      {/* Floating Toolbar & Non-Overlapping Notice Stack */}
+      <div className="pointer-events-none absolute left-2 right-2 top-2 z-10 flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="pointer-events-auto flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 p-1 shadow backdrop-blur-sm">
           {(['top', 'front', 'iso', 'fit'] as const).map((preset) => (
             <button
               key={preset}
@@ -776,6 +783,38 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             </button>
           )}
         </div>
+        </div>
+
+        {/* Model load error or dismissible radius-comp warning toast (always below toolbar, never covers buttons) */}
+        {modelError && (
+          <div className="pointer-events-auto self-start flex items-center gap-2 rounded border border-red-500/40 bg-red-950/90 px-2.5 py-1 text-[11px] text-red-200 shadow">
+            <span>{modelError}</span>
+            <button
+              type="button"
+              onClick={() => setModelError(null)}
+              title="Dismiss error"
+              className="shrink-0 rounded p-0.5 hover:bg-red-500/20 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+        {!modelError && !compWarningsDismissed && compWarnings.length > 0 && (
+          <div className="pointer-events-auto self-start flex items-start gap-2 max-w-md rounded border border-amber-500/40 bg-amber-950/90 px-2.5 py-1 text-[11px] text-amber-200 shadow">
+            <span>
+              {compWarnings[0]}
+              {compWarnings.length > 1 ? ` (+${compWarnings.length - 1} more — see Logs)` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCompWarningsDismissed(true)}
+              title="Dismiss warning (details remain in Logs)"
+              className="mt-0.5 shrink-0 rounded p-0.5 hover:bg-amber-500/20 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Stock / BLK FORM Popover */}
@@ -1052,22 +1091,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               </button>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Model load error or radius-comp warning toast */}
-      {modelError && (
-        <div className="absolute left-2 top-12 z-10 flex items-center gap-2 rounded border border-red-500/40 bg-red-950/90 px-2.5 py-1 text-[11px] text-red-200 shadow">
-          <span>{modelError}</span>
-          <button type="button" onClick={() => setModelError(null)} className="hover:text-white">
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      )}
-      {!modelError && compWarnings.length > 0 && (
-        <div className="absolute left-2 top-12 z-10 max-w-md rounded border border-amber-500/40 bg-amber-950/90 px-2.5 py-1 text-[11px] text-amber-200 shadow">
-          {compWarnings[0]}
-          {compWarnings.length > 1 ? ` (+${compWarnings.length - 1} more)` : ''}
         </div>
       )}
 
