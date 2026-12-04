@@ -15,9 +15,11 @@ import {
   Square,
 } from 'lucide-react';
 import {
+  getDxfInsUnitsLabel,
   parseDxfToIgm,
   parsePdfToIgm,
   parseSvgToIgm,
+  type DxfUnitOverride,
 } from '@kmxcnc/cad-importers';
 import {
   defaultPostProcessorRegistry,
@@ -122,6 +124,29 @@ export interface ImportCamViewProps {
 const GCODE_EXTENSIONS = new Set(['nc', 'ngc', 'gcode', 'gco', 'tap', 'cnc', 'txt']);
 const PDF_EXTENSIONS = new Set(['pdf', 'ai']);
 
+const DXF_DRAWING_SCALES: Array<{ label: string; value: number }> = [
+  { label: '1:1 (100%)', value: 1 },
+  { label: '1:2 (50%)', value: 0.5 },
+  { label: '1:5 (20%)', value: 0.2 },
+  { label: '1:10 (10%)', value: 0.1 },
+  { label: '1:20 (5%)', value: 0.05 },
+  { label: '1:50 (2%)', value: 0.02 },
+  { label: '1:100 (1%)', value: 0.01 },
+  { label: '2:1 (200%)', value: 2 },
+  { label: '5:1 (500%)', value: 5 },
+  { label: '10:1 (1000%)', value: 10 },
+];
+
+const DXF_UNIT_OPTIONS: Array<{ label: string; value: DxfUnitOverride }> = [
+  { label: 'Millimeters (mm) — ×1', value: 'mm' },
+  { label: 'Inches (in) — ×25.4', value: 'in' },
+  { label: 'Centimeters (cm) — ×10', value: 'cm' },
+  { label: 'Meters (m) — ×1000', value: 'm' },
+  { label: 'Feet (ft) — ×304.8', value: 'ft' },
+  { label: 'Points (72 DPI / pt) — ×0.3528', value: 'pt' },
+  { label: 'Pixels (96 DPI / px) — ×0.2646', value: 'px96' },
+];
+
 export const ImportCamView: React.FC<ImportCamViewProps> = ({
   theme,
   machineBounds,
@@ -146,6 +171,9 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   const [pdfIgm, setPdfIgm] = useState<IgmDocument | null>(null);
   const [pdfWarnings, setPdfWarnings] = useState<string[]>([]);
   const [pdfLoading, setPdfLoading] = useState(false);
+  const [dxfUseInsUnits, setDxfUseInsUnits] = useState(true);
+  const [dxfDrawingScale, setDxfDrawingScale] = useState(1);
+  const [dxfUnitOverride, setDxfUnitOverride] = useState<DxfUnitOverride>('mm');
   const [dragging, setDragging] = useState(false);
 
   // Layer visibility & per-layer laser preset overrides
@@ -322,13 +350,26 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     try {
       setParseError(null);
       if (sourceFormat === 'svg') return parseSvgToIgm(rawText);
-      if (sourceFormat === 'dxf') return parseDxfToIgm(rawText);
+      if (sourceFormat === 'dxf') {
+        return parseDxfToIgm(rawText, {
+          useInsUnits: dxfUseInsUnits,
+          ...(dxfUseInsUnits ? { scale: dxfDrawingScale } : { units: dxfUnitOverride }),
+        });
+      }
       return parseGcodeToIgm(rawText);
     } catch (err) {
       setParseError(err instanceof Error ? err.message : String(err));
       return null;
     }
-  }, [rawText, sourceFormat, pdfIgm, dialectPipeline]);
+  }, [
+    rawText,
+    sourceFormat,
+    pdfIgm,
+    dialectPipeline,
+    dxfUseInsUnits,
+    dxfDrawingScale,
+    dxfUnitOverride,
+  ]);
 
   const optimizedIgm = useMemo<IgmDocument | null>(() => {
     if (!parsedIgm) return null;
@@ -570,6 +611,78 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           )}
           {parseError && <div className="text-xs text-red-400">{parseError}</div>}
         </div>
+
+        {/* DXF Import Options */}
+        {sourceFormat === 'dxf' && (
+          <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
+            <div className="flex items-center justify-between gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              <span className="flex items-center gap-1.5">
+                <FileType className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                DXF Options
+              </span>
+              {parsedIgm && Number.isFinite(parsedIgm.bounds.min.x) && (
+                <span className="font-mono-tabular text-[11px] font-normal normal-case text-[var(--text-muted)]">
+                  {(parsedIgm.bounds.max.x - parsedIgm.bounds.min.x).toFixed(1)} ×{' '}
+                  {(parsedIgm.bounds.max.y - parsedIgm.bounds.min.y).toFixed(1)} mm
+                </span>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={dxfUseInsUnits}
+                onChange={(e) => setDxfUseInsUnits(e.target.checked)}
+              />
+              <span>
+                Use DXF <code className="font-mono-tabular">$INSUNITS</code>{' '}
+                <span className="text-[var(--text-muted)]">
+                  (
+                  {getDxfInsUnitsLabel(
+                    typeof parsedIgm?.metadata?.insUnits === 'number'
+                      ? parsedIgm.metadata.insUnits
+                      : undefined,
+                  )}
+                  )
+                </span>
+              </span>
+            </label>
+
+            {dxfUseInsUnits ? (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-secondary)]">Drawing Scale</span>
+                <select
+                  value={dxfDrawingScale}
+                  onChange={(e) => setDxfDrawingScale(Number(e.target.value))}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs text-[var(--text-primary)]"
+                >
+                  {DXF_DRAWING_SCALES.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Source Units (override $INSUNITS)
+                </span>
+                <select
+                  value={dxfUnitOverride}
+                  onChange={(e) => setDxfUnitOverride(e.target.value as DxfUnitOverride)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs text-[var(--text-primary)]"
+                >
+                  {DXF_UNIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </section>
+        )}
 
         {/* PDF Import Options */}
         {sourceFormat === 'pdf' && (
