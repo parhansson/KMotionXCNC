@@ -32,6 +32,7 @@ import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
 import { generatorsPlugin } from '@kmxcnc/plugin-generators';
 import { heidenhainPlugin } from '@kmxcnc/plugin-heidenhain';
+import { prototrakPlugin } from '@kmxcnc/plugin-prototrak';
 import type { ConnectionSettings } from '../components/modals/ConnectionModal';
 
 const CONN_STORAGE_KEY = 'kmxcnc:connection-settings:v1';
@@ -113,6 +114,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     reg.register(laserPlugin);
     reg.register(generatorsPlugin);
     reg.register(heidenhainPlugin);
+    reg.register(prototrakPlugin);
     return reg;
   }, []);
 

@@ -45,7 +45,7 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
 
 ### Implemented
 - **Multi-Dialect Program Handling**:
-  - Open, edit, save, save-as, and syntax-highlight both **RS274 G-code** (`.ngc`, `.nc`, `.gcode`) and **Heidenhain Klartext** (`.h`, `.H`).
+  - Open, edit, save, save-as, and syntax-highlight **RS274 G-code** (`.ngc`, `.nc`, `.gcode`), **Heidenhain Klartext** (`.h`, `.H`), and **ProtoTRAK MX3** (`.mx3`, `.cam`).
   - Reactive re-parsing on edits to update pre-flight analysis and 3D visualization.
 - **RS274 G-Code Dialect (Built-In Native Target)**:
   - 8-axis modal evaluator (`G0–G3`, `G17–G19`, `G20/G21`, `G40–G42` + `D<n>`, `G90/G91`, `I/J/K/R` helical arcs).
@@ -55,8 +55,11 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
   - Parses `BEGIN/END PGM`, `BLK FORM`, `TOOL CALL`, `L`/`CC`/`C`/`CR`/`LP`/`CP`, `LBL`/`CALL LBL REP`, `Q`-parameters/`FN 0–12`, `CYCL DEF`/`CYCL CALL` (drilling, datum shift, mirroring, rotation, bolt-hole circle, rectangular/circular pockets), and `RL`/`RR`/`R0`.
   - Live **Side-by-Side RS274** transpilation in **Structured** (preserving `O`/`M98`/`#`/`G81–G83`) or **Flattened** mode, with automatic shadow `.h.ngc` upload for execution while keeping the primary `.h` program active.
   - Bidirectional `lineMap` (`compiledLine ↔ sourceLine`) for live execution tracking and 3D picking.
+- **ProtoTRAK MX3 Dialect (`.mx3`, `.cam`) *(preliminary)***:
+  - Parses Southwestern Industries ASCII conversational event format (`PN` header, `G20`/`G21`, `G100` position/drill/peck-drill, `G101` mill, `G102`/`G103` arcs, `G104` bolt-hole circle, `G105`/`G106` pockets, `G107` frames, `G108` repeat, `G109` mirror, `TC0–TC2`, `T<n>`, `M02`/`%`).
+  - Evaluates to IGM with bidirectional `lineMap`, transpiles to RS274 (`Structured` / `Flattened`), and converts to/from any registered dialect via `IgmProgram`. *(Note: native binary `.MX3` pendant files are proprietary; ASCII `.CAM`/event field details should be verified against an official SWI CAD/CAM Interface Manual or sample machine file.)*
 - **N-to-N Dialect Conversion via `IgmProgram`** (see [specs/igm-program.md](./specs/igm-program.md)):
-  - Capability-based partial lowering converts programs between any registered dialects (e.g. RS274 ↔ Heidenhain Klartext), preserving subroutines, parameters, and drilling cycles where supported by the target dialect.
+  - Capability-based partial lowering converts programs between any registered dialects (e.g. RS274 ↔ Heidenhain Klartext ↔ ProtoTRAK MX3), preserving subroutines, parameters, and drilling cycles where supported by the target dialect.
 
 ### Planned / Undone
 - **Expanded `IgmProgram` IR**: Native IR representation for pocket milling, bolt-hole patterns, polar moves, conditionals (`IF`/`GOTO`/`WHILE`), and coordinate transforms (rotation, mirroring, scaling, datum shift) so legacy special-case transpilation can be fully retired.
@@ -78,6 +81,7 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
   - **Mill / Router (RS274)**: Safe Z, cut depth, multipass, and structured `IgmProgram` output.
   - **Laser PPI**: `M100 P... Q...`, `M3`/`M5`, multipass, material presets, and **per-layer overrides** (material, power/PPI, feed, passes).
   - **Heidenhain Klartext**: Native `.h` output (`BEGIN/END PGM`, `BLK FORM`, `TOOL CALL`, `L`/`CC`/`C`, `LBL`/`CALL LBL REP`).
+  - **ProtoTRAK MX3**: ASCII `.mx3`/`.cam` output (`PN... G20/G21;`, `G100`–`G103`, `TC0–TC2`, `T<n>`, `M02;`, `%`).
 - **Job Project Schema**: Validated schema for lightweight `*.kmxjob.json` project files.
 
 ### Planned / Undone

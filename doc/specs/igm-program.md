@@ -229,7 +229,10 @@ Den generiska motorn `convertProgramBetweenDialects` (`apps/web/src/lib/dialect-
 3. **Heidenhain Dialect Plugin (`@kmxcnc/plugin-heidenhain`):**
    - `plugins/heidenhain/src/program-bridge.ts` (`HEIDENHAIN_KLARTEXT_CAPABILITIES`, `heidenhainAstToProgram`, `emitHeidenhainFromProgram`)
    - Kopplat till `heidenhainDialect` i `plugins/heidenhain/src/plugin.ts`
-4. **Generisk N-till-N-konvertering i webbappen:**
+4. **ProtoTRAK MX3 Dialect Plugin (`@kmxcnc/plugin-prototrak`, preliminär ASCII `.mx3`/`.cam`):**
+   - `plugins/prototrak/src/program-bridge.ts` (`PROTOTRAK_MX3_CAPABILITIES`, `prototrakAstToProgram`, `emitPrototrakFromProgram`)
+   - Kopplat till `prototrakDialect` i `plugins/prototrak/src/plugin.ts` (bevarar `drill`/`peck_drill` som `G100` och rullar automatiskt ut subrutiner/parametrar vid export till MX3)
+5. **Generisk N-till-N-konvertering i webbappen:**
    - `apps/web/src/lib/dialect-converter.ts` (`listConvertTargets`, `convertProgramBetweenDialects`)
    - **`Convert`**-meny i `GcodeEditorPanel` / `CncWorkspaceView` samt strukturerad `.ngc → .h` i `ImportCamView`
 

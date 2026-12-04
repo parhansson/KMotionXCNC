@@ -51,7 +51,7 @@ Detta dokument beskriver **hur den här webbimplementationen av KMotionXCNC** re
 | **3D-motor** | **Three.js (r172+)** | Babylon.js, ren WebGL2/WebGPU | Moget för CAD/verktygsbanor, färdiga tree-shakable loaders (`STL`, `3MF`, `VRML`/`.wrl` kompatibelt med `KMotionCNC`, `OBJ`), `BufferGeometry` och on-demand-rendering. Bakom `ToolpathRendererRegistry` så en ren WebGPU- eller WebGL2-adapter kan läggas till senare. |
 | **Cut Simulation** | **Egna TS-motorer i Web Worker** (`2.5D`, `4-axis cyl`, `3D Voxel SDF`) | Boolean CSG-bibliotek, WASM (Rust/C++), WebGPU Compute | Undviker tung och instabil mesh-CSG; gles `8×8×8`-SDF med Dual Contouring ger skarpa 90°-hörn i ren TS utan byggkomplexitet. *WASM* och *WebGPU Compute* är planerade prestandasteg för `512³+` (se [specs/voxel-cut-sim.md](./specs/voxel-cut-sim.md)). |
 | **STEP-import** | *(Ej infört)* | `occt-import-js` (OpenCASCADE WASM) | Kan lazy-loadas i Web Worker (0 kB i grundbundlen) vid behov. |
-| **Kod-editor** | **CodeMirror 6** | Monaco Editor | Liten bundle, starkt touch-/surfplattestöd, virtuell rendering för 100 000+ rader och enkel API för egna lättvikts-highlighters (RS274, Klartext) + `@codemirror/lang-cpp`. *Monaco* är för tung för en PWA och svagare på touch. |
+| **Kod-editor** | **CodeMirror 6** | Monaco Editor | Liten bundle, starkt touch-/surfplattestöd, virtuell rendering för 100 000+ rader och enkel API för egna lättvikts-highlighters (RS274, Klartext, ProtoTRAK MX3) + `@codemirror/lang-cpp`. *Monaco* är för tung för en PWA och svagare på touch. |
 
 ### 2.5 CAD-import, CAM, Transport och PWA
 
@@ -82,6 +82,7 @@ KMotionXCNC/
 ├── plugins/
 │   ├── rs274/               # Inbyggd måldialekt (@kmxcnc/plugin-rs274): parser, IgmProgram-emitter, RS274_KMOTIONX_CAPABILITIES, MillPostProcessor, CM6-syntax
 │   ├── heidenhain/          # Heidenhain Klartext (@kmxcnc/plugin-heidenhain): AST, parser, evaluator, transpiler, program-bridge, postprocessor, CM6-syntax
+│   ├── prototrak/           # ProtoTRAK MX3 (@kmxcnc/plugin-prototrak): AST, parser, evaluator, transpiler, program-bridge, postprocessor, CM6-syntax (preliminär ASCII .mx3/.cam)
 │   ├── kflop/               # KFLOP/Kogna-modul (@kmxcnc/plugin-kflop): MOTION_PARAMS, I/O-pinouts, ADC/DAC/PWM, trådar, C-programeditor
 │   ├── laser/               # Laser-modul (@kmxcnc/plugin-laser): PPI-kalkylator, materialpresets, LaserPostProcessor (per-lager overrides)
 │   └── generators/          # Parametriska generatorer (@kmxcnc/plugin-generators): Mitre Box, Text Path, Jigsaw, Pattern, Cipher Wheel

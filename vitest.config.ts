@@ -16,6 +16,7 @@ export default defineConfig({
       '@kmxcnc/plugin-laser': path.resolve(__dirname, 'plugins/laser/src/index.ts'),
       '@kmxcnc/plugin-generators': path.resolve(__dirname, 'plugins/generators/src/index.ts'),
       '@kmxcnc/plugin-heidenhain': path.resolve(__dirname, 'plugins/heidenhain/src/index.ts'),
+      '@kmxcnc/plugin-prototrak': path.resolve(__dirname, 'plugins/prototrak/src/index.ts'),
     },
   },
   test: {

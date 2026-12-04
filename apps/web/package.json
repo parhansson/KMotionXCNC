@@ -24,6 +24,7 @@
     "@kmxcnc/plugin-heidenhain": "*",
     "@kmxcnc/plugin-kflop": "*",
     "@kmxcnc/plugin-laser": "*",
+    "@kmxcnc/plugin-prototrak": "*",
     "@kmxcnc/plugin-rs274": "*",
     "@kmxcnc/plugin-sdk": "*",
     "@kmxcnc/viewer-3d": "*",

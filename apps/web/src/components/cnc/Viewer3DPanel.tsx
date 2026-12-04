@@ -77,6 +77,9 @@ function sourceRefMatches(a: SourceRef | undefined, b: SourceRef): boolean {
   if (!a || a.kind !== b.kind) return false;
   if (a.kind === 'gcode' && b.kind === 'gcode') return a.line === b.line;
   if (a.kind === 'heidenhain' && b.kind === 'heidenhain') return a.line === b.line;
+  if (a.kind === 'dialect' && b.kind === 'dialect') {
+    return a.dialect === b.dialect && a.line === b.line;
+  }
   return false;
 }
 
