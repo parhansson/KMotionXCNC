@@ -1,7 +1,9 @@
 import {
   type AxisName,
   type IgmAxisExpr,
+  type IgmCompareOp,
   type IgmCycleSpec,
+  type IgmDrillCycleSpec,
   type IgmExpr,
   type IgmOp,
   type IgmProgram,
@@ -19,7 +21,20 @@ export const HEIDENHAIN_KLARTEXT_CAPABILITIES: PostCapabilities = {
   params: true,
   conditionals: true,
   mixedAbsIncPerBlock: true,
-  cycles: ['drill', 'peck_drill'],
+  polar: true,
+  transforms: true,
+  incrementalArcs: true,
+  cycles: [
+    'drill',
+    'peck_drill',
+    'tap',
+    'bore',
+    'slot',
+    'hole_grid',
+    'bolt_circle',
+    'rect_pocket',
+    'circ_pocket',
+  ],
 };
 import {
   PostWriter,
@@ -34,9 +49,11 @@ import type {
   CyclDefNode,
   HeidenhainExpr,
   HeidenhainProgram,
+  HeidenhainStatement,
   RadiusComp,
 } from './ast.js';
-import { evalHeidenhainExpr } from './evaluator.js';
+
+const DEG_TO_RAD = Math.PI / 180;
 
 function hhExprToIgmExpr(expr: HeidenhainExpr): IgmExpr {
   switch (expr.type) {
@@ -52,6 +69,12 @@ function hhExprToIgmExpr(expr: HeidenhainExpr): IgmExpr {
         op: expr.op,
         left: hhExprToIgmExpr(expr.left),
         right: hhExprToIgmExpr(expr.right),
+      };
+    case 'call':
+      return {
+        type: 'call',
+        fn: expr.fn,
+        args: expr.args.map(hhExprToIgmExpr),
       };
   }
 }
@@ -69,28 +92,336 @@ function igmCompToHh(comp: RadiusCompMode | undefined): RadiusComp {
   return 'R0';
 }
 
+function hasSubroutineEnd(statements: HeidenhainStatement[], labelIp: number): boolean {
+  for (let i = labelIp + 1; i < statements.length; i++) {
+    const s = statements[i]!;
+    if (s.type === 'label_def' && s.label === 0) return true;
+    if (s.type === 'end_pgm') return false;
+    if (s.type === 'm_code' && (s.code === 2 || s.code === 30)) return false;
+    if (
+      (s.type === 'linear' || s.type === 'polar_linear' || s.type === 'polar_arc') &&
+      (s.mCodes?.includes(30) || s.mCodes?.includes(2))
+    ) {
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
  * Converts a parsed Heidenhain Klartext AST into a dialect-neutral structured `IgmProgram`.
- * Covers subroutines (`LBL`/`CALL LBL REP`), Q-parameters (`FN 0..8`), drilling cycles (`CYCL DEF 1/200`),
- * tool calls, radius compensation (`RL`/`RR`/`R0`), and `L`/`CC`/`C`/`CR` moves.
+ * Covers subroutines (`LBL`/`CALL LBL REP`), inline labels (`FN 9..12` / backward section repeats),
+ * Q-parameters (`FN 0..8`), cycles (`CYCL DEF 1/4/5/200/220/251/252`), transforms (`CYCL DEF 7/8/10`),
+ * polar moves (`CC`/`LP`/`CP`), tool calls, radius compensation (`RL`/`RR`/`R0`), and `L`/`CC`/`C`/`CR` moves.
  */
 export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
   const main: IgmOp[] = [];
   const subroutines: IgmSubroutine[] = [];
+  const inlineLabels = new Set<string>();
   let currentSub: IgmSubroutine | null = null;
+  let activeCycle: CyclDefNode | undefined;
   let activeDrillCycle: CyclDefNode | undefined;
+  let pendingAutoPatternCycle = false;
+  let curX: IgmExpr = numExpr(0);
+  let curY: IgmExpr = numExpr(0);
+  let numX = 0;
+  let numY = 0;
+  let numCcX = 0;
+  let numCcY = 0;
+  let lastLinearStartX = 0;
+  let lastLinearStartY = 0;
+  let lastTangent: { dx: number; dy: number } | null = null;
+  let activeCompMode: RadiusCompMode = 'none';
+  let activeFeedExpr: IgmExpr | undefined;
   let ccX: IgmExpr | undefined;
   let ccY: IgmExpr | undefined;
   let blk1: { x: number; y: number; z: number } | null = null;
   let blk2: { x: number; y: number; z: number } | null = null;
-  const staticQ: Record<number, number> = {};
+  const staticQ: Record<string, number> = {};
+
+  interface PendingCorner {
+    kind: 'chamfer' | 'round';
+    value: number;
+    feedRate?: IgmExpr;
+    sourceRef: SourceRef;
+    targetList: IgmOp[];
+    opIndex: number;
+    startX: number;
+    startY: number;
+    cornerX: number;
+    cornerY: number;
+  }
+  let pendingCorner: PendingCorner | null = null;
+
+  const activeOpList = () => (currentSub ? currentSub.body : main);
 
   const pushOp = (op: IgmOp) => {
-    if (currentSub) currentSub.body.push(op);
-    else main.push(op);
+    activeOpList().push(op);
   };
 
-  const buildDrillCycleSpec = (cyc: CyclDefNode): IgmCycleSpec => {
+  const evalStatic = (expr: HeidenhainExpr): number => evalIgmExpr(hhExprToIgmExpr(expr), staticQ);
+
+  const addAxisExpr = (base: IgmExpr, delta: IgmExpr): IgmExpr => {
+    if (base.type === 'number' && delta.type === 'number') {
+      return numExpr(base.value + delta.value);
+    }
+    return { type: 'binary', op: '+', left: base, right: delta };
+  };
+
+  const updateCurXY = (
+    xExpr: HeidenhainExpr | undefined,
+    incX: boolean | undefined,
+    yExpr: HeidenhainExpr | undefined,
+    incY: boolean | undefined,
+  ): { prevX: number; prevY: number; nextX: number; nextY: number } => {
+    const prevX = numX;
+    const prevY = numY;
+    if (xExpr) {
+      const ex = hhExprToIgmExpr(xExpr);
+      curX = incX ? addAxisExpr(curX, ex) : ex;
+      const vx = evalIgmExpr(ex, staticQ);
+      numX = incX ? prevX + vx : vx;
+    }
+    if (yExpr) {
+      const ey = hhExprToIgmExpr(yExpr);
+      curY = incY ? addAxisExpr(curY, ey) : ey;
+      const vy = evalIgmExpr(ey, staticQ);
+      numY = incY ? prevY + vy : vy;
+    }
+    return { prevX, prevY, nextX: numX, nextY: numY };
+  };
+
+  const setLinearTangent = (x0: number, y0: number, x1: number, y1: number) => {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-9) {
+      lastTangent = { dx: dx / len, dy: dy / len };
+    }
+  };
+
+  const setArcEndTangent = (
+    cx: number,
+    cy: number,
+    ex: number,
+    ey: number,
+    clockwise: boolean,
+  ) => {
+    const rx = ex - cx;
+    const ry = ey - cy;
+    const r = Math.hypot(rx, ry);
+    if (r > 1e-9) {
+      lastTangent = clockwise
+        ? { dx: ry / r, dy: -rx / r }
+        : { dx: -ry / r, dy: rx / r };
+    }
+  };
+
+  const emitTangentialArcTo = (
+    sx: number,
+    sy: number,
+    ex: number,
+    ey: number,
+    zSpec: IgmAxisExpr | undefined,
+    comp: RadiusCompMode | undefined,
+    feedExpr: IgmExpr | undefined,
+    sourceRef: SourceRef,
+  ) => {
+    const t = lastTangent ?? { dx: 1, dy: 0 };
+    const dx = ex - sx;
+    const dy = ey - sy;
+    const dist2 = dx * dx + dy * dy;
+    const nx = -t.dy;
+    const ny = t.dx;
+    const denom = 2 * (nx * dx + ny * dy);
+
+    const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {
+      x: { value: numExpr(ex), incremental: false },
+      y: { value: numExpr(ey), incremental: false },
+      ...(zSpec ? { z: zSpec } : {}),
+    };
+
+    if (dist2 < 1e-12 || Math.abs(denom) < 1e-9) {
+      pushOp({
+        type: 'linear',
+        axes,
+        ...(feedExpr ? { feed: feedExpr } : {}),
+        ...(comp !== undefined ? { comp } : {}),
+        sourceRef,
+      });
+      setLinearTangent(sx, sy, ex, ey);
+      return;
+    }
+
+    const k = dist2 / denom;
+    const cx = sx + k * nx;
+    const cy = sy + k * ny;
+    const clockwise = k < 0;
+
+    pushOp({
+      type: 'arc',
+      axes,
+      centerMode: 'absolute',
+      center: { x: numExpr(cx), y: numExpr(cy) },
+      clockwise,
+      plane: 'G17',
+      ...(feedExpr ? { feed: feedExpr } : {}),
+      ...(comp !== undefined ? { comp } : {}),
+      sourceRef,
+    });
+    setArcEndTangent(cx, cy, ex, ey, clockwise);
+  };
+
+  const resolvePendingCorner = (nextX: number, nextY: number) => {
+    const corner = pendingCorner;
+    pendingCorner = null;
+    if (!corner) return;
+
+    const prevOp = corner.targetList[corner.opIndex];
+    if (!prevOp || prevOp.type !== 'linear') return;
+
+    const v1x = corner.cornerX - corner.startX;
+    const v1y = corner.cornerY - corner.startY;
+    const L1 = Math.hypot(v1x, v1y);
+    const v2x = nextX - corner.cornerX;
+    const v2y = nextY - corner.cornerY;
+    const L2 = Math.hypot(v2x, v2y);
+    if (L1 < 1e-9 || L2 < 1e-9) return;
+
+    const u1x = v1x / L1;
+    const u1y = v1y / L1;
+    const u2x = v2x / L2;
+    const u2y = v2y / L2;
+
+    if (corner.kind === 'chamfer') {
+      const d = Math.min(Math.abs(corner.value), L1 * 0.999, L2 * 0.999);
+      if (d < 1e-9) return;
+      const ax = corner.cornerX - u1x * d;
+      const ay = corner.cornerY - u1y * d;
+      const bx = corner.cornerX + u2x * d;
+      const by = corner.cornerY + u2y * d;
+
+      prevOp.axes = {
+        ...prevOp.axes,
+        x: { value: numExpr(ax), incremental: false },
+        y: { value: numExpr(ay), incremental: false },
+      };
+
+      const feed = corner.feedRate ?? activeFeedExpr;
+      pushOp({
+        type: 'linear',
+        axes: {
+          x: { value: numExpr(bx), incremental: false },
+          y: { value: numExpr(by), incremental: false },
+        },
+        ...(feed ? { feed } : {}),
+        ...(activeCompMode !== 'none' ? { comp: activeCompMode } : {}),
+        sourceRef: corner.sourceRef,
+      });
+    } else {
+      const cross = u1x * u2y - u1y * u2x;
+      const dot = u1x * u2x + u1y * u2y;
+      if (Math.abs(cross) < 1e-9) return;
+      const alpha = Math.atan2(Math.abs(cross), dot);
+      const tanHalf = Math.tan(alpha / 2);
+      if (tanHalf < 1e-9) return;
+
+      let r = Math.abs(corner.value);
+      let t = r * tanHalf;
+      const maxT = Math.min(L1, L2) * 0.999;
+      if (t > maxT) {
+        t = maxT;
+        r = t / tanHalf;
+      }
+      if (r < 1e-9) return;
+
+      const ax = corner.cornerX - u1x * t;
+      const ay = corner.cornerY - u1y * t;
+      const bx = corner.cornerX + u2x * t;
+      const by = corner.cornerY + u2y * t;
+
+      const clockwise = cross < 0;
+      const nx = clockwise ? u1y : -u1y;
+      const ny = clockwise ? -u1x : u1x;
+      const cx = ax + nx * r;
+      const cy = ay + ny * r;
+
+      prevOp.axes = {
+        ...prevOp.axes,
+        x: { value: numExpr(ax), incremental: false },
+        y: { value: numExpr(ay), incremental: false },
+      };
+
+      const feed = corner.feedRate ?? activeFeedExpr;
+      pushOp({
+        type: 'arc',
+        axes: {
+          x: { value: numExpr(bx), incremental: false },
+          y: { value: numExpr(by), incremental: false },
+        },
+        centerMode: 'absolute',
+        center: { x: numExpr(cx), y: numExpr(cy) },
+        clockwise,
+        plane: 'G17',
+        ...(feed ? { feed } : {}),
+        ...(activeCompMode !== 'none' ? { comp: activeCompMode } : {}),
+        sourceRef: corner.sourceRef,
+      });
+    }
+  };
+
+  const lookaheadDirectionFrom = (
+    fromIdx: number,
+    px: number,
+    py: number,
+  ): { dx: number; dy: number } => {
+    for (let j = fromIdx + 1; j < ast.statements.length; j++) {
+      const nextStmt = ast.statements[j]!;
+      if (nextStmt.type === 'linear') {
+        const nx = nextStmt.x
+          ? nextStmt.incremental.x
+            ? px + evalStatic(nextStmt.x)
+            : evalStatic(nextStmt.x)
+          : px;
+        const ny = nextStmt.y
+          ? nextStmt.incremental.y
+            ? py + evalStatic(nextStmt.y)
+            : evalStatic(nextStmt.y)
+          : py;
+        const len = Math.hypot(nx - px, ny - py);
+        if (len > 1e-9) {
+          return { dx: (nx - px) / len, dy: (ny - py) / len };
+        }
+      } else if (nextStmt.type === 'label_def') {
+        continue;
+      } else {
+        break;
+      }
+    }
+    return lastTangent ?? { dx: 1, dy: 0 };
+  };
+
+  const computeRetractZ = (surfaceZ: IgmExpr, setupClearance: IgmExpr): IgmExpr =>
+    surfaceZ.type === 'number' && setupClearance.type === 'number'
+      ? numExpr(surfaceZ.value + Math.abs(setupClearance.value))
+      : { type: 'binary', op: '+', left: surfaceZ, right: setupClearance };
+
+  const halfDiameterExpr = (diaExpr: HeidenhainExpr | undefined, defaultDia: number): IgmExpr => {
+    if (!diaExpr) return numExpr(defaultDia / 2);
+    if (diaExpr.type === 'number') return numExpr(Math.abs(diaExpr.value) / 2);
+    // Simplify `expr * 2` produced by legacy CYCL DEF 5 (radius stored as Q223 = radius * 2)
+    if (
+      diaExpr.type === 'binary' &&
+      diaExpr.op === '*' &&
+      diaExpr.right.type === 'number' &&
+      Math.abs(diaExpr.right.value - 2) < 1e-9
+    ) {
+      return hhExprToIgmExpr(diaExpr.left);
+    }
+    return { type: 'binary', op: '/', left: hhExprToIgmExpr(diaExpr), right: numExpr(2) };
+  };
+
+  const buildDrillCycleSpec = (cyc: CyclDefNode): IgmDrillCycleSpec => {
     const getExpr = (q: number, def: number): IgmExpr =>
       cyc.params[q] ? hhExprToIgmExpr(cyc.params[q]!) : numExpr(def);
     const setupClearance = getExpr(200, 2);
@@ -98,10 +429,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
     const peck = cyc.params[202] ? hhExprToIgmExpr(cyc.params[202]!) : undefined;
     const surfaceZ = getExpr(203, 0);
     const feed = getExpr(206, 200);
-    const retractZ: IgmExpr =
-      surfaceZ.type === 'number' && setupClearance.type === 'number'
-        ? numExpr(surfaceZ.value + Math.abs(setupClearance.value))
-        : { type: 'binary', op: '+', left: surfaceZ, right: setupClearance };
+    const retractZ = computeRetractZ(surfaceZ, setupClearance);
 
     const staticPeck = peck?.type === 'number' ? Math.abs(peck.value) : null;
     if (peck && (staticPeck === null || staticPeck > 1e-6)) {
@@ -123,8 +451,290 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
     };
   };
 
-  for (const stmt of ast.statements) {
+  const buildBoltCircleSpec = (cyc: CyclDefNode): IgmCycleSpec => {
+    const centerX = cyc.params[216] ? hhExprToIgmExpr(cyc.params[216]!) : curX;
+    const centerY = cyc.params[217] ? hhExprToIgmExpr(cyc.params[217]!) : curY;
+    const radius = halfDiameterExpr(cyc.params[244] ?? cyc.params[222], 50);
+    const startAngleParam = cyc.params[245] ?? cyc.params[224];
+    const startAngleDeg = startAngleParam ? hhExprToIgmExpr(startAngleParam) : numExpr(0);
+    const holeCount = cyc.params[241] ? hhExprToIgmExpr(cyc.params[241]!) : numExpr(4);
+    const stepParam = cyc.params[247] ?? cyc.params[225];
+    const stepExpr = stepParam ? hhExprToIgmExpr(stepParam) : undefined;
+    const includeStep =
+      stepExpr !== undefined && (stepExpr.type !== 'number' || Math.abs(stepExpr.value) > 1e-9);
+    const drill: IgmDrillCycleSpec = activeDrillCycle
+      ? buildDrillCycleSpec(activeDrillCycle)
+      : {
+          kind: 'drill',
+          surfaceZ: numExpr(0),
+          depth: numExpr(-5),
+          retractZ: numExpr(2),
+          feed: numExpr(200),
+        };
+    return {
+      kind: 'bolt_circle',
+      centerX,
+      centerY,
+      radius,
+      startAngleDeg,
+      holeCount,
+      ...(includeStep ? { angleStepDeg: stepExpr } : {}),
+      drill,
+    };
+  };
+
+  const buildRectPocketSpec = (cyc: CyclDefNode): IgmCycleSpec => {
+    const getExpr = (q: number, def: number): IgmExpr =>
+      cyc.params[q] ? hhExprToIgmExpr(cyc.params[q]!) : numExpr(def);
+    const centerX = cyc.params[216] ? hhExprToIgmExpr(cyc.params[216]!) : curX;
+    const centerY = cyc.params[217] ? hhExprToIgmExpr(cyc.params[217]!) : curY;
+    const lengthX = getExpr(218, 20);
+    const widthY = getExpr(219, 20);
+    const cornerRadius = cyc.params[220] ? hhExprToIgmExpr(cyc.params[220]!) : undefined;
+    const includeCornerRadius =
+      cornerRadius !== undefined &&
+      (cornerRadius.type !== 'number' || Math.abs(cornerRadius.value) > 1e-9);
+    const setupClearance = getExpr(200, 2);
+    const depth = getExpr(201, -5);
+    const stepDown = cyc.params[202] ? hhExprToIgmExpr(cyc.params[202]!) : undefined;
+    const surfaceZ = getExpr(203, 0);
+    const retractZ = computeRetractZ(surfaceZ, setupClearance);
+    const plungeFeed = cyc.params[206] ? hhExprToIgmExpr(cyc.params[206]!) : undefined;
+    const feed = getExpr(207, 500);
+    return {
+      kind: 'rect_pocket',
+      centerX,
+      centerY,
+      lengthX,
+      widthY,
+      surfaceZ,
+      depth,
+      retractZ,
+      ...(stepDown ? { stepDown } : {}),
+      ...(includeCornerRadius ? { cornerRadius } : {}),
+      feed,
+      ...(plungeFeed ? { plungeFeed } : {}),
+    };
+  };
+
+  const buildCircPocketSpec = (cyc: CyclDefNode): IgmCycleSpec => {
+    const getExpr = (q: number, def: number): IgmExpr =>
+      cyc.params[q] ? hhExprToIgmExpr(cyc.params[q]!) : numExpr(def);
+    const centerX = cyc.params[216] ? hhExprToIgmExpr(cyc.params[216]!) : curX;
+    const centerY = cyc.params[217] ? hhExprToIgmExpr(cyc.params[217]!) : curY;
+    const radius = halfDiameterExpr(cyc.params[223], 20);
+    const setupClearance = getExpr(200, 2);
+    const depth = getExpr(201, -5);
+    const stepDown = cyc.params[202] ? hhExprToIgmExpr(cyc.params[202]!) : undefined;
+    const surfaceZ = getExpr(203, 0);
+    const retractZ = computeRetractZ(surfaceZ, setupClearance);
+    const plungeFeed = cyc.params[206] ? hhExprToIgmExpr(cyc.params[206]!) : undefined;
+    const feed = getExpr(207, 500);
+    return {
+      kind: 'circ_pocket',
+      centerX,
+      centerY,
+      radius,
+      surfaceZ,
+      depth,
+      retractZ,
+      ...(stepDown ? { stepDown } : {}),
+      feed,
+      ...(plungeFeed ? { plungeFeed } : {}),
+    };
+  };
+
+  const buildTapCycleSpec = (cyc: CyclDefNode): IgmCycleSpec => {
+    const getExpr = (q: number, def: number): IgmExpr =>
+      cyc.params[q] ? hhExprToIgmExpr(cyc.params[q]!) : numExpr(def);
+    const setupClearance = getExpr(200, 2);
+    const depth = getExpr(201, -10);
+    const surfaceZ = getExpr(203, 0);
+    const retractZ = computeRetractZ(surfaceZ, setupClearance);
+    const feed = getExpr(206, 200);
+    const rawPitch = cyc.params[239] ? hhExprToIgmExpr(cyc.params[239]!) : undefined;
+    let pitch = rawPitch;
+    let leftHand = false;
+    if (rawPitch && rawPitch.type === 'number' && rawPitch.value < 0) {
+      leftHand = true;
+      pitch = numExpr(Math.abs(rawPitch.value));
+    }
+    return {
+      kind: 'tap',
+      surfaceZ,
+      depth,
+      retractZ,
+      feed,
+      ...(pitch ? { pitch } : {}),
+      ...(leftHand ? { leftHand: true } : {}),
+    };
+  };
+
+  const buildBoreCycleSpec = (cyc: CyclDefNode): IgmCycleSpec => {
+    const getExpr = (q: number, def: number): IgmExpr =>
+      cyc.params[q] ? hhExprToIgmExpr(cyc.params[q]!) : numExpr(def);
+    const setupClearance = getExpr(200, 2);
+    const depth = getExpr(201, -10);
+    const surfaceZ = getExpr(203, 0);
+    const retractZ = computeRetractZ(surfaceZ, setupClearance);
+    const feed = getExpr(206, 200);
+    const dwellSec = cyc.params[211] ? hhExprToIgmExpr(cyc.params[211]!) : undefined;
+    const includeDwell =
+      dwellSec !== undefined && (dwellSec.type !== 'number' || Math.abs(dwellSec.value) > 1e-9);
+    const retractFeed = cyc.params[208] ? hhExprToIgmExpr(cyc.params[208]!) : undefined;
+    const includeRetractFeed =
+      retractFeed !== undefined &&
+      (retractFeed.type !== 'number' || Math.abs(retractFeed.value) > 1e-9);
+    return {
+      kind: 'bore',
+      surfaceZ,
+      depth,
+      retractZ,
+      feed,
+      ...(includeDwell ? { dwellSec } : {}),
+      ...(includeRetractFeed ? { retractFeed } : {}),
+      ...(cyc.cycleNumber === 202 ? { stopSpindleAtBottom: true } : {}),
+    };
+  };
+
+  const buildSlotCycleSpec = (cyc: CyclDefNode): IgmCycleSpec => {
+    const getExpr = (q: number, def: number): IgmExpr =>
+      cyc.params[q] ? hhExprToIgmExpr(cyc.params[q]!) : numExpr(def);
+    const centerX = cyc.params[216] ? hhExprToIgmExpr(cyc.params[216]!) : curX;
+    const centerY = cyc.params[217] ? hhExprToIgmExpr(cyc.params[217]!) : curY;
+    const length = getExpr(218, 30);
+    const width = getExpr(219, 10);
+    const angleDeg = cyc.params[224] ? hhExprToIgmExpr(cyc.params[224]!) : undefined;
+    const includeAngle =
+      angleDeg !== undefined && (angleDeg.type !== 'number' || Math.abs(angleDeg.value) > 1e-9);
+    const setupClearance = getExpr(200, 2);
+    const depth = getExpr(201, -5);
+    const stepDown = cyc.params[202] ? hhExprToIgmExpr(cyc.params[202]!) : undefined;
+    const surfaceZ = getExpr(203, 0);
+    const retractZ = computeRetractZ(surfaceZ, setupClearance);
+    const plungeFeed = cyc.params[206] ? hhExprToIgmExpr(cyc.params[206]!) : undefined;
+    const feed = getExpr(207, 500);
+    return {
+      kind: 'slot',
+      centerX,
+      centerY,
+      length,
+      width,
+      ...(includeAngle ? { angleDeg } : {}),
+      surfaceZ,
+      depth,
+      retractZ,
+      ...(stepDown ? { stepDown } : {}),
+      feed,
+      ...(plungeFeed ? { plungeFeed } : {}),
+    };
+  };
+
+  const buildHoleGridSpec = (cyc: CyclDefNode): IgmCycleSpec => {
+    const getExpr = (q: number, def: number): IgmExpr =>
+      cyc.params[q] ? hhExprToIgmExpr(cyc.params[q]!) : numExpr(def);
+    const startX = cyc.params[225]
+      ? hhExprToIgmExpr(cyc.params[225]!)
+      : cyc.params[216]
+        ? hhExprToIgmExpr(cyc.params[216]!)
+        : curX;
+    const startY = cyc.params[226]
+      ? hhExprToIgmExpr(cyc.params[226]!)
+      : cyc.params[217]
+        ? hhExprToIgmExpr(cyc.params[217]!)
+        : curY;
+    const spacingX = getExpr(237, 10);
+    const spacingY = getExpr(238, 10);
+    const countX = getExpr(242, 2);
+    const countY = getExpr(243, 2);
+    const angleDeg = cyc.params[224] ? hhExprToIgmExpr(cyc.params[224]!) : undefined;
+    const includeAngle =
+      angleDeg !== undefined && (angleDeg.type !== 'number' || Math.abs(angleDeg.value) > 1e-9);
+    const drill: IgmDrillCycleSpec = activeDrillCycle
+      ? buildDrillCycleSpec(activeDrillCycle)
+      : {
+          kind: 'drill',
+          surfaceZ: numExpr(0),
+          depth: numExpr(-5),
+          retractZ: numExpr(2),
+          feed: numExpr(200),
+        };
+    return {
+      kind: 'hole_grid',
+      startX,
+      startY,
+      spacingX,
+      spacingY,
+      countX,
+      countY,
+      ...(includeAngle ? { angleDeg } : {}),
+      drill,
+    };
+  };
+
+  const emitActiveCycle = (sourceRef: SourceRef) => {
+    if (!activeCycle) return;
+    const cNum = activeCycle.cycleNumber;
+    if (cNum === 9) {
+      pushOp({
+        type: 'dwell',
+        seconds: activeCycle.dwellTime ? hhExprToIgmExpr(activeCycle.dwellTime) : numExpr(0),
+        sourceRef,
+      });
+      return;
+    }
+    let spec: IgmCycleSpec | undefined;
+    if (cNum === 1 || cNum === 200) {
+      spec = buildDrillCycleSpec(activeCycle);
+    } else if (cNum === 2 || cNum === 206 || cNum === 207) {
+      spec = buildTapCycleSpec(activeCycle);
+    } else if (cNum === 201 || cNum === 202) {
+      spec = buildBoreCycleSpec(activeCycle);
+    } else if (cNum === 3 || cNum === 253 || cNum === 254) {
+      spec = buildSlotCycleSpec(activeCycle);
+    } else if (cNum === 220) {
+      pendingAutoPatternCycle = false;
+      spec = buildBoltCircleSpec(activeCycle);
+    } else if (cNum === 221) {
+      pendingAutoPatternCycle = false;
+      spec = buildHoleGridSpec(activeCycle);
+    } else if (cNum === 251 || cNum === 4) {
+      spec = buildRectPocketSpec(activeCycle);
+    } else if (cNum === 252 || cNum === 5) {
+      spec = buildCircPocketSpec(activeCycle);
+    }
+    if (spec) {
+      pushOp({ type: 'cycle', cycle: spec, sourceRef });
+    }
+  };
+
+  const flushPendingPatternCycle = () => {
+    if (pendingAutoPatternCycle && activeCycle) {
+      if (activeCycle.cycleNumber === 220) {
+        pendingAutoPatternCycle = false;
+        pushOp({
+          type: 'cycle',
+          cycle: buildBoltCircleSpec(activeCycle),
+          sourceRef: { kind: 'heidenhain', line: activeCycle.line },
+        });
+      } else if (activeCycle.cycleNumber === 221) {
+        pendingAutoPatternCycle = false;
+        pushOp({
+          type: 'cycle',
+          cycle: buildHoleGridSpec(activeCycle),
+          sourceRef: { kind: 'heidenhain', line: activeCycle.line },
+        });
+      }
+    }
+  };
+
+  for (let stmtIdx = 0; stmtIdx < ast.statements.length; stmtIdx++) {
+    const stmt = ast.statements[stmtIdx]!;
     const sourceRef: SourceRef = { kind: 'heidenhain', line: stmt.line };
+
+    if (pendingAutoPatternCycle && stmt.type !== 'cycl_call') {
+      flushPendingPatternCycle();
+    }
 
     switch (stmt.type) {
       case 'begin_pgm':
@@ -133,9 +743,9 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
 
       case 'blk_form': {
         const pt = {
-          x: evalHeidenhainExpr(stmt.x, staticQ),
-          y: evalHeidenhainExpr(stmt.y, staticQ),
-          z: evalHeidenhainExpr(stmt.z, staticQ),
+          x: evalStatic(stmt.x),
+          y: evalStatic(stmt.y),
+          z: evalStatic(stmt.z),
         };
         if (stmt.point === 1) blk1 = pt;
         else blk2 = pt;
@@ -143,6 +753,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       }
 
       case 'tool_call':
+        if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         pushOp({
           type: 'tool_change',
           tool: stmt.tool,
@@ -186,19 +797,22 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
             break;
         }
         pushOp({ type: 'param_assign', target: stmt.target, expr, sourceRef });
-        staticQ[stmt.target] = evalIgmExpr(
-          expr,
-          Object.fromEntries(Object.entries(staticQ).map(([k, v]) => [k, v])),
-        );
+        staticQ[String(stmt.target)] = evalIgmExpr(expr, staticQ);
         break;
       }
 
       case 'label_def':
         if (stmt.label === 0) {
+          if (currentSub) {
+            currentSub.endSourceRef = sourceRef;
+          }
           currentSub = null;
-        } else {
+        } else if (!currentSub && hasSubroutineEnd(ast.statements, stmtIdx)) {
           currentSub = { id: stmt.label, body: [], sourceRef };
           subroutines.push(currentSub);
+        } else {
+          inlineLabels.add(String(stmt.label));
+          pushOp({ type: 'label', id: stmt.label, sourceRef });
         }
         break;
 
@@ -211,40 +825,193 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
               ? numExpr(Math.max(1, Math.floor(stmt.repeat.value) + 1))
               : { type: 'binary', op: '+', left: hhExprToIgmExpr(stmt.repeat), right: numExpr(1) };
         }
+        const isSectionRepeat = inlineLabels.has(String(stmt.label));
         pushOp({
           type: 'sub_call',
           target: stmt.label,
           ...(repeat ? { repeat } : {}),
+          ...(isSectionRepeat ? { sectionRepeat: true } : {}),
+          sourceRef,
+        });
+        break;
+      }
+
+      case 'fn_goto': {
+        const opMap: Record<typeof stmt.op, IgmCompareOp> = {
+          eq: '==',
+          ne: '!=',
+          gt: '>',
+          lt: '<',
+        };
+        pushOp({
+          type: 'if_goto',
+          left: hhExprToIgmExpr(stmt.left),
+          op: opMap[stmt.op],
+          right: hhExprToIgmExpr(stmt.right),
+          targetLabel: stmt.targetLabel,
           sourceRef,
         });
         break;
       }
 
       case 'cycl_def':
-        if (stmt.cycleNumber === 1 || stmt.cycleNumber === 200) {
+        if (stmt.cycleNumber === 7) {
+          pushOp({
+            type: 'transform',
+            kind: 'datum_shift',
+            ...(stmt.datumShift?.x ? { x: hhExprToIgmExpr(stmt.datumShift.x) } : {}),
+            ...(stmt.datumShift?.y ? { y: hhExprToIgmExpr(stmt.datumShift.y) } : {}),
+            ...(stmt.datumShift?.z ? { z: hhExprToIgmExpr(stmt.datumShift.z) } : {}),
+            reset: !stmt.datumShift,
+            sourceRef,
+          });
+        } else if (stmt.cycleNumber === 8) {
+          const axes = (stmt.mirrorAxes ?? [])
+            .map((a) => a.toLowerCase())
+            .filter((a): a is 'x' | 'y' => a === 'x' || a === 'y');
+          pushOp({
+            type: 'transform',
+            kind: 'mirror',
+            axes,
+            sourceRef,
+          });
+        } else if (stmt.cycleNumber === 10) {
+          pushOp({
+            type: 'transform',
+            kind: 'rotation',
+            angleDeg: stmt.rotationAngle ? hhExprToIgmExpr(stmt.rotationAngle) : numExpr(0),
+            incremental: Boolean(stmt.rotationIncremental),
+            sourceRef,
+          });
+        } else if (stmt.cycleNumber === 11) {
+          pushOp({
+            type: 'transform',
+            kind: 'scale',
+            factor: stmt.scaleFactor ? hhExprToIgmExpr(stmt.scaleFactor) : numExpr(1),
+            sourceRef,
+          });
+        } else if (stmt.cycleNumber === 1 || stmt.cycleNumber === 200) {
+          activeCycle = stmt;
           activeDrillCycle = stmt;
+        } else if (stmt.cycleNumber === 220 || stmt.cycleNumber === 221) {
+          activeCycle = stmt;
+          pendingAutoPatternCycle = true;
+        } else if (
+          stmt.cycleNumber === 2 ||
+          stmt.cycleNumber === 3 ||
+          stmt.cycleNumber === 4 ||
+          stmt.cycleNumber === 5 ||
+          stmt.cycleNumber === 9 ||
+          stmt.cycleNumber === 201 ||
+          stmt.cycleNumber === 202 ||
+          stmt.cycleNumber === 206 ||
+          stmt.cycleNumber === 207 ||
+          stmt.cycleNumber === 251 ||
+          stmt.cycleNumber === 252 ||
+          stmt.cycleNumber === 253 ||
+          stmt.cycleNumber === 254
+        ) {
+          activeCycle = stmt;
         }
         break;
 
       case 'cycl_call':
-        if (activeDrillCycle) {
-          pushOp({
-            type: 'cycle',
-            cycle: buildDrillCycleSpec(activeDrillCycle),
-            sourceRef,
-          });
-        }
+        emitActiveCycle(sourceRef);
         break;
 
-      case 'circle_center':
-        ccX = stmt.x ? hhExprToIgmExpr(stmt.x) : undefined;
-        ccY = stmt.y ? hhExprToIgmExpr(stmt.y) : undefined;
+      case 'circle_center': {
+        if (stmt.x) {
+          const ex = hhExprToIgmExpr(stmt.x);
+          ccX = stmt.incremental.x ? addAxisExpr(curX, ex) : ex;
+          numCcX = stmt.incremental.x ? numX + evalIgmExpr(ex, staticQ) : evalIgmExpr(ex, staticQ);
+        } else {
+          ccX = curX;
+          numCcX = numX;
+        }
+        if (stmt.y) {
+          const ey = hhExprToIgmExpr(stmt.y);
+          ccY = stmt.incremental.y ? addAxisExpr(curY, ey) : ey;
+          numCcY = stmt.incremental.y ? numY + evalIgmExpr(ey, staticQ) : evalIgmExpr(ey, staticQ);
+        } else {
+          ccY = curY;
+          numCcY = numY;
+        }
+        pushOp({
+          type: 'pole',
+          ...(stmt.x
+            ? { x: { value: hhExprToIgmExpr(stmt.x), incremental: Boolean(stmt.incremental.x) } }
+            : {}),
+          ...(stmt.y
+            ? { y: { value: hhExprToIgmExpr(stmt.y), incremental: Boolean(stmt.incremental.y) } }
+            : {}),
+          sourceRef,
+        });
         break;
+      }
+
+      case 'polar_linear': {
+        const comp = hhCompToIgm(stmt.comp);
+        if (comp !== undefined) {
+          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+        }
+        const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
+        pushOp({
+          type: 'polar_linear',
+          ...(stmt.fMax ? { rapid: true } : {}),
+          ...(stmt.pr
+            ? { radius: { value: hhExprToIgmExpr(stmt.pr), incremental: stmt.incrementalPr } }
+            : {}),
+          ...(stmt.pa
+            ? { angle: { value: hhExprToIgmExpr(stmt.pa), incremental: stmt.incrementalPa } }
+            : {}),
+          ...(stmt.z
+            ? { z: { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incrementalZ) } }
+            : {}),
+          ...(!stmt.fMax && stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
+          ...(comp !== undefined ? { comp } : {}),
+          ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
+          sourceRef,
+        });
+        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
+          emitActiveCycle(sourceRef);
+        }
+        break;
+      }
+
+      case 'polar_arc': {
+        const comp = hhCompToIgm(stmt.comp);
+        if (comp !== undefined) {
+          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+        }
+        const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
+        pushOp({
+          type: 'polar_arc',
+          ...(stmt.pa
+            ? { angle: { value: hhExprToIgmExpr(stmt.pa), incremental: stmt.incrementalPa } }
+            : {}),
+          clockwise: stmt.dr === '-',
+          ...(stmt.z
+            ? { z: { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incrementalZ) } }
+            : {}),
+          ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
+          ...(comp !== undefined ? { comp } : {}),
+          ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
+          sourceRef,
+        });
+        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
+          emitActiveCycle(sourceRef);
+        }
+        break;
+      }
 
       case 'linear': {
         const comp = hhCompToIgm(stmt.comp);
         if (comp !== undefined) {
+          activeCompMode = comp;
           pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+        }
+        if (!stmt.fMax && stmt.feedRate) {
+          activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         }
         const axes: Partial<Record<AxisName, IgmAxisExpr>> = {};
         for (const ax of ['x', 'y', 'z', 'a', 'b', 'c'] as const) {
@@ -256,6 +1023,20 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
             };
           }
         }
+        const { prevX, prevY, nextX, nextY } = updateCurXY(
+          stmt.x,
+          stmt.incremental.x,
+          stmt.y,
+          stmt.incremental.y,
+        );
+        if (pendingCorner && !stmt.fMax) {
+          resolvePendingCorner(nextX, nextY);
+        } else {
+          pendingCorner = null;
+        }
+        lastLinearStartX = prevX;
+        lastLinearStartY = prevY;
+        setLinearTangent(prevX, prevY, nextX, nextY);
         const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         pushOp({
           type: stmt.fMax ? 'rapid' : 'linear',
@@ -265,21 +1046,360 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
           sourceRef,
         });
-        if ((stmt.mCodes?.includes(99) || stmt.mCode === 99) && activeDrillCycle) {
+        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
+          emitActiveCycle(sourceRef);
+        }
+        break;
+      }
+
+      case 'chamfer': {
+        const list = activeOpList();
+        const lastIdx = list.length - 1;
+        const prevOp = lastIdx >= 0 ? list[lastIdx] : undefined;
+        if (prevOp && prevOp.type === 'linear') {
+          pendingCorner = {
+            kind: 'chamfer',
+            value: evalStatic(stmt.length),
+            ...(stmt.feedRate ? { feedRate: hhExprToIgmExpr(stmt.feedRate) } : {}),
+            sourceRef,
+            targetList: list,
+            opIndex: lastIdx,
+            startX: lastLinearStartX,
+            startY: lastLinearStartY,
+            cornerX: numX,
+            cornerY: numY,
+          };
+        }
+        break;
+      }
+
+      case 'round_corner': {
+        const list = activeOpList();
+        const lastIdx = list.length - 1;
+        const prevOp = lastIdx >= 0 ? list[lastIdx] : undefined;
+        if (prevOp && prevOp.type === 'linear') {
+          pendingCorner = {
+            kind: 'round',
+            value: evalStatic(stmt.radius),
+            ...(stmt.feedRate ? { feedRate: hhExprToIgmExpr(stmt.feedRate) } : {}),
+            sourceRef,
+            targetList: list,
+            opIndex: lastIdx,
+            startX: lastLinearStartX,
+            startY: lastLinearStartY,
+            cornerX: numX,
+            cornerY: numY,
+          };
+        }
+        break;
+      }
+
+      case 'tangential_arc': {
+        pendingCorner = null;
+        const comp = hhCompToIgm(stmt.comp);
+        if (comp !== undefined) {
+          activeCompMode = comp;
+          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+        }
+        if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
+        const { prevX, prevY, nextX, nextY } = updateCurXY(
+          stmt.x,
+          stmt.incremental.x,
+          stmt.y,
+          stmt.incremental.y,
+        );
+        const zSpec: IgmAxisExpr | undefined = stmt.z
+          ? { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incremental.z) }
+          : undefined;
+        emitTangentialArcTo(
+          prevX,
+          prevY,
+          nextX,
+          nextY,
+          zSpec,
+          comp,
+          stmt.feedRate ? hhExprToIgmExpr(stmt.feedRate) : undefined,
+          sourceRef,
+        );
+        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
+          emitActiveCycle(sourceRef);
+        }
+        break;
+      }
+
+      case 'polar_tangential_arc': {
+        pendingCorner = null;
+        const comp = hhCompToIgm(stmt.comp);
+        if (comp !== undefined) {
+          activeCompMode = comp;
+          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+        }
+        if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
+        const sx = numX;
+        const sy = numY;
+        const curR = Math.hypot(sx - numCcX, sy - numCcY);
+        const curA = (Math.atan2(sy - numCcY, sx - numCcX) * 180) / Math.PI;
+        const targetR = stmt.pr
+          ? stmt.incrementalPr
+            ? curR + evalStatic(stmt.pr)
+            : evalStatic(stmt.pr)
+          : curR;
+        const targetA = stmt.pa
+          ? stmt.incrementalPa
+            ? curA + evalStatic(stmt.pa)
+            : evalStatic(stmt.pa)
+          : curA;
+        const ex = numCcX + targetR * Math.cos(targetA * DEG_TO_RAD);
+        const ey = numCcY + targetR * Math.sin(targetA * DEG_TO_RAD);
+        curX = numExpr(ex);
+        curY = numExpr(ey);
+        numX = ex;
+        numY = ey;
+        const zSpec: IgmAxisExpr | undefined = stmt.z
+          ? { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incrementalZ) }
+          : undefined;
+        emitTangentialArcTo(
+          sx,
+          sy,
+          ex,
+          ey,
+          zSpec,
+          comp,
+          stmt.feedRate ? hhExprToIgmExpr(stmt.feedRate) : undefined,
+          sourceRef,
+        );
+        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
+          emitActiveCycle(sourceRef);
+        }
+        break;
+      }
+
+      case 'approach': {
+        pendingCorner = null;
+        const comp = hhCompToIgm(stmt.comp);
+        if (comp !== undefined) activeCompMode = comp;
+        if (!stmt.fMax && stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
+        const feedExpr = !stmt.fMax && stmt.feedRate ? hhExprToIgmExpr(stmt.feedRate) : undefined;
+        const px = stmt.x
+          ? stmt.incremental.x
+            ? numX + evalStatic(stmt.x)
+            : evalStatic(stmt.x)
+          : numX;
+        const py = stmt.y
+          ? stmt.incremental.y
+            ? numY + evalStatic(stmt.y)
+            : evalStatic(stmt.y)
+          : numY;
+        const zSpec: IgmAxisExpr | undefined = stmt.z
+          ? { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incremental.z) }
+          : undefined;
+        const u = lookaheadDirectionFrom(stmtIdx, px, py);
+        const sideRight = activeCompMode === 'right';
+        const nx = sideRight ? u.dy : -u.dy;
+        const ny = sideRight ? -u.dx : u.dx;
+
+        if (stmt.mode === 'LT' || stmt.mode === 'LN') {
+          const len = stmt.len ? Math.abs(evalStatic(stmt.len)) : 5;
+          const auxX = stmt.mode === 'LT' ? px - u.dx * len : px + nx * len;
+          const auxY = stmt.mode === 'LT' ? py - u.dy * len : py + ny * len;
           pushOp({
-            type: 'cycle',
-            cycle: buildDrillCycleSpec(activeDrillCycle),
+            type: 'rapid',
+            axes: {
+              x: { value: numExpr(auxX), incremental: false },
+              y: { value: numExpr(auxY), incremental: false },
+              ...(zSpec ? { z: zSpec } : {}),
+            },
             sourceRef,
           });
+          if (comp !== undefined) {
+            pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+          }
+          pushOp({
+            type: stmt.fMax ? 'rapid' : 'linear',
+            axes: {
+              x: { value: numExpr(px), incremental: false },
+              y: { value: numExpr(py), incremental: false },
+            },
+            ...(feedExpr ? { feed: feedExpr } : {}),
+            ...(comp !== undefined ? { comp } : {}),
+            sourceRef,
+          });
+        } else {
+          // CT or LCT
+          const r = stmt.radius ? Math.abs(evalStatic(stmt.radius)) : 5;
+          const ccaDeg = stmt.cca ? Math.abs(evalStatic(stmt.cca)) : 90;
+          const cx = px + nx * r;
+          const cy = py + ny * r;
+          const clockwise = sideRight;
+          const backRad = (clockwise ? ccaDeg : -ccaDeg) * DEG_TO_RAD;
+          const vx = px - cx;
+          const vy = py - cy;
+          const auxX = cx + vx * Math.cos(backRad) - vy * Math.sin(backRad);
+          const auxY = cy + vx * Math.sin(backRad) + vy * Math.cos(backRad);
+
+          if (stmt.mode === 'CT') {
+            pushOp({
+              type: 'rapid',
+              axes: {
+                x: { value: numExpr(auxX), incremental: false },
+                y: { value: numExpr(auxY), incremental: false },
+                ...(zSpec ? { z: zSpec } : {}),
+              },
+              sourceRef,
+            });
+            if (comp !== undefined) {
+              pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+            }
+          } else {
+            if (comp !== undefined) {
+              pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+            }
+            pushOp({
+              type: stmt.fMax ? 'rapid' : 'linear',
+              axes: {
+                x: { value: numExpr(auxX), incremental: false },
+                y: { value: numExpr(auxY), incremental: false },
+                ...(zSpec ? { z: zSpec } : {}),
+              },
+              ...(feedExpr ? { feed: feedExpr } : {}),
+              ...(comp !== undefined ? { comp } : {}),
+              sourceRef,
+            });
+          }
+          pushOp({
+            type: 'arc',
+            axes: {
+              x: { value: numExpr(px), incremental: false },
+              y: { value: numExpr(py), incremental: false },
+            },
+            centerMode: 'absolute',
+            center: { x: numExpr(cx), y: numExpr(cy) },
+            clockwise,
+            plane: 'G17',
+            ...(feedExpr ? { feed: feedExpr } : {}),
+            ...(comp !== undefined ? { comp } : {}),
+            sourceRef,
+          });
+        }
+
+        lastLinearStartX = numX;
+        lastLinearStartY = numY;
+        curX = numExpr(px);
+        curY = numExpr(py);
+        numX = px;
+        numY = py;
+        lastTangent = u;
+        break;
+      }
+
+      case 'depart': {
+        pendingCorner = null;
+        if (!stmt.fMax && stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
+        const feedExpr = !stmt.fMax && stmt.feedRate ? hhExprToIgmExpr(stmt.feedRate) : undefined;
+        const u = lastTangent ?? { dx: 1, dy: 0 };
+        const sideRight = activeCompMode === 'right';
+        const nx = sideRight ? u.dy : -u.dy;
+        const ny = sideRight ? -u.dx : u.dx;
+        const zSpec: IgmAxisExpr | undefined = stmt.z
+          ? { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incremental.z) }
+          : undefined;
+
+        if (stmt.mode === 'LT' || stmt.mode === 'LN') {
+          const len = stmt.len ? Math.abs(evalStatic(stmt.len)) : 5;
+          const ex = stmt.mode === 'LT' ? numX + u.dx * len : numX + nx * len;
+          const ey = stmt.mode === 'LT' ? numY + u.dy * len : numY + ny * len;
+          activeCompMode = 'none';
+          pushOp({ type: 'radius_comp', mode: 'none', sourceRef });
+          pushOp({
+            type: stmt.fMax ? 'rapid' : 'linear',
+            axes: {
+              x: { value: numExpr(ex), incremental: false },
+              y: { value: numExpr(ey), incremental: false },
+              ...(zSpec ? { z: zSpec } : {}),
+            },
+            ...(feedExpr ? { feed: feedExpr } : {}),
+            comp: 'none',
+            sourceRef,
+          });
+          setLinearTangent(numX, numY, ex, ey);
+          curX = numExpr(ex);
+          curY = numExpr(ey);
+          numX = ex;
+          numY = ey;
+        } else {
+          // CT or LCT
+          const r = stmt.radius ? Math.abs(evalStatic(stmt.radius)) : 5;
+          const ccaDeg = stmt.cca ? Math.abs(evalStatic(stmt.cca)) : 90;
+          const cx = numX + nx * r;
+          const cy = numY + ny * r;
+          const clockwise = sideRight;
+          const sweepRad = (clockwise ? -ccaDeg : ccaDeg) * DEG_TO_RAD;
+          const vx = numX - cx;
+          const vy = numY - cy;
+          const arcEndX = cx + vx * Math.cos(sweepRad) - vy * Math.sin(sweepRad);
+          const arcEndY = cy + vx * Math.sin(sweepRad) + vy * Math.cos(sweepRad);
+          pushOp({
+            type: 'arc',
+            axes: {
+              x: { value: numExpr(arcEndX), incremental: false },
+              y: { value: numExpr(arcEndY), incremental: false },
+            },
+            centerMode: 'absolute',
+            center: { x: numExpr(cx), y: numExpr(cy) },
+            clockwise,
+            plane: 'G17',
+            ...(feedExpr ? { feed: feedExpr } : {}),
+            sourceRef,
+          });
+          activeCompMode = 'none';
+          pushOp({ type: 'radius_comp', mode: 'none', sourceRef });
+
+          if (stmt.mode === 'LCT' && (stmt.x || stmt.y)) {
+            const tx = stmt.x
+              ? stmt.incremental.x
+                ? numX + evalStatic(stmt.x)
+                : evalStatic(stmt.x)
+              : arcEndX;
+            const ty = stmt.y
+              ? stmt.incremental.y
+                ? numY + evalStatic(stmt.y)
+                : evalStatic(stmt.y)
+              : arcEndY;
+            pushOp({
+              type: stmt.fMax ? 'rapid' : 'linear',
+              axes: {
+                x: { value: numExpr(tx), incremental: false },
+                y: { value: numExpr(ty), incremental: false },
+                ...(zSpec ? { z: zSpec } : {}),
+              },
+              ...(feedExpr ? { feed: feedExpr } : {}),
+              comp: 'none',
+              sourceRef,
+            });
+            setLinearTangent(arcEndX, arcEndY, tx, ty);
+            curX = numExpr(tx);
+            curY = numExpr(ty);
+            numX = tx;
+            numY = ty;
+          } else {
+            setArcEndTangent(cx, cy, arcEndX, arcEndY, clockwise);
+            curX = numExpr(arcEndX);
+            curY = numExpr(arcEndY);
+            numX = arcEndX;
+            numY = arcEndY;
+          }
         }
         break;
       }
 
       case 'arc': {
+        pendingCorner = null;
         const comp = hhCompToIgm(stmt.comp);
         if (comp !== undefined) {
+          activeCompMode = comp;
           pushOp({ type: 'radius_comp', mode: comp, sourceRef });
         }
+        if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
         for (const ax of ['x', 'y', 'z'] as const) {
           const val = stmt[ax];
@@ -290,6 +1410,13 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
             };
           }
         }
+        const { nextX, nextY } = updateCurXY(
+          stmt.x,
+          stmt.incremental.x,
+          stmt.y,
+          stmt.incremental.y,
+        );
+        setArcEndTangent(numCcX, numCcY, nextX, nextY, stmt.dr === '-');
         pushOp({
           type: 'arc',
           axes,
@@ -304,14 +1431,20 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           ...(comp !== undefined ? { comp } : {}),
           sourceRef,
         });
+        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
+          emitActiveCycle(sourceRef);
+        }
         break;
       }
 
       case 'arc_radius': {
+        pendingCorner = null;
         const comp = hhCompToIgm(stmt.comp);
         if (comp !== undefined) {
+          activeCompMode = comp;
           pushOp({ type: 'radius_comp', mode: comp, sourceRef });
         }
+        if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
         for (const ax of ['x', 'y', 'z'] as const) {
           const val = stmt[ax];
@@ -321,6 +1454,26 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
               incremental: Boolean(stmt.incremental[ax]),
             };
           }
+        }
+        const { prevX, prevY, nextX, nextY } = updateCurXY(
+          stmt.x,
+          stmt.incremental.x,
+          stmt.y,
+          stmt.incremental.y,
+        );
+        // Approximate end tangent from radius center
+        const rVal = evalStatic(stmt.radius);
+        const chordDx = nextX - prevX;
+        const chordDy = nextY - prevY;
+        const chordLen = Math.hypot(chordDx, chordDy);
+        if (chordLen > 1e-9) {
+          const half = chordLen / 2;
+          const absR = Math.max(Math.abs(rVal), half);
+          const h = Math.sqrt(Math.max(0, absR * absR - half * half));
+          const sign = (stmt.dr === '+' ? 1 : -1) * (rVal >= 0 ? 1 : -1);
+          const cx = (prevX + nextX) / 2 + (sign * -chordDy * h) / chordLen;
+          const cy = (prevY + nextY) / 2 + (sign * chordDx * h) / chordLen;
+          setArcEndTangent(cx, cy, nextX, nextY, stmt.dr === '-');
         }
         pushOp({
           type: 'arc',
@@ -333,22 +1486,27 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           ...(comp !== undefined ? { comp } : {}),
           sourceRef,
         });
+        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
+          emitActiveCycle(sourceRef);
+        }
         break;
       }
 
       case 'm_code':
-        if (stmt.code === 99 && activeDrillCycle) {
-          pushOp({
-            type: 'cycle',
-            cycle: buildDrillCycleSpec(activeDrillCycle),
-            sourceRef,
-          });
+        if (stmt.code === 99) {
+          emitActiveCycle(sourceRef);
         } else if (stmt.code === 3) {
           pushOp({ type: 'spindle', state: 'cw', sourceRef });
         } else if (stmt.code === 4) {
           pushOp({ type: 'spindle', state: 'ccw', sourceRef });
         } else if (stmt.code === 5) {
           pushOp({ type: 'spindle', state: 'off', sourceRef });
+        } else if (stmt.code === 7) {
+          pushOp({ type: 'coolant', mode: 'mist', sourceRef });
+        } else if (stmt.code === 8) {
+          pushOp({ type: 'coolant', mode: 'flood', sourceRef });
+        } else if (stmt.code === 9) {
+          pushOp({ type: 'coolant', mode: 'off', sourceRef });
         } else {
           pushOp({ type: 'm_code', code: stmt.code, sourceRef });
         }
@@ -358,6 +1516,8 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         break;
     }
   }
+
+  flushPendingPatternCycle();
 
   let stock: IgmStock | undefined;
   if (blk1 && blk2) {
@@ -404,8 +1564,10 @@ function sanitizeProgramName(raw: string | undefined): string {
 function formatHhAtom(expr: IgmExpr, signedFmt: (v: number) => string): string {
   if (expr.type === 'number') return signedFmt(expr.value);
   if (expr.type === 'param') return `Q${expr.id}`;
-  if (expr.type === 'unary' && expr.op === '-' && expr.operand.type === 'number') {
-    return signedFmt(-expr.operand.value);
+  if (expr.type === 'unary') {
+    if (expr.op === '+') return formatHhAtom(expr.operand, signedFmt);
+    if (expr.operand.type === 'number') return signedFmt(-expr.operand.value);
+    if (expr.operand.type === 'param') return `-Q${expr.operand.id}`;
   }
   return signedFmt(evalIgmExpr(expr, {}));
 }
@@ -414,6 +1576,36 @@ function formatHhUnsigned(expr: IgmExpr, fmt: (v: number) => string): string {
   if (expr.type === 'number') return fmt(Math.abs(expr.value));
   if (expr.type === 'param') return `Q${expr.id}`;
   return fmt(Math.abs(evalIgmExpr(expr, {})));
+}
+
+function isAtomicExpr(expr: IgmExpr): boolean {
+  if (expr.type === 'number' || expr.type === 'param') return true;
+  if (expr.type === 'unary') {
+    return expr.operand.type === 'number' || expr.operand.type === 'param';
+  }
+  return false;
+}
+
+function formatHhFormula(expr: IgmExpr, uFmt: (v: number) => string): string {
+  switch (expr.type) {
+    case 'number':
+      return expr.value < 0 ? `-${uFmt(Math.abs(expr.value))}` : uFmt(expr.value);
+    case 'param':
+      return `Q${expr.id}`;
+    case 'unary':
+      return `${expr.op}(${formatHhFormula(expr.operand, uFmt)})`;
+    case 'binary': {
+      const l = formatHhFormula(expr.left, uFmt);
+      const r = formatHhFormula(expr.right, uFmt);
+      const op = expr.op === 'mod' ? '%' : expr.op === 'pow' ? '^' : expr.op;
+      return `(${l} ${op} ${r})`;
+    }
+    case 'call': {
+      const fnName = expr.fn.toUpperCase();
+      const args = expr.args.map((a) => formatHhFormula(a, uFmt)).join(', ');
+      return `${fnName}(${args})`;
+    }
+  }
 }
 
 const AXIS_ORDER: readonly AxisName[] = ['x', 'y', 'z', 'a', 'b', 'c'];
@@ -468,7 +1660,7 @@ export function emitHeidenhainFromProgram(
 
   const emitParamAssign = (target: number | string, expr: IgmExpr, srcLine?: number) => {
     const q = `Q${target}`;
-    if (expr.type === 'binary') {
+    if (expr.type === 'binary' && isAtomicExpr(expr.left) && isAtomicExpr(expr.right)) {
       const fnMap: Partial<Record<typeof expr.op, { fn: number; sym: string }>> = {
         '+': { fn: 1, sym: '+' },
         '-': { fn: 2, sym: '-' },
@@ -484,7 +1676,7 @@ export function emitHeidenhainFromProgram(
         return;
       }
     }
-    if (expr.type === 'call') {
+    if (expr.type === 'call' && expr.args.every(isAtomicExpr)) {
       const a0 = expr.args[0] ? formatHhAtom(expr.args[0], sFmt) : '+0';
       const a1 = expr.args[1] ? formatHhAtom(expr.args[1], sFmt) : '+0';
       if (expr.fn === 'sqrt') {
@@ -504,7 +1696,11 @@ export function emitHeidenhainFromProgram(
         return;
       }
     }
-    writer.writeLine(`FN 0: ${q} = ${formatHhAtom(expr, sFmt)}`, srcLine);
+    if (isAtomicExpr(expr)) {
+      writer.writeLine(`FN 0: ${q} = ${formatHhAtom(expr, sFmt)}`, srcLine);
+      return;
+    }
+    writer.writeLine(`${q} = ${formatHhFormula(expr, uFmt)}`, srcLine);
   };
 
   const emitOpList = (ops: IgmOp[], isSub: boolean) => {
@@ -617,38 +1813,264 @@ export function emitHeidenhainFromProgram(
         }
         case 'cycle': {
           const c = op.cycle;
-          const surfVal = evalIgmExpr(c.surfaceZ, staticParams);
-          const retractVal = evalIgmExpr(c.retractZ, staticParams);
-          const clearance = Math.max(0.5, retractVal - surfVal);
-          const depthVal = evalIgmExpr(c.depth, staticParams);
-          const signedDepth = depthVal <= 0 ? depthVal : -depthVal;
-          const peckVal =
-            c.kind === 'peck_drill'
-              ? Math.abs(evalIgmExpr(c.peckDepth, staticParams))
+          const emitDrillCyclDef = (drill: IgmDrillCycleSpec) => {
+            const surfVal = evalIgmExpr(drill.surfaceZ, staticParams);
+            const retractVal = evalIgmExpr(drill.retractZ, staticParams);
+            const clearance = Math.max(0.5, retractVal - surfVal);
+            const depthVal = evalIgmExpr(drill.depth, staticParams);
+            const signedDepth = depthVal <= 0 ? depthVal : -depthVal;
+            const peckVal =
+              drill.kind === 'peck_drill'
+                ? Math.abs(evalIgmExpr(drill.peckDepth, staticParams))
+                : Math.abs(signedDepth);
+            const feedVal = Math.abs(evalIgmExpr(drill.feed, staticParams)) || 200;
+
+            writer.writeLine('CYCL DEF 200 DRILLING ~', srcLine);
+            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+            writer.writeLine(`  Q206=${uFmt(feedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+            writer.writeLine(`  Q202=${uFmt(peckVal)} ;PLUNGING DEPTH ~`, srcLine);
+            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE`, srcLine);
+          };
+
+          if (c.kind === 'drill' || c.kind === 'peck_drill') {
+            emitDrillCyclDef(c);
+            if (op.at && (op.at.x || op.at.y)) {
+              const posParts: Array<string | null> = ['L'];
+              if (op.at.x) {
+                const isInc = op.at.x.incremental ?? currentDistMode === 'incremental';
+                posParts.push(`${isInc ? 'I' : ''}X${formatHhAtom(op.at.x.value, sFmt)}`);
+                const numVal = evalIgmExpr(op.at.x.value, staticParams);
+                curX = isInc ? curX + numVal : numVal;
+              }
+              if (op.at.y) {
+                const isInc = op.at.y.incremental ?? currentDistMode === 'incremental';
+                posParts.push(`${isInc ? 'I' : ''}Y${formatHhAtom(op.at.y.value, sFmt)}`);
+                const numVal = evalIgmExpr(op.at.y.value, staticParams);
+                curY = isInc ? curY + numVal : numVal;
+              }
+              posParts.push('R0', 'FMAX', 'M99');
+              writer.writeBlock(posParts, srcLine);
+            } else {
+              writer.writeLine('CYCL CALL', srcLine);
+            }
+          } else if (c.kind === 'bolt_circle') {
+            emitDrillCyclDef(c.drill);
+            const cx = evalIgmExpr(c.centerX, staticParams);
+            const cy = evalIgmExpr(c.centerY, staticParams);
+            const dia = Math.abs(evalIgmExpr(c.radius, staticParams)) * 2;
+            const startAngle = evalIgmExpr(c.startAngleDeg, staticParams);
+            const holeCount = Math.max(1, Math.round(evalIgmExpr(c.holeCount, staticParams)));
+            const angleStep = c.angleStepDeg
+              ? evalIgmExpr(c.angleStepDeg, staticParams)
+              : 360 / holeCount;
+
+            writer.writeLine('CYCL DEF 220 POLAR PATTERN ~', srcLine);
+            writer.writeLine(`  Q216=${sFmt(cx)} ;CENTER IN 1ST AXIS ~`, srcLine);
+            writer.writeLine(`  Q217=${sFmt(cy)} ;CENTER IN 2ND AXIS ~`, srcLine);
+            writer.writeLine(`  Q244=${uFmt(dia)} ;PITCH CIRCLE DIAMETER ~`, srcLine);
+            writer.writeLine(`  Q245=${sFmt(startAngle)} ;STARTING ANGLE ~`, srcLine);
+            writer.writeLine(`  Q241=${holeCount} ;NUMBER OF OPERATIONS ~`, srcLine);
+            writer.writeLine(`  Q247=${sFmt(angleStep)} ;ANGLE STEP`, srcLine);
+            writer.writeLine('CYCL CALL', srcLine);
+          } else if (c.kind === 'rect_pocket') {
+            const cx = evalIgmExpr(c.centerX, staticParams);
+            const cy = evalIgmExpr(c.centerY, staticParams);
+            const lengthX = Math.abs(evalIgmExpr(c.lengthX, staticParams));
+            const widthY = Math.abs(evalIgmExpr(c.widthY, staticParams));
+            const cornerRadius = c.cornerRadius
+              ? Math.max(0, evalIgmExpr(c.cornerRadius, staticParams))
+              : 0;
+            const surfVal = evalIgmExpr(c.surfaceZ, staticParams);
+            const retractVal = evalIgmExpr(c.retractZ, staticParams);
+            const clearance = Math.max(0.5, retractVal - surfVal);
+            const depthVal = evalIgmExpr(c.depth, staticParams);
+            const signedDepth = depthVal <= 0 ? depthVal : -depthVal;
+            const stepDown = c.stepDown
+              ? Math.abs(evalIgmExpr(c.stepDown, staticParams))
               : Math.abs(signedDepth);
-          const feedVal = Math.abs(evalIgmExpr(c.feed, staticParams)) || 200;
+            const feedVal = Math.abs(evalIgmExpr(c.feed, staticParams)) || 500;
+            const plungeFeedVal = c.plungeFeed
+              ? Math.abs(evalIgmExpr(c.plungeFeed, staticParams)) || feedVal
+              : feedVal;
 
-          writer.writeLine('CYCL DEF 200 DRILLING ~', srcLine);
-          writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
-          writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
-          writer.writeLine(`  Q206=${uFmt(feedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
-          writer.writeLine(`  Q202=${uFmt(peckVal)} ;PLUNGING DEPTH ~`, srcLine);
-          writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
-          writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE`, srcLine);
+            if (Math.hypot(cx - curX, cy - curY) > 1e-6) {
+              writer.writeBlock(['L', `X${sFmt(cx)}`, `Y${sFmt(cy)}`, 'R0', 'FMAX'], srcLine);
+              curX = cx;
+              curY = cy;
+            }
+            writer.writeLine('CYCL DEF 251 RECTANGULAR POCKET ~', srcLine);
+            writer.writeLine(`  Q218=${uFmt(lengthX)} ;FIRST SIDE LENGTH ~`, srcLine);
+            writer.writeLine(`  Q219=${uFmt(widthY)} ;SECOND SIDE LENGTH ~`, srcLine);
+            writer.writeLine(`  Q220=${uFmt(cornerRadius)} ;CORNER RADIUS ~`, srcLine);
+            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+            writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
+            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+            writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
+            writer.writeLine('CYCL CALL', srcLine);
+          } else if (c.kind === 'circ_pocket') {
+            const cx = evalIgmExpr(c.centerX, staticParams);
+            const cy = evalIgmExpr(c.centerY, staticParams);
+            const dia = Math.abs(evalIgmExpr(c.radius, staticParams)) * 2;
+            const surfVal = evalIgmExpr(c.surfaceZ, staticParams);
+            const retractVal = evalIgmExpr(c.retractZ, staticParams);
+            const clearance = Math.max(0.5, retractVal - surfVal);
+            const depthVal = evalIgmExpr(c.depth, staticParams);
+            const signedDepth = depthVal <= 0 ? depthVal : -depthVal;
+            const stepDown = c.stepDown
+              ? Math.abs(evalIgmExpr(c.stepDown, staticParams))
+              : Math.abs(signedDepth);
+            const feedVal = Math.abs(evalIgmExpr(c.feed, staticParams)) || 500;
+            const plungeFeedVal = c.plungeFeed
+              ? Math.abs(evalIgmExpr(c.plungeFeed, staticParams)) || feedVal
+              : feedVal;
 
-          if (op.at && (op.at.x || op.at.y)) {
-            const posParts: Array<string | null> = ['L'];
-            if (op.at.x) {
-              const isInc = op.at.x.incremental ?? currentDistMode === 'incremental';
-              posParts.push(`${isInc ? 'I' : ''}X${formatHhAtom(op.at.x.value, sFmt)}`);
+            if (Math.hypot(cx - curX, cy - curY) > 1e-6) {
+              writer.writeBlock(['L', `X${sFmt(cx)}`, `Y${sFmt(cy)}`, 'R0', 'FMAX'], srcLine);
+              curX = cx;
+              curY = cy;
             }
-            if (op.at.y) {
-              const isInc = op.at.y.incremental ?? currentDistMode === 'incremental';
-              posParts.push(`${isInc ? 'I' : ''}Y${formatHhAtom(op.at.y.value, sFmt)}`);
+            writer.writeLine('CYCL DEF 252 CIRCULAR POCKET ~', srcLine);
+            writer.writeLine(`  Q223=${uFmt(dia)} ;CIRCLE DIAMETER ~`, srcLine);
+            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+            writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
+            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+            writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
+            writer.writeLine('CYCL CALL', srcLine);
+          } else if (c.kind === 'tap') {
+            const surfVal = evalIgmExpr(c.surfaceZ, staticParams);
+            const retractVal = evalIgmExpr(c.retractZ, staticParams);
+            const clearance = Math.max(0.5, retractVal - surfVal);
+            const depthVal = evalIgmExpr(c.depth, staticParams);
+            const signedDepth = depthVal <= 0 ? depthVal : -depthVal;
+            const rawPitch = c.pitch ? Math.abs(evalIgmExpr(c.pitch, staticParams)) : 1;
+            const signedPitch = c.leftHand ? -rawPitch : rawPitch;
+
+            writer.writeLine('CYCL DEF 207 RIGID TAPPING ~', srcLine);
+            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+            writer.writeLine(`  Q239=${sFmt(signedPitch)} ;PITCH ~`, srcLine);
+            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE`, srcLine);
+            if (op.at && (op.at.x || op.at.y)) {
+              const posParts: Array<string | null> = ['L'];
+              if (op.at.x) {
+                const isInc = op.at.x.incremental ?? currentDistMode === 'incremental';
+                posParts.push(`${isInc ? 'I' : ''}X${formatHhAtom(op.at.x.value, sFmt)}`);
+                const numVal = evalIgmExpr(op.at.x.value, staticParams);
+                curX = isInc ? curX + numVal : numVal;
+              }
+              if (op.at.y) {
+                const isInc = op.at.y.incremental ?? currentDistMode === 'incremental';
+                posParts.push(`${isInc ? 'I' : ''}Y${formatHhAtom(op.at.y.value, sFmt)}`);
+                const numVal = evalIgmExpr(op.at.y.value, staticParams);
+                curY = isInc ? curY + numVal : numVal;
+              }
+              posParts.push('R0', 'FMAX', 'M99');
+              writer.writeBlock(posParts, srcLine);
+            } else {
+              writer.writeLine('CYCL CALL', srcLine);
             }
-            posParts.push('R0', 'FMAX', 'M99');
-            writer.writeBlock(posParts, srcLine);
-          } else {
+          } else if (c.kind === 'bore') {
+            const surfVal = evalIgmExpr(c.surfaceZ, staticParams);
+            const retractVal = evalIgmExpr(c.retractZ, staticParams);
+            const clearance = Math.max(0.5, retractVal - surfVal);
+            const depthVal = evalIgmExpr(c.depth, staticParams);
+            const signedDepth = depthVal <= 0 ? depthVal : -depthVal;
+            const feedVal = Math.abs(evalIgmExpr(c.feed, staticParams)) || 200;
+            const dwellVal = c.dwellSec ? Math.max(0, evalIgmExpr(c.dwellSec, staticParams)) : 0;
+            const retractFeedVal = c.retractFeed
+              ? Math.abs(evalIgmExpr(c.retractFeed, staticParams))
+              : feedVal;
+
+            writer.writeLine('CYCL DEF 201 REAMING ~', srcLine);
+            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+            writer.writeLine(`  Q206=${uFmt(feedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+            writer.writeLine(`  Q211=${uFmt(dwellVal)} ;DWELL TIME AT DEPTH ~`, srcLine);
+            writer.writeLine(`  Q208=${uFmt(retractFeedVal)} ;RETRACTION FEED RATE ~`, srcLine);
+            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE`, srcLine);
+            if (op.at && (op.at.x || op.at.y)) {
+              const posParts: Array<string | null> = ['L'];
+              if (op.at.x) {
+                const isInc = op.at.x.incremental ?? currentDistMode === 'incremental';
+                posParts.push(`${isInc ? 'I' : ''}X${formatHhAtom(op.at.x.value, sFmt)}`);
+                const numVal = evalIgmExpr(op.at.x.value, staticParams);
+                curX = isInc ? curX + numVal : numVal;
+              }
+              if (op.at.y) {
+                const isInc = op.at.y.incremental ?? currentDistMode === 'incremental';
+                posParts.push(`${isInc ? 'I' : ''}Y${formatHhAtom(op.at.y.value, sFmt)}`);
+                const numVal = evalIgmExpr(op.at.y.value, staticParams);
+                curY = isInc ? curY + numVal : numVal;
+              }
+              posParts.push('R0', 'FMAX', 'M99');
+              writer.writeBlock(posParts, srcLine);
+            } else {
+              writer.writeLine('CYCL CALL', srcLine);
+            }
+          } else if (c.kind === 'slot') {
+            const cx = evalIgmExpr(c.centerX, staticParams);
+            const cy = evalIgmExpr(c.centerY, staticParams);
+            const length = Math.abs(evalIgmExpr(c.length, staticParams));
+            const width = Math.abs(evalIgmExpr(c.width, staticParams));
+            const angle = c.angleDeg ? evalIgmExpr(c.angleDeg, staticParams) : 0;
+            const surfVal = evalIgmExpr(c.surfaceZ, staticParams);
+            const retractVal = evalIgmExpr(c.retractZ, staticParams);
+            const clearance = Math.max(0.5, retractVal - surfVal);
+            const depthVal = evalIgmExpr(c.depth, staticParams);
+            const signedDepth = depthVal <= 0 ? depthVal : -depthVal;
+            const stepDown = c.stepDown
+              ? Math.abs(evalIgmExpr(c.stepDown, staticParams))
+              : Math.abs(signedDepth);
+            const feedVal = Math.abs(evalIgmExpr(c.feed, staticParams)) || 500;
+            const plungeFeedVal = c.plungeFeed
+              ? Math.abs(evalIgmExpr(c.plungeFeed, staticParams)) || feedVal
+              : feedVal;
+
+            if (Math.hypot(cx - curX, cy - curY) > 1e-6) {
+              writer.writeBlock(['L', `X${sFmt(cx)}`, `Y${sFmt(cy)}`, 'R0', 'FMAX'], srcLine);
+              curX = cx;
+              curY = cy;
+            }
+            writer.writeLine('CYCL DEF 253 SLOT MILLING ~', srcLine);
+            writer.writeLine(`  Q218=${uFmt(length)} ;SLOT LENGTH ~`, srcLine);
+            writer.writeLine(`  Q219=${uFmt(width)} ;SLOT WIDTH ~`, srcLine);
+            writer.writeLine(`  Q224=${sFmt(angle)} ;ANGLE OF ROTATION ~`, srcLine);
+            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+            writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
+            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
+            writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+            writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
+            writer.writeLine('CYCL CALL', srcLine);
+          } else if (c.kind === 'hole_grid') {
+            emitDrillCyclDef(c.drill);
+            const sx = evalIgmExpr(c.startX, staticParams);
+            const sy = evalIgmExpr(c.startY, staticParams);
+            const spacingX = evalIgmExpr(c.spacingX, staticParams);
+            const spacingY = evalIgmExpr(c.spacingY, staticParams);
+            const countX = Math.max(1, Math.round(evalIgmExpr(c.countX, staticParams)));
+            const countY = Math.max(1, Math.round(evalIgmExpr(c.countY, staticParams)));
+            const angle = c.angleDeg ? evalIgmExpr(c.angleDeg, staticParams) : 0;
+
+            writer.writeLine('CYCL DEF 221 CARTESIAN PATTERN ~', srcLine);
+            writer.writeLine(`  Q225=${sFmt(sx)} ;STARTING POINT 1ST AXIS ~`, srcLine);
+            writer.writeLine(`  Q226=${sFmt(sy)} ;STARTING POINT 2ND AXIS ~`, srcLine);
+            writer.writeLine(`  Q237=${sFmt(spacingX)} ;SPACING IN 1ST AXIS ~`, srcLine);
+            writer.writeLine(`  Q238=${sFmt(spacingY)} ;SPACING IN 2ND AXIS ~`, srcLine);
+            writer.writeLine(`  Q242=${countX} ;NUMBER OF COLUMNS ~`, srcLine);
+            writer.writeLine(`  Q243=${countY} ;NUMBER OF LINES ~`, srcLine);
+            writer.writeLine(`  Q224=${sFmt(angle)} ;ANGLE OF ROTATION`, srcLine);
             writer.writeLine('CYCL CALL', srcLine);
           }
           break;
@@ -685,10 +2107,146 @@ export function emitHeidenhainFromProgram(
         case 'comment':
           writer.writeLine(`; ${op.text}`, srcLine);
           break;
+        case 'pole': {
+          const parts: Array<string | null> = ['CC'];
+          if (op.x) {
+            const isInc = op.x.incremental ?? currentDistMode === 'incremental';
+            parts.push(`${isInc ? 'I' : ''}X${formatHhAtom(op.x.value, sFmt)}`);
+          }
+          if (op.y) {
+            const isInc = op.y.incremental ?? currentDistMode === 'incremental';
+            parts.push(`${isInc ? 'I' : ''}Y${formatHhAtom(op.y.value, sFmt)}`);
+          }
+          writer.writeBlock(parts, srcLine);
+          break;
+        }
+        case 'polar_linear': {
+          if (op.comp !== undefined) activeComp = igmCompToHh(op.comp);
+          const parts: Array<string | null> = ['LP'];
+          if (op.radius) {
+            parts.push(`${op.radius.incremental ? 'I' : ''}PR${formatHhAtom(op.radius.value, sFmt)}`);
+          }
+          if (op.angle) {
+            parts.push(`${op.angle.incremental ? 'I' : ''}PA${formatHhAtom(op.angle.value, sFmt)}`);
+          }
+          if (op.z) {
+            const zInc = op.z.incremental ?? currentDistMode === 'incremental';
+            parts.push(`${zInc ? 'I' : ''}Z${formatHhAtom(op.z.value, sFmt)}`);
+          }
+          parts.push(activeComp);
+          if (op.rapid) {
+            parts.push('FMAX');
+          } else if (op.feed) {
+            parts.push(`F${formatHhUnsigned(op.feed, uFmt)}`);
+          }
+          if (op.mCodes) {
+            for (const m of op.mCodes) {
+              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
+              parts.push(`M${m}`);
+            }
+          }
+          writer.writeBlock(parts, srcLine);
+          break;
+        }
+        case 'polar_arc': {
+          if (op.comp !== undefined) activeComp = igmCompToHh(op.comp);
+          const parts: Array<string | null> = ['CP'];
+          if (op.angle) {
+            parts.push(`${op.angle.incremental ? 'I' : ''}PA${formatHhAtom(op.angle.value, sFmt)}`);
+          }
+          if (op.z) {
+            const zInc = op.z.incremental ?? currentDistMode === 'incremental';
+            parts.push(`${zInc ? 'I' : ''}Z${formatHhAtom(op.z.value, sFmt)}`);
+          }
+          parts.push(op.clockwise ? 'DR-' : 'DR+', activeComp);
+          if (op.feed) {
+            parts.push(`F${formatHhUnsigned(op.feed, uFmt)}`);
+          }
+          if (op.mCodes) {
+            for (const m of op.mCodes) {
+              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
+              parts.push(`M${m}`);
+            }
+          }
+          writer.writeBlock(parts, srcLine);
+          break;
+        }
+        case 'label': {
+          const lblStr = typeof op.id === 'number' ? String(op.id) : `"${op.id}"`;
+          writer.writeLine(`LBL ${lblStr}`, srcLine);
+          break;
+        }
+        case 'if_goto': {
+          const left = formatHhAtom(op.left, sFmt);
+          const right = formatHhAtom(op.right, sFmt);
+          const lblStr =
+            typeof op.targetLabel === 'number' ? String(op.targetLabel) : `"${op.targetLabel}"`;
+          if (op.op === '==') {
+            writer.writeLine(`FN 9: IF ${left} EQU ${right} GOTO LBL ${lblStr}`, srcLine);
+          } else if (op.op === '!=') {
+            writer.writeLine(`FN 10: IF ${left} NE ${right} GOTO LBL ${lblStr}`, srcLine);
+          } else if (op.op === '>') {
+            writer.writeLine(`FN 11: IF ${left} GT ${right} GOTO LBL ${lblStr}`, srcLine);
+          } else if (op.op === '<') {
+            writer.writeLine(`FN 12: IF ${left} LT ${right} GOTO LBL ${lblStr}`, srcLine);
+          } else if (op.op === '>=') {
+            writer.writeLine(`FN 11: IF ${left} GT ${right} GOTO LBL ${lblStr}`, srcLine);
+            writer.writeLine(`FN 9: IF ${left} EQU ${right} GOTO LBL ${lblStr}`, srcLine);
+          } else if (op.op === '<=') {
+            writer.writeLine(`FN 12: IF ${left} LT ${right} GOTO LBL ${lblStr}`, srcLine);
+            writer.writeLine(`FN 9: IF ${left} EQU ${right} GOTO LBL ${lblStr}`, srcLine);
+          }
+          break;
+        }
+        case 'transform': {
+          if (op.kind === 'datum_shift') {
+            writer.writeLine('CYCL DEF 7.0 DATUM SHIFT', srcLine);
+            if (!op.reset || op.x || op.y || op.z) {
+              let sub = 1;
+              if (op.x) {
+                writer.writeLine(`CYCL DEF 7.${sub++} X${formatHhAtom(op.x, sFmt)}`, srcLine);
+              }
+              if (op.y) {
+                writer.writeLine(`CYCL DEF 7.${sub++} Y${formatHhAtom(op.y, sFmt)}`, srcLine);
+              }
+              if (op.z) {
+                writer.writeLine(`CYCL DEF 7.${sub++} Z${formatHhAtom(op.z, sFmt)}`, srcLine);
+              }
+            }
+          } else if (op.kind === 'mirror') {
+            writer.writeLine('CYCL DEF 8.0 MIRRORING', srcLine);
+            const axesStr = op.axes.map((a) => a.toUpperCase()).join(' ');
+            writer.writeLine(axesStr ? `CYCL DEF 8.1 ${axesStr}` : 'CYCL DEF 8.1', srcLine);
+          } else if (op.kind === 'rotation') {
+            writer.writeLine('CYCL DEF 10.0 ROTATION', srcLine);
+            writer.writeLine(
+              `CYCL DEF 10.1 ${op.incremental ? 'IROT' : 'ROT'}${formatHhAtom(op.angleDeg, sFmt)}`,
+              srcLine,
+            );
+          } else if (op.kind === 'scale') {
+            writer.writeLine('CYCL DEF 11.0 SCALING', srcLine);
+            writer.writeLine(`CYCL DEF 11.1 SCL${formatHhUnsigned(op.factor, uFmt)}`, srcLine);
+          }
+          break;
+        }
+        case 'dwell': {
+          writer.writeLine('CYCL DEF 9.0 DWELL TIME', srcLine);
+          writer.writeLine(`CYCL DEF 9.1 DWELL ${formatHhUnsigned(op.seconds, uFmt)}`, srcLine);
+          writer.writeLine('CYCL CALL', srcLine);
+          break;
+        }
+        case 'coolant': {
+          if (op.mode === 'flood') {
+            writer.writeLine('M8', srcLine);
+          } else if (op.mode === 'mist') {
+            writer.writeLine('M7', srcLine);
+          } else {
+            writer.writeLine('M9', srcLine);
+          }
+          break;
+        }
         case 'units':
         case 'plane':
-        case 'label':
-        case 'if_goto':
           break;
       }
     }
@@ -704,7 +2262,7 @@ export function emitHeidenhainFromProgram(
     const lblStr = typeof sub.id === 'number' ? String(sub.id) : `"${sub.id}"`;
     writer.writeLine(`LBL ${lblStr}`, getSourceLine(sub.sourceRef));
     emitOpList(sub.body, true);
-    writer.writeLine('LBL 0');
+    writer.writeLine('LBL 0', getSourceLine(sub.endSourceRef));
   }
 
   writer.writeLine(`END PGM ${progName} ${unitKeyword}`);

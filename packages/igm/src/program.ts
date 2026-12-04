@@ -41,7 +41,7 @@ export interface IgmAxisExpr {
 
 export type IgmCompareOp = '==' | '!=' | '<' | '<=' | '>' | '>=';
 
-export type IgmCycleSpec =
+export type IgmDrillCycleSpec =
   | {
       kind: 'drill';
       /** Workpiece surface Z (mm in canonical units or program units when units='in'). */
@@ -52,6 +52,8 @@ export type IgmCycleSpec =
       retractZ: IgmExpr;
       feed: IgmExpr;
       dwellSec?: IgmExpr;
+      /** Retract level after cycle: initial Z (G98) or R-plane (G99). */
+      retractMode?: 'initial' | 'r_plane';
     }
   | {
       kind: 'peck_drill';
@@ -62,6 +64,120 @@ export type IgmCycleSpec =
       feed: IgmExpr;
       /** True for chip-breaking peck (G73), false/omitted for full-retract peck (G83 / CYCL 200). */
       chipBreakOnly?: boolean;
+      /** Retract level after cycle: initial Z (G98) or R-plane (G99). */
+      retractMode?: 'initial' | 'r_plane';
+    };
+
+export type IgmCycleSpec =
+  | IgmDrillCycleSpec
+  | {
+      kind: 'tap';
+      surfaceZ: IgmExpr;
+      depth: IgmExpr;
+      retractZ: IgmExpr;
+      feed: IgmExpr;
+      pitch?: IgmExpr;
+      leftHand?: boolean;
+      retractMode?: 'initial' | 'r_plane';
+    }
+  | {
+      kind: 'bore';
+      surfaceZ: IgmExpr;
+      depth: IgmExpr;
+      retractZ: IgmExpr;
+      feed: IgmExpr;
+      dwellSec?: IgmExpr;
+      retractFeed?: IgmExpr;
+      stopSpindleAtBottom?: boolean;
+      retractMode?: 'initial' | 'r_plane';
+    }
+  | {
+      kind: 'slot';
+      centerX: IgmExpr;
+      centerY: IgmExpr;
+      length: IgmExpr;
+      width: IgmExpr;
+      angleDeg?: IgmExpr;
+      surfaceZ: IgmExpr;
+      depth: IgmExpr;
+      retractZ: IgmExpr;
+      stepDown?: IgmExpr;
+      feed: IgmExpr;
+      plungeFeed?: IgmExpr;
+      clockwise?: boolean;
+    }
+  | {
+      kind: 'hole_grid';
+      startX: IgmExpr;
+      startY: IgmExpr;
+      spacingX: IgmExpr;
+      spacingY: IgmExpr;
+      countX: IgmExpr;
+      countY: IgmExpr;
+      angleDeg?: IgmExpr;
+      drill: IgmDrillCycleSpec;
+    }
+  | {
+      kind: 'frame';
+      shape: 'rect' | 'circle';
+      centerX: IgmExpr;
+      centerY: IgmExpr;
+      lengthX?: IgmExpr;
+      widthY?: IgmExpr;
+      radius?: IgmExpr;
+      cornerRadius?: IgmExpr;
+      surfaceZ: IgmExpr;
+      depth: IgmExpr;
+      retractZ: IgmExpr;
+      stepDown?: IgmExpr;
+      clockwise?: boolean;
+      comp?: RadiusCompMode;
+      feed: IgmExpr;
+      plungeFeed?: IgmExpr;
+    }
+  | {
+      kind: 'bolt_circle';
+      centerX: IgmExpr;
+      centerY: IgmExpr;
+      radius: IgmExpr;
+      startAngleDeg: IgmExpr;
+      holeCount: IgmExpr;
+      angleStepDeg?: IgmExpr;
+      drill: IgmDrillCycleSpec;
+    }
+  | {
+      kind: 'rect_pocket';
+      centerX: IgmExpr;
+      centerY: IgmExpr;
+      lengthX: IgmExpr;
+      widthY: IgmExpr;
+      surfaceZ: IgmExpr;
+      depth: IgmExpr;
+      retractZ: IgmExpr;
+      stepDown?: IgmExpr;
+      stepOver?: IgmExpr;
+      cornerRadius?: IgmExpr;
+      clockwise?: boolean;
+      feed: IgmExpr;
+      plungeFeed?: IgmExpr;
+      toolDiameter?: IgmExpr;
+      finishAllowance?: IgmExpr;
+    }
+  | {
+      kind: 'circ_pocket';
+      centerX: IgmExpr;
+      centerY: IgmExpr;
+      radius: IgmExpr;
+      surfaceZ: IgmExpr;
+      depth: IgmExpr;
+      retractZ: IgmExpr;
+      stepDown?: IgmExpr;
+      stepOver?: IgmExpr;
+      clockwise?: boolean;
+      feed: IgmExpr;
+      plungeFeed?: IgmExpr;
+      toolDiameter?: IgmExpr;
+      finishAllowance?: IgmExpr;
     };
 
 export type IgmCycleKind = IgmCycleSpec['kind'];
@@ -108,6 +224,8 @@ export type IgmOp =
       target: number | string;
       /** Total number of executions (1 = once, 5 = five times; maps M98 L5 and CALL LBL REP 4). */
       repeat?: IgmExpr;
+      /** True for backward section repeat to an in-line `label` without a subroutine boundary (e.g. Heidenhain `LBL n ... CALL LBL n REP m`). */
+      sectionRepeat?: boolean;
       sourceRef?: SourceRef;
     }
   | { type: 'label'; id: number | string; sourceRef?: SourceRef }
@@ -120,6 +238,74 @@ export type IgmOp =
       sourceRef?: SourceRef;
     }
   | {
+      type: 'pole';
+      x?: IgmAxisExpr;
+      y?: IgmAxisExpr;
+      sourceRef?: SourceRef;
+    }
+  | {
+      type: 'polar_linear';
+      rapid?: boolean;
+      radius?: IgmAxisExpr;
+      angle?: IgmAxisExpr;
+      z?: IgmAxisExpr;
+      feed?: IgmExpr;
+      comp?: RadiusCompMode;
+      mCodes?: number[];
+      sourceRef?: SourceRef;
+    }
+  | {
+      type: 'polar_arc';
+      angle?: IgmAxisExpr;
+      clockwise: boolean;
+      z?: IgmAxisExpr;
+      feed?: IgmExpr;
+      comp?: RadiusCompMode;
+      mCodes?: number[];
+      sourceRef?: SourceRef;
+    }
+  | {
+      type: 'transform';
+      kind: 'datum_shift';
+      x?: IgmExpr;
+      y?: IgmExpr;
+      z?: IgmExpr;
+      reset?: boolean;
+      sourceRef?: SourceRef;
+    }
+  | {
+      type: 'transform';
+      kind: 'mirror';
+      axes: Array<'x' | 'y'>;
+      sourceRef?: SourceRef;
+    }
+  | {
+      type: 'transform';
+      kind: 'rotation';
+      angleDeg: IgmExpr;
+      incremental?: boolean;
+      sourceRef?: SourceRef;
+    }
+  | {
+      type: 'transform';
+      kind: 'scale';
+      factor: IgmExpr;
+      x?: IgmExpr;
+      y?: IgmExpr;
+      z?: IgmExpr;
+      sourceRef?: SourceRef;
+    }
+  | { type: 'dwell'; seconds: IgmExpr; sourceRef?: SourceRef }
+  | { type: 'work_offset'; system: string; sourceRef?: SourceRef }
+  | { type: 'tool_length_comp'; active: boolean; offsetIndex?: number; sourceRef?: SourceRef }
+  | {
+      type: 'home';
+      reference: 28 | 30;
+      axes?: Partial<Record<AxisName, IgmAxisExpr>>;
+      sourceRef?: SourceRef;
+    }
+  | { type: 'coolant'; mode: 'flood' | 'mist' | 'off'; sourceRef?: SourceRef }
+  | {
       type: 'cycle';
       cycle: IgmCycleSpec;
       /** Optional positioning before executing the cycle (e.g. G81 X10 Y20 Z-15 R2). */
@@ -131,6 +317,7 @@ export interface IgmSubroutine {
   id: number | string;
   body: IgmOp[];
   sourceRef?: SourceRef;
+  endSourceRef?: SourceRef;
 }
 
 /**
@@ -163,6 +350,9 @@ export interface PostCapabilities {
   zeroParamMapsTo?: number;
   conditionals: boolean;
   mixedAbsIncPerBlock: boolean;
+  polar?: boolean;
+  transforms?: boolean;
+  incrementalArcs?: boolean;
   cycles: readonly IgmCycleKind[];
 }
 

@@ -26,6 +26,8 @@ const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 const DEFAULT_MAX_ITERATIONS = 20_000;
 const DEFAULT_MAX_CALL_DEPTH = 32;
+const DEFAULT_TOOL_DIAMETER_MM = 6;
+const CYCLE_EPS = 1e-6;
 
 export interface EvaluateProgramOptions {
   /** Layer ID for generated segments (default: 'program'). */
@@ -36,6 +38,8 @@ export interface EvaluateProgramOptions {
   maxCallDepth?: number;
   /** Optional initial parameter values. */
   initialParams?: Record<string | number, number>;
+  /** Assumed tool diameter in mm when pocket cycles omit `toolDiameter` / `stepOver` (default: 6). */
+  toolDiameter?: number;
 }
 
 export interface EvaluateProgramResult {
@@ -181,6 +185,77 @@ function solveArcCenterFromRadius(
   return center;
 }
 
+type PocketRingMove =
+  | { type: 'line'; x: number; y: number }
+  | { type: 'arc'; x: number; y: number; cx: number; cy: number; clockwise: boolean };
+
+function buildRectRingPath(
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  cornerRadius: number,
+  clockwise: boolean,
+): { startX: number; startY: number; moves: PocketRingMove[] } {
+  const cr = Math.min(
+    Math.max(0, cornerRadius),
+    (maxX - minX) / 2 - CYCLE_EPS,
+    (maxY - minY) / 2 - CYCLE_EPS,
+  );
+  if (cr <= CYCLE_EPS) {
+    const pts: Array<[number, number]> = clockwise
+      ? [
+          [minX, maxY],
+          [maxX, maxY],
+          [maxX, minY],
+          [minX, minY],
+        ]
+      : [
+          [maxX, minY],
+          [maxX, maxY],
+          [minX, maxY],
+          [minX, minY],
+        ];
+    return {
+      startX: minX,
+      startY: minY,
+      moves: pts.map(([x, y]) => ({ type: 'line', x, y })),
+    };
+  }
+
+  if (clockwise) {
+    return {
+      startX: minX + cr,
+      startY: minY,
+      moves: [
+        { type: 'arc', x: minX, y: minY + cr, cx: minX + cr, cy: minY + cr, clockwise: true },
+        { type: 'line', x: minX, y: maxY - cr },
+        { type: 'arc', x: minX + cr, y: maxY, cx: minX + cr, cy: maxY - cr, clockwise: true },
+        { type: 'line', x: maxX - cr, y: maxY },
+        { type: 'arc', x: maxX, y: maxY - cr, cx: maxX - cr, cy: maxY - cr, clockwise: true },
+        { type: 'line', x: maxX, y: minY + cr },
+        { type: 'arc', x: maxX - cr, y: minY, cx: maxX - cr, cy: minY + cr, clockwise: true },
+        { type: 'line', x: minX + cr, y: minY },
+      ],
+    };
+  }
+
+  return {
+    startX: minX + cr,
+    startY: minY,
+    moves: [
+      { type: 'line', x: maxX - cr, y: minY },
+      { type: 'arc', x: maxX, y: minY + cr, cx: maxX - cr, cy: minY + cr, clockwise: false },
+      { type: 'line', x: maxX, y: maxY - cr },
+      { type: 'arc', x: maxX - cr, y: maxY, cx: maxX - cr, cy: maxY - cr, clockwise: false },
+      { type: 'line', x: minX + cr, y: maxY },
+      { type: 'arc', x: minX, y: maxY - cr, cx: minX + cr, cy: maxY - cr, clockwise: false },
+      { type: 'line', x: minX, y: minY + cr },
+      { type: 'arc', x: minX + cr, y: minY, cx: minX + cr, cy: minY + cr, clockwise: false },
+    ],
+  };
+}
+
 /**
  * Evaluates a structured `IgmProgram` into a deterministic, flat `IgmDocument` in canonical `mm`.
  */
@@ -191,6 +266,7 @@ export function evaluateIgmProgram(
   const layerId = options.layerId ?? program.sourceDialect ?? 'program';
   const maxIterations = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
+  const defaultToolDiameterMm = options.toolDiameter ?? DEFAULT_TOOL_DIAMETER_MM;
 
   const warnings: string[] = [...(program.warnings ?? [])];
   const segments: IgmSegment[] = [];
@@ -213,9 +289,85 @@ export function evaluateIgmProgram(
   let activeTool: number | undefined;
   let activeComp: RadiusCompMode = 'none';
   let pos: Vec8 = { x: 0, y: 0, z: 0 };
+  let poleX = 0;
+  let poleY = 0;
+  let polarR = 0;
+  let polarAngleDeg = 0;
+  const tf = {
+    datumX: 0,
+    datumY: 0,
+    datumZ: 0,
+    mirrorX: false,
+    mirrorY: false,
+    rotationDeg: 0,
+    scaleX: 1,
+    scaleY: 1,
+    scaleZ: 1,
+  };
   let iterations = 0;
 
   const isRotaryAxis = (ax: AxisName): boolean => ax === 'a' || ax === 'b' || ax === 'c';
+
+  const syncPolarFromCartesian = () => {
+    polarR = Math.hypot(pos.x - poleX, pos.y - poleY);
+    polarAngleDeg = Math.atan2(pos.y - poleY, pos.x - poleX) * RAD_TO_DEG;
+  };
+
+  const isMirroredOdd = (): boolean =>
+    (tf.mirrorX !== tf.mirrorY) !== ((tf.scaleX < 0) !== (tf.scaleY < 0));
+
+  const effectiveComp = (): RadiusCompMode => {
+    if (activeComp === 'none' || !isMirroredOdd()) return activeComp;
+    return activeComp === 'left' ? 'right' : 'left';
+  };
+
+  const isIdentityTransform = (): boolean =>
+    !tf.mirrorX &&
+    !tf.mirrorY &&
+    tf.rotationDeg === 0 &&
+    tf.datumX === 0 &&
+    tf.datumY === 0 &&
+    tf.datumZ === 0 &&
+    tf.scaleX === 1 &&
+    tf.scaleY === 1 &&
+    tf.scaleZ === 1;
+
+  const transformVec8 = (p: Vec8): Vec8 => {
+    if (isIdentityTransform()) return cloneVec8(p);
+    const sx = p.x * tf.scaleX;
+    const sy = p.y * tf.scaleY;
+    const sz = p.z * tf.scaleZ;
+    const mx = tf.mirrorX ? -sx : sx;
+    const my = tf.mirrorY ? -sy : sy;
+    const rad = tf.rotationDeg * DEG_TO_RAD;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const rx = mx * cos - my * sin;
+    const ry = mx * sin + my * cos;
+    const out = cloneVec8(p);
+    out.x = rx + tf.datumX;
+    out.y = ry + tf.datumY;
+    out.z = sz + tf.datumZ;
+    return out;
+  };
+
+  const transformCenter = (c: { x: number; y: number; z?: number }): { x: number; y: number; z?: number } => {
+    if (isIdentityTransform()) return { ...c };
+    const sx = c.x * tf.scaleX;
+    const sy = c.y * tf.scaleY;
+    const mx = tf.mirrorX ? -sx : sx;
+    const my = tf.mirrorY ? -sy : sy;
+    const rad = tf.rotationDeg * DEG_TO_RAD;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const rx = mx * cos - my * sin;
+    const ry = mx * sin + my * cos;
+    return {
+      x: rx + tf.datumX,
+      y: ry + tf.datumY,
+      ...(c.z !== undefined ? { z: c.z * tf.scaleZ + tf.datumZ } : {}),
+    };
+  };
 
   const emitLine = (
     kind: 'rapid' | 'cut',
@@ -224,14 +376,42 @@ export function evaluateIgmProgram(
     feed: number | undefined,
     ref: SourceRef | undefined,
   ) => {
+    const comp = effectiveComp();
     const seg: LineSegment = {
       type: 'line',
       kind,
-      start: cloneVec8(from),
-      end: cloneVec8(to),
+      start: transformVec8(from),
+      end: transformVec8(to),
       ...(kind === 'cut' && feed !== undefined ? { feedRate: feed } : {}),
       ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
-      ...(activeComp !== 'none' ? { comp: activeComp } : {}),
+      ...(comp !== 'none' ? { comp } : {}),
+      layer: layerId,
+      ...(ref ? { sourceRef: ref } : {}),
+    };
+    segments.push(seg);
+  };
+
+  const emitArcXY = (
+    from: Vec8,
+    to: Vec8,
+    cx: number,
+    cy: number,
+    clockwise: boolean,
+    feed: number | undefined,
+    ref: SourceRef | undefined,
+  ) => {
+    const comp = effectiveComp();
+    const seg: ArcSegment = {
+      type: 'arc',
+      kind: 'cut',
+      start: transformVec8(from),
+      end: transformVec8(to),
+      center: transformCenter({ x: cx, y: cy, z: from.z }),
+      clockwise: isMirroredOdd() ? !clockwise : clockwise,
+      plane: 'G17',
+      ...(feed !== undefined ? { feedRate: feed } : {}),
+      ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
+      ...(comp !== 'none' ? { comp } : {}),
       layer: layerId,
       ...(ref ? { sourceRef: ref } : {}),
     };
@@ -242,6 +422,561 @@ export function evaluateIgmProgram(
     cycle: IgmCycleSpec,
     ref: SourceRef | undefined,
   ) => {
+    if (cycle.kind === 'hole_grid') {
+      const startX = evalIgmExpr(cycle.startX, params) * unitScale;
+      const startY = evalIgmExpr(cycle.startY, params) * unitScale;
+      const spacingX = evalIgmExpr(cycle.spacingX, params) * unitScale;
+      const spacingY = evalIgmExpr(cycle.spacingY, params) * unitScale;
+      const countX = Math.max(1, Math.min(200, Math.round(evalIgmExpr(cycle.countX, params))));
+      const countY = Math.max(1, Math.min(200, Math.round(evalIgmExpr(cycle.countY, params))));
+      const angleDeg = cycle.angleDeg ? evalIgmExpr(cycle.angleDeg, params) : 0;
+      const rad = angleDeg * DEG_TO_RAD;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const safeZ = Math.max(pos.z, evalIgmExpr(cycle.drill.retractZ, params) * unitScale);
+
+      for (let iy = 0; iy < countY; iy++) {
+        for (let ix = 0; ix < countX; ix++) {
+          const dx = ix * spacingX;
+          const dy = iy * spacingY;
+          const hx = startX + dx * cos - dy * sin;
+          const hy = startY + dx * sin + dy * cos;
+
+          if (pos.z < safeZ - CYCLE_EPS) {
+            const up = cloneVec8(pos);
+            up.z = safeZ;
+            emitLine('rapid', pos, up, undefined, ref);
+            pos = up;
+          }
+          if (Math.hypot(hx - pos.x, hy - pos.y) > CYCLE_EPS) {
+            const rapidXY = cloneVec8(pos);
+            rapidXY.x = hx;
+            rapidXY.y = hy;
+            emitLine('rapid', pos, rapidXY, undefined, ref);
+            pos = rapidXY;
+          }
+          expandCycleToSegments(cycle.drill, ref);
+        }
+      }
+      return;
+    }
+
+    if (cycle.kind === 'slot') {
+      const cx = evalIgmExpr(cycle.centerX, params) * unitScale;
+      const cy = evalIgmExpr(cycle.centerY, params) * unitScale;
+      const length = Math.abs(evalIgmExpr(cycle.length, params) * unitScale);
+      const width = Math.abs(evalIgmExpr(cycle.width, params) * unitScale);
+      const angleDeg = cycle.angleDeg ? evalIgmExpr(cycle.angleDeg, params) : 0;
+      const surfaceZ = evalIgmExpr(cycle.surfaceZ, params) * unitScale;
+      const totalDepth = Math.abs(evalIgmExpr(cycle.depth, params) * unitScale);
+      const retractZ = evalIgmExpr(cycle.retractZ, params) * unitScale;
+      const stepDown = cycle.stepDown
+        ? Math.abs(evalIgmExpr(cycle.stepDown, params) * unitScale)
+        : totalDepth;
+      const feed = Math.abs(evalIgmExpr(cycle.feed, params) * unitScale) || activeFeedMm || 200;
+      const plungeFeed = cycle.plungeFeed
+        ? Math.abs(evalIgmExpr(cycle.plungeFeed, params) * unitScale) || feed
+        : feed;
+      const clockwise = Boolean(cycle.clockwise);
+
+      const rad = angleDeg * DEG_TO_RAD;
+      const ux = Math.cos(rad);
+      const uy = Math.sin(rad);
+      const vx = -uy;
+      const vy = ux;
+      const halfSpan = Math.max(0, (length - width) / 2);
+      const c1x = cx - halfSpan * ux;
+      const c1y = cy - halfSpan * uy;
+      const c2x = cx + halfSpan * ux;
+      const c2y = cy + halfSpan * uy;
+      const pathR = width / 2 - defaultToolDiameterMm / 2;
+
+      const startZ = pos.z;
+      const zPasses =
+        stepDown > CYCLE_EPS ? Math.max(1, Math.min(200, Math.ceil(totalDepth / stepDown))) : 1;
+
+      if (Math.abs(pos.z - retractZ) > CYCLE_EPS) {
+        const up = cloneVec8(pos);
+        up.z = retractZ;
+        emitLine('rapid', pos, up, undefined, ref);
+        pos = up;
+      }
+
+      for (let pz = 1; pz <= zPasses; pz++) {
+        const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+
+        if (pathR <= CYCLE_EPS) {
+          // Centerline slot (width <= toolDiameter)
+          if (Math.hypot(c1x - pos.x, c1y - pos.y) > CYCLE_EPS) {
+            const toStart = cloneVec8(pos);
+            toStart.x = c1x;
+            toStart.y = c1y;
+            emitLine('rapid', pos, toStart, undefined, ref);
+            pos = toStart;
+          }
+          const plunge = cloneVec8(pos);
+          plunge.z = zLevel;
+          emitLine('cut', pos, plunge, plungeFeed, ref);
+          pos = plunge;
+
+          if (halfSpan > CYCLE_EPS) {
+            const endPt = cloneVec8(pos);
+            endPt.x = c2x;
+            endPt.y = c2y;
+            emitLine('cut', pos, endPt, feed, ref);
+            pos = endPt;
+          }
+        } else {
+          // Stadium / oblong slot contour
+          const p1Rx = c1x - pathR * vx;
+          const p1Ry = c1y - pathR * vy;
+          const p2Rx = c2x - pathR * vx;
+          const p2Ry = c2y - pathR * vy;
+          const p2Lx = c2x + pathR * vx;
+          const p2Ly = c2y + pathR * vy;
+          const p1Lx = c1x + pathR * vx;
+          const p1Ly = c1y + pathR * vy;
+
+          if (Math.hypot(cx - pos.x, cy - pos.y) > CYCLE_EPS) {
+            const toCenter = cloneVec8(pos);
+            toCenter.x = cx;
+            toCenter.y = cy;
+            emitLine('rapid', pos, toCenter, undefined, ref);
+            pos = toCenter;
+          }
+          const plunge = cloneVec8(pos);
+          plunge.z = zLevel;
+          emitLine('cut', pos, plunge, plungeFeed, ref);
+          pos = plunge;
+
+          const startX = clockwise ? p1Lx : p1Rx;
+          const startY = clockwise ? p1Ly : p1Ry;
+          const leadIn = cloneVec8(pos);
+          leadIn.x = startX;
+          leadIn.y = startY;
+          emitLine('cut', pos, leadIn, feed, ref);
+          pos = leadIn;
+
+          if (clockwise) {
+            if (halfSpan > CYCLE_EPS) {
+              const pt = cloneVec8(pos);
+              pt.x = p2Lx;
+              pt.y = p2Ly;
+              emitLine('cut', pos, pt, feed, ref);
+              pos = pt;
+            }
+            const arc1 = cloneVec8(pos);
+            arc1.x = p2Rx;
+            arc1.y = p2Ry;
+            emitArcXY(pos, arc1, c2x, c2y, true, feed, ref);
+            pos = arc1;
+
+            if (halfSpan > CYCLE_EPS) {
+              const pt = cloneVec8(pos);
+              pt.x = p1Rx;
+              pt.y = p1Ry;
+              emitLine('cut', pos, pt, feed, ref);
+              pos = pt;
+            }
+            const arc2 = cloneVec8(pos);
+            arc2.x = p1Lx;
+            arc2.y = p1Ly;
+            emitArcXY(pos, arc2, c1x, c1y, true, feed, ref);
+            pos = arc2;
+          } else {
+            if (halfSpan > CYCLE_EPS) {
+              const pt = cloneVec8(pos);
+              pt.x = p2Rx;
+              pt.y = p2Ry;
+              emitLine('cut', pos, pt, feed, ref);
+              pos = pt;
+            }
+            const arc1 = cloneVec8(pos);
+            arc1.x = p2Lx;
+            arc1.y = p2Ly;
+            emitArcXY(pos, arc1, c2x, c2y, false, feed, ref);
+            pos = arc1;
+
+            if (halfSpan > CYCLE_EPS) {
+              const pt = cloneVec8(pos);
+              pt.x = p1Lx;
+              pt.y = p1Ly;
+              emitLine('cut', pos, pt, feed, ref);
+              pos = pt;
+            }
+            const arc2 = cloneVec8(pos);
+            arc2.x = p1Rx;
+            arc2.y = p1Ry;
+            emitArcXY(pos, arc2, c1x, c1y, false, feed, ref);
+            pos = arc2;
+          }
+        }
+
+        const retract = cloneVec8(pos);
+        retract.z = retractZ;
+        emitLine('rapid', pos, retract, undefined, ref);
+        pos = retract;
+      }
+
+      const finalZRetract = Math.max(retractZ, startZ);
+      if (Math.abs(pos.z - finalZRetract) > CYCLE_EPS) {
+        const back = cloneVec8(pos);
+        back.z = finalZRetract;
+        emitLine('rapid', pos, back, undefined, ref);
+        pos = back;
+      }
+      return;
+    }
+
+    if (cycle.kind === 'frame') {
+      const cx = evalIgmExpr(cycle.centerX, params) * unitScale;
+      const cy = evalIgmExpr(cycle.centerY, params) * unitScale;
+      const surfaceZ = evalIgmExpr(cycle.surfaceZ, params) * unitScale;
+      const totalDepth = Math.abs(evalIgmExpr(cycle.depth, params) * unitScale);
+      const retractZ = evalIgmExpr(cycle.retractZ, params) * unitScale;
+      const stepDown = cycle.stepDown
+        ? Math.abs(evalIgmExpr(cycle.stepDown, params) * unitScale)
+        : totalDepth;
+      const feed = Math.abs(evalIgmExpr(cycle.feed, params) * unitScale) || activeFeedMm || 200;
+      const plungeFeed = cycle.plungeFeed
+        ? Math.abs(evalIgmExpr(cycle.plungeFeed, params) * unitScale) || feed
+        : feed;
+      const clockwise = Boolean(cycle.clockwise);
+
+      const startZ = pos.z;
+      const zPasses =
+        stepDown > CYCLE_EPS ? Math.max(1, Math.min(200, Math.ceil(totalDepth / stepDown))) : 1;
+      const prevComp = activeComp;
+      if (cycle.comp !== undefined) activeComp = cycle.comp;
+
+      if (Math.abs(pos.z - retractZ) > CYCLE_EPS) {
+        const up = cloneVec8(pos);
+        up.z = retractZ;
+        emitLine('rapid', pos, up, undefined, ref);
+        pos = up;
+      }
+
+      if (cycle.shape === 'circle') {
+        const rad = Math.max(
+          CYCLE_EPS,
+          cycle.radius ? Math.abs(evalIgmExpr(cycle.radius, params) * unitScale) : 0,
+        );
+        for (let pz = 1; pz <= zPasses; pz++) {
+          const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+          const startX = cx + rad;
+          const startY = cy;
+          if (Math.hypot(startX - pos.x, startY - pos.y) > CYCLE_EPS) {
+            const toStart = cloneVec8(pos);
+            toStart.x = startX;
+            toStart.y = startY;
+            emitLine('rapid', pos, toStart, undefined, ref);
+            pos = toStart;
+          }
+          const plunge = cloneVec8(pos);
+          plunge.z = zLevel;
+          emitLine('cut', pos, plunge, plungeFeed, ref);
+          pos = plunge;
+
+          const halfPt = cloneVec8(pos);
+          halfPt.x = cx - rad;
+          halfPt.y = cy;
+          emitArcXY(pos, halfPt, cx, cy, clockwise, feed, ref);
+          pos = halfPt;
+
+          const fullPt = cloneVec8(pos);
+          fullPt.x = cx + rad;
+          fullPt.y = cy;
+          emitArcXY(pos, fullPt, cx, cy, clockwise, feed, ref);
+          pos = fullPt;
+
+          const retract = cloneVec8(pos);
+          retract.z = retractZ;
+          emitLine('rapid', pos, retract, undefined, ref);
+          pos = retract;
+        }
+      } else {
+        const lengthX = cycle.lengthX ? Math.abs(evalIgmExpr(cycle.lengthX, params) * unitScale) : 0;
+        const widthY = cycle.widthY ? Math.abs(evalIgmExpr(cycle.widthY, params) * unitScale) : 0;
+        const hx = Math.max(CYCLE_EPS, lengthX / 2);
+        const hy = Math.max(CYCLE_EPS, widthY / 2);
+        const cr = cycle.cornerRadius
+          ? Math.max(0, evalIgmExpr(cycle.cornerRadius, params) * unitScale)
+          : 0;
+        const ring = buildRectRingPath(cx - hx, cy - hy, cx + hx, cy + hy, cr, clockwise);
+
+        for (let pz = 1; pz <= zPasses; pz++) {
+          const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+          if (Math.hypot(ring.startX - pos.x, ring.startY - pos.y) > CYCLE_EPS) {
+            const toStart = cloneVec8(pos);
+            toStart.x = ring.startX;
+            toStart.y = ring.startY;
+            emitLine('rapid', pos, toStart, undefined, ref);
+            pos = toStart;
+          }
+          const plunge = cloneVec8(pos);
+          plunge.z = zLevel;
+          emitLine('cut', pos, plunge, plungeFeed, ref);
+          pos = plunge;
+
+          for (const mv of ring.moves) {
+            const nextPt = cloneVec8(pos);
+            nextPt.x = mv.x;
+            nextPt.y = mv.y;
+            if (mv.type === 'line') {
+              emitLine('cut', pos, nextPt, feed, ref);
+            } else {
+              emitArcXY(pos, nextPt, mv.cx, mv.cy, mv.clockwise, feed, ref);
+            }
+            pos = nextPt;
+          }
+
+          const retract = cloneVec8(pos);
+          retract.z = retractZ;
+          emitLine('rapid', pos, retract, undefined, ref);
+          pos = retract;
+        }
+      }
+
+      activeComp = prevComp;
+
+      const finalZRetract = Math.max(retractZ, startZ);
+      if (Math.abs(pos.z - finalZRetract) > CYCLE_EPS) {
+        const back = cloneVec8(pos);
+        back.z = finalZRetract;
+        emitLine('rapid', pos, back, undefined, ref);
+        pos = back;
+      }
+      return;
+    }
+
+    if (cycle.kind === 'bolt_circle') {
+      const cx = evalIgmExpr(cycle.centerX, params) * unitScale;
+      const cy = evalIgmExpr(cycle.centerY, params) * unitScale;
+      const radius = Math.abs(evalIgmExpr(cycle.radius, params) * unitScale);
+      const startAngle = evalIgmExpr(cycle.startAngleDeg, params);
+      const holeCount = Math.max(1, Math.min(500, Math.round(evalIgmExpr(cycle.holeCount, params))));
+      const stepRaw = cycle.angleStepDeg ? evalIgmExpr(cycle.angleStepDeg, params) : 0;
+      const angleStep = Math.abs(stepRaw) > 1e-9 ? stepRaw : 360 / holeCount;
+      const safeZ = Math.max(pos.z, evalIgmExpr(cycle.drill.retractZ, params) * unitScale);
+
+      for (let i = 0; i < holeCount; i++) {
+        const rad = (startAngle + i * angleStep) * DEG_TO_RAD;
+        const hx = cx + radius * Math.cos(rad);
+        const hy = cy + radius * Math.sin(rad);
+
+        if (pos.z < safeZ - CYCLE_EPS) {
+          const up = cloneVec8(pos);
+          up.z = safeZ;
+          emitLine('rapid', pos, up, undefined, ref);
+          pos = up;
+        }
+        if (Math.hypot(hx - pos.x, hy - pos.y) > CYCLE_EPS) {
+          const rapidXY = cloneVec8(pos);
+          rapidXY.x = hx;
+          rapidXY.y = hy;
+          emitLine('rapid', pos, rapidXY, undefined, ref);
+          pos = rapidXY;
+        }
+        expandCycleToSegments(cycle.drill, ref);
+      }
+      return;
+    }
+
+    if (cycle.kind === 'rect_pocket') {
+      const cx = evalIgmExpr(cycle.centerX, params) * unitScale;
+      const cy = evalIgmExpr(cycle.centerY, params) * unitScale;
+      const lengthX = Math.abs(evalIgmExpr(cycle.lengthX, params) * unitScale);
+      const widthY = Math.abs(evalIgmExpr(cycle.widthY, params) * unitScale);
+      const surfaceZ = evalIgmExpr(cycle.surfaceZ, params) * unitScale;
+      const depthRaw = evalIgmExpr(cycle.depth, params) * unitScale;
+      const totalDepth = Math.abs(depthRaw);
+      const retractZ = evalIgmExpr(cycle.retractZ, params) * unitScale;
+      const stepDown = cycle.stepDown
+        ? Math.abs(evalIgmExpr(cycle.stepDown, params) * unitScale)
+        : totalDepth;
+      const feed = Math.abs(evalIgmExpr(cycle.feed, params) * unitScale) || activeFeedMm || 200;
+      const plungeFeed = cycle.plungeFeed
+        ? Math.abs(evalIgmExpr(cycle.plungeFeed, params) * unitScale) || feed
+        : feed;
+      const toolDia = cycle.toolDiameter
+        ? Math.max(0, evalIgmExpr(cycle.toolDiameter, params) * unitScale)
+        : defaultToolDiameterMm;
+      const toolR = Math.min(toolDia / 2, Math.min(lengthX, widthY) / 4);
+      const maxHx = Math.max(CYCLE_EPS, lengthX / 2 - toolR);
+      const maxHy = Math.max(CYCLE_EPS, widthY / 2 - toolR);
+      const explicitStepOver = cycle.stepOver
+        ? Math.abs(evalIgmExpr(cycle.stepOver, params) * unitScale)
+        : 0;
+      const stepOver =
+        explicitStepOver > CYCLE_EPS
+          ? explicitStepOver
+          : Math.max((toolDia > CYCLE_EPS ? toolDia : defaultToolDiameterMm) * 0.5, Math.min(maxHx, maxHy) / 20, CYCLE_EPS);
+      const rawCornerRadius = cycle.cornerRadius
+        ? Math.max(0, evalIgmExpr(cycle.cornerRadius, params) * unitScale)
+        : 0;
+      const outerCornerRadius = rawCornerRadius > CYCLE_EPS ? Math.max(0, rawCornerRadius - toolR) : 0;
+      const clockwise = Boolean(cycle.clockwise);
+
+      const startZ = pos.z;
+      const zPasses =
+        stepDown > CYCLE_EPS ? Math.max(1, Math.min(200, Math.ceil(totalDepth / stepDown))) : 1;
+      const ringCount = Math.max(1, Math.min(200, Math.ceil(Math.max(maxHx, maxHy) / stepOver)));
+
+      if (Math.abs(pos.z - retractZ) > CYCLE_EPS) {
+        const up = cloneVec8(pos);
+        up.z = retractZ;
+        emitLine('rapid', pos, up, undefined, ref);
+        pos = up;
+      }
+
+      for (let pz = 1; pz <= zPasses; pz++) {
+        const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+        if (Math.hypot(cx - pos.x, cy - pos.y) > CYCLE_EPS) {
+          const toCenter = cloneVec8(pos);
+          toCenter.x = cx;
+          toCenter.y = cy;
+          emitLine('rapid', pos, toCenter, undefined, ref);
+          pos = toCenter;
+        }
+        const plunge = cloneVec8(pos);
+        plunge.z = zLevel;
+        emitLine('cut', pos, plunge, plungeFeed, ref);
+        pos = plunge;
+
+        for (let r = 1; r <= ringCount; r++) {
+          const frac = r / ringCount;
+          const hx = maxHx * frac;
+          const hy = maxHy * frac;
+          const cr = r === ringCount ? outerCornerRadius : 0;
+          const ring = buildRectRingPath(cx - hx, cy - hy, cx + hx, cy + hy, cr, clockwise);
+
+          const startPt = cloneVec8(pos);
+          startPt.x = ring.startX;
+          startPt.y = ring.startY;
+          emitLine('cut', pos, startPt, feed, ref);
+          pos = startPt;
+
+          for (const mv of ring.moves) {
+            const nextPt = cloneVec8(pos);
+            nextPt.x = mv.x;
+            nextPt.y = mv.y;
+            if (mv.type === 'line') {
+              emitLine('cut', pos, nextPt, feed, ref);
+            } else {
+              emitArcXY(pos, nextPt, mv.cx, mv.cy, mv.clockwise, feed, ref);
+            }
+            pos = nextPt;
+          }
+        }
+
+        const retract = cloneVec8(pos);
+        retract.z = retractZ;
+        emitLine('rapid', pos, retract, undefined, ref);
+        pos = retract;
+      }
+
+      const finalZRetract = Math.max(retractZ, startZ);
+      if (Math.abs(pos.z - finalZRetract) > CYCLE_EPS) {
+        const back = cloneVec8(pos);
+        back.z = finalZRetract;
+        emitLine('rapid', pos, back, undefined, ref);
+        pos = back;
+      }
+      return;
+    }
+
+    if (cycle.kind === 'circ_pocket') {
+      const cx = evalIgmExpr(cycle.centerX, params) * unitScale;
+      const cy = evalIgmExpr(cycle.centerY, params) * unitScale;
+      const radius = Math.abs(evalIgmExpr(cycle.radius, params) * unitScale);
+      const surfaceZ = evalIgmExpr(cycle.surfaceZ, params) * unitScale;
+      const depthRaw = evalIgmExpr(cycle.depth, params) * unitScale;
+      const totalDepth = Math.abs(depthRaw);
+      const retractZ = evalIgmExpr(cycle.retractZ, params) * unitScale;
+      const stepDown = cycle.stepDown
+        ? Math.abs(evalIgmExpr(cycle.stepDown, params) * unitScale)
+        : totalDepth;
+      const feed = Math.abs(evalIgmExpr(cycle.feed, params) * unitScale) || activeFeedMm || 200;
+      const plungeFeed = cycle.plungeFeed
+        ? Math.abs(evalIgmExpr(cycle.plungeFeed, params) * unitScale) || feed
+        : feed;
+      const toolDia = cycle.toolDiameter
+        ? Math.max(0, evalIgmExpr(cycle.toolDiameter, params) * unitScale)
+        : defaultToolDiameterMm;
+      const toolR = Math.min(toolDia / 2, radius / 2);
+      const maxR = Math.max(CYCLE_EPS, radius - toolR);
+      const explicitStepOver = cycle.stepOver
+        ? Math.abs(evalIgmExpr(cycle.stepOver, params) * unitScale)
+        : 0;
+      const stepOver =
+        explicitStepOver > CYCLE_EPS
+          ? explicitStepOver
+          : Math.max((toolDia > CYCLE_EPS ? toolDia : defaultToolDiameterMm) * 0.5, maxR / 20, CYCLE_EPS);
+      const clockwise = Boolean(cycle.clockwise);
+
+      const startZ = pos.z;
+      const zPasses =
+        stepDown > CYCLE_EPS ? Math.max(1, Math.min(200, Math.ceil(totalDepth / stepDown))) : 1;
+      const ringCount = Math.max(1, Math.min(200, Math.ceil(maxR / stepOver)));
+
+      if (Math.abs(pos.z - retractZ) > CYCLE_EPS) {
+        const up = cloneVec8(pos);
+        up.z = retractZ;
+        emitLine('rapid', pos, up, undefined, ref);
+        pos = up;
+      }
+
+      for (let pz = 1; pz <= zPasses; pz++) {
+        const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+        if (Math.hypot(cx - pos.x, cy - pos.y) > CYCLE_EPS) {
+          const toCenter = cloneVec8(pos);
+          toCenter.x = cx;
+          toCenter.y = cy;
+          emitLine('rapid', pos, toCenter, undefined, ref);
+          pos = toCenter;
+        }
+        const plunge = cloneVec8(pos);
+        plunge.z = zLevel;
+        emitLine('cut', pos, plunge, plungeFeed, ref);
+        pos = plunge;
+
+        for (let r = 1; r <= ringCount; r++) {
+          const rad = (maxR * r) / ringCount;
+          const leadOut = cloneVec8(pos);
+          leadOut.x = cx + rad;
+          leadOut.y = cy;
+          emitLine('cut', pos, leadOut, feed, ref);
+          pos = leadOut;
+
+          const halfPt = cloneVec8(pos);
+          halfPt.x = cx - rad;
+          halfPt.y = cy;
+          emitArcXY(pos, halfPt, cx, cy, clockwise, feed, ref);
+          pos = halfPt;
+
+          const fullPt = cloneVec8(pos);
+          fullPt.x = cx + rad;
+          fullPt.y = cy;
+          emitArcXY(pos, fullPt, cx, cy, clockwise, feed, ref);
+          pos = fullPt;
+        }
+
+        const retract = cloneVec8(pos);
+        retract.z = retractZ;
+        emitLine('rapid', pos, retract, undefined, ref);
+        pos = retract;
+      }
+
+      const finalZRetract = Math.max(retractZ, startZ);
+      if (Math.abs(pos.z - finalZRetract) > CYCLE_EPS) {
+        const back = cloneVec8(pos);
+        back.z = finalZRetract;
+        emitLine('rapid', pos, back, undefined, ref);
+        pos = back;
+      }
+      return;
+    }
+
     const surfaceZ = evalIgmExpr(cycle.surfaceZ, params) * unitScale;
     const depthRaw = evalIgmExpr(cycle.depth, params) * unitScale;
     const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
@@ -258,6 +993,51 @@ export function evaluateIgmProgram(
       pos = next;
     }
 
+    if (cycle.kind === 'tap') {
+      const bottom = cloneVec8(pos);
+      bottom.z = finalZ;
+      emitLine('cut', pos, bottom, feed, ref);
+      pos = bottom;
+
+      const upToR = cloneVec8(pos);
+      upToR.z = retractZ;
+      emitLine('cut', pos, upToR, feed, ref);
+      pos = upToR;
+
+      if (cycle.retractMode === 'initial' && startZ > retractZ + CYCLE_EPS) {
+        const back = cloneVec8(pos);
+        back.z = startZ;
+        emitLine('rapid', pos, back, undefined, ref);
+        pos = back;
+      }
+      return;
+    }
+
+    if (cycle.kind === 'bore') {
+      const bottom = cloneVec8(pos);
+      bottom.z = finalZ;
+      emitLine('cut', pos, bottom, feed, ref);
+      pos = bottom;
+
+      const upToR = cloneVec8(pos);
+      upToR.z = retractZ;
+      if (cycle.retractFeed) {
+        const retFeed = Math.abs(evalIgmExpr(cycle.retractFeed, params) * unitScale) || feed;
+        emitLine('cut', pos, upToR, retFeed, ref);
+      } else {
+        emitLine('rapid', pos, upToR, undefined, ref);
+      }
+      pos = upToR;
+
+      if (cycle.retractMode === 'initial' && startZ > retractZ + CYCLE_EPS) {
+        const back = cloneVec8(pos);
+        back.z = startZ;
+        emitLine('rapid', pos, back, undefined, ref);
+        pos = back;
+      }
+      return;
+    }
+
     if (cycle.kind === 'drill') {
       const bottom = cloneVec8(pos);
       bottom.z = finalZ;
@@ -265,7 +1045,7 @@ export function evaluateIgmProgram(
       pos = bottom;
 
       const back = cloneVec8(pos);
-      back.z = Math.max(retractZ, startZ);
+      back.z = cycle.retractMode === 'r_plane' ? retractZ : Math.max(retractZ, startZ);
       emitLine('rapid', pos, back, undefined, ref);
       pos = back;
       return;
@@ -307,7 +1087,7 @@ export function evaluateIgmProgram(
     }
 
     const finalRetract = cloneVec8(pos);
-    finalRetract.z = Math.max(retractZ, startZ);
+    finalRetract.z = cycle.retractMode === 'r_plane' ? retractZ : Math.max(retractZ, startZ);
     emitLine('rapid', pos, finalRetract, undefined, ref);
     pos = finalRetract;
   };
@@ -318,14 +1098,27 @@ export function evaluateIgmProgram(
       return;
     }
 
-    for (const op of ops) {
+    const labelMap = new Map<string, number>();
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i]!;
+      if (o.type === 'label') {
+        labelMap.set(String(o.id), i);
+      }
+    }
+
+    const sectionLoopRemaining = new Map<number, number>();
+    let ip = 0;
+
+    while (ip < ops.length) {
       iterations += 1;
       if (iterations > maxIterations) {
         warnings.push(`Max iteration limit (${maxIterations}) exceeded — stopped evaluation.`);
         return;
       }
 
+      const op = ops[ip]!;
       const ref = attachCallStack(op.sourceRef, callStack);
+      let nextIp = ip + 1;
 
       switch (op.type) {
         case 'units':
@@ -370,6 +1163,7 @@ export function evaluateIgmProgram(
           }
           emitLine(op.type === 'rapid' ? 'rapid' : 'cut', pos, next, activeFeedMm, ref);
           pos = next;
+          syncPolarFromCartesian();
           break;
         }
         case 'arc': {
@@ -408,22 +1202,173 @@ export function evaluateIgmProgram(
             };
           }
 
+          const comp = effectiveComp();
           const seg: ArcSegment = {
             type: 'arc',
             kind: 'cut',
-            start: cloneVec8(pos),
-            end: cloneVec8(next),
-            center,
-            clockwise: op.clockwise,
+            start: transformVec8(pos),
+            end: transformVec8(next),
+            center: transformCenter(center),
+            clockwise: isMirroredOdd() ? !op.clockwise : op.clockwise,
             plane,
             ...(activeFeedMm !== undefined ? { feedRate: activeFeedMm } : {}),
             ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
-            ...(activeComp !== 'none' ? { comp: activeComp } : {}),
+            ...(comp !== 'none' ? { comp } : {}),
             layer: layerId,
             ...(ref ? { sourceRef: ref } : {}),
           };
           segments.push(seg);
           pos = next;
+          syncPolarFromCartesian();
+          break;
+        }
+        case 'pole': {
+          if (op.x) {
+            const val = evalIgmExpr(op.x.value, params) * unitScale;
+            const isInc = op.x.incremental ?? distanceMode === 'incremental';
+            poleX = isInc ? pos.x + val : val;
+          } else {
+            poleX = pos.x;
+          }
+          if (op.y) {
+            const val = evalIgmExpr(op.y.value, params) * unitScale;
+            const isInc = op.y.incremental ?? distanceMode === 'incremental';
+            poleY = isInc ? pos.y + val : val;
+          } else {
+            poleY = pos.y;
+          }
+          syncPolarFromCartesian();
+          break;
+        }
+        case 'polar_linear': {
+          if (op.comp !== undefined) activeComp = op.comp;
+          if (op.feed) {
+            const f = evalIgmExpr(op.feed, params) * unitScale;
+            if (f > 0) activeFeedMm = f;
+          }
+          if (op.radius) {
+            const rVal = evalIgmExpr(op.radius.value, params) * unitScale;
+            const isInc = op.radius.incremental ?? false;
+            polarR = isInc ? polarR + rVal : rVal;
+          }
+          if (op.angle) {
+            const aVal = evalIgmExpr(op.angle.value, params);
+            const isInc = op.angle.incremental ?? false;
+            polarAngleDeg = isInc ? polarAngleDeg + aVal : aVal;
+          }
+          const next = cloneVec8(pos);
+          next.x = poleX + polarR * Math.cos(polarAngleDeg * DEG_TO_RAD);
+          next.y = poleY + polarR * Math.sin(polarAngleDeg * DEG_TO_RAD);
+          if (op.z) {
+            const zVal = evalIgmExpr(op.z.value, params) * unitScale;
+            const isInc = op.z.incremental ?? distanceMode === 'incremental';
+            next.z = isInc ? pos.z + zVal : zVal;
+          }
+          emitLine(op.rapid ? 'rapid' : 'cut', pos, next, activeFeedMm, ref);
+          pos = next;
+          break;
+        }
+        case 'polar_arc': {
+          if (op.comp !== undefined) activeComp = op.comp;
+          if (op.feed) {
+            const f = evalIgmExpr(op.feed, params) * unitScale;
+            if (f > 0) activeFeedMm = f;
+          }
+          const prev = cloneVec8(pos);
+          const r = Math.hypot(prev.x - poleX, prev.y - poleY);
+          const startA =
+            r > 1e-9 ? Math.atan2(prev.y - poleY, prev.x - poleX) * RAD_TO_DEG : polarAngleDeg;
+          const isIncA = op.angle?.incremental ?? false;
+          const aVal = op.angle ? evalIgmExpr(op.angle.value, params) : isIncA ? 0 : startA;
+          const endZ = op.z
+            ? (op.z.incremental ?? distanceMode === 'incremental')
+              ? prev.z + evalIgmExpr(op.z.value, params) * unitScale
+              : evalIgmExpr(op.z.value, params) * unitScale
+            : prev.z;
+
+          if (isIncA && Math.abs(aVal) >= 360 - 1e-6) {
+            const fullTurns = Math.floor(Math.abs(aVal) / 360 + 1e-6);
+            const remDeg = aVal - Math.sign(aVal) * fullTurns * 360;
+            const totalSweep = Math.abs(aVal);
+            let curZ = prev.z;
+            for (let t = 0; t < fullTurns; t++) {
+              const nextZ = curZ + ((endZ - prev.z) * 360) / totalSweep;
+              const fromPt = { ...prev, z: curZ };
+              const toPt = { ...prev, z: nextZ };
+              emitArcXY(fromPt, toPt, poleX, poleY, op.clockwise, activeFeedMm, ref);
+              curZ = nextZ;
+            }
+            if (Math.abs(remDeg) > 1e-6) {
+              const endA = startA + remDeg;
+              const fromPt = { ...prev, z: curZ };
+              const next = cloneVec8(prev);
+              next.x = poleX + r * Math.cos(endA * DEG_TO_RAD);
+              next.y = poleY + r * Math.sin(endA * DEG_TO_RAD);
+              next.z = endZ;
+              emitArcXY(fromPt, next, poleX, poleY, op.clockwise, activeFeedMm, ref);
+              pos = next;
+              polarR = r;
+              polarAngleDeg = endA;
+            } else {
+              const next = cloneVec8(prev);
+              next.z = endZ;
+              pos = next;
+              polarR = r;
+              polarAngleDeg = startA + aVal;
+            }
+          } else {
+            const endA = isIncA ? startA + aVal : aVal;
+            const next = cloneVec8(prev);
+            next.x = poleX + r * Math.cos(endA * DEG_TO_RAD);
+            next.y = poleY + r * Math.sin(endA * DEG_TO_RAD);
+            next.z = endZ;
+            emitArcXY(prev, next, poleX, poleY, op.clockwise, activeFeedMm, ref);
+            pos = next;
+            polarR = r;
+            polarAngleDeg = endA;
+          }
+          break;
+        }
+        case 'transform': {
+          if (op.kind === 'datum_shift') {
+            if (op.reset || (!op.x && !op.y && !op.z)) {
+              tf.datumX = 0;
+              tf.datumY = 0;
+              tf.datumZ = 0;
+            } else {
+              if (op.x) tf.datumX = evalIgmExpr(op.x, params) * unitScale;
+              if (op.y) tf.datumY = evalIgmExpr(op.y, params) * unitScale;
+              if (op.z) tf.datumZ = evalIgmExpr(op.z, params) * unitScale;
+            }
+          } else if (op.kind === 'mirror') {
+            tf.mirrorX = op.axes.includes('x');
+            tf.mirrorY = op.axes.includes('y');
+          } else if (op.kind === 'rotation') {
+            const angle = evalIgmExpr(op.angleDeg, params);
+            tf.rotationDeg = op.incremental ? tf.rotationDeg + angle : angle;
+          } else if (op.kind === 'scale') {
+            const factor = evalIgmExpr(op.factor, params);
+            tf.scaleX = op.x ? evalIgmExpr(op.x, params) : factor;
+            tf.scaleY = op.y ? evalIgmExpr(op.y, params) : factor;
+            tf.scaleZ = op.z ? evalIgmExpr(op.z, params) : factor;
+          }
+          break;
+        }
+        case 'home': {
+          if (op.axes) {
+            const next = cloneVec8(pos);
+            for (const [axisKey, axExpr] of Object.entries(op.axes)) {
+              if (!axExpr) continue;
+              const ax = axisKey as AxisName;
+              const rawVal = evalIgmExpr(axExpr.value, params);
+              const val = isRotaryAxis(ax) ? rawVal : rawVal * unitScale;
+              const isInc = axExpr.incremental ?? distanceMode === 'incremental';
+              next[ax] = isInc ? (pos[ax] ?? 0) + val : val;
+            }
+            emitLine('rapid', pos, next, undefined, ref);
+            pos = next;
+            syncPolarFromCartesian();
+          }
           break;
         }
         case 'cycle': {
@@ -442,10 +1387,38 @@ export function evaluateIgmProgram(
             }
           }
           expandCycleToSegments(op.cycle, ref);
+          syncPolarFromCartesian();
           break;
         }
         case 'sub_call': {
-          const sub = subMap.get(String(op.target));
+          const targetKey = String(op.target);
+          const labelIp = labelMap.get(targetKey);
+          const isSectionRepeat =
+            op.sectionRepeat === true ||
+            (!subMap.has(targetKey) && labelIp !== undefined && labelIp < ip);
+
+          if (isSectionRepeat) {
+            if (labelIp === undefined) {
+              warnings.push(`Section repeat label "${op.target}" not found.`);
+              break;
+            }
+            let rem = sectionLoopRemaining.get(ip);
+            if (rem === undefined) {
+              const totalExecs = op.repeat
+                ? Math.max(1, Math.floor(evalIgmExpr(op.repeat, params)))
+                : 1;
+              rem = Math.max(0, totalExecs - 1);
+            }
+            if (rem > 0) {
+              sectionLoopRemaining.set(ip, rem - 1);
+              nextIp = labelIp + 1;
+            } else {
+              sectionLoopRemaining.delete(ip);
+            }
+            break;
+          }
+
+          const sub = subMap.get(targetKey);
           if (!sub) {
             warnings.push(`Subroutine "${op.target}" not found.`);
             break;
@@ -461,13 +1434,52 @@ export function evaluateIgmProgram(
           }
           break;
         }
-        case 'if_goto':
+        case 'if_goto': {
+          const l = evalIgmExpr(op.left, params);
+          const r = evalIgmExpr(op.right, params);
+          let cond = false;
+          switch (op.op) {
+            case '==':
+              cond = Math.abs(l - r) < 1e-9;
+              break;
+            case '!=':
+              cond = Math.abs(l - r) >= 1e-9;
+              break;
+            case '<':
+              cond = l < r - 1e-9;
+              break;
+            case '<=':
+              cond = l <= r + 1e-9;
+              break;
+            case '>':
+              cond = l > r + 1e-9;
+              break;
+            case '>=':
+              cond = l >= r - 1e-9;
+              break;
+          }
+          if (cond) {
+            const targetIp = labelMap.get(String(op.targetLabel));
+            if (targetIp === undefined) {
+              warnings.push(`Label "${op.targetLabel}" not found for IF/GOTO.`);
+            } else {
+              nextIp = targetIp + 1;
+            }
+          }
+          break;
+        }
         case 'label':
         case 'spindle':
         case 'm_code':
         case 'comment':
+        case 'dwell':
+        case 'work_offset':
+        case 'tool_length_comp':
+        case 'coolant':
           break;
       }
+
+      ip = nextIp;
     }
   };
 
@@ -525,6 +1537,126 @@ function exprUsesParam(expr: IgmExpr | undefined): boolean {
   }
 }
 
+function cycleUsesParam(cycle: IgmCycleSpec): boolean {
+  switch (cycle.kind) {
+    case 'drill':
+      return (
+        exprUsesParam(cycle.surfaceZ) ||
+        exprUsesParam(cycle.depth) ||
+        exprUsesParam(cycle.retractZ) ||
+        exprUsesParam(cycle.feed) ||
+        exprUsesParam(cycle.dwellSec)
+      );
+    case 'peck_drill':
+      return (
+        exprUsesParam(cycle.surfaceZ) ||
+        exprUsesParam(cycle.depth) ||
+        exprUsesParam(cycle.retractZ) ||
+        exprUsesParam(cycle.peckDepth) ||
+        exprUsesParam(cycle.feed)
+      );
+    case 'tap':
+      return (
+        exprUsesParam(cycle.surfaceZ) ||
+        exprUsesParam(cycle.depth) ||
+        exprUsesParam(cycle.retractZ) ||
+        exprUsesParam(cycle.feed) ||
+        exprUsesParam(cycle.pitch)
+      );
+    case 'bore':
+      return (
+        exprUsesParam(cycle.surfaceZ) ||
+        exprUsesParam(cycle.depth) ||
+        exprUsesParam(cycle.retractZ) ||
+        exprUsesParam(cycle.feed) ||
+        exprUsesParam(cycle.dwellSec) ||
+        exprUsesParam(cycle.retractFeed)
+      );
+    case 'slot':
+      return (
+        exprUsesParam(cycle.centerX) ||
+        exprUsesParam(cycle.centerY) ||
+        exprUsesParam(cycle.length) ||
+        exprUsesParam(cycle.width) ||
+        exprUsesParam(cycle.angleDeg) ||
+        exprUsesParam(cycle.surfaceZ) ||
+        exprUsesParam(cycle.depth) ||
+        exprUsesParam(cycle.retractZ) ||
+        exprUsesParam(cycle.stepDown) ||
+        exprUsesParam(cycle.feed) ||
+        exprUsesParam(cycle.plungeFeed)
+      );
+    case 'hole_grid':
+      return (
+        exprUsesParam(cycle.startX) ||
+        exprUsesParam(cycle.startY) ||
+        exprUsesParam(cycle.spacingX) ||
+        exprUsesParam(cycle.spacingY) ||
+        exprUsesParam(cycle.countX) ||
+        exprUsesParam(cycle.countY) ||
+        exprUsesParam(cycle.angleDeg) ||
+        cycleUsesParam(cycle.drill)
+      );
+    case 'frame':
+      return (
+        exprUsesParam(cycle.centerX) ||
+        exprUsesParam(cycle.centerY) ||
+        exprUsesParam(cycle.lengthX) ||
+        exprUsesParam(cycle.widthY) ||
+        exprUsesParam(cycle.radius) ||
+        exprUsesParam(cycle.cornerRadius) ||
+        exprUsesParam(cycle.surfaceZ) ||
+        exprUsesParam(cycle.depth) ||
+        exprUsesParam(cycle.retractZ) ||
+        exprUsesParam(cycle.stepDown) ||
+        exprUsesParam(cycle.feed) ||
+        exprUsesParam(cycle.plungeFeed)
+      );
+    case 'bolt_circle':
+      return (
+        exprUsesParam(cycle.centerX) ||
+        exprUsesParam(cycle.centerY) ||
+        exprUsesParam(cycle.radius) ||
+        exprUsesParam(cycle.startAngleDeg) ||
+        exprUsesParam(cycle.holeCount) ||
+        exprUsesParam(cycle.angleStepDeg) ||
+        cycleUsesParam(cycle.drill)
+      );
+    case 'rect_pocket':
+      return (
+        exprUsesParam(cycle.centerX) ||
+        exprUsesParam(cycle.centerY) ||
+        exprUsesParam(cycle.lengthX) ||
+        exprUsesParam(cycle.widthY) ||
+        exprUsesParam(cycle.surfaceZ) ||
+        exprUsesParam(cycle.depth) ||
+        exprUsesParam(cycle.retractZ) ||
+        exprUsesParam(cycle.stepDown) ||
+        exprUsesParam(cycle.stepOver) ||
+        exprUsesParam(cycle.cornerRadius) ||
+        exprUsesParam(cycle.feed) ||
+        exprUsesParam(cycle.plungeFeed) ||
+        exprUsesParam(cycle.toolDiameter) ||
+        exprUsesParam(cycle.finishAllowance)
+      );
+    case 'circ_pocket':
+      return (
+        exprUsesParam(cycle.centerX) ||
+        exprUsesParam(cycle.centerY) ||
+        exprUsesParam(cycle.radius) ||
+        exprUsesParam(cycle.surfaceZ) ||
+        exprUsesParam(cycle.depth) ||
+        exprUsesParam(cycle.retractZ) ||
+        exprUsesParam(cycle.stepDown) ||
+        exprUsesParam(cycle.stepOver) ||
+        exprUsesParam(cycle.feed) ||
+        exprUsesParam(cycle.plungeFeed) ||
+        exprUsesParam(cycle.toolDiameter) ||
+        exprUsesParam(cycle.finishAllowance)
+      );
+  }
+}
+
 function opUsesParam(op: IgmOp): boolean {
   switch (op.type) {
     case 'param_assign':
@@ -542,15 +1674,48 @@ function opUsesParam(op: IgmOp): boolean {
         Object.values(op.axes).some((a) => exprUsesParam(a?.value)) ||
         (op.center ? Object.values(op.center).some(exprUsesParam) : false)
       );
+    case 'pole':
+      return exprUsesParam(op.x?.value) || exprUsesParam(op.y?.value);
+    case 'polar_linear':
+      return (
+        exprUsesParam(op.radius?.value) ||
+        exprUsesParam(op.angle?.value) ||
+        exprUsesParam(op.z?.value) ||
+        exprUsesParam(op.feed)
+      );
+    case 'polar_arc':
+      return (
+        exprUsesParam(op.angle?.value) ||
+        exprUsesParam(op.z?.value) ||
+        exprUsesParam(op.feed)
+      );
+    case 'transform':
+      if (op.kind === 'datum_shift') {
+        return exprUsesParam(op.x) || exprUsesParam(op.y) || exprUsesParam(op.z);
+      }
+      if (op.kind === 'rotation') {
+        return exprUsesParam(op.angleDeg);
+      }
+      if (op.kind === 'scale') {
+        return (
+          exprUsesParam(op.factor) ||
+          exprUsesParam(op.x) ||
+          exprUsesParam(op.y) ||
+          exprUsesParam(op.z)
+        );
+      }
+      return false;
+    case 'dwell':
+      return exprUsesParam(op.seconds);
+    case 'home':
+      return op.axes ? Object.values(op.axes).some((a) => exprUsesParam(a?.value)) : false;
+    case 'if_goto':
+      return exprUsesParam(op.left) || exprUsesParam(op.right);
     case 'sub_call':
       return exprUsesParam(op.repeat);
     case 'cycle':
       return (
-        exprUsesParam(op.cycle.surfaceZ) ||
-        exprUsesParam(op.cycle.depth) ||
-        exprUsesParam(op.cycle.retractZ) ||
-        exprUsesParam(op.cycle.feed) ||
-        (op.cycle.kind === 'peck_drill' && exprUsesParam(op.cycle.peckDepth)) ||
+        cycleUsesParam(op.cycle) ||
         (op.at ? Object.values(op.at).some((a) => exprUsesParam(a?.value)) : false)
       );
     default:
@@ -558,8 +1723,636 @@ function opUsesParam(op: IgmOp): boolean {
   }
 }
 
-function lowerCycleOpToMoves(op: Extract<IgmOp, { type: 'cycle' }>): IgmOp[] {
+function lowerCycleOpToMoves(
+  op: Extract<IgmOp, { type: 'cycle' }>,
+  caps: PostCapabilities,
+  units: 'mm' | 'in',
+  options?: EvaluateProgramOptions,
+): IgmOp[] {
   const out: IgmOp[] = [];
+  const c = op.cycle;
+  const refPart = op.sourceRef ? { sourceRef: op.sourceRef } : {};
+  const unitScale = units === 'in' ? MM_PER_INCH : 1;
+  const defaultToolDiaProg = (options?.toolDiameter ?? DEFAULT_TOOL_DIAMETER_MM) / unitScale;
+
+  if (c.kind === 'hole_grid') {
+    const startX = evalIgmExpr(c.startX, {});
+    const startY = evalIgmExpr(c.startY, {});
+    const spacingX = evalIgmExpr(c.spacingX, {});
+    const spacingY = evalIgmExpr(c.spacingY, {});
+    const countX = Math.max(1, Math.min(200, Math.round(evalIgmExpr(c.countX, {}))));
+    const countY = Math.max(1, Math.min(200, Math.round(evalIgmExpr(c.countY, {}))));
+    const angleDeg = c.angleDeg ? evalIgmExpr(c.angleDeg, {}) : 0;
+    const rad = angleDeg * DEG_TO_RAD;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const drillSupported = caps.cycles.includes(c.drill.kind);
+
+    for (let iy = 0; iy < countY; iy++) {
+      for (let ix = 0; ix < countX; ix++) {
+        const dx = ix * spacingX;
+        const dy = iy * spacingY;
+        const hx = startX + dx * cos - dy * sin;
+        const hy = startY + dx * sin + dy * cos;
+        const holeOp: Extract<IgmOp, { type: 'cycle' }> = {
+          type: 'cycle',
+          cycle: c.drill,
+          at: {
+            x: { value: numExpr(hx), incremental: false },
+            y: { value: numExpr(hy), incremental: false },
+          },
+          ...refPart,
+        };
+        if (drillSupported) {
+          out.push(holeOp);
+        } else {
+          out.push(...lowerCycleOpToMoves(holeOp, caps, units, options));
+        }
+      }
+    }
+    return out;
+  }
+
+  if (c.kind === 'slot') {
+    const cx = evalIgmExpr(c.centerX, {});
+    const cy = evalIgmExpr(c.centerY, {});
+    const length = Math.abs(evalIgmExpr(c.length, {}));
+    const width = Math.abs(evalIgmExpr(c.width, {}));
+    const angleDeg = c.angleDeg ? evalIgmExpr(c.angleDeg, {}) : 0;
+    const surfaceZ = evalIgmExpr(c.surfaceZ, {});
+    const totalDepth = Math.abs(evalIgmExpr(c.depth, {}));
+    const retractZ = evalIgmExpr(c.retractZ, {});
+    const stepDown = c.stepDown ? Math.abs(evalIgmExpr(c.stepDown, {})) : totalDepth;
+    const feed = Math.abs(evalIgmExpr(c.feed, {})) || 200;
+    const plungeFeed = c.plungeFeed ? Math.abs(evalIgmExpr(c.plungeFeed, {})) || feed : feed;
+    const clockwise = Boolean(c.clockwise);
+
+    const rad = angleDeg * DEG_TO_RAD;
+    const ux = Math.cos(rad);
+    const uy = Math.sin(rad);
+    const vx = -uy;
+    const vy = ux;
+    const halfSpan = Math.max(0, (length - width) / 2);
+    const c1x = cx - halfSpan * ux;
+    const c1y = cy - halfSpan * uy;
+    const c2x = cx + halfSpan * ux;
+    const c2y = cy + halfSpan * uy;
+    const pathR = width / 2 - defaultToolDiaProg / 2;
+
+    const zPasses =
+      stepDown > CYCLE_EPS ? Math.max(1, Math.min(200, Math.ceil(totalDepth / stepDown))) : 1;
+
+    out.push({
+      type: 'rapid',
+      axes: { z: { value: numExpr(retractZ), incremental: false } },
+      ...refPart,
+    });
+
+    for (let pz = 1; pz <= zPasses; pz++) {
+      const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+
+      if (pathR <= CYCLE_EPS) {
+        out.push({
+          type: 'rapid',
+          axes: {
+            x: { value: numExpr(c1x), incremental: false },
+            y: { value: numExpr(c1y), incremental: false },
+          },
+          ...refPart,
+        });
+        out.push({
+          type: 'linear',
+          axes: { z: { value: numExpr(zLevel), incremental: false } },
+          feed: numExpr(plungeFeed),
+          ...refPart,
+        });
+        if (halfSpan > CYCLE_EPS) {
+          out.push({
+            type: 'linear',
+            axes: {
+              x: { value: numExpr(c2x), incremental: false },
+              y: { value: numExpr(c2y), incremental: false },
+            },
+            feed: numExpr(feed),
+            ...refPart,
+          });
+        }
+      } else {
+        const p1Rx = c1x - pathR * vx;
+        const p1Ry = c1y - pathR * vy;
+        const p2Rx = c2x - pathR * vx;
+        const p2Ry = c2y - pathR * vy;
+        const p2Lx = c2x + pathR * vx;
+        const p2Ly = c2y + pathR * vy;
+        const p1Lx = c1x + pathR * vx;
+        const p1Ly = c1y + pathR * vy;
+
+        out.push({
+          type: 'rapid',
+          axes: {
+            x: { value: numExpr(cx), incremental: false },
+            y: { value: numExpr(cy), incremental: false },
+          },
+          ...refPart,
+        });
+        out.push({
+          type: 'linear',
+          axes: { z: { value: numExpr(zLevel), incremental: false } },
+          feed: numExpr(plungeFeed),
+          ...refPart,
+        });
+
+        const startX = clockwise ? p1Lx : p1Rx;
+        const startY = clockwise ? p1Ly : p1Ry;
+        out.push({
+          type: 'linear',
+          axes: {
+            x: { value: numExpr(startX), incremental: false },
+            y: { value: numExpr(startY), incremental: false },
+          },
+          feed: numExpr(feed),
+          ...refPart,
+        });
+
+        if (clockwise) {
+          if (halfSpan > CYCLE_EPS) {
+            out.push({
+              type: 'linear',
+              axes: {
+                x: { value: numExpr(p2Lx), incremental: false },
+                y: { value: numExpr(p2Ly), incremental: false },
+              },
+              feed: numExpr(feed),
+              ...refPart,
+            });
+          }
+          out.push({
+            type: 'arc',
+            axes: {
+              x: { value: numExpr(p2Rx), incremental: false },
+              y: { value: numExpr(p2Ry), incremental: false },
+            },
+            centerMode: 'absolute',
+            center: { x: numExpr(c2x), y: numExpr(c2y) },
+            clockwise: true,
+            plane: 'G17',
+            feed: numExpr(feed),
+            ...refPart,
+          });
+          if (halfSpan > CYCLE_EPS) {
+            out.push({
+              type: 'linear',
+              axes: {
+                x: { value: numExpr(p1Rx), incremental: false },
+                y: { value: numExpr(p1Ry), incremental: false },
+              },
+              feed: numExpr(feed),
+              ...refPart,
+            });
+          }
+          out.push({
+            type: 'arc',
+            axes: {
+              x: { value: numExpr(p1Lx), incremental: false },
+              y: { value: numExpr(p1Ly), incremental: false },
+            },
+            centerMode: 'absolute',
+            center: { x: numExpr(c1x), y: numExpr(c1y) },
+            clockwise: true,
+            plane: 'G17',
+            feed: numExpr(feed),
+            ...refPart,
+          });
+        } else {
+          if (halfSpan > CYCLE_EPS) {
+            out.push({
+              type: 'linear',
+              axes: {
+                x: { value: numExpr(p2Rx), incremental: false },
+                y: { value: numExpr(p2Ry), incremental: false },
+              },
+              feed: numExpr(feed),
+              ...refPart,
+            });
+          }
+          out.push({
+            type: 'arc',
+            axes: {
+              x: { value: numExpr(p2Lx), incremental: false },
+              y: { value: numExpr(p2Ly), incremental: false },
+            },
+            centerMode: 'absolute',
+            center: { x: numExpr(c2x), y: numExpr(c2y) },
+            clockwise: false,
+            plane: 'G17',
+            feed: numExpr(feed),
+            ...refPart,
+          });
+          if (halfSpan > CYCLE_EPS) {
+            out.push({
+              type: 'linear',
+              axes: {
+                x: { value: numExpr(p1Lx), incremental: false },
+                y: { value: numExpr(p1Ly), incremental: false },
+              },
+              feed: numExpr(feed),
+              ...refPart,
+            });
+          }
+          out.push({
+            type: 'arc',
+            axes: {
+              x: { value: numExpr(p1Rx), incremental: false },
+              y: { value: numExpr(p1Ry), incremental: false },
+            },
+            centerMode: 'absolute',
+            center: { x: numExpr(c1x), y: numExpr(c1y) },
+            clockwise: false,
+            plane: 'G17',
+            feed: numExpr(feed),
+            ...refPart,
+          });
+        }
+      }
+
+      out.push({
+        type: 'rapid',
+        axes: { z: { value: numExpr(retractZ), incremental: false } },
+        ...refPart,
+      });
+    }
+    return out;
+  }
+
+  if (c.kind === 'frame') {
+    const cx = evalIgmExpr(c.centerX, {});
+    const cy = evalIgmExpr(c.centerY, {});
+    const surfaceZ = evalIgmExpr(c.surfaceZ, {});
+    const totalDepth = Math.abs(evalIgmExpr(c.depth, {}));
+    const retractZ = evalIgmExpr(c.retractZ, {});
+    const stepDown = c.stepDown ? Math.abs(evalIgmExpr(c.stepDown, {})) : totalDepth;
+    const feed = Math.abs(evalIgmExpr(c.feed, {})) || 200;
+    const plungeFeed = c.plungeFeed ? Math.abs(evalIgmExpr(c.plungeFeed, {})) || feed : feed;
+    const clockwise = Boolean(c.clockwise);
+    const compPart = c.comp ? { comp: c.comp } : {};
+
+    const zPasses =
+      stepDown > CYCLE_EPS ? Math.max(1, Math.min(200, Math.ceil(totalDepth / stepDown))) : 1;
+
+    out.push({
+      type: 'rapid',
+      axes: { z: { value: numExpr(retractZ), incremental: false } },
+      ...refPart,
+    });
+
+    if (c.shape === 'circle') {
+      const rad = Math.max(CYCLE_EPS, c.radius ? Math.abs(evalIgmExpr(c.radius, {})) : 0);
+      for (let pz = 1; pz <= zPasses; pz++) {
+        const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+        out.push({
+          type: 'rapid',
+          axes: {
+            x: { value: numExpr(cx + rad), incremental: false },
+            y: { value: numExpr(cy), incremental: false },
+          },
+          ...refPart,
+        });
+        out.push({
+          type: 'linear',
+          axes: { z: { value: numExpr(zLevel), incremental: false } },
+          feed: numExpr(plungeFeed),
+          ...refPart,
+        });
+        out.push({
+          type: 'arc',
+          axes: {
+            x: { value: numExpr(cx - rad), incremental: false },
+            y: { value: numExpr(cy), incremental: false },
+          },
+          centerMode: 'absolute',
+          center: { x: numExpr(cx), y: numExpr(cy) },
+          clockwise,
+          plane: 'G17',
+          feed: numExpr(feed),
+          ...compPart,
+          ...refPart,
+        });
+        out.push({
+          type: 'arc',
+          axes: {
+            x: { value: numExpr(cx + rad), incremental: false },
+            y: { value: numExpr(cy), incremental: false },
+          },
+          centerMode: 'absolute',
+          center: { x: numExpr(cx), y: numExpr(cy) },
+          clockwise,
+          plane: 'G17',
+          feed: numExpr(feed),
+          ...compPart,
+          ...refPart,
+        });
+        out.push({
+          type: 'rapid',
+          axes: { z: { value: numExpr(retractZ), incremental: false } },
+          ...refPart,
+        });
+      }
+    } else {
+      const lengthX = c.lengthX ? Math.abs(evalIgmExpr(c.lengthX, {})) : 0;
+      const widthY = c.widthY ? Math.abs(evalIgmExpr(c.widthY, {})) : 0;
+      const hx = Math.max(CYCLE_EPS, lengthX / 2);
+      const hy = Math.max(CYCLE_EPS, widthY / 2);
+      const cr = c.cornerRadius ? Math.max(0, evalIgmExpr(c.cornerRadius, {})) : 0;
+      const ring = buildRectRingPath(cx - hx, cy - hy, cx + hx, cy + hy, cr, clockwise);
+
+      for (let pz = 1; pz <= zPasses; pz++) {
+        const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+        out.push({
+          type: 'rapid',
+          axes: {
+            x: { value: numExpr(ring.startX), incremental: false },
+            y: { value: numExpr(ring.startY), incremental: false },
+          },
+          ...refPart,
+        });
+        out.push({
+          type: 'linear',
+          axes: { z: { value: numExpr(zLevel), incremental: false } },
+          feed: numExpr(plungeFeed),
+          ...refPart,
+        });
+        for (const mv of ring.moves) {
+          if (mv.type === 'line') {
+            out.push({
+              type: 'linear',
+              axes: {
+                x: { value: numExpr(mv.x), incremental: false },
+                y: { value: numExpr(mv.y), incremental: false },
+              },
+              feed: numExpr(feed),
+              ...compPart,
+              ...refPart,
+            });
+          } else {
+            out.push({
+              type: 'arc',
+              axes: {
+                x: { value: numExpr(mv.x), incremental: false },
+                y: { value: numExpr(mv.y), incremental: false },
+              },
+              centerMode: 'absolute',
+              center: { x: numExpr(mv.cx), y: numExpr(mv.cy) },
+              clockwise: mv.clockwise,
+              plane: 'G17',
+              feed: numExpr(feed),
+              ...compPart,
+              ...refPart,
+            });
+          }
+        }
+        out.push({
+          type: 'rapid',
+          axes: { z: { value: numExpr(retractZ), incremental: false } },
+          ...refPart,
+        });
+      }
+    }
+    return out;
+  }
+
+  if (c.kind === 'bolt_circle') {
+    const cx = evalIgmExpr(c.centerX, {});
+    const cy = evalIgmExpr(c.centerY, {});
+    const radius = Math.abs(evalIgmExpr(c.radius, {}));
+    const startAngle = evalIgmExpr(c.startAngleDeg, {});
+    const holeCount = Math.max(1, Math.min(500, Math.round(evalIgmExpr(c.holeCount, {}))));
+    const stepRaw = c.angleStepDeg ? evalIgmExpr(c.angleStepDeg, {}) : 0;
+    const angleStep = Math.abs(stepRaw) > 1e-9 ? stepRaw : 360 / holeCount;
+    const drillSupported = caps.cycles.includes(c.drill.kind);
+
+    for (let i = 0; i < holeCount; i++) {
+      const rad = (startAngle + i * angleStep) * DEG_TO_RAD;
+      const hx = cx + radius * Math.cos(rad);
+      const hy = cy + radius * Math.sin(rad);
+      const holeOp: Extract<IgmOp, { type: 'cycle' }> = {
+        type: 'cycle',
+        cycle: c.drill,
+        at: {
+          x: { value: numExpr(hx), incremental: false },
+          y: { value: numExpr(hy), incremental: false },
+        },
+        ...refPart,
+      };
+      if (drillSupported) {
+        out.push(holeOp);
+      } else {
+        out.push(...lowerCycleOpToMoves(holeOp, caps, units, options));
+      }
+    }
+    return out;
+  }
+
+  if (c.kind === 'rect_pocket') {
+    const cx = evalIgmExpr(c.centerX, {});
+    const cy = evalIgmExpr(c.centerY, {});
+    const lengthX = Math.abs(evalIgmExpr(c.lengthX, {}));
+    const widthY = Math.abs(evalIgmExpr(c.widthY, {}));
+    const surfaceZ = evalIgmExpr(c.surfaceZ, {});
+    const totalDepth = Math.abs(evalIgmExpr(c.depth, {}));
+    const retractZ = evalIgmExpr(c.retractZ, {});
+    const stepDown = c.stepDown ? Math.abs(evalIgmExpr(c.stepDown, {})) : totalDepth;
+    const feed = Math.abs(evalIgmExpr(c.feed, {})) || 200;
+    const plungeFeed = c.plungeFeed ? Math.abs(evalIgmExpr(c.plungeFeed, {})) || feed : feed;
+    const toolDia = c.toolDiameter ? Math.max(0, evalIgmExpr(c.toolDiameter, {})) : defaultToolDiaProg;
+    const toolR = Math.min(toolDia / 2, Math.min(lengthX, widthY) / 4);
+    const maxHx = Math.max(CYCLE_EPS, lengthX / 2 - toolR);
+    const maxHy = Math.max(CYCLE_EPS, widthY / 2 - toolR);
+    const explicitStepOver = c.stepOver ? Math.abs(evalIgmExpr(c.stepOver, {})) : 0;
+    const stepOver =
+      explicitStepOver > CYCLE_EPS
+        ? explicitStepOver
+        : Math.max((toolDia > CYCLE_EPS ? toolDia : defaultToolDiaProg) * 0.5, Math.min(maxHx, maxHy) / 20, CYCLE_EPS);
+    const rawCornerRadius = c.cornerRadius ? Math.max(0, evalIgmExpr(c.cornerRadius, {})) : 0;
+    const outerCornerRadius = rawCornerRadius > CYCLE_EPS ? Math.max(0, rawCornerRadius - toolR) : 0;
+    const clockwise = Boolean(c.clockwise);
+
+    const zPasses =
+      stepDown > CYCLE_EPS ? Math.max(1, Math.min(200, Math.ceil(totalDepth / stepDown))) : 1;
+    const ringCount = Math.max(1, Math.min(200, Math.ceil(Math.max(maxHx, maxHy) / stepOver)));
+
+    out.push({
+      type: 'rapid',
+      axes: { z: { value: numExpr(retractZ), incremental: false } },
+      ...refPart,
+    });
+
+    for (let pz = 1; pz <= zPasses; pz++) {
+      const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+      out.push({
+        type: 'rapid',
+        axes: {
+          x: { value: numExpr(cx), incremental: false },
+          y: { value: numExpr(cy), incremental: false },
+        },
+        ...refPart,
+      });
+      out.push({
+        type: 'linear',
+        axes: { z: { value: numExpr(zLevel), incremental: false } },
+        feed: numExpr(plungeFeed),
+        ...refPart,
+      });
+
+      for (let r = 1; r <= ringCount; r++) {
+        const frac = r / ringCount;
+        const hx = maxHx * frac;
+        const hy = maxHy * frac;
+        const cr = r === ringCount ? outerCornerRadius : 0;
+        const ring = buildRectRingPath(cx - hx, cy - hy, cx + hx, cy + hy, cr, clockwise);
+
+        out.push({
+          type: 'linear',
+          axes: {
+            x: { value: numExpr(ring.startX), incremental: false },
+            y: { value: numExpr(ring.startY), incremental: false },
+          },
+          feed: numExpr(feed),
+          ...refPart,
+        });
+
+        for (const mv of ring.moves) {
+          if (mv.type === 'line') {
+            out.push({
+              type: 'linear',
+              axes: {
+                x: { value: numExpr(mv.x), incremental: false },
+                y: { value: numExpr(mv.y), incremental: false },
+              },
+              feed: numExpr(feed),
+              ...refPart,
+            });
+          } else {
+            out.push({
+              type: 'arc',
+              axes: {
+                x: { value: numExpr(mv.x), incremental: false },
+                y: { value: numExpr(mv.y), incremental: false },
+              },
+              centerMode: 'absolute',
+              center: { x: numExpr(mv.cx), y: numExpr(mv.cy) },
+              clockwise: mv.clockwise,
+              plane: 'G17',
+              feed: numExpr(feed),
+              ...refPart,
+            });
+          }
+        }
+      }
+
+      out.push({
+        type: 'rapid',
+        axes: { z: { value: numExpr(retractZ), incremental: false } },
+        ...refPart,
+      });
+    }
+    return out;
+  }
+
+  if (c.kind === 'circ_pocket') {
+    const cx = evalIgmExpr(c.centerX, {});
+    const cy = evalIgmExpr(c.centerY, {});
+    const radius = Math.abs(evalIgmExpr(c.radius, {}));
+    const surfaceZ = evalIgmExpr(c.surfaceZ, {});
+    const totalDepth = Math.abs(evalIgmExpr(c.depth, {}));
+    const retractZ = evalIgmExpr(c.retractZ, {});
+    const stepDown = c.stepDown ? Math.abs(evalIgmExpr(c.stepDown, {})) : totalDepth;
+    const feed = Math.abs(evalIgmExpr(c.feed, {})) || 200;
+    const plungeFeed = c.plungeFeed ? Math.abs(evalIgmExpr(c.plungeFeed, {})) || feed : feed;
+    const toolDia = c.toolDiameter ? Math.max(0, evalIgmExpr(c.toolDiameter, {})) : defaultToolDiaProg;
+    const toolR = Math.min(toolDia / 2, radius / 2);
+    const maxR = Math.max(CYCLE_EPS, radius - toolR);
+    const explicitStepOver = c.stepOver ? Math.abs(evalIgmExpr(c.stepOver, {})) : 0;
+    const stepOver =
+      explicitStepOver > CYCLE_EPS
+        ? explicitStepOver
+        : Math.max((toolDia > CYCLE_EPS ? toolDia : defaultToolDiaProg) * 0.5, maxR / 20, CYCLE_EPS);
+    const clockwise = Boolean(c.clockwise);
+
+    const zPasses =
+      stepDown > CYCLE_EPS ? Math.max(1, Math.min(200, Math.ceil(totalDepth / stepDown))) : 1;
+    const ringCount = Math.max(1, Math.min(200, Math.ceil(maxR / stepOver)));
+
+    out.push({
+      type: 'rapid',
+      axes: { z: { value: numExpr(retractZ), incremental: false } },
+      ...refPart,
+    });
+
+    for (let pz = 1; pz <= zPasses; pz++) {
+      const zLevel = surfaceZ - Math.min(totalDepth, (totalDepth * pz) / zPasses);
+      out.push({
+        type: 'rapid',
+        axes: {
+          x: { value: numExpr(cx), incremental: false },
+          y: { value: numExpr(cy), incremental: false },
+        },
+        ...refPart,
+      });
+      out.push({
+        type: 'linear',
+        axes: { z: { value: numExpr(zLevel), incremental: false } },
+        feed: numExpr(plungeFeed),
+        ...refPart,
+      });
+
+      for (let r = 1; r <= ringCount; r++) {
+        const rad = (maxR * r) / ringCount;
+        out.push({
+          type: 'linear',
+          axes: {
+            x: { value: numExpr(cx + rad), incremental: false },
+            y: { value: numExpr(cy), incremental: false },
+          },
+          feed: numExpr(feed),
+          ...refPart,
+        });
+        out.push({
+          type: 'arc',
+          axes: {
+            x: { value: numExpr(cx - rad), incremental: false },
+            y: { value: numExpr(cy), incremental: false },
+          },
+          centerMode: 'absolute',
+          center: { x: numExpr(cx), y: numExpr(cy) },
+          clockwise,
+          plane: 'G17',
+          feed: numExpr(feed),
+          ...refPart,
+        });
+        out.push({
+          type: 'arc',
+          axes: {
+            x: { value: numExpr(cx + rad), incremental: false },
+            y: { value: numExpr(cy), incremental: false },
+          },
+          centerMode: 'absolute',
+          center: { x: numExpr(cx), y: numExpr(cy) },
+          clockwise,
+          plane: 'G17',
+          feed: numExpr(feed),
+          ...refPart,
+        });
+      }
+
+      out.push({
+        type: 'rapid',
+        axes: { z: { value: numExpr(retractZ), incremental: false } },
+        ...refPart,
+      });
+    }
+    return out;
+  }
+
   if (op.at && (op.at.x || op.at.y)) {
     out.push({
       type: 'rapid',
@@ -567,10 +2360,9 @@ function lowerCycleOpToMoves(op: Extract<IgmOp, { type: 'cycle' }>): IgmOp[] {
         ...(op.at.x ? { x: op.at.x } : {}),
         ...(op.at.y ? { y: op.at.y } : {}),
       },
-      ...(op.sourceRef ? { sourceRef: op.sourceRef } : {}),
+      ...refPart,
     });
   }
-  const c = op.cycle;
   const surface = evalIgmExpr(c.surfaceZ, {});
   const depthRaw = evalIgmExpr(c.depth, {});
   const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
@@ -583,6 +2375,54 @@ function lowerCycleOpToMoves(op: Extract<IgmOp, { type: 'cycle' }>): IgmOp[] {
     axes: { z: { value: numExpr(retractZ), incremental: false } },
     ...(op.sourceRef ? { sourceRef: op.sourceRef } : {}),
   });
+
+  if (c.kind === 'tap') {
+    out.push({
+      type: 'linear',
+      axes: { z: { value: numExpr(finalZ), incremental: false } },
+      feed: numExpr(feed),
+      ...refPart,
+    });
+    out.push({
+      type: 'linear',
+      axes: { z: { value: numExpr(retractZ), incremental: false } },
+      feed: numExpr(feed),
+      ...refPart,
+    });
+    return out;
+  }
+
+  if (c.kind === 'bore') {
+    out.push({
+      type: 'linear',
+      axes: { z: { value: numExpr(finalZ), incremental: false } },
+      feed: numExpr(feed),
+      ...refPart,
+    });
+    if (c.dwellSec) {
+      out.push({
+        type: 'dwell',
+        seconds: c.dwellSec,
+        ...refPart,
+      });
+    }
+    if (c.retractFeed) {
+      const retFeed = Math.abs(evalIgmExpr(c.retractFeed, {})) || feed;
+      out.push({
+        type: 'linear',
+        axes: { z: { value: numExpr(retractZ), incremental: false } },
+        feed: numExpr(retFeed),
+        ...refPart,
+      });
+    } else {
+      out.push({
+        type: 'rapid',
+        axes: { z: { value: numExpr(retractZ), incremental: false } },
+        ...refPart,
+      });
+    }
+    return out;
+  }
 
   if (c.kind === 'peck_drill') {
     const peck = Math.abs(evalIgmExpr(c.peckDepth, {}));
@@ -674,8 +2514,23 @@ export function lowerIgmProgram(
   if (!caps.conditionals && allOps.some((o) => o.type === 'if_goto')) {
     fullFlattenReasons.push('target dialect does not support conditional IF/GOTO');
   }
+  if (!caps.conditionals && allOps.some((o) => o.type === 'sub_call' && o.sectionRepeat === true)) {
+    fullFlattenReasons.push('target dialect does not support backward section repeat loops');
+  }
   if (!caps.mixedAbsIncPerBlock && allOps.some(opHasMixedAbsInc)) {
     fullFlattenReasons.push('target dialect does not support mixed absolute/incremental axes in one block');
+  }
+  if (!caps.polar && allOps.some((o) => o.type === 'polar_linear' || o.type === 'polar_arc')) {
+    fullFlattenReasons.push('target dialect does not support polar moves');
+  }
+  if (!caps.transforms && allOps.some((o) => o.type === 'transform')) {
+    fullFlattenReasons.push('target dialect does not support coordinate transforms');
+  }
+  if (
+    !caps.incrementalArcs &&
+    allOps.some((o) => o.type === 'arc' && Object.values(o.axes).some((a) => a?.incremental === true))
+  ) {
+    fullFlattenReasons.push('target dialect does not support incremental arc endpoints');
   }
 
   // Check if any unsupported cycle uses dynamic parameters (cannot be statically expanded in-place)
@@ -709,8 +2564,17 @@ export function lowerIgmProgram(
     for (const op of ops) {
       if (op.type === 'cycle' && !caps.cycles.includes(op.cycle.kind)) {
         didLowerCycle = true;
-        warnings.push(`Partially lowered unsupported cycle "${op.cycle.kind}" to linear moves.`);
-        res.push(...lowerCycleOpToMoves(op));
+        if (
+          (op.cycle.kind === 'bolt_circle' || op.cycle.kind === 'hole_grid') &&
+          caps.cycles.includes(op.cycle.drill.kind)
+        ) {
+          warnings.push(
+            `Partially lowered unsupported cycle "${op.cycle.kind}" to "${op.cycle.drill.kind}" cycles.`,
+          );
+        } else {
+          warnings.push(`Partially lowered unsupported cycle "${op.cycle.kind}" to linear/arc moves.`);
+        }
+        res.push(...lowerCycleOpToMoves(op, caps, program.units, options));
       } else {
         res.push(op);
       }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { type IgmProgram, numExpr } from '@kmxcnc/igm';
 import { PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { emitRs274FromProgram, parseGcodeToProgram } from '@kmxcnc/plugin-rs274';
 import {
@@ -9,7 +10,6 @@ import {
   prototrakAstToProgram,
   prototrakDialect,
   prototrakPlugin,
-  transpilePrototrakToGcode,
 } from './index.js';
 
 describe('ProtoTRAK MX3 parser', () => {
@@ -169,9 +169,14 @@ describe('ProtoTRAK MX3 evaluator & IgmProgram bridge', () => {
 
     const ast = parsePrototrakToAst(src);
     const prog = prototrakAstToProgram(ast);
-    const drillCycles = prog.main.filter((op) => op.type === 'cycle');
-    // 4 holes from N1 + 4 repeated holes from N2 = 8 holes
-    expect(drillCycles.length).toBe(8);
+    const cycles = prog.main.filter((op) => op.type === 'cycle');
+    // N1 bolt_circle + N2 repeated bolt_circle + N3 rect_pocket + N4 circ_pocket
+    expect(cycles.map((op) => (op.type === 'cycle' ? op.cycle.kind : ''))).toEqual([
+      'bolt_circle',
+      'bolt_circle',
+      'rect_pocket',
+      'circ_pocket',
+    ]);
 
     // Check mirrored arc flipped CW -> CCW
     const arcs = prog.main.filter((op) => op.type === 'arc');
@@ -184,6 +189,128 @@ describe('ProtoTRAK MX3 evaluator & IgmProgram bridge', () => {
     const { document, warnings } = evaluatePrototrakToIgm(ast);
     expect(warnings).toEqual([]);
     expect(document.layers.flatMap((l) => l.segments).length).toBeGreaterThan(20);
+  });
+
+  it('produces semantic bolt_circle, rect_pocket, and circ_pocket cycles (with mirror transforms)', () => {
+    const src = [
+      'PNCYCLES G21;',
+      'N1 G104 XC10 YC20 R15 A30 NH6 ZR2 ZE-10 ZC3 FZ120 T1;',
+      'N2 G109 FE1 LE1 MX XA0;',
+      'N3 G105 XB0 YB0 XE40 YE20 ZR2 ZE-6 ZC2 CR3 D2 F350 FZ100 T2;',
+      'N4 G106 XC50 YC25 R12 ZR2 ZE-5 ZC2.5 D1 F400 FZ110 T2;',
+      'N5 M02;',
+      '%',
+    ].join('\n');
+
+    const prog = prototrakAstToProgram(parsePrototrakToAst(src));
+    const cycles = prog.main
+      .filter((op): op is Extract<typeof op, { type: 'cycle' }> => op.type === 'cycle')
+      .map((op) => op.cycle);
+
+    expect(cycles.map((c) => c.kind)).toEqual([
+      'bolt_circle',
+      'bolt_circle',
+      'rect_pocket',
+      'circ_pocket',
+    ]);
+
+    const bc = cycles[0]!;
+    if (bc.kind === 'bolt_circle') {
+      expect(bc.centerX).toEqual({ type: 'number', value: 10 });
+      expect(bc.centerY).toEqual({ type: 'number', value: 20 });
+      expect(bc.radius).toEqual({ type: 'number', value: 15 });
+      expect(bc.startAngleDeg).toEqual({ type: 'number', value: 30 });
+      expect(bc.holeCount).toEqual({ type: 'number', value: 6 });
+      expect(bc.angleStepDeg).toBeUndefined();
+      expect(bc.drill.kind).toBe('peck_drill');
+      if (bc.drill.kind === 'peck_drill') {
+        expect(bc.drill.peckDepth).toEqual({ type: 'number', value: 3 });
+        expect(bc.drill.depth).toEqual({ type: 'number', value: -10 });
+      }
+    }
+
+    // Mirrored across X=0: centerX becomes -10, startAngle = 180 - 30 = 150, angleStep = -60
+    const bcMirrored = cycles[1]!;
+    if (bcMirrored.kind === 'bolt_circle') {
+      expect(bcMirrored.centerX).toEqual({ type: 'number', value: -10 });
+      expect(bcMirrored.centerY).toEqual({ type: 'number', value: 20 });
+      expect(bcMirrored.startAngleDeg).toEqual({ type: 'number', value: 150 });
+      expect(bcMirrored.angleStepDeg).toEqual({ type: 'number', value: -60 });
+    }
+
+    const rp = cycles[2]!;
+    if (rp.kind === 'rect_pocket') {
+      expect(rp.centerX).toEqual({ type: 'number', value: 20 });
+      expect(rp.centerY).toEqual({ type: 'number', value: 10 });
+      expect(rp.lengthX).toEqual({ type: 'number', value: 40 });
+      expect(rp.widthY).toEqual({ type: 'number', value: 20 });
+      expect(rp.depth).toEqual({ type: 'number', value: -6 });
+      expect(rp.stepDown).toEqual({ type: 'number', value: 2 });
+      expect(rp.cornerRadius).toEqual({ type: 'number', value: 3 });
+      expect(rp.clockwise).toBe(false);
+    }
+
+    const cp = cycles[3]!;
+    if (cp.kind === 'circ_pocket') {
+      expect(cp.centerX).toEqual({ type: 'number', value: 50 });
+      expect(cp.centerY).toEqual({ type: 'number', value: 25 });
+      expect(cp.radius).toEqual({ type: 'number', value: 12 });
+      expect(cp.depth).toEqual({ type: 'number', value: -5 });
+      expect(cp.stepDown).toEqual({ type: 'number', value: 2.5 });
+      expect(cp.clockwise).toBe(true);
+    }
+  });
+
+  it('round-trips bolt_circle, rect_pocket, and circ_pocket through emitPrototrakFromProgram', () => {
+    const src = [
+      'PNRT G21;',
+      'N1 G104 XC10 YC20 R15 A45 NH6 ZR2 ZE-10 ZC3 FZ120 T1;',
+      'N2 G105 XB0 YB0 XE40 YE20 ZR2 ZE-6 ZC2 CR3 D2 F350 FZ100 T2;',
+      'N3 G106 XC50 YC25 R12 ZR2 ZE-5 ZC2.5 D1 F400 FZ110 T2;',
+      'N4 M02;',
+      '%',
+    ].join('\n');
+
+    const prog = prototrakAstToProgram(parsePrototrakToAst(src));
+    const emitted = emitPrototrakFromProgram(prog);
+    expect(emitted.warnings).toEqual([]);
+    expect(emitted.code).toContain(
+      'G104 XC10.000 YC20.000 R15.000 A45 H6 ZR2.000 ZE-10.000 ZC3.000 FZ120 T1;',
+    );
+    expect(emitted.code).toContain(
+      'G105 XB0.000 YB0.000 XE40.000 YE20.000 ZR2.000 ZE-6.000 ZC2.000 CR3.000 D2 F350 FZ100 T2;',
+    );
+    expect(emitted.code).toContain(
+      'G106 XC50.000 YC25.000 R12.000 ZR2.000 ZE-5.000 ZC2.500 D1 F400 FZ110 T2;',
+    );
+
+    // Re-parse emitted MX3 and verify identical semantic cycles
+    const reparsed = prototrakAstToProgram(parsePrototrakToAst(emitted.code));
+    expect(reparsed.warnings).toBeUndefined();
+    const kinds = reparsed.main
+      .filter((op) => op.type === 'cycle')
+      .map((op) => (op.type === 'cycle' ? op.cycle.kind : ''));
+    expect(kinds).toEqual(['bolt_circle', 'rect_pocket', 'circ_pocket']);
+  });
+
+  it('compiles G104 bolt_circle to G81/G83 and G105/G106 pockets to G1/G2/G3 in RS274', () => {
+    const src = [
+      'PNLOWER G21;',
+      'N1 G104 XC0 YC0 R20 A0 NH4 ZR2 ZE-8 FZ100 T1;',
+      'N2 G104 XC50 YC0 R15 A0 NH4 ZR2 ZE-12 ZC4 FZ100 T1;',
+      'N3 G105 XB0 YB0 XE20 YE10 ZR2 ZE-4 ZC2 CR2 D1 F300 FZ100 T2;',
+      'N4 G106 XC30 YC30 R10 ZR2 ZE-3 D2 F300 FZ100 T2;',
+      'N5 M02;',
+      '%',
+    ].join('\n');
+
+    const res = prototrakDialect.compileToRs274(src, 'structured');
+    expect(res.fellBack).toBe(false);
+    expect(res.gcode).toContain('G81');
+    expect(res.gcode).toContain('G83');
+    expect(res.gcode).toContain('G1');
+    expect(res.gcode).toContain('G2');
+    expect(res.gcode).toContain('G3');
   });
 });
 
@@ -198,16 +325,20 @@ describe('ProtoTRAK MX3 <-> RS274 transpilation & round-trip', () => {
       '%',
     ].join('\n');
 
-    const res = transpilePrototrakToGcode(parsePrototrakToAst(src), { mode: 'structured' });
+    const res = prototrakDialect.compileToRs274(src, 'structured');
+    expect(res.requestedMode).toBe('structured');
     expect(res.usedMode).toBe('structured');
+    expect(res.fellBack).toBe(false);
     expect(res.warnings).toEqual([]);
     expect(res.gcode).toContain('G21');
     expect(res.gcode).toContain('G83');
     expect(res.gcode).toContain('G2');
     expect(Object.keys(res.lineMap).length).toBeGreaterThan(0);
 
-    const flatRes = transpilePrototrakToGcode(parsePrototrakToAst(src), { mode: 'flattened' });
+    const flatRes = prototrakDialect.compileToRs274(src, 'flattened');
+    expect(flatRes.requestedMode).toBe('flattened');
     expect(flatRes.usedMode).toBe('flattened');
+    expect(flatRes.fellBack).toBe(false);
     expect(flatRes.gcode).not.toContain('G83');
   });
 
@@ -303,5 +434,288 @@ describe('ProtoTRAK MX3 plugin & postprocessor integration', () => {
     expect(out).toContain('G21;');
     expect(out).toContain('G101');
     expect(out).toContain('M02;');
+  });
+});
+
+describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwell, and hole_grid', () => {
+  it('round-trips G107 rectangular and circular frames as semantic cycles and lowers to RS274', () => {
+    const src = [
+      'PNFRAME G21;',
+      'N1 G107 XB0 YB0 XE40 YE20 ZR2 ZE-6 ZC2 CR3 D1 TC1 F350 FZ100 T2;',
+      'N2 G107 XC60 YC15 R12 ZR2 ZE-5 ZC2.5 D2 TC2 F400 FZ120 T2;',
+      'N3 G109 FE1 LE1 MX XA0;',
+      'N4 M02;',
+      '%',
+    ].join('\n');
+
+    const prog = prototrakAstToProgram(parsePrototrakToAst(src));
+    const cycles = prog.main
+      .filter((op): op is Extract<typeof op, { type: 'cycle' }> => op.type === 'cycle')
+      .map((op) => op.cycle);
+
+    expect(cycles.map((c) => c.kind)).toEqual(['frame', 'frame', 'frame']);
+
+    const rectFrame = cycles[0]!;
+    if (rectFrame.kind === 'frame') {
+      expect(rectFrame.shape).toBe('rect');
+      expect(rectFrame.centerX).toEqual(numExpr(20));
+      expect(rectFrame.centerY).toEqual(numExpr(10));
+      expect(rectFrame.lengthX).toEqual(numExpr(40));
+      expect(rectFrame.widthY).toEqual(numExpr(20));
+      expect(rectFrame.cornerRadius).toEqual(numExpr(3));
+      expect(rectFrame.depth).toEqual(numExpr(-6));
+      expect(rectFrame.stepDown).toEqual(numExpr(2));
+      expect(rectFrame.clockwise).toBe(true);
+      expect(rectFrame.comp).toBe('left');
+    }
+
+    const circFrame = cycles[1]!;
+    if (circFrame.kind === 'frame') {
+      expect(circFrame.shape).toBe('circle');
+      expect(circFrame.centerX).toEqual(numExpr(60));
+      expect(circFrame.centerY).toEqual(numExpr(15));
+      expect(circFrame.radius).toEqual(numExpr(12));
+      expect(circFrame.depth).toEqual(numExpr(-5));
+      expect(circFrame.stepDown).toEqual(numExpr(2.5));
+      expect(circFrame.clockwise).toBe(false);
+      expect(circFrame.comp).toBe('right');
+    }
+
+    // Mirrored rect frame across X=0 flips centerX, clockwise, and comp
+    const mirroredRect = cycles[2]!;
+    if (mirroredRect.kind === 'frame') {
+      expect(mirroredRect.shape).toBe('rect');
+      expect(mirroredRect.centerX).toEqual(numExpr(-20));
+      expect(mirroredRect.centerY).toEqual(numExpr(10));
+      expect(mirroredRect.clockwise).toBe(false);
+      expect(mirroredRect.comp).toBe('right');
+    }
+
+    // Emit back to .mx3 and verify native G107 events
+    const emitted = emitPrototrakFromProgram(prog);
+    expect(emitted.warnings).toEqual([]);
+    expect(emitted.code).toContain(
+      'G107 XB0.000 YB0.000 XE40.000 YE20.000 ZR2.000 ZE-6.000 ZC2.000 CR3.000 D1 TC1 F350 FZ100 T2;',
+    );
+    expect(emitted.code).toContain(
+      'G107 XC60.000 YC15.000 R12.000 ZR2.000 ZE-5.000 ZC2.500 D2 TC2 F400 FZ120 T2;',
+    );
+
+    // Re-parse emitted .mx3 and verify semantic frame cycles are preserved
+    const reparsed = prototrakAstToProgram(parsePrototrakToAst(emitted.code));
+    const reparsedKinds = reparsed.main
+      .filter((op) => op.type === 'cycle')
+      .map((op) => (op.type === 'cycle' ? op.cycle.kind : ''));
+    expect(reparsedKinds).toEqual(['frame', 'frame', 'frame']);
+
+    // Lower to RS274
+    const rs274 = prototrakDialect.compileToRs274(src, 'structured');
+    expect(rs274.fellBack).toBe(false);
+    expect(rs274.gcode).toContain('G1');
+    expect(rs274.gcode).toContain('G2');
+    expect(rs274.gcode).toContain('G3');
+  });
+
+  it('parses, maps, and round-trips finishAllowance on G105 and G106 pockets', () => {
+    const src = [
+      'PNFIN G21;',
+      'N1 G105 XB0 YB0 XE40 YE20 ZR2 ZE-6 ZC2 CR3 FC0.5 D1 F350 FZ100 T2;',
+      'N2 G106 XC50 YC25 R12 ZR2 ZE-5 ZC2.5 FIN0.25 D2 F400 FZ110 T2;',
+      'N3 G106 XC90 YC25 R10 ZR2 ZE-4 FINISH0.4 D1 F400 FZ110 T2;',
+      'N4 M02;',
+      '%',
+    ].join('\n');
+
+    const ast = parsePrototrakToAst(src);
+    expect(ast.warnings).toEqual([]);
+    const prog = prototrakAstToProgram(ast);
+    const cycles = prog.main
+      .filter((op): op is Extract<typeof op, { type: 'cycle' }> => op.type === 'cycle')
+      .map((op) => op.cycle);
+
+    expect(cycles).toHaveLength(3);
+    if (cycles[0]?.kind === 'rect_pocket') {
+      expect(cycles[0].finishAllowance).toEqual(numExpr(0.5));
+    }
+    if (cycles[1]?.kind === 'circ_pocket') {
+      expect(cycles[1].finishAllowance).toEqual(numExpr(0.25));
+    }
+    if (cycles[2]?.kind === 'circ_pocket') {
+      expect(cycles[2].finishAllowance).toEqual(numExpr(0.4));
+    }
+
+    const emitted = emitPrototrakFromProgram(prog);
+    expect(emitted.warnings).toEqual([]);
+    expect(emitted.code).toContain('FC0.500');
+    expect(emitted.code).toContain('FC0.250');
+    expect(emitted.code).toContain('FC0.400');
+
+    const reparsed = prototrakAstToProgram(parsePrototrakToAst(emitted.code));
+    const reparsedCycles = reparsed.main
+      .filter((op): op is Extract<typeof op, { type: 'cycle' }> => op.type === 'cycle')
+      .map((op) => op.cycle);
+    if (reparsedCycles[0]?.kind === 'rect_pocket') {
+      expect(reparsedCycles[0].finishAllowance).toEqual(numExpr(0.5));
+    }
+    if (reparsedCycles[1]?.kind === 'circ_pocket') {
+      expect(reparsedCycles[1].finishAllowance).toEqual(numExpr(0.25));
+    }
+  });
+
+  it('inserts tangent corner rounding arcs for G101 CR / CONRAD contour chains', () => {
+    const src = [
+      'PNCR G21;',
+      'N1 G101 XB0 YB0 ZB-2 XE50 YE0 ZE-2 ZR5 CR5 F400 T1;',
+      'N2 G101 XB50 YB0 XE50 YE30 ZE-2 CONRAD4 F400 T1;',
+      'N3 G101 XB50 YB30 XE20 YE30 ZE-2 F400 T1;',
+      'N4 M02;',
+      '%',
+    ].join('\n');
+
+    const ast = parsePrototrakToAst(src);
+    expect(ast.warnings).toEqual([]);
+    const prog = prototrakAstToProgram(ast);
+    expect(prog.warnings).toBeUndefined();
+
+    const motionOps = prog.main.filter((op) => op.type === 'linear' || op.type === 'arc');
+    // Z plunge + line1 (trimmed) + arc1 + line2 (trimmed) + arc2 + line3
+    const xyMotion = motionOps.filter(
+      (op) => op.type === 'arc' || (op.type === 'linear' && (op.axes.x !== undefined || op.axes.y !== undefined)),
+    );
+    expect(xyMotion.map((op) => op.type)).toEqual(['linear', 'arc', 'linear', 'arc', 'linear']);
+
+    const numVal = (expr: { type: string; value?: number } | undefined) =>
+      expr?.type === 'number' ? expr.value : undefined;
+
+    // First line trimmed from (50,0) to (45,0)
+    const line1 = xyMotion[0]!;
+    if (line1.type === 'linear') {
+      expect(numVal(line1.axes.x?.value)).toBeCloseTo(45, 6);
+      expect(numVal(line1.axes.y?.value)).toBeCloseTo(0, 6);
+    }
+    // First arc: CCW from (45,0) to (50,5), center (45,5)
+    const arc1 = xyMotion[1]!;
+    if (arc1.type === 'arc') {
+      expect(arc1.clockwise).toBe(false);
+      expect(numVal(arc1.axes.x?.value)).toBeCloseTo(50, 6);
+      expect(numVal(arc1.axes.y?.value)).toBeCloseTo(5, 6);
+      expect(numVal(arc1.center?.x)).toBeCloseTo(45, 6);
+      expect(numVal(arc1.center?.y)).toBeCloseTo(5, 6);
+    }
+    // Second line trimmed from (50,30) to (50,26)
+    const line2 = xyMotion[2]!;
+    if (line2.type === 'linear') {
+      expect(numVal(line2.axes.x?.value)).toBeCloseTo(50, 6);
+      expect(numVal(line2.axes.y?.value)).toBeCloseTo(26, 6);
+    }
+    // Second arc: CCW from (50,26) to (46,30), center (46,26)
+    const arc2 = xyMotion[3]!;
+    if (arc2.type === 'arc') {
+      expect(arc2.clockwise).toBe(false);
+      expect(numVal(arc2.axes.x?.value)).toBeCloseTo(46, 6);
+      expect(numVal(arc2.axes.y?.value)).toBeCloseTo(30, 6);
+      expect(numVal(arc2.center?.x)).toBeCloseTo(46, 6);
+      expect(numVal(arc2.center?.y)).toBeCloseTo(26, 6);
+    }
+    // Third line ends at (20,30)
+    const line3 = xyMotion[4]!;
+    if (line3.type === 'linear') {
+      expect(numVal(line3.axes.x?.value)).toBeCloseTo(20, 6);
+      expect(numVal(line3.axes.y?.value)).toBeCloseTo(30, 6);
+    }
+
+    // Verify IGM evaluation succeeds cleanly with 2 arc segments
+    const { document, warnings } = evaluatePrototrakToIgm(ast);
+    expect(warnings).toEqual([]);
+    const arcs = document.layers.flatMap((l) => l.segments).filter((s) => s.type === 'arc');
+    expect(arcs).toHaveLength(2);
+  });
+
+  it('round-trips spindle (M03/M05), coolant (M08/M09), and dwell (G04)', () => {
+    const src = [
+      'PNMISC G21;',
+      'N1 M03 S1800;',
+      'N2 M08;',
+      'N3 G04 P1.5;',
+      'N4 G100 XA10 YA20 ZR2 ZE-10 FZ120 T1;',
+      'N5 M09;',
+      'N6 M05;',
+      'N7 M02;',
+      '%',
+    ].join('\n');
+
+    const ast = parsePrototrakToAst(src);
+    expect(ast.warnings).toEqual([]);
+    const prog = prototrakAstToProgram(ast);
+
+    expect(prog.main.some((op) => op.type === 'spindle' && op.state === 'cw')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'spindle' && op.state === 'off')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'coolant' && op.mode === 'flood')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'coolant' && op.mode === 'off')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'dwell')).toBe(true);
+
+    const emitted = emitPrototrakFromProgram(prog);
+    expect(emitted.warnings).toEqual([]);
+    expect(emitted.code).toContain('M03 S1800;');
+    expect(emitted.code).toContain('M08;');
+    expect(emitted.code).toContain('G04 P1.5;');
+    expect(emitted.code).toContain('M09;');
+    expect(emitted.code).toContain('M05;');
+
+    const reparsed = prototrakAstToProgram(parsePrototrakToAst(emitted.code));
+    expect(reparsed.warnings).toBeUndefined();
+    expect(reparsed.main.some((op) => op.type === 'spindle' && op.state === 'cw')).toBe(true);
+    expect(reparsed.main.some((op) => op.type === 'coolant' && op.mode === 'flood')).toBe(true);
+    expect(reparsed.main.some((op) => op.type === 'coolant' && op.mode === 'off')).toBe(true);
+    expect(reparsed.main.some((op) => op.type === 'spindle' && op.state === 'off')).toBe(true);
+  });
+
+  it('emits hole_grid cycles as sequential G100 drill events', () => {
+    const prog: IgmProgram = {
+      version: 1,
+      name: 'GRID1',
+      units: 'mm',
+      main: [
+        { type: 'units', unit: 'mm' },
+        { type: 'tool_change', tool: 3 },
+        {
+          type: 'cycle',
+          cycle: {
+            kind: 'hole_grid',
+            startX: numExpr(10),
+            startY: numExpr(20),
+            spacingX: numExpr(15),
+            spacingY: numExpr(10),
+            countX: numExpr(2),
+            countY: numExpr(3),
+            drill: {
+              kind: 'peck_drill',
+              surfaceZ: numExpr(0),
+              depth: numExpr(-12),
+              retractZ: numExpr(2),
+              peckDepth: numExpr(4),
+              feed: numExpr(150),
+            },
+          },
+        },
+        { type: 'm_code', code: 2 },
+      ],
+      subroutines: [],
+    };
+
+    const emitted = emitPrototrakFromProgram(prog);
+    expect(emitted.warnings).toEqual([]);
+    const g100Lines = emitted.code.split('\n').filter((l) => l.includes('G100'));
+    expect(g100Lines).toHaveLength(6);
+    expect(g100Lines[0]).toContain('G100 XA10.000 YA20.000 ZR2.000 ZE-12.000 ZC4.000 FZ150 T3;');
+    expect(g100Lines[1]).toContain('G100 XA25.000 YA20.000 ZR2.000 ZE-12.000 ZC4.000 FZ150 T3;');
+    expect(g100Lines[5]).toContain('G100 XA25.000 YA40.000 ZR2.000 ZE-12.000 ZC4.000 FZ150 T3;');
+
+    // Verify emitted MX3 re-parses cleanly with 6 peck_drill cycles
+    const reparsed = prototrakAstToProgram(parsePrototrakToAst(emitted.code));
+    const drills = reparsed.main.filter(
+      (op) => op.type === 'cycle' && op.cycle.kind === 'peck_drill',
+    );
+    expect(drills).toHaveLength(6);
   });
 });

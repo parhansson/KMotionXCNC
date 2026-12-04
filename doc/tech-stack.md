@@ -80,9 +80,9 @@ KMotionXCNC/
 │   ├── viewer-3d/           # Visualisering & Cut Sim: tessellate.worker.ts, ToolpathRendererRegistry (Three.js), StockSimEngineRegistry (2.5D/4-axlig/Voxel SDF)
 │   └── plugin-sdk/          # Plugin-kontrakt: KmxPlugin, PluginDialect, PluginPostProcessor, PluginGenerator, PluginRegistry
 ├── plugins/
-│   ├── rs274/               # Inbyggd måldialekt (@kmxcnc/plugin-rs274): parser, IgmProgram-emitter, RS274_KMOTIONX_CAPABILITIES, MillPostProcessor, CM6-syntax
-│   ├── heidenhain/          # Heidenhain Klartext (@kmxcnc/plugin-heidenhain): AST, parser, evaluator, transpiler, program-bridge, postprocessor, CM6-syntax
-│   ├── prototrak/           # ProtoTRAK MX3 (@kmxcnc/plugin-prototrak): AST, parser, evaluator, transpiler, program-bridge, postprocessor, CM6-syntax (preliminär ASCII .mx3/.cam)
+│   ├── rs274/               # Inbyggd måldialekt (@kmxcnc/plugin-rs274): parser, IgmProgram-emitter/compileProgramToRs274, RS274_KMOTIONX_CAPABILITIES, MillPostProcessor, CM6-syntax
+│   ├── heidenhain/          # Heidenhain Klartext (@kmxcnc/plugin-heidenhain): AST, parser, evaluator, program-bridge (IgmProgram), postprocessor, CM6-syntax
+│   ├── prototrak/           # ProtoTRAK MX3 (@kmxcnc/plugin-prototrak): AST, parser, evaluator, program-bridge (IgmProgram), postprocessor, CM6-syntax (preliminär ASCII .mx3/.cam)
 │   ├── kflop/               # KFLOP/Kogna-modul (@kmxcnc/plugin-kflop): MOTION_PARAMS, I/O-pinouts, ADC/DAC/PWM, trådar, C-programeditor
 │   ├── laser/               # Laser-modul (@kmxcnc/plugin-laser): PPI-kalkylator, materialpresets, LaserPostProcessor (per-lager overrides)
 │   └── generators/          # Parametriska generatorer (@kmxcnc/plugin-generators): Mitre Box, Text Path, Jigsaw, Pattern, Cipher Wheel

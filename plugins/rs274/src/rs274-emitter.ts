@@ -1,9 +1,12 @@
 import {
   type AxisName,
+  type IgmCycleSpec,
   type IgmExpr,
   type IgmOp,
   type IgmProgram,
   type PostCapabilities,
+  type RadiusCompMode,
+  documentToFlatProgram,
 } from '@kmxcnc/igm';
 
 export const RS274_KMOTIONX_CAPABILITIES: PostCapabilities = {
@@ -13,17 +16,300 @@ export const RS274_KMOTIONX_CAPABILITIES: PostCapabilities = {
   zeroParamMapsTo: 4900,
   conditionals: false,
   mixedAbsIncPerBlock: false,
-  cycles: ['drill', 'peck_drill'],
+  polar: true,
+  transforms: false,
+  incrementalArcs: false,
+  cycles: ['drill', 'peck_drill', 'tap', 'bore'],
 };
 import {
   PostWriter,
+  type EvaluateProgramOptions,
   type PostProcessorParams,
   type PostProcessorResult,
   createFormat,
   evalIgmExpr,
+  evaluateIgmProgram,
   getSourceLine,
   lowerIgmProgram,
 } from '@kmxcnc/cam-engine';
+
+function collectExprParams(expr: IgmExpr | undefined, used: Set<number>): void {
+  if (!expr) return;
+  switch (expr.type) {
+    case 'number':
+      return;
+    case 'param': {
+      const num = typeof expr.id === 'number' ? expr.id : Number(expr.id);
+      if (Number.isFinite(num) && num >= 1) {
+        used.add(Math.floor(num));
+      }
+      return;
+    }
+    case 'unary':
+      collectExprParams(expr.operand, used);
+      return;
+    case 'binary':
+      collectExprParams(expr.left, used);
+      collectExprParams(expr.right, used);
+      return;
+    case 'call':
+      for (const arg of expr.args) {
+        collectExprParams(arg, used);
+      }
+      return;
+  }
+}
+
+function collectCycleParams(cycle: IgmCycleSpec, used: Set<number>): void {
+  switch (cycle.kind) {
+    case 'drill':
+      collectExprParams(cycle.surfaceZ, used);
+      collectExprParams(cycle.depth, used);
+      collectExprParams(cycle.retractZ, used);
+      collectExprParams(cycle.feed, used);
+      collectExprParams(cycle.dwellSec, used);
+      return;
+    case 'peck_drill':
+      collectExprParams(cycle.surfaceZ, used);
+      collectExprParams(cycle.depth, used);
+      collectExprParams(cycle.retractZ, used);
+      collectExprParams(cycle.peckDepth, used);
+      collectExprParams(cycle.feed, used);
+      return;
+    case 'tap':
+      collectExprParams(cycle.surfaceZ, used);
+      collectExprParams(cycle.depth, used);
+      collectExprParams(cycle.retractZ, used);
+      collectExprParams(cycle.feed, used);
+      collectExprParams(cycle.pitch, used);
+      return;
+    case 'bore':
+      collectExprParams(cycle.surfaceZ, used);
+      collectExprParams(cycle.depth, used);
+      collectExprParams(cycle.retractZ, used);
+      collectExprParams(cycle.feed, used);
+      collectExprParams(cycle.dwellSec, used);
+      collectExprParams(cycle.retractFeed, used);
+      return;
+    case 'slot':
+      collectExprParams(cycle.centerX, used);
+      collectExprParams(cycle.centerY, used);
+      collectExprParams(cycle.length, used);
+      collectExprParams(cycle.width, used);
+      collectExprParams(cycle.angleDeg, used);
+      collectExprParams(cycle.surfaceZ, used);
+      collectExprParams(cycle.depth, used);
+      collectExprParams(cycle.retractZ, used);
+      collectExprParams(cycle.stepDown, used);
+      collectExprParams(cycle.feed, used);
+      collectExprParams(cycle.plungeFeed, used);
+      return;
+    case 'hole_grid':
+      collectExprParams(cycle.startX, used);
+      collectExprParams(cycle.startY, used);
+      collectExprParams(cycle.spacingX, used);
+      collectExprParams(cycle.spacingY, used);
+      collectExprParams(cycle.countX, used);
+      collectExprParams(cycle.countY, used);
+      collectExprParams(cycle.angleDeg, used);
+      collectCycleParams(cycle.drill, used);
+      return;
+    case 'frame':
+      collectExprParams(cycle.centerX, used);
+      collectExprParams(cycle.centerY, used);
+      collectExprParams(cycle.lengthX, used);
+      collectExprParams(cycle.widthY, used);
+      collectExprParams(cycle.radius, used);
+      collectExprParams(cycle.cornerRadius, used);
+      collectExprParams(cycle.surfaceZ, used);
+      collectExprParams(cycle.depth, used);
+      collectExprParams(cycle.retractZ, used);
+      collectExprParams(cycle.stepDown, used);
+      collectExprParams(cycle.feed, used);
+      collectExprParams(cycle.plungeFeed, used);
+      return;
+    case 'bolt_circle':
+      collectExprParams(cycle.centerX, used);
+      collectExprParams(cycle.centerY, used);
+      collectExprParams(cycle.radius, used);
+      collectExprParams(cycle.startAngleDeg, used);
+      collectExprParams(cycle.holeCount, used);
+      collectExprParams(cycle.angleStepDeg, used);
+      collectCycleParams(cycle.drill, used);
+      return;
+    case 'rect_pocket':
+      collectExprParams(cycle.centerX, used);
+      collectExprParams(cycle.centerY, used);
+      collectExprParams(cycle.lengthX, used);
+      collectExprParams(cycle.widthY, used);
+      collectExprParams(cycle.surfaceZ, used);
+      collectExprParams(cycle.depth, used);
+      collectExprParams(cycle.retractZ, used);
+      collectExprParams(cycle.stepDown, used);
+      collectExprParams(cycle.stepOver, used);
+      collectExprParams(cycle.cornerRadius, used);
+      collectExprParams(cycle.feed, used);
+      collectExprParams(cycle.plungeFeed, used);
+      collectExprParams(cycle.toolDiameter, used);
+      collectExprParams(cycle.finishAllowance, used);
+      return;
+    case 'circ_pocket':
+      collectExprParams(cycle.centerX, used);
+      collectExprParams(cycle.centerY, used);
+      collectExprParams(cycle.radius, used);
+      collectExprParams(cycle.surfaceZ, used);
+      collectExprParams(cycle.depth, used);
+      collectExprParams(cycle.retractZ, used);
+      collectExprParams(cycle.stepDown, used);
+      collectExprParams(cycle.stepOver, used);
+      collectExprParams(cycle.feed, used);
+      collectExprParams(cycle.plungeFeed, used);
+      collectExprParams(cycle.toolDiameter, used);
+      collectExprParams(cycle.finishAllowance, used);
+      return;
+  }
+}
+
+function collectOpParams(op: IgmOp, used: Set<number>): void {
+  switch (op.type) {
+    case 'param_assign': {
+      const num = typeof op.target === 'number' ? op.target : Number(op.target);
+      if (Number.isFinite(num) && num >= 1) {
+        used.add(Math.floor(num));
+      }
+      collectExprParams(op.expr, used);
+      return;
+    }
+    case 'rapid':
+    case 'linear':
+      for (const spec of Object.values(op.axes)) {
+        if (spec) collectExprParams(spec.value, used);
+      }
+      collectExprParams(op.feed, used);
+      return;
+    case 'arc':
+      for (const spec of Object.values(op.axes)) {
+        if (spec) collectExprParams(spec.value, used);
+      }
+      if (op.center) {
+        for (const expr of Object.values(op.center)) {
+          collectExprParams(expr, used);
+        }
+      }
+      collectExprParams(op.radius, used);
+      collectExprParams(op.feed, used);
+      return;
+    case 'tool_change':
+      collectExprParams(op.spindleSpeed, used);
+      collectExprParams(op.feed, used);
+      return;
+    case 'spindle':
+      collectExprParams(op.speed, used);
+      return;
+    case 'm_code':
+      if (op.params) {
+        for (const expr of Object.values(op.params)) {
+          collectExprParams(expr, used);
+        }
+      }
+      return;
+    case 'sub_call':
+      collectExprParams(op.repeat, used);
+      return;
+    case 'if_goto':
+      collectExprParams(op.left, used);
+      collectExprParams(op.right, used);
+      return;
+    case 'pole':
+      collectExprParams(op.x?.value, used);
+      collectExprParams(op.y?.value, used);
+      return;
+    case 'polar_linear':
+      collectExprParams(op.radius?.value, used);
+      collectExprParams(op.angle?.value, used);
+      collectExprParams(op.z?.value, used);
+      collectExprParams(op.feed, used);
+      return;
+    case 'polar_arc':
+      collectExprParams(op.angle?.value, used);
+      collectExprParams(op.z?.value, used);
+      collectExprParams(op.feed, used);
+      return;
+    case 'transform':
+      if (op.kind === 'datum_shift') {
+        collectExprParams(op.x, used);
+        collectExprParams(op.y, used);
+        collectExprParams(op.z, used);
+      } else if (op.kind === 'rotation') {
+        collectExprParams(op.angleDeg, used);
+      } else if (op.kind === 'scale') {
+        collectExprParams(op.factor, used);
+        collectExprParams(op.x, used);
+        collectExprParams(op.y, used);
+        collectExprParams(op.z, used);
+      }
+      return;
+    case 'dwell':
+      collectExprParams(op.seconds, used);
+      return;
+    case 'home':
+      if (op.axes) {
+        for (const spec of Object.values(op.axes)) {
+          if (spec) collectExprParams(spec.value, used);
+        }
+      }
+      return;
+    case 'cycle':
+      if (op.at) {
+        for (const spec of Object.values(op.at)) {
+          if (spec) collectExprParams(spec.value, used);
+        }
+      }
+      collectCycleParams(op.cycle, used);
+      return;
+    case 'units':
+    case 'plane':
+    case 'distance_mode':
+    case 'radius_comp':
+    case 'comment':
+    case 'label':
+    case 'work_offset':
+    case 'tool_length_comp':
+    case 'coolant':
+      return;
+  }
+}
+
+function allocateScratchParamBase(
+  program: IgmProgram,
+  preferredBase = 4900,
+  maxParam = 5050,
+  slotCount = 11,
+): number {
+  const used = new Set<number>();
+  for (const op of program.main) collectOpParams(op, used);
+  for (const sub of program.subroutines) {
+    for (const op of sub.body) collectOpParams(op, used);
+  }
+
+  const isBlockFree = (base: number): boolean => {
+    if (base < 1 || base + slotCount - 1 > maxParam) return false;
+    for (let i = 0; i < slotCount; i++) {
+      if (used.has(base + i)) return false;
+    }
+    return true;
+  };
+
+  if (isBlockFree(preferredBase)) return preferredBase;
+
+  for (let b = preferredBase - 1; b >= 1; b--) {
+    if (isBlockFree(b)) return b;
+  }
+  for (let b = preferredBase + 1; b <= maxParam - slotCount + 1; b++) {
+    if (isBlockFree(b)) return b;
+  }
+  return preferredBase;
+}
 
 function mapParamId(id: number | string, zeroMapsTo = 4900): string {
   const num = typeof id === 'number' ? id : Number(id);
@@ -34,26 +320,30 @@ function mapParamId(id: number | string, zeroMapsTo = 4900): string {
   return `#${zeroMapsTo}`;
 }
 
-function formatExprRs274(expr: IgmExpr, numFmt: (v: number) => string): string {
+function formatExprRs274(
+  expr: IgmExpr,
+  numFmt: (v: number) => string,
+  zeroParam = 4900,
+): string {
   switch (expr.type) {
     case 'number':
       return numFmt(expr.value);
     case 'param':
-      return mapParamId(expr.id, RS274_KMOTIONX_CAPABILITIES.zeroParamMapsTo);
+      return mapParamId(expr.id, zeroParam);
     case 'unary': {
-      const inner = formatExprRs274(expr.operand, numFmt);
+      const inner = formatExprRs274(expr.operand, numFmt, zeroParam);
       return expr.op === '-' ? `[-${inner}]` : inner;
     }
     case 'binary': {
-      const l = formatExprRs274(expr.left, numFmt);
-      const r = formatExprRs274(expr.right, numFmt);
+      const l = formatExprRs274(expr.left, numFmt, zeroParam);
+      const r = formatExprRs274(expr.right, numFmt, zeroParam);
       if (expr.op === 'mod') return `[${l} MOD ${r}]`;
       if (expr.op === 'pow') return `[${l} ** ${r}]`;
       return `[${l} ${expr.op} ${r}]`;
     }
     case 'call': {
-      const a0 = expr.args[0] ? formatExprRs274(expr.args[0], numFmt) : '0';
-      const a1 = expr.args[1] ? formatExprRs274(expr.args[1], numFmt) : '0';
+      const a0 = expr.args[0] ? formatExprRs274(expr.args[0], numFmt, zeroParam) : '0';
+      const a1 = expr.args[1] ? formatExprRs274(expr.args[1], numFmt, zeroParam) : '0';
       switch (expr.fn) {
         case 'sin':
           return `SIN[${a0}]`;
@@ -84,32 +374,47 @@ function formatExprRs274(expr: IgmExpr, numFmt: (v: number) => string): string {
   }
 }
 
-function formatWordVal(expr: IgmExpr, numFmt: (v: number) => string): string {
+function formatWordVal(
+  expr: IgmExpr,
+  numFmt: (v: number) => string,
+  zeroParam = 4900,
+): string {
   if (expr.type === 'number') return numFmt(expr.value);
-  if (expr.type === 'param') return mapParamId(expr.id, RS274_KMOTIONX_CAPABILITIES.zeroParamMapsTo);
-  const rendered = formatExprRs274(expr, numFmt);
+  if (expr.type === 'param') return mapParamId(expr.id, zeroParam);
+  const rendered = formatExprRs274(expr, numFmt, zeroParam);
   return rendered.startsWith('[') || /^[A-Z]+\[/.test(rendered) ? rendered : `[${rendered}]`;
 }
 
 const AXIS_ORDER: readonly AxisName[] = ['x', 'y', 'z', 'a', 'b', 'c', 'u', 'v'];
 
-/**
- * Emits structured KMotionX RS274 G-code from an `IgmProgram`, automatically lowering
- * any unsupported constructs according to `RS274_KMOTIONX_CAPABILITIES`.
- */
-export function emitRs274FromProgram(
-  inputProgram: IgmProgram,
+export type CompileProgramToRs274Mode = 'structured' | 'flattened';
+
+export interface CompileProgramToRs274Options {
+  mode?: CompileProgramToRs274Mode;
+  fractionalDigits?: number;
+  evalOptions?: EvaluateProgramOptions;
+}
+
+export interface CompileProgramToRs274Result {
+  gcode: string;
+  lineMap: Record<number, number>;
+  requestedMode: CompileProgramToRs274Mode;
+  usedMode: CompileProgramToRs274Mode;
+  fellBack: boolean;
+  warnings: string[];
+}
+
+function emitLoweredRs274(
+  program: IgmProgram,
+  initialWarnings: readonly string[],
   params: PostProcessorParams = {},
 ): PostProcessorResult {
   const digits = params.fractionalDigits ?? 3;
   const numFmtObj = createFormat({ decimals: digits, scale: 1 });
   const fmt = (v: number) => numFmtObj.format(v);
 
-  const lowered = lowerIgmProgram(inputProgram, RS274_KMOTIONX_CAPABILITIES);
-  const program = lowered.program;
-
   const writer = new PostWriter();
-  for (const w of lowered.warnings) {
+  for (const w of initialWarnings) {
     writer.warn(w);
   }
 
@@ -134,16 +439,57 @@ export function emitRs274FromProgram(
     );
   }
 
+  const allOps: IgmOp[] = [
+    ...program.main,
+    ...program.subroutines.flatMap((s) => s.body),
+  ];
+  const usesPolar = allOps.some((op) => op.type === 'polar_linear' || op.type === 'polar_arc');
+
+  const scratchBase = allocateScratchParamBase(
+    program,
+    RS274_KMOTIONX_CAPABILITIES.zeroParamMapsTo ?? 4900,
+  );
+  const zeroParam = scratchBase;
+  const regPoleX = `#${scratchBase + 1}`;
+  const regPoleY = `#${scratchBase + 2}`;
+  const regPolarR = `#${scratchBase + 3}`;
+  const regPolarA = `#${scratchBase + 4}`;
+  const regTargetA = `#${scratchBase + 5}`;
+  const regCurX = `#${scratchBase + 6}`;
+  const regCurY = `#${scratchBase + 7}`;
+  const regArcI = `#${scratchBase + 8}`;
+  const regArcJ = `#${scratchBase + 9}`;
+  const regCurZ = `#${scratchBase + 10}`;
+
   writer.writeLine(program.units === 'in' ? 'G20' : 'G21');
   writer.writeLine('G90');
   writer.writeLine('G17');
+  if (usesPolar) {
+    writer.writeLine(`${regPoleX} = 0`);
+    writer.writeLine(`${regPoleY} = 0`);
+    writer.writeLine(`${regPolarR} = 0`);
+    writer.writeLine(`${regPolarA} = 0`);
+    writer.writeLine(`${regCurX} = 0`);
+    writer.writeLine(`${regCurY} = 0`);
+    writer.writeLine(`${regCurZ} = 0`);
+  }
 
   let currentDistMode: 'absolute' | 'incremental' = 'absolute';
+  let activeComp: RadiusCompMode = 'none';
+  let activeRetractMode: 'initial' | 'r_plane' | undefined;
   let curX = 0;
   let curY = 0;
   let curZ = 0;
   let mainEnded = false;
   const staticParams: Record<string, number> = {};
+
+  const emitCompIfChanged = (comp: RadiusCompMode | undefined, srcLine?: number) => {
+    if (comp === undefined || comp === activeComp) return;
+    if (comp === 'left') writer.writeLine('G41', srcLine);
+    else if (comp === 'right') writer.writeLine('G42', srcLine);
+    else writer.writeLine('G40', srcLine);
+    activeComp = comp;
+  };
 
   const emitOpList = (ops: IgmOp[], isSub: boolean) => {
     for (const op of ops) {
@@ -170,6 +516,7 @@ export function emitRs274FromProgram(
           } else {
             writer.writeLine('G40', srcLine);
           }
+          activeComp = op.mode;
           break;
         case 'tool_change':
           if (typeof op.tool === 'number') {
@@ -178,10 +525,10 @@ export function emitRs274FromProgram(
             writer.writeLine(`(TOOL: ${op.tool.replace(/[()]/g, ' ')})`, srcLine);
           }
           if (op.spindleSpeed) {
-            writer.writeLine(`S${formatWordVal(op.spindleSpeed, fmt)} M3`, srcLine);
+            writer.writeLine(`S${formatWordVal(op.spindleSpeed, fmt, zeroParam)} M3`, srcLine);
           }
           if (op.feed) {
-            writer.writeLine(`F${formatWordVal(op.feed, fmt)}`, srcLine);
+            writer.writeLine(`F${formatWordVal(op.feed, fmt, zeroParam)}`, srcLine);
           }
           break;
         case 'spindle':
@@ -190,14 +537,14 @@ export function emitRs274FromProgram(
           } else {
             const m = op.state === 'cw' ? 'M3' : 'M4';
             writer.writeBlock(
-              [op.speed ? `S${formatWordVal(op.speed, fmt)}` : null, m],
+              [op.speed ? `S${formatWordVal(op.speed, fmt, zeroParam)}` : null, m],
               srcLine,
             );
           }
           break;
         case 'param_assign': {
-          const target = mapParamId(op.target, RS274_KMOTIONX_CAPABILITIES.zeroParamMapsTo);
-          writer.writeLine(`${target} = ${formatExprRs274(op.expr, fmt)}`, srcLine);
+          const target = mapParamId(op.target, zeroParam);
+          writer.writeLine(`${target} = ${formatExprRs274(op.expr, fmt, zeroParam)}`, srcLine);
           staticParams[String(op.target)] = evalIgmExpr(op.expr, staticParams);
           break;
         }
@@ -222,7 +569,7 @@ export function emitRs274FromProgram(
           const parts: Array<string | null> = [op.type === 'rapid' ? 'G0' : 'G1'];
           for (const { ax, spec } of entries) {
             if (!spec) continue;
-            parts.push(`${ax.toUpperCase()}${formatWordVal(spec.value, fmt)}`);
+            parts.push(`${ax.toUpperCase()}${formatWordVal(spec.value, fmt, zeroParam)}`);
             const numVal = evalIgmExpr(spec.value, staticParams);
             const isInc = spec.incremental ?? currentDistMode === 'incremental';
             if (ax === 'x') curX = isInc ? curX + numVal : numVal;
@@ -230,7 +577,7 @@ export function emitRs274FromProgram(
             if (ax === 'z') curZ = isInc ? curZ + numVal : numVal;
           }
           if (op.type === 'linear' && op.feed) {
-            parts.push(`F${formatWordVal(op.feed, fmt)}`);
+            parts.push(`F${formatWordVal(op.feed, fmt, zeroParam)}`);
           }
           if (op.mCodes) {
             for (const m of op.mCodes) {
@@ -240,9 +587,37 @@ export function emitRs274FromProgram(
           }
           writer.writeBlock(parts, srcLine);
 
+          const moveDistMode = currentDistMode;
           if (switchedMode && currentDistMode === 'incremental') {
             writer.writeLine('G90', srcLine);
             currentDistMode = 'absolute';
+          }
+          if (usesPolar && (op.axes.x || op.axes.y || op.axes.z)) {
+            if (op.axes.x) {
+              const xv = formatExprRs274(op.axes.x.value, fmt, zeroParam);
+              const xInc = op.axes.x.incremental ?? moveDistMode === 'incremental';
+              writer.writeLine(xInc ? `${regCurX} = [${regCurX} + ${xv}]` : `${regCurX} = ${xv}`, srcLine);
+            }
+            if (op.axes.y) {
+              const yv = formatExprRs274(op.axes.y.value, fmt, zeroParam);
+              const yInc = op.axes.y.incremental ?? moveDistMode === 'incremental';
+              writer.writeLine(yInc ? `${regCurY} = [${regCurY} + ${yv}]` : `${regCurY} = ${yv}`, srcLine);
+            }
+            if (op.axes.z) {
+              const zv = formatExprRs274(op.axes.z.value, fmt, zeroParam);
+              const zInc = op.axes.z.incremental ?? moveDistMode === 'incremental';
+              writer.writeLine(zInc ? `${regCurZ} = [${regCurZ} + ${zv}]` : `${regCurZ} = ${zv}`, srcLine);
+            }
+            if (op.axes.x || op.axes.y) {
+              writer.writeLine(
+                `${regPolarR} = SQRT[[[${regCurX} - ${regPoleX}] * [${regCurX} - ${regPoleX}]] + [[${regCurY} - ${regPoleY}] * [${regCurY} - ${regPoleY}]]]`,
+                srcLine,
+              );
+              writer.writeLine(
+                `${regPolarA} = ATAN[${regCurY} - ${regPoleY}]/[${regCurX} - ${regPoleX}]`,
+                srcLine,
+              );
+            }
           }
           break;
         }
@@ -252,10 +627,10 @@ export function emitRs274FromProgram(
           for (const ax of ['x', 'y', 'z'] as const) {
             const spec = op.axes[ax];
             if (!spec) continue;
-            parts.push(`${ax.toUpperCase()}${formatWordVal(spec.value, fmt)}`);
+            parts.push(`${ax.toUpperCase()}${formatWordVal(spec.value, fmt, zeroParam)}`);
           }
           if (op.centerMode === 'radius' && op.radius) {
-            parts.push(`R${formatWordVal(op.radius, fmt)}`);
+            parts.push(`R${formatWordVal(op.radius, fmt, zeroParam)}`);
           } else if (op.centerMode === 'absolute' && op.center) {
             const cx = op.center.x ? evalIgmExpr(op.center.x, staticParams) : curX;
             const cy = op.center.y ? evalIgmExpr(op.center.y, staticParams) : curY;
@@ -269,11 +644,11 @@ export function emitRs274FromProgram(
               parts.push(`J${fmt(cy - curY)}`, `K${fmt(cz - curZ)}`);
             }
           } else if (op.center) {
-            if (op.center.x) parts.push(`I${formatWordVal(op.center.x, fmt)}`);
-            if (op.center.y) parts.push(`J${formatWordVal(op.center.y, fmt)}`);
-            if (op.center.z) parts.push(`K${formatWordVal(op.center.z, fmt)}`);
+            if (op.center.x) parts.push(`I${formatWordVal(op.center.x, fmt, zeroParam)}`);
+            if (op.center.y) parts.push(`J${formatWordVal(op.center.y, fmt, zeroParam)}`);
+            if (op.center.z) parts.push(`K${formatWordVal(op.center.z, fmt, zeroParam)}`);
           }
-          if (op.feed) parts.push(`F${formatWordVal(op.feed, fmt)}`);
+          if (op.feed) parts.push(`F${formatWordVal(op.feed, fmt, zeroParam)}`);
           writer.writeBlock(parts, srcLine);
 
           for (const ax of ['x', 'y', 'z'] as const) {
@@ -289,26 +664,52 @@ export function emitRs274FromProgram(
         }
         case 'cycle': {
           const c = op.cycle;
+          if (
+            c.kind !== 'drill' &&
+            c.kind !== 'peck_drill' &&
+            c.kind !== 'tap' &&
+            c.kind !== 'bore'
+          ) {
+            break;
+          }
           const parts: Array<string | null> = [];
+          if (c.retractMode && c.retractMode !== activeRetractMode) {
+            parts.push(c.retractMode === 'r_plane' ? 'G99' : 'G98');
+            activeRetractMode = c.retractMode;
+          }
           if (c.kind === 'peck_drill') {
             parts.push(c.chipBreakOnly ? 'G73' : 'G83');
-          } else {
+          } else if (c.kind === 'drill') {
             parts.push(c.dwellSec ? 'G82' : 'G81');
+          } else if (c.kind === 'tap') {
+            parts.push('G84');
+          } else {
+            if (c.retractFeed) {
+              parts.push(c.dwellSec ? 'G89' : 'G85');
+            } else if (c.stopSpindleAtBottom) {
+              parts.push(c.dwellSec ? 'G88' : 'G86');
+            } else {
+              parts.push(c.dwellSec ? 'G89' : 'G87');
+            }
           }
-          if (op.at?.x) parts.push(`X${formatWordVal(op.at.x.value, fmt)}`);
-          if (op.at?.y) parts.push(`Y${formatWordVal(op.at.y.value, fmt)}`);
+          if (op.at?.x) parts.push(`X${formatWordVal(op.at.x.value, fmt, zeroParam)}`);
+          if (op.at?.y) parts.push(`Y${formatWordVal(op.at.y.value, fmt, zeroParam)}`);
           const zExpr: IgmExpr =
             c.surfaceZ.type === 'number' && c.surfaceZ.value === 0
               ? c.depth
               : { type: 'binary', op: '+', left: c.surfaceZ, right: c.depth };
-          parts.push(`Z${formatWordVal(zExpr, fmt)}`);
-          parts.push(`R${formatWordVal(c.retractZ, fmt)}`);
+          parts.push(`Z${formatWordVal(zExpr, fmt, zeroParam)}`);
+          parts.push(`R${formatWordVal(c.retractZ, fmt, zeroParam)}`);
           if (c.kind === 'peck_drill') {
-            parts.push(`Q${formatWordVal(c.peckDepth, fmt)}`);
-          } else if (c.dwellSec) {
-            parts.push(`P${formatWordVal(c.dwellSec, fmt)}`);
+            parts.push(`Q${formatWordVal(c.peckDepth, fmt, zeroParam)}`);
+          } else if (c.kind === 'drill' && c.dwellSec) {
+            parts.push(`P${formatWordVal(c.dwellSec, fmt, zeroParam)}`);
+          } else if (c.kind === 'tap' && c.pitch) {
+            parts.push(`P${formatWordVal(c.pitch, fmt, zeroParam)}`);
+          } else if (c.kind === 'bore' && c.dwellSec) {
+            parts.push(`P${formatWordVal(c.dwellSec, fmt, zeroParam)}`);
           }
-          parts.push(`F${formatWordVal(c.feed, fmt)}`);
+          parts.push(`F${formatWordVal(c.feed, fmt, zeroParam)}`);
           writer.writeBlock(parts, srcLine);
           writer.writeLine('G80', srcLine);
           break;
@@ -318,7 +719,7 @@ export function emitRs274FromProgram(
           if (op.repeat) {
             const staticRep = op.repeat.type === 'number' ? Math.max(1, Math.floor(op.repeat.value)) : null;
             if (staticRep === null || staticRep > 1) {
-              parts.push(`L${formatWordVal(op.repeat, fmt)}`);
+              parts.push(`L${formatWordVal(op.repeat, fmt, zeroParam)}`);
             }
           }
           writer.writeBlock(parts, srcLine);
@@ -330,6 +731,175 @@ export function emitRs274FromProgram(
           break;
         case 'comment':
           writer.writeLine(`(${op.text.replace(/[()]/g, ' ').trim()})`, srcLine);
+          break;
+        case 'work_offset':
+          writer.writeLine(op.system, srcLine);
+          break;
+        case 'tool_length_comp':
+          if (op.active) {
+            writer.writeBlock(
+              ['G43', op.offsetIndex !== undefined ? `H${op.offsetIndex}` : null],
+              srcLine,
+            );
+          } else {
+            writer.writeLine('G49', srcLine);
+          }
+          break;
+        case 'home': {
+          const entries = op.axes
+            ? AXIS_ORDER.map((ax) => ({ ax, spec: op.axes?.[ax] })).filter(
+                (e) => e.spec !== undefined,
+              )
+            : [];
+          const wantsInc = entries.some((e) => e.spec?.incremental === true);
+          const wantsAbs = entries.some((e) => e.spec?.incremental === false);
+          let switchedMode = false;
+          if (wantsInc && currentDistMode !== 'incremental') {
+            writer.writeLine('G91', srcLine);
+            currentDistMode = 'incremental';
+            switchedMode = true;
+          } else if (wantsAbs && !wantsInc && currentDistMode !== 'absolute') {
+            writer.writeLine('G90', srcLine);
+            currentDistMode = 'absolute';
+            switchedMode = true;
+          }
+          const parts: Array<string | null> = [`G${op.reference}`];
+          for (const { ax, spec } of entries) {
+            if (!spec) continue;
+            parts.push(`${ax.toUpperCase()}${formatWordVal(spec.value, fmt, zeroParam)}`);
+          }
+          writer.writeBlock(parts, srcLine);
+          if (switchedMode && currentDistMode === 'incremental') {
+            writer.writeLine('G90', srcLine);
+            currentDistMode = 'absolute';
+          }
+          break;
+        }
+        case 'dwell':
+          writer.writeLine(`G4 P${formatWordVal(op.seconds, fmt, zeroParam)}`, srcLine);
+          break;
+        case 'coolant':
+          if (op.mode === 'mist') writer.writeLine('M7', srcLine);
+          else if (op.mode === 'flood') writer.writeLine('M8', srcLine);
+          else writer.writeLine('M9', srcLine);
+          break;
+        case 'pole': {
+          if (usesPolar) {
+            if (op.x) {
+              const xv = formatExprRs274(op.x.value, fmt, zeroParam);
+              const xInc = op.x.incremental ?? currentDistMode === 'incremental';
+              writer.writeLine(xInc ? `${regPoleX} = [${regCurX} + ${xv}]` : `${regPoleX} = ${xv}`, srcLine);
+            } else {
+              writer.writeLine(`${regPoleX} = ${regCurX}`, srcLine);
+            }
+            if (op.y) {
+              const yv = formatExprRs274(op.y.value, fmt, zeroParam);
+              const yInc = op.y.incremental ?? currentDistMode === 'incremental';
+              writer.writeLine(yInc ? `${regPoleY} = [${regCurY} + ${yv}]` : `${regPoleY} = ${yv}`, srcLine);
+            } else {
+              writer.writeLine(`${regPoleY} = ${regCurY}`, srcLine);
+            }
+            writer.writeLine(
+              `${regPolarR} = SQRT[[[${regCurX} - ${regPoleX}] * [${regCurX} - ${regPoleX}]] + [[${regCurY} - ${regPoleY}] * [${regCurY} - ${regPoleY}]]]`,
+              srcLine,
+            );
+            writer.writeLine(
+              `${regPolarA} = ATAN[${regCurY} - ${regPoleY}]/[${regCurX} - ${regPoleX}]`,
+              srcLine,
+            );
+          }
+          break;
+        }
+        case 'polar_linear': {
+          emitCompIfChanged(op.comp, srcLine);
+          if (op.radius) {
+            const rv = formatExprRs274(op.radius.value, fmt, zeroParam);
+            writer.writeLine(
+              op.radius.incremental ? `${regPolarR} = [${regPolarR} + ${rv}]` : `${regPolarR} = ${rv}`,
+              srcLine,
+            );
+          }
+          if (op.angle) {
+            const av = formatExprRs274(op.angle.value, fmt, zeroParam);
+            writer.writeLine(
+              op.angle.incremental ? `${regPolarA} = [${regPolarA} + ${av}]` : `${regPolarA} = ${av}`,
+              srcLine,
+            );
+          }
+          writer.writeLine(`${regCurX} = [${regPoleX} + [${regPolarR} * COS[${regPolarA}]]]`, srcLine);
+          writer.writeLine(`${regCurY} = [${regPoleY} + [${regPolarR} * SIN[${regPolarA}]]]`, srcLine);
+          if (op.z) {
+            const zv = formatExprRs274(op.z.value, fmt, zeroParam);
+            const zInc = op.z.incremental ?? currentDistMode === 'incremental';
+            writer.writeLine(zInc ? `${regCurZ} = [${regCurZ} + ${zv}]` : `${regCurZ} = ${zv}`, srcLine);
+          }
+          const parts: Array<string | null> = [op.rapid ? 'G0' : 'G1', `X${regCurX}`, `Y${regCurY}`];
+          if (op.z) {
+            parts.push(`Z${regCurZ}`);
+          }
+          if (!op.rapid && op.feed) {
+            parts.push(`F${formatWordVal(op.feed, fmt, zeroParam)}`);
+          }
+          if (op.mCodes) {
+            for (const m of op.mCodes) {
+              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
+              parts.push(`M${m}`);
+            }
+          }
+          writer.writeBlock(parts, srcLine);
+          break;
+        }
+        case 'polar_arc': {
+          emitCompIfChanged(op.comp, srcLine);
+          const cmd = op.clockwise ? 'G2' : 'G3';
+          if (op.angle) {
+            const av = formatExprRs274(op.angle.value, fmt, zeroParam);
+            writer.writeLine(
+              op.angle.incremental ? `${regTargetA} = [${regPolarA} + ${av}]` : `${regTargetA} = ${av}`,
+              srcLine,
+            );
+          } else {
+            writer.writeLine(`${regTargetA} = ${regPolarA}`, srcLine);
+          }
+          writer.writeLine(`${regArcI} = [${regPoleX} - ${regCurX}]`, srcLine);
+          writer.writeLine(`${regArcJ} = [${regPoleY} - ${regCurY}]`, srcLine);
+          writer.writeLine(`${regCurX} = [${regPoleX} + [${regPolarR} * COS[${regTargetA}]]]`, srcLine);
+          writer.writeLine(`${regCurY} = [${regPoleY} + [${regPolarR} * SIN[${regTargetA}]]]`, srcLine);
+          writer.writeLine(`${regPolarA} = ${regTargetA}`, srcLine);
+          if (op.z) {
+            const zv = formatExprRs274(op.z.value, fmt, zeroParam);
+            const zInc = op.z.incremental ?? currentDistMode === 'incremental';
+            writer.writeLine(zInc ? `${regCurZ} = [${regCurZ} + ${zv}]` : `${regCurZ} = ${zv}`, srcLine);
+          }
+          const parts: Array<string | null> = [cmd, `X${regCurX}`, `Y${regCurY}`];
+          if (op.z) {
+            parts.push(`Z${regCurZ}`);
+          }
+          parts.push(`I${regArcI}`, `J${regArcJ}`);
+          if (op.feed) {
+            parts.push(`F${formatWordVal(op.feed, fmt, zeroParam)}`);
+          }
+          if (op.mCodes) {
+            for (const m of op.mCodes) {
+              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
+              parts.push(`M${m}`);
+            }
+          }
+          writer.writeBlock(parts, srcLine);
+          break;
+        }
+        case 'transform':
+          if (op.kind === 'datum_shift') {
+            if (op.reset || (!op.x && !op.y && !op.z)) {
+              writer.writeLine('G92.1', srcLine);
+            } else {
+              const parts: Array<string | null> = ['G52'];
+              if (op.x) parts.push(`X${formatWordVal(op.x, fmt, zeroParam)}`);
+              if (op.y) parts.push(`Y${formatWordVal(op.y, fmt, zeroParam)}`);
+              if (op.z) parts.push(`Z${formatWordVal(op.z, fmt, zeroParam)}`);
+              writer.writeBlock(parts, srcLine);
+            }
+          }
           break;
         case 'label':
         case 'if_goto':
@@ -349,9 +919,69 @@ export function emitRs274FromProgram(
       writer.writeLine('');
       writer.writeLine(`O${sub.id}`, getSourceLine(sub.sourceRef));
       emitOpList(sub.body, true);
-      writer.writeLine('M99');
+      writer.writeLine('M99', getSourceLine(sub.endSourceRef));
     }
   }
 
   return writer.build();
+}
+
+/**
+ * Emits structured KMotionX RS274 G-code from an `IgmProgram`, automatically lowering
+ * any unsupported constructs according to `RS274_KMOTIONX_CAPABILITIES`.
+ */
+export function emitRs274FromProgram(
+  inputProgram: IgmProgram,
+  params: PostProcessorParams = {},
+): PostProcessorResult {
+  const lowered = lowerIgmProgram(inputProgram, RS274_KMOTIONX_CAPABILITIES);
+  return emitLoweredRs274(lowered.program, lowered.warnings, params);
+}
+
+/**
+ * Compiles any dialect's `IgmProgram` to KMotionX RS274 G-code with bidirectional line mapping.
+ * - `'structured'` (default): lowers against `RS274_KMOTIONX_CAPABILITIES`, preserving subroutines,
+ *   parameters, and supported cycles (`G81`/`G82`/`G83`/`G73`), falling back to `'flattened'` when
+ *   full evaluation is required.
+ * - `'flattened'`: evaluates to canonical flat IGM first and emits flat linear/arc RS274 G-code.
+ */
+export function compileProgramToRs274(
+  program: IgmProgram,
+  options: CompileProgramToRs274Options = {},
+): CompileProgramToRs274Result {
+  const requestedMode: CompileProgramToRs274Mode =
+    options.mode === 'flattened' ? 'flattened' : 'structured';
+  const emitParams: PostProcessorParams =
+    options.fractionalDigits !== undefined
+      ? { fractionalDigits: options.fractionalDigits }
+      : {};
+
+  if (requestedMode === 'flattened') {
+    const evaluated = evaluateIgmProgram(program, options.evalOptions);
+    const flatProg = documentToFlatProgram(evaluated.document, program.name);
+    const emitted = emitLoweredRs274(flatProg, evaluated.warnings, emitParams);
+    return {
+      gcode: emitted.code,
+      lineMap: emitted.lineMap,
+      requestedMode,
+      usedMode: 'flattened',
+      fellBack: false,
+      warnings: Array.from(new Set(emitted.warnings)),
+    };
+  }
+
+  const lowered = lowerIgmProgram(
+    program,
+    RS274_KMOTIONX_CAPABILITIES,
+    options.evalOptions,
+  );
+  const emitted = emitLoweredRs274(lowered.program, lowered.warnings, emitParams);
+  return {
+    gcode: emitted.code,
+    lineMap: emitted.lineMap,
+    requestedMode,
+    usedMode: lowered.fullyFlattened ? 'flattened' : 'structured',
+    fellBack: lowered.fullyFlattened,
+    warnings: Array.from(new Set(emitted.warnings)),
+  };
 }

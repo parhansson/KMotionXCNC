@@ -11,6 +11,16 @@ export type ArcDirection = '+' | '-';
 
 export type AxisLetter = 'X' | 'Y' | 'Z';
 
+export type HeidenhainMathFn =
+  | 'sin'
+  | 'cos'
+  | 'tan'
+  | 'asin'
+  | 'acos'
+  | 'atan'
+  | 'sqrt'
+  | 'abs';
+
 export type HeidenhainExpr =
   | { type: 'number'; value: number }
   | { type: 'qparam'; index: number }
@@ -20,6 +30,11 @@ export type HeidenhainExpr =
       op: '+' | '-' | '*' | '/';
       left: HeidenhainExpr;
       right: HeidenhainExpr;
+    }
+  | {
+      type: 'call';
+      fn: HeidenhainMathFn;
+      args: HeidenhainExpr[];
     };
 
 export interface BeginPgmNode {
@@ -169,6 +184,104 @@ export interface PolarArcMoveNode {
   mCodes?: number[];
 }
 
+export interface ChamferNode {
+  type: 'chamfer';
+  line: number;
+  length: HeidenhainExpr;
+  feedRate?: HeidenhainExpr;
+}
+
+export interface RoundCornerNode {
+  type: 'round_corner';
+  line: number;
+  radius: HeidenhainExpr;
+  feedRate?: HeidenhainExpr;
+}
+
+export interface TangentialArcNode {
+  type: 'tangential_arc';
+  line: number;
+  x?: HeidenhainExpr;
+  y?: HeidenhainExpr;
+  z?: HeidenhainExpr;
+  incremental: {
+    x?: boolean;
+    y?: boolean;
+    z?: boolean;
+  };
+  comp?: RadiusComp;
+  fMax?: boolean;
+  fAuto?: boolean;
+  feedRate?: HeidenhainExpr;
+  mCode?: number;
+  mCodes?: number[];
+}
+
+export interface PolarTangentialArcNode {
+  type: 'polar_tangential_arc';
+  line: number;
+  pr?: HeidenhainExpr;
+  pa?: HeidenhainExpr;
+  incrementalPr: boolean;
+  incrementalPa: boolean;
+  z?: HeidenhainExpr;
+  incrementalZ?: boolean;
+  comp?: RadiusComp;
+  fMax?: boolean;
+  fAuto?: boolean;
+  feedRate?: HeidenhainExpr;
+  mCode?: number;
+  mCodes?: number[];
+}
+
+export type ApproachDepartMode = 'LT' | 'LN' | 'CT' | 'LCT';
+
+export interface ApproachNode {
+  type: 'approach';
+  line: number;
+  mode: ApproachDepartMode;
+  x?: HeidenhainExpr;
+  y?: HeidenhainExpr;
+  z?: HeidenhainExpr;
+  incremental: {
+    x?: boolean;
+    y?: boolean;
+    z?: boolean;
+  };
+  len?: HeidenhainExpr;
+  radius?: HeidenhainExpr;
+  cca?: HeidenhainExpr;
+  comp?: RadiusComp;
+  fMax?: boolean;
+  fAuto?: boolean;
+  feedRate?: HeidenhainExpr;
+  mCode?: number;
+  mCodes?: number[];
+}
+
+export interface DepartNode {
+  type: 'depart';
+  line: number;
+  mode: ApproachDepartMode;
+  x?: HeidenhainExpr;
+  y?: HeidenhainExpr;
+  z?: HeidenhainExpr;
+  incremental: {
+    x?: boolean;
+    y?: boolean;
+    z?: boolean;
+  };
+  len?: HeidenhainExpr;
+  radius?: HeidenhainExpr;
+  cca?: HeidenhainExpr;
+  comp?: RadiusComp;
+  fMax?: boolean;
+  fAuto?: boolean;
+  feedRate?: HeidenhainExpr;
+  mCode?: number;
+  mCodes?: number[];
+}
+
 export interface LabelDefNode {
   type: 'label_def';
   line: number;
@@ -231,6 +344,8 @@ export interface CyclDefNode {
   mirrorAxes?: AxisLetter[];
   rotationAngle?: HeidenhainExpr;
   rotationIncremental?: boolean;
+  dwellTime?: HeidenhainExpr;
+  scaleFactor?: HeidenhainExpr;
 }
 
 export interface CyclCallNode {
@@ -258,6 +373,12 @@ export type HeidenhainStatement =
   | ArcRadiusMoveNode
   | PolarLinearMoveNode
   | PolarArcMoveNode
+  | ChamferNode
+  | RoundCornerNode
+  | TangentialArcNode
+  | PolarTangentialArcNode
+  | ApproachNode
+  | DepartNode
   | LabelDefNode
   | CallLabelNode
   | QParamAssignNode

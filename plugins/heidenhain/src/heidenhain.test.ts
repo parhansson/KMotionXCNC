@@ -3,9 +3,9 @@ import { type ArcSegment, type StockBounds, computeBounds } from '@kmxcnc/igm';
 import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
 import {
   evaluateHeidenhainToIgm,
+  heidenhainDialect,
   parseHeidenhainToAst,
   parseHeidenhainToIgm,
-  transpileHeidenhainToGcode,
 } from './index';
 
 describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
@@ -297,8 +297,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 11 LBL 0
 12 END PGM STRUCT_OK MM
 `;
-    const ast = parseHeidenhainToAst(structuredSrc);
-    const res = transpileHeidenhainToGcode(ast, { mode: 'structured' });
+    const res = heidenhainDialect.compileToRs274(structuredSrc, 'structured');
     expect(res.usedMode).toBe('structured');
     expect(res.fellBack).toBe(false);
     expect(res.gcode).toContain('G21');
@@ -322,14 +321,14 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 5 FN 12: IF +Q1 LT +30 GOTO LBL 1
 6 END PGM FALLBACK_GOTO MM
 `;
-    const fbGoto = transpileHeidenhainToGcode(parseHeidenhainToAst(gotoSrc), { mode: 'structured' });
+    const fbGoto = heidenhainDialect.compileToRs274(gotoSrc, 'structured');
     expect(fbGoto.requestedMode).toBe('structured');
     expect(fbGoto.usedMode).toBe('flattened');
     expect(fbGoto.fellBack).toBe(true);
-    expect(fbGoto.warnings.some((w) => w.includes('FN 12'))).toBe(true);
+    expect(fbGoto.warnings.some((w) => /IF\/GOTO/i.test(w))).toBe(true);
     expect(fbGoto.gcode).toContain('G1 X30 Y0 Z0');
 
-    // Auto-fallback when pocket cycle CYCL DEF 251 is present
+    // Partial lowering when pocket cycle CYCL DEF 251 is present (preserves structured mode with warning)
     const pocketSrc = `
 0 BEGIN PGM FALLBACK_POCKET MM
 1 L X+20 Y+20 Z+5 FMAX
@@ -341,12 +340,11 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 3 CYCL CALL
 4 END PGM FALLBACK_POCKET MM
 `;
-    const fbPocket = transpileHeidenhainToGcode(parseHeidenhainToAst(pocketSrc), {
-      mode: 'structured',
-    });
-    expect(fbPocket.usedMode).toBe('flattened');
-    expect(fbPocket.fellBack).toBe(true);
-    expect(fbPocket.warnings.some((w) => w.includes('CYCL DEF 251'))).toBe(true);
+    const fbPocket = heidenhainDialect.compileToRs274(pocketSrc, 'structured');
+    expect(fbPocket.usedMode).toBe('structured');
+    expect(fbPocket.fellBack).toBe(false);
+    expect(fbPocket.warnings.some((w) => w.includes('rect_pocket'))).toBe(true);
+    expect(fbPocket.gcode).toContain('G1 Z-4');
   });
 
   it('transpiles polar LP/CP moves (bultcirkel + helical IZ) natively in structured RS274 and round-trips through parseGcodeToIgm', () => {
@@ -365,7 +363,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 `;
     const ast = parseHeidenhainToAst(src);
     const directEval = evaluateHeidenhainToIgm(ast);
-    const transpiled = transpileHeidenhainToGcode(ast, { mode: 'structured' });
+    const transpiled = heidenhainDialect.compileToRs274(src, 'structured');
 
     expect(transpiled.usedMode).toBe('structured');
     expect(transpiled.fellBack).toBe(false);
@@ -400,7 +398,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 `;
     const ast = parseHeidenhainToAst(src);
     const evalRes = evaluateHeidenhainToIgm(ast);
-    const transpiled = transpileHeidenhainToGcode(ast, { mode: 'structured' });
+    const transpiled = heidenhainDialect.compileToRs274(src, 'structured');
     expect(transpiled.usedMode).toBe('structured');
     expect(transpiled.gcode).toContain('M98 P5 L4');
 
@@ -470,10 +468,10 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
       '9 LBL 0', // line 10
       '10 END PGM LINEMAP_TEST MM', // line 11
     ];
-    const ast = parseHeidenhainToAst(srcLines.join('\n'));
+    const src = srcLines.join('\n');
 
     // 1. Structured mode
-    const structured = transpileHeidenhainToGcode(ast, { mode: 'structured' });
+    const structured = heidenhainDialect.compileToRs274(src, 'structured');
     expect(structured.usedMode).toBe('structured');
     const sLines = structured.gcode.trimEnd().split('\n');
     const findLine = (lines: string[], needle: string): number => {
@@ -495,11 +493,12 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     expect(structured.lineMap[findLine(sLines, 'M99')]).toBe(10);
 
     // 2. Flattened mode
-    const flattened = transpileHeidenhainToGcode(ast, { mode: 'flattened' });
+    const flattened = heidenhainDialect.compileToRs274(src, 'flattened');
     expect(flattened.usedMode).toBe('flattened');
     const fLines = flattened.gcode.trimEnd().split('\n');
 
-    expect(flattened.lineMap[findLine(fLines, 'T2 M6')]).toBe(2);
+    // In flattened mode, T2 M6 is synthesized from the first segment using tool 2 (line 3)
+    expect(flattened.lineMap[findLine(fLines, 'T2 M6')]).toBe(3);
     expect(flattened.lineMap[findLine(fLines, 'G0 X0 Y0 Z5')]).toBe(3);
     // First execution of LBL 10: IX+10 -> X10 Y0 Z5 (line 8), IY+5 -> X10 Y5 Z5 (line 9)
     expect(flattened.lineMap[findLine(fLines, 'G1 X10 Y0 Z5')]).toBe(8);

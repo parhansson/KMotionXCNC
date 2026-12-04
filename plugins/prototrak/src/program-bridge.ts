@@ -1,5 +1,6 @@
 import {
   type IgmCycleSpec,
+  type IgmDrillCycleSpec,
   type IgmOp,
   type IgmProgram,
   type PostCapabilities,
@@ -33,7 +34,7 @@ export const PROTOTRAK_MX3_CAPABILITIES: PostCapabilities = {
   params: false,
   conditionals: false,
   mixedAbsIncPerBlock: false,
-  cycles: ['drill', 'peck_drill'],
+  cycles: ['drill', 'peck_drill', 'bolt_circle', 'rect_pocket', 'circ_pocket', 'frame', 'hole_grid'],
 };
 
 const EPS = 1e-4;
@@ -90,6 +91,19 @@ function makeSourceRef(line: number, callStack?: number[]): SourceRef {
   };
 }
 
+interface PendingCorner {
+  opIndex: number;
+  startX: number;
+  startY: number;
+  cornerX: number;
+  cornerY: number;
+  cornerZ: number;
+  radius: number;
+  feed: number;
+  comp: RadiusCompMode;
+  sourceRef: SourceRef;
+}
+
 interface BridgeState {
   x: number;
   y: number;
@@ -100,23 +114,9 @@ interface BridgeState {
   tool?: number;
   spindleSpeed?: number;
   comp: RadiusCompMode;
+  pendingCorner?: PendingCorner;
   ops: IgmOp[];
   warnings: string[];
-}
-
-function computeZLevels(surfaceZ: number, finalZ: number, zStep?: number): number[] {
-  if (zStep === undefined || zStep <= EPS || finalZ >= surfaceZ - EPS) {
-    return [finalZ];
-  }
-  const levels: number[] = [];
-  const step = Math.abs(zStep);
-  let cur = surfaceZ;
-  while (cur - step > finalZ + EPS) {
-    cur -= step;
-    levels.push(cur);
-  }
-  levels.push(finalZ);
-  return levels;
 }
 
 function maybeEmitTool(
@@ -297,6 +297,7 @@ function emitMill(
 
   // Standard G00 rapid move
   if (node.rapid) {
+    state.pendingCorner = undefined;
     const axes: Partial<Record<'x' | 'y' | 'z', { value: ReturnType<typeof numExpr> }>> = {};
     if (node.xEnd !== undefined) {
       const x = txX(node.incremental ? state.x + node.xEnd : node.xEnd, tx);
@@ -319,8 +320,101 @@ function emitMill(
     return;
   }
 
+  // Check if the previous mill segment had a cornerRadius (CR/CONRAD) to blend into this mill segment
+  const pending = state.pendingCorner;
+  state.pendingCorner = undefined;
+  let trimmedFromPendingCorner = false;
+  let incOriginX = state.x;
+  let incOriginY = state.y;
+
+  if (pending) {
+    const candStartX = node.xBegin !== undefined ? txX(node.xBegin, tx) : state.x;
+    const candStartY = node.yBegin !== undefined ? txY(node.yBegin, tx) : state.y;
+    const candEndX =
+      node.xEnd !== undefined
+        ? txX(node.incremental ? candStartX + node.xEnd : node.xEnd, tx)
+        : candStartX;
+    const candEndY =
+      node.yEnd !== undefined
+        ? txY(node.incremental ? candStartY + node.yEnd : node.yEnd, tx)
+        : candStartY;
+
+    if (
+      Math.hypot(candStartX - pending.cornerX, candStartY - pending.cornerY) <= EPS &&
+      Math.hypot(candEndX - pending.cornerX, candEndY - pending.cornerY) > EPS
+    ) {
+      const v1x = pending.cornerX - pending.startX;
+      const v1y = pending.cornerY - pending.startY;
+      const l1 = Math.hypot(v1x, v1y);
+      const v2x = candEndX - pending.cornerX;
+      const v2y = candEndY - pending.cornerY;
+      const l2 = Math.hypot(v2x, v2y);
+
+      if (l1 > EPS && l2 > EPS) {
+        const u1x = v1x / l1;
+        const u1y = v1y / l1;
+        const u2x = v2x / l2;
+        const u2y = v2y / l2;
+        const cross = u1x * u2y - u1y * u2x;
+
+        if (Math.abs(cross) > 1e-6) {
+          const dot = Math.max(-1, Math.min(1, -u1x * u2x + -u1y * u2y));
+          const theta = Math.acos(dot);
+          const halfTan = Math.tan(theta / 2);
+          const trimDist = halfTan > 1e-6 ? pending.radius / halfTan : Number.POSITIVE_INFINITY;
+
+          if (trimDist < l1 - EPS && trimDist < l2 - EPS) {
+            const t1x = pending.cornerX - trimDist * u1x;
+            const t1y = pending.cornerY - trimDist * u1y;
+            const t2x = pending.cornerX + trimDist * u2x;
+            const t2y = pending.cornerY + trimDist * u2y;
+            const cw = cross < 0;
+            const nx = cw ? u1y : -u1y;
+            const ny = cw ? -u1x : u1x;
+            const cx = t1x + pending.radius * nx;
+            const cy = t1y + pending.radius * ny;
+
+            const prevOp = state.ops[pending.opIndex];
+            if (prevOp && prevOp.type === 'linear') {
+              prevOp.axes.x = { value: numExpr(t1x) };
+              prevOp.axes.y = { value: numExpr(t1y) };
+            }
+
+            state.ops.splice(pending.opIndex + 1, 0, {
+              type: 'arc',
+              axes: {
+                x: { value: numExpr(t2x) },
+                y: { value: numExpr(t2y) },
+              },
+              centerMode: 'absolute',
+              center: { x: numExpr(cx), y: numExpr(cy) },
+              clockwise: cw,
+              plane: 'G17',
+              feed: numExpr(pending.feed),
+              ...(pending.comp !== 'none' ? { comp: pending.comp } : {}),
+              sourceRef: pending.sourceRef,
+            });
+            incOriginX = pending.cornerX;
+            incOriginY = pending.cornerY;
+            state.x = t2x;
+            state.y = t2y;
+            trimmedFromPendingCorner = true;
+          } else {
+            const warnLine = getSourceLine(pending.sourceRef) ?? node.line;
+            state.warnings.push(
+              `Line ${warnLine}: Corner radius ${pending.radius} too large for adjacent mill segments; keeping sharp corner.`,
+            );
+          }
+        }
+      }
+    }
+  }
+
   // If explicit XB/YB/ZB is given, position & plunge to start of mill segment
-  if (node.xBegin !== undefined || node.yBegin !== undefined || node.zBegin !== undefined) {
+  if (
+    !trimmedFromPendingCorner &&
+    (node.xBegin !== undefined || node.yBegin !== undefined || node.zBegin !== undefined)
+  ) {
     const startX = node.xBegin !== undefined ? txX(node.xBegin, tx) : state.x;
     const startY = node.yBegin !== undefined ? txY(node.yBegin, tx) : state.y;
     const startZ =
@@ -330,15 +424,20 @@ function emitMill(
           ? txZ(node.zEnd, tx)
           : state.z;
     moveToContourStart(state, startX, startY, startZ, zRapid, feedZ, sourceRef);
+    incOriginX = state.x;
+    incOriginY = state.y;
   }
+
+  const segStartX = state.x;
+  const segStartY = state.y;
 
   const endX =
     node.xEnd !== undefined
-      ? txX(node.incremental ? state.x + node.xEnd : node.xEnd, tx)
+      ? txX(node.incremental ? incOriginX + node.xEnd : node.xEnd, tx)
       : state.x;
   const endY =
     node.yEnd !== undefined
-      ? txY(node.incremental ? state.y + node.yEnd : node.yEnd, tx)
+      ? txY(node.incremental ? incOriginY + node.yEnd : node.yEnd, tx)
       : state.y;
   const endZ =
     node.zEnd !== undefined
@@ -351,6 +450,7 @@ function emitMill(
   if (node.zEnd !== undefined || Math.abs(endZ - state.z) > EPS) axes.z = { value: numExpr(endZ) };
 
   if (Object.keys(axes).length > 0) {
+    const opIndex = state.ops.length;
     state.ops.push({
       type: 'linear',
       axes,
@@ -361,6 +461,25 @@ function emitMill(
     state.x = endX;
     state.y = endY;
     state.z = endZ;
+
+    if (
+      node.cornerRadius !== undefined &&
+      node.cornerRadius > EPS &&
+      Math.hypot(endX - segStartX, endY - segStartY) > EPS
+    ) {
+      state.pendingCorner = {
+        opIndex,
+        startX: segStartX,
+        startY: segStartY,
+        cornerX: endX,
+        cornerY: endY,
+        cornerZ: endZ,
+        radius: node.cornerRadius,
+        feed,
+        comp: state.comp,
+        sourceRef,
+      };
+    }
   }
 }
 
@@ -492,169 +611,62 @@ function emitBoltHole(
   const surfaceZ = Math.min(zRapid, 0);
   const depth = zEnd - surfaceZ;
 
-  const angleStep = 360 / node.holeCount;
-  for (let i = 0; i < node.holeCount; i++) {
-    const rad = (node.startAngleDeg + i * angleStep) * DEG_TO_RAD;
-    const hx = txX(node.xCenter + node.radius * Math.cos(rad), tx);
-    const hy = txY(node.yCenter + node.radius * Math.sin(rad), tx);
-    const cycle: IgmCycleSpec =
-      node.zPeck !== undefined && Math.abs(node.zPeck) > EPS
-        ? {
-            kind: 'peck_drill',
-            surfaceZ: numExpr(surfaceZ),
-            depth: numExpr(depth),
-            retractZ: numExpr(zRapid),
-            peckDepth: numExpr(Math.abs(node.zPeck)),
-            feed: numExpr(feedZ),
-          }
-        : {
-            kind: 'drill',
-            surfaceZ: numExpr(surfaceZ),
-            depth: numExpr(depth),
-            retractZ: numExpr(zRapid),
-            feed: numExpr(feedZ),
-          };
-    state.ops.push({
-      type: 'cycle',
-      cycle,
-      at: {
-        x: { value: numExpr(hx) },
-        y: { value: numExpr(hy) },
-      },
-      sourceRef,
-    });
-    state.x = hx;
-    state.y = hy;
-    state.z = zRapid;
-  }
-}
+  const cx = txX(node.xCenter, tx);
+  const cy = txY(node.yCenter, tx);
+  const radius = Math.abs(node.radius);
 
-function emitRectLoop(
-  state: BridgeState,
-  minX: number,
-  minY: number,
-  maxX: number,
-  maxY: number,
-  z: number,
-  clockwise: boolean,
-  feed: number,
-  cornerRadius: number,
-  sourceRef: SourceRef,
-): void {
-  const cr = Math.min(
-    Math.max(0, cornerRadius),
-    (maxX - minX) / 2 - EPS,
-    (maxY - minY) / 2 - EPS,
-  );
-  if (cr <= EPS) {
-    const pts: Array<[number, number]> = clockwise
-      ? [
-          [minX, maxY],
-          [maxX, maxY],
-          [maxX, minY],
-          [minX, minY],
-        ]
-      : [
-          [maxX, minY],
-          [maxX, maxY],
-          [minX, maxY],
-          [minX, minY],
-        ];
-    for (const [px, py] of pts) {
-      state.ops.push({
-        type: 'linear',
-        axes: { x: { value: numExpr(px) }, y: { value: numExpr(py) }, z: { value: numExpr(z) } },
-        feed: numExpr(feed),
-        ...(state.comp !== 'none' ? { comp: state.comp } : {}),
-        sourceRef,
-      });
-      state.x = px;
-      state.y = py;
-      state.z = z;
-    }
-    return;
+  const mirrorX = Boolean(tx.mirrorX);
+  const mirrorY = Boolean(tx.mirrorY);
+  let startAngle = node.startAngleDeg;
+  let angleStepDeg: number | undefined;
+  if (mirrorX && mirrorY) {
+    startAngle = node.startAngleDeg + 180;
+  } else if (mirrorX) {
+    startAngle = 180 - node.startAngleDeg;
+    angleStepDeg = -(360 / node.holeCount);
+  } else if (mirrorY) {
+    startAngle = -node.startAngleDeg;
+    angleStepDeg = -(360 / node.holeCount);
   }
 
-  // Rounded rectangle starting at (minX + cr, minY)
-  if (clockwise) {
-    const moves: Array<
-      | { line: [number, number] }
-      | { arc: [number, number]; center: [number, number] }
-    > = [
-      { arc: [minX, minY + cr], center: [minX + cr, minY + cr] },
-      { line: [minX, maxY - cr] },
-      { arc: [minX + cr, maxY], center: [minX + cr, maxY - cr] },
-      { line: [maxX - cr, maxY] },
-      { arc: [maxX, maxY - cr], center: [maxX - cr, maxY - cr] },
-      { line: [maxX, minY + cr] },
-      { arc: [maxX - cr, minY], center: [maxX - cr, minY + cr] },
-      { line: [minX + cr, minY] },
-    ];
-    for (const m of moves) {
-      if ('line' in m) {
-        state.ops.push({
-          type: 'linear',
-          axes: { x: { value: numExpr(m.line[0]) }, y: { value: numExpr(m.line[1]) } },
-          feed: numExpr(feed),
-          sourceRef,
-        });
-        state.x = m.line[0];
-        state.y = m.line[1];
-      } else {
-        state.ops.push({
-          type: 'arc',
-          axes: { x: { value: numExpr(m.arc[0]) }, y: { value: numExpr(m.arc[1]) } },
-          centerMode: 'absolute',
-          center: { x: numExpr(m.center[0]), y: numExpr(m.center[1]) },
-          clockwise: true,
-          plane: 'G17',
-          feed: numExpr(feed),
-          sourceRef,
-        });
-        state.x = m.arc[0];
-        state.y = m.arc[1];
-      }
-    }
-  } else {
-    const moves: Array<
-      | { line: [number, number] }
-      | { arc: [number, number]; center: [number, number] }
-    > = [
-      { line: [maxX - cr, minY] },
-      { arc: [maxX, minY + cr], center: [maxX - cr, minY + cr] },
-      { line: [maxX, maxY - cr] },
-      { arc: [maxX - cr, maxY], center: [maxX - cr, maxY - cr] },
-      { line: [minX + cr, maxY] },
-      { arc: [minX, maxY - cr], center: [minX + cr, maxY - cr] },
-      { line: [minX, minY + cr] },
-      { arc: [minX + cr, minY], center: [minX + cr, minY + cr] },
-    ];
-    for (const m of moves) {
-      if ('line' in m) {
-        state.ops.push({
-          type: 'linear',
-          axes: { x: { value: numExpr(m.line[0]) }, y: { value: numExpr(m.line[1]) } },
-          feed: numExpr(feed),
-          sourceRef,
-        });
-        state.x = m.line[0];
-        state.y = m.line[1];
-      } else {
-        state.ops.push({
-          type: 'arc',
-          axes: { x: { value: numExpr(m.arc[0]) }, y: { value: numExpr(m.arc[1]) } },
-          centerMode: 'absolute',
-          center: { x: numExpr(m.center[0]), y: numExpr(m.center[1]) },
-          clockwise: false,
-          plane: 'G17',
-          feed: numExpr(feed),
-          sourceRef,
-        });
-        state.x = m.arc[0];
-        state.y = m.arc[1];
-      }
-    }
-  }
+  const drill: IgmDrillCycleSpec =
+    node.zPeck !== undefined && Math.abs(node.zPeck) > EPS
+      ? {
+          kind: 'peck_drill',
+          surfaceZ: numExpr(surfaceZ),
+          depth: numExpr(depth),
+          retractZ: numExpr(zRapid),
+          peckDepth: numExpr(Math.abs(node.zPeck)),
+          feed: numExpr(feedZ),
+        }
+      : {
+          kind: 'drill',
+          surfaceZ: numExpr(surfaceZ),
+          depth: numExpr(depth),
+          retractZ: numExpr(zRapid),
+          feed: numExpr(feedZ),
+        };
+
+  state.ops.push({
+    type: 'cycle',
+    cycle: {
+      kind: 'bolt_circle',
+      centerX: numExpr(cx),
+      centerY: numExpr(cy),
+      radius: numExpr(radius),
+      startAngleDeg: numExpr(startAngle),
+      holeCount: numExpr(node.holeCount),
+      ...(angleStepDeg !== undefined ? { angleStepDeg: numExpr(angleStepDeg) } : {}),
+      drill,
+    },
+    sourceRef,
+  });
+
+  const step = angleStepDeg ?? 360 / node.holeCount;
+  const lastRad = (startAngle + (node.holeCount - 1) * step) * DEG_TO_RAD;
+  state.x = cx + radius * Math.cos(lastRad);
+  state.y = cy + radius * Math.sin(lastRad);
+  state.z = zRapid;
 }
 
 function emitRectPocket(
@@ -662,7 +674,6 @@ function emitRectPocket(
   state: BridgeState,
   tx: Transform2D,
   sourceRef: SourceRef,
-  units: 'mm' | 'in',
 ): void {
   maybeEmitTool(state, node.tool, node.spindleSpeed, sourceRef);
   const zRapid = node.zRapid !== undefined ? txZ(node.zRapid, tx) : state.zRapid;
@@ -682,36 +693,41 @@ function emitRectPocket(
   const maxY = Math.max(p1y, p2y);
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const halfW = (maxX - minX) / 2;
-  const halfH = (maxY - minY) / 2;
+  const lengthX = maxX - minX;
+  const widthY = maxY - minY;
   const cw = txClockwise(node.clockwise, tx);
-  const stepOver = units === 'in' ? 0.15 : 4;
-  const zLevels = computeZLevels(Math.min(zRapid, 0), txZ(node.zEnd, tx), node.zStep);
+  const surfaceZ = Math.min(zRapid, 0);
+  const zEnd = txZ(node.zEnd, tx);
+  const depth = zEnd - surfaceZ;
 
-  for (const z of zLevels) {
-    moveToContourStart(state, cx, cy, z, zRapid, feedZ, sourceRef);
-    const maxDim = Math.min(halfW, halfH);
-    const rings = Math.max(1, Math.ceil(maxDim / stepOver));
-    for (let r = 1; r <= rings; r++) {
-      const frac = r / rings;
-      const rx1 = cx - halfW * frac;
-      const rx2 = cx + halfW * frac;
-      const ry1 = cy - halfH * frac;
-      const ry2 = cy + halfH * frac;
-      const cr = r === rings ? (node.cornerRadius ?? 0) : 0;
-      const startX = cr > EPS ? rx1 + Math.min(cr, (rx2 - rx1) / 2 - EPS) : rx1;
-      state.ops.push({
-        type: 'linear',
-        axes: { x: { value: numExpr(startX) }, y: { value: numExpr(ry1) } },
-        feed: numExpr(feed),
-        sourceRef,
-      });
-      state.x = startX;
-      state.y = ry1;
-      emitRectLoop(state, rx1, ry1, rx2, ry2, z, cw, feed, cr, sourceRef);
-    }
-  }
-  state.ops.push({ type: 'rapid', axes: { z: { value: numExpr(zRapid) } }, sourceRef });
+  state.ops.push({
+    type: 'cycle',
+    cycle: {
+      kind: 'rect_pocket',
+      centerX: numExpr(cx),
+      centerY: numExpr(cy),
+      lengthX: numExpr(lengthX),
+      widthY: numExpr(widthY),
+      surfaceZ: numExpr(surfaceZ),
+      depth: numExpr(depth),
+      retractZ: numExpr(zRapid),
+      ...(node.zStep !== undefined && Math.abs(node.zStep) > EPS
+        ? { stepDown: numExpr(Math.abs(node.zStep)) }
+        : {}),
+      ...(node.cornerRadius !== undefined && node.cornerRadius > EPS
+        ? { cornerRadius: numExpr(node.cornerRadius) }
+        : {}),
+      ...(node.finishAllowance !== undefined && Math.abs(node.finishAllowance) > EPS
+        ? { finishAllowance: numExpr(Math.abs(node.finishAllowance)) }
+        : {}),
+      clockwise: cw,
+      feed: numExpr(feed),
+      plungeFeed: numExpr(feedZ),
+    },
+    sourceRef,
+  });
+  state.x = cx;
+  state.y = cy;
   state.z = zRapid;
 }
 
@@ -720,7 +736,6 @@ function emitCircPocket(
   state: BridgeState,
   tx: Transform2D,
   sourceRef: SourceRef,
-  units: 'mm' | 'in',
 ): void {
   maybeEmitTool(state, node.tool, node.spindleSpeed, sourceRef);
   const zRapid = node.zRapid !== undefined ? txZ(node.zRapid, tx) : state.zRapid;
@@ -733,49 +748,34 @@ function emitCircPocket(
   const cx = txX(node.xCenter, tx);
   const cy = txY(node.yCenter, tx);
   const cw = txClockwise(node.clockwise, tx);
-  const stepOver = units === 'in' ? 0.15 : 4;
-  const zLevels = computeZLevels(Math.min(zRapid, 0), txZ(node.zEnd, tx), node.zStep);
-  const rings = Math.max(1, Math.ceil(node.radius / stepOver));
+  const surfaceZ = Math.min(zRapid, 0);
+  const zEnd = txZ(node.zEnd, tx);
+  const depth = zEnd - surfaceZ;
 
-  for (const z of zLevels) {
-    moveToContourStart(state, cx, cy, z, zRapid, feedZ, sourceRef);
-    for (let r = 1; r <= rings; r++) {
-      const rad = (node.radius * r) / rings;
-      // Step out to +X on ring
-      state.ops.push({
-        type: 'linear',
-        axes: { x: { value: numExpr(cx + rad) }, y: { value: numExpr(cy) } },
-        feed: numExpr(feed),
-        sourceRef,
-      });
-      state.x = cx + rad;
-      state.y = cy;
-      // Full circle as two 180-degree arcs for maximum compatibility
-      state.ops.push({
-        type: 'arc',
-        axes: { x: { value: numExpr(cx - rad) }, y: { value: numExpr(cy) } },
-        centerMode: 'absolute',
-        center: { x: numExpr(cx), y: numExpr(cy) },
-        clockwise: cw,
-        plane: 'G17',
-        feed: numExpr(feed),
-        sourceRef,
-      });
-      state.ops.push({
-        type: 'arc',
-        axes: { x: { value: numExpr(cx + rad) }, y: { value: numExpr(cy) } },
-        centerMode: 'absolute',
-        center: { x: numExpr(cx), y: numExpr(cy) },
-        clockwise: cw,
-        plane: 'G17',
-        feed: numExpr(feed),
-        sourceRef,
-      });
-      state.x = cx + rad;
-      state.y = cy;
-    }
-  }
-  state.ops.push({ type: 'rapid', axes: { z: { value: numExpr(zRapid) } }, sourceRef });
+  state.ops.push({
+    type: 'cycle',
+    cycle: {
+      kind: 'circ_pocket',
+      centerX: numExpr(cx),
+      centerY: numExpr(cy),
+      radius: numExpr(Math.abs(node.radius)),
+      surfaceZ: numExpr(surfaceZ),
+      depth: numExpr(depth),
+      retractZ: numExpr(zRapid),
+      ...(node.zStep !== undefined && Math.abs(node.zStep) > EPS
+        ? { stepDown: numExpr(Math.abs(node.zStep)) }
+        : {}),
+      ...(node.finishAllowance !== undefined && Math.abs(node.finishAllowance) > EPS
+        ? { finishAllowance: numExpr(Math.abs(node.finishAllowance)) }
+        : {}),
+      clockwise: cw,
+      feed: numExpr(feed),
+      plungeFeed: numExpr(feedZ),
+    },
+    sourceRef,
+  });
+  state.x = cx;
+  state.y = cy;
   state.z = zRapid;
 }
 
@@ -786,7 +786,7 @@ function emitFrame(
   sourceRef: SourceRef,
 ): void {
   maybeEmitTool(state, node.tool, node.spindleSpeed, sourceRef);
-  maybeEmitComp(state, txComp(node.comp, tx), sourceRef);
+  const comp = txComp(node.comp, tx);
   const zRapid = node.zRapid !== undefined ? txZ(node.zRapid, tx) : state.zRapid;
   state.zRapid = zRapid;
   const feed = node.feed ?? state.feed;
@@ -794,39 +794,38 @@ function emitFrame(
   const feedZ = node.feedZ ?? state.feedZ;
   state.feedZ = feedZ;
   const cw = txClockwise(node.clockwise, tx);
-  const zLevels = computeZLevels(Math.min(zRapid, 0), txZ(node.zEnd, tx), node.zStep);
+  const surfaceZ = Math.min(zRapid, 0);
+  const zEnd = txZ(node.zEnd, tx);
+  const depth = zEnd - surfaceZ;
 
   if (node.shape === 'circle') {
     const cx = txX(node.xCenter ?? 0, tx);
     const cy = txY(node.yCenter ?? 0, tx);
-    const rad = node.radius ?? 10;
-    for (const z of zLevels) {
-      moveToContourStart(state, cx + rad, cy, z, zRapid, feedZ, sourceRef);
-      state.ops.push({
-        type: 'arc',
-        axes: { x: { value: numExpr(cx - rad) }, y: { value: numExpr(cy) } },
-        centerMode: 'absolute',
-        center: { x: numExpr(cx), y: numExpr(cy) },
+    const rad = Math.abs(node.radius ?? 10);
+    state.ops.push({
+      type: 'cycle',
+      cycle: {
+        kind: 'frame',
+        shape: 'circle',
+        centerX: numExpr(cx),
+        centerY: numExpr(cy),
+        radius: numExpr(rad),
+        surfaceZ: numExpr(surfaceZ),
+        depth: numExpr(depth),
+        retractZ: numExpr(zRapid),
+        ...(node.zStep !== undefined && Math.abs(node.zStep) > EPS
+          ? { stepDown: numExpr(Math.abs(node.zStep)) }
+          : {}),
         clockwise: cw,
-        plane: 'G17',
+        ...(comp !== undefined ? { comp } : {}),
         feed: numExpr(feed),
-        ...(state.comp !== 'none' ? { comp: state.comp } : {}),
-        sourceRef,
-      });
-      state.ops.push({
-        type: 'arc',
-        axes: { x: { value: numExpr(cx + rad) }, y: { value: numExpr(cy) } },
-        centerMode: 'absolute',
-        center: { x: numExpr(cx), y: numExpr(cy) },
-        clockwise: cw,
-        plane: 'G17',
-        feed: numExpr(feed),
-        ...(state.comp !== 'none' ? { comp: state.comp } : {}),
-        sourceRef,
-      });
-      state.x = cx + rad;
-      state.y = cy;
-    }
+        plungeFeed: numExpr(feedZ),
+      },
+      sourceRef,
+    });
+    state.x = cx;
+    state.y = cy;
+    state.z = zRapid;
   } else {
     const p1x = txX(node.x1 ?? 0, tx);
     const p1y = txY(node.y1 ?? 0, tx);
@@ -836,15 +835,39 @@ function emitFrame(
     const maxX = Math.max(p1x, p2x);
     const minY = Math.min(p1y, p2y);
     const maxY = Math.max(p1y, p2y);
-    const cr = node.cornerRadius ?? 0;
-    const startX = cr > EPS ? minX + Math.min(cr, (maxX - minX) / 2 - EPS) : minX;
-    for (const z of zLevels) {
-      moveToContourStart(state, startX, minY, z, zRapid, feedZ, sourceRef);
-      emitRectLoop(state, minX, minY, maxX, maxY, z, cw, feed, cr, sourceRef);
-    }
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const lengthX = maxX - minX;
+    const widthY = maxY - minY;
+    state.ops.push({
+      type: 'cycle',
+      cycle: {
+        kind: 'frame',
+        shape: 'rect',
+        centerX: numExpr(cx),
+        centerY: numExpr(cy),
+        lengthX: numExpr(lengthX),
+        widthY: numExpr(widthY),
+        ...(node.cornerRadius !== undefined && node.cornerRadius > EPS
+          ? { cornerRadius: numExpr(node.cornerRadius) }
+          : {}),
+        surfaceZ: numExpr(surfaceZ),
+        depth: numExpr(depth),
+        retractZ: numExpr(zRapid),
+        ...(node.zStep !== undefined && Math.abs(node.zStep) > EPS
+          ? { stepDown: numExpr(Math.abs(node.zStep)) }
+          : {}),
+        clockwise: cw,
+        ...(comp !== undefined ? { comp } : {}),
+        feed: numExpr(feed),
+        plungeFeed: numExpr(feedZ),
+      },
+      sourceRef,
+    });
+    state.x = cx;
+    state.y = cy;
+    state.z = zRapid;
   }
-  state.ops.push({ type: 'rapid', axes: { z: { value: numExpr(zRapid) } }, sourceRef });
-  state.z = zRapid;
 }
 
 function collectEventRange(
@@ -891,6 +914,9 @@ export function prototrakAstToProgram(ast: PrototrakProgram): IgmProgram {
     callStack?: number[],
   ): void => {
     const sourceRef = makeSourceRef(stmt.line, callStack);
+    if (stmt.type !== 'mill' && stmt.type !== 'comment') {
+      state.pendingCorner = undefined;
+    }
     switch (stmt.type) {
       case 'header':
         if (stmt.units) {
@@ -913,10 +939,10 @@ export function prototrakAstToProgram(ast: PrototrakProgram): IgmProgram {
         emitBoltHole(stmt, state, tx, sourceRef);
         break;
       case 'rect_pocket':
-        emitRectPocket(stmt, state, tx, sourceRef, ast.units);
+        emitRectPocket(stmt, state, tx, sourceRef);
         break;
       case 'circ_pocket':
-        emitCircPocket(stmt, state, tx, sourceRef, ast.units);
+        emitCircPocket(stmt, state, tx, sourceRef);
         break;
       case 'frame':
         emitFrame(stmt, state, tx, sourceRef);
@@ -975,6 +1001,20 @@ export function prototrakAstToProgram(ast: PrototrakProgram): IgmProgram {
           type: 'spindle',
           state: stmt.state,
           ...(stmt.speed !== undefined ? { speed: numExpr(stmt.speed) } : {}),
+          sourceRef,
+        });
+        break;
+      case 'coolant':
+        state.ops.push({
+          type: 'coolant',
+          mode: stmt.mode,
+          sourceRef,
+        });
+        break;
+      case 'dwell':
+        state.ops.push({
+          type: 'dwell',
+          seconds: numExpr(stmt.seconds),
           sourceRef,
         });
         break;
@@ -1051,7 +1091,8 @@ function computeArcCenterFromRadius(
 /**
  * Emits a ProtoTRAK MX3 conversational ASCII program (`.mx3`) from a structured `IgmProgram`.
  * Automatically lowers unsupported features (subroutines, parameters, conditionals) while
- * preserving `drill` and `peck_drill` cycles natively as `G100` events.
+ * preserving `drill`/`peck_drill` (`G100`), `bolt_circle` (`G104`), `rect_pocket` (`G105`),
+ * and `circ_pocket` (`G106`) cycles natively.
  */
 export function emitPrototrakFromProgram(
   program: IgmProgram,
@@ -1068,8 +1109,10 @@ export function emitPrototrakFromProgram(
   const digits = options.fractionalDigits ?? (outUnits === 'in' ? 4 : 3);
   const coordFmt = createFormat({ decimals: digits, trimZeros: false });
   const feedFormat = createFormat({ decimals: 1, trimZeros: true });
+  const angleFormat = createFormat({ decimals: 3, trimZeros: true });
   const fmt = (v: number) => coordFmt.format(v);
   const feedFmt = (v: number) => feedFormat.format(v);
+  const angleFmt = (v: number) => angleFormat.format(v);
 
   const writer = new PostWriter();
   const progName = sanitizeProgramName(prog.name);
@@ -1122,8 +1165,29 @@ export function emitPrototrakFromProgram(
         break;
       }
 
-      case 'spindle':
+      case 'spindle': {
+        const mCode = op.state === 'cw' ? 'M03' : op.state === 'ccw' ? 'M04' : 'M05';
+        const speedPart =
+          op.speed && op.state !== 'off'
+            ? ` S${Math.round(Math.abs(evalIgmExpr(op.speed, emptyParams)))}`
+            : '';
+        writer.writeLine(`N${eventNum++} ${mCode}${speedPart};`, srcLine);
         break;
+      }
+
+      case 'coolant': {
+        const mCode = op.mode === 'flood' ? 'M08' : op.mode === 'mist' ? 'M07' : 'M09';
+        writer.writeLine(`N${eventNum++} ${mCode};`, srcLine);
+        break;
+      }
+
+      case 'dwell': {
+        const sec = Math.max(0, evalIgmExpr(op.seconds, emptyParams));
+        if (sec > EPS) {
+          writer.writeLine(`N${eventNum++} G04 P${feedFmt(sec)};`, srcLine);
+        }
+        break;
+      }
 
       case 'radius_comp':
         curComp = op.mode;
@@ -1264,13 +1328,257 @@ export function emitPrototrakFromProgram(
       }
 
       case 'cycle': {
+        const c = op.cycle;
+        if (c.kind === 'bolt_circle') {
+          const cx = evalIgmExpr(c.centerX, emptyParams) * scale;
+          const cy = evalIgmExpr(c.centerY, emptyParams) * scale;
+          const radius = Math.abs(evalIgmExpr(c.radius, emptyParams) * scale);
+          const startAngle = evalIgmExpr(c.startAngleDeg, emptyParams);
+          const holeCount = Math.max(1, Math.round(evalIgmExpr(c.holeCount, emptyParams)));
+          const surfaceZ = evalIgmExpr(c.drill.surfaceZ, emptyParams) * scale;
+          const depthRaw = evalIgmExpr(c.drill.depth, emptyParams) * scale;
+          const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
+          const zEnd = surfaceZ + depth;
+          const zRetract = evalIgmExpr(c.drill.retractZ, emptyParams) * scale;
+          const fz = Math.max(0.1, evalIgmExpr(c.drill.feed, emptyParams) * scale);
+          rapidZ = zRetract;
+
+          const parts: string[] = [
+            `N${eventNum++}`,
+            'G104',
+            `XC${fmt(cx)}`,
+            `YC${fmt(cy)}`,
+            `R${fmt(radius)}`,
+            `A${angleFmt(startAngle)}`,
+            `H${holeCount}`,
+            `ZR${fmt(zRetract)}`,
+            `ZE${fmt(zEnd)}`,
+          ];
+          if (c.drill.kind === 'peck_drill') {
+            const peck = Math.abs(evalIgmExpr(c.drill.peckDepth, emptyParams) * scale);
+            if (peck > EPS) parts.push(`ZC${fmt(peck)}`);
+          }
+          parts.push(`FZ${feedFmt(fz)}`, `T${curTool}`);
+          writer.writeLine(`${parts.join(' ')};`, srcLine);
+          curX = cx;
+          curY = cy;
+          curZ = zRetract;
+          break;
+        }
+
+        if (c.kind === 'rect_pocket') {
+          const cx = evalIgmExpr(c.centerX, emptyParams) * scale;
+          const cy = evalIgmExpr(c.centerY, emptyParams) * scale;
+          const halfX = Math.abs(evalIgmExpr(c.lengthX, emptyParams) * scale) / 2;
+          const halfY = Math.abs(evalIgmExpr(c.widthY, emptyParams) * scale) / 2;
+          const x1 = cx - halfX;
+          const y1 = cy - halfY;
+          const x2 = cx + halfX;
+          const y2 = cy + halfY;
+          const surfaceZ = evalIgmExpr(c.surfaceZ, emptyParams) * scale;
+          const depthRaw = evalIgmExpr(c.depth, emptyParams) * scale;
+          const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
+          const zEnd = surfaceZ + depth;
+          const zRetract = evalIgmExpr(c.retractZ, emptyParams) * scale;
+          const feed = Math.max(0.1, evalIgmExpr(c.feed, emptyParams) * scale);
+          const fz = c.plungeFeed
+            ? Math.max(0.1, evalIgmExpr(c.plungeFeed, emptyParams) * scale)
+            : feed;
+          rapidZ = zRetract;
+          curFeed = feed;
+
+          const parts: string[] = [
+            `N${eventNum++}`,
+            'G105',
+            `XB${fmt(x1)}`,
+            `YB${fmt(y1)}`,
+            `XE${fmt(x2)}`,
+            `YE${fmt(y2)}`,
+            `ZR${fmt(zRetract)}`,
+            `ZE${fmt(zEnd)}`,
+          ];
+          if (c.stepDown) {
+            const zc = Math.abs(evalIgmExpr(c.stepDown, emptyParams) * scale);
+            if (zc > EPS) parts.push(`ZC${fmt(zc)}`);
+          }
+          if (c.cornerRadius) {
+            const cr = Math.abs(evalIgmExpr(c.cornerRadius, emptyParams) * scale);
+            if (cr > EPS) parts.push(`CR${fmt(cr)}`);
+          }
+          if (c.finishAllowance) {
+            const fc = Math.abs(evalIgmExpr(c.finishAllowance, emptyParams) * scale);
+            if (fc > EPS) parts.push(`FC${fmt(fc)}`);
+          }
+          parts.push(c.clockwise ? 'D1' : 'D2', `F${feedFmt(feed)}`, `FZ${feedFmt(fz)}`, `T${curTool}`);
+          writer.writeLine(`${parts.join(' ')};`, srcLine);
+          curX = cx;
+          curY = cy;
+          curZ = zRetract;
+          break;
+        }
+
+        if (c.kind === 'circ_pocket') {
+          const cx = evalIgmExpr(c.centerX, emptyParams) * scale;
+          const cy = evalIgmExpr(c.centerY, emptyParams) * scale;
+          const radius = Math.abs(evalIgmExpr(c.radius, emptyParams) * scale);
+          const surfaceZ = evalIgmExpr(c.surfaceZ, emptyParams) * scale;
+          const depthRaw = evalIgmExpr(c.depth, emptyParams) * scale;
+          const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
+          const zEnd = surfaceZ + depth;
+          const zRetract = evalIgmExpr(c.retractZ, emptyParams) * scale;
+          const feed = Math.max(0.1, evalIgmExpr(c.feed, emptyParams) * scale);
+          const fz = c.plungeFeed
+            ? Math.max(0.1, evalIgmExpr(c.plungeFeed, emptyParams) * scale)
+            : feed;
+          rapidZ = zRetract;
+          curFeed = feed;
+
+          const parts: string[] = [
+            `N${eventNum++}`,
+            'G106',
+            `XC${fmt(cx)}`,
+            `YC${fmt(cy)}`,
+            `R${fmt(radius)}`,
+            `ZR${fmt(zRetract)}`,
+            `ZE${fmt(zEnd)}`,
+          ];
+          if (c.stepDown) {
+            const zc = Math.abs(evalIgmExpr(c.stepDown, emptyParams) * scale);
+            if (zc > EPS) parts.push(`ZC${fmt(zc)}`);
+          }
+          if (c.finishAllowance) {
+            const fc = Math.abs(evalIgmExpr(c.finishAllowance, emptyParams) * scale);
+            if (fc > EPS) parts.push(`FC${fmt(fc)}`);
+          }
+          parts.push(c.clockwise ? 'D1' : 'D2', `F${feedFmt(feed)}`, `FZ${feedFmt(fz)}`, `T${curTool}`);
+          writer.writeLine(`${parts.join(' ')};`, srcLine);
+          curX = cx;
+          curY = cy;
+          curZ = zRetract;
+          break;
+        }
+
+        if (c.kind === 'frame') {
+          const cx = evalIgmExpr(c.centerX, emptyParams) * scale;
+          const cy = evalIgmExpr(c.centerY, emptyParams) * scale;
+          const surfaceZ = evalIgmExpr(c.surfaceZ, emptyParams) * scale;
+          const depthRaw = evalIgmExpr(c.depth, emptyParams) * scale;
+          const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
+          const zEnd = surfaceZ + depth;
+          const zRetract = evalIgmExpr(c.retractZ, emptyParams) * scale;
+          const feed = Math.max(0.1, evalIgmExpr(c.feed, emptyParams) * scale);
+          const fz = c.plungeFeed
+            ? Math.max(0.1, evalIgmExpr(c.plungeFeed, emptyParams) * scale)
+            : feed;
+          rapidZ = zRetract;
+          curFeed = feed;
+
+          const parts: string[] = [`N${eventNum++}`, 'G107'];
+          if (c.shape === 'circle') {
+            const radius = Math.abs(
+              (c.radius ? evalIgmExpr(c.radius, emptyParams) : 10) * scale,
+            );
+            parts.push(`XC${fmt(cx)}`, `YC${fmt(cy)}`, `R${fmt(radius)}`);
+          } else {
+            const halfX =
+              Math.abs((c.lengthX ? evalIgmExpr(c.lengthX, emptyParams) : 10) * scale) / 2;
+            const halfY =
+              Math.abs((c.widthY ? evalIgmExpr(c.widthY, emptyParams) : 10) * scale) / 2;
+            parts.push(
+              `XB${fmt(cx - halfX)}`,
+              `YB${fmt(cy - halfY)}`,
+              `XE${fmt(cx + halfX)}`,
+              `YE${fmt(cy + halfY)}`,
+            );
+          }
+          parts.push(`ZR${fmt(zRetract)}`, `ZE${fmt(zEnd)}`);
+          if (c.stepDown) {
+            const zc = Math.abs(evalIgmExpr(c.stepDown, emptyParams) * scale);
+            if (zc > EPS) parts.push(`ZC${fmt(zc)}`);
+          }
+          if (c.shape === 'rect' && c.cornerRadius) {
+            const cr = Math.abs(evalIgmExpr(c.cornerRadius, emptyParams) * scale);
+            if (cr > EPS) parts.push(`CR${fmt(cr)}`);
+          }
+          parts.push(c.clockwise ? 'D1' : 'D2');
+          if (c.comp !== undefined) {
+            parts.push(compToTc(c.comp));
+          }
+          parts.push(`F${feedFmt(feed)}`, `FZ${feedFmt(fz)}`, `T${curTool}`);
+          writer.writeLine(`${parts.join(' ')};`, srcLine);
+          curX = cx;
+          curY = cy;
+          curZ = zRetract;
+          break;
+        }
+
+        if (c.kind === 'hole_grid') {
+          const startX = evalIgmExpr(c.startX, emptyParams) * scale;
+          const startY = evalIgmExpr(c.startY, emptyParams) * scale;
+          const spacingX = evalIgmExpr(c.spacingX, emptyParams) * scale;
+          const spacingY = evalIgmExpr(c.spacingY, emptyParams) * scale;
+          const countX = Math.max(1, Math.min(200, Math.round(evalIgmExpr(c.countX, emptyParams))));
+          const countY = Math.max(1, Math.min(200, Math.round(evalIgmExpr(c.countY, emptyParams))));
+          const angleDeg = c.angleDeg ? evalIgmExpr(c.angleDeg, emptyParams) : 0;
+          const rad = angleDeg * DEG_TO_RAD;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          const surfaceZ = evalIgmExpr(c.drill.surfaceZ, emptyParams) * scale;
+          const depthRaw = evalIgmExpr(c.drill.depth, emptyParams) * scale;
+          const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
+          const zEnd = surfaceZ + depth;
+          const zRetract = evalIgmExpr(c.drill.retractZ, emptyParams) * scale;
+          const fz = Math.max(0.1, evalIgmExpr(c.drill.feed, emptyParams) * scale);
+          const peck =
+            c.drill.kind === 'peck_drill'
+              ? Math.abs(evalIgmExpr(c.drill.peckDepth, emptyParams) * scale)
+              : 0;
+          const dwell =
+            c.drill.kind === 'drill' && c.drill.dwellSec
+              ? evalIgmExpr(c.drill.dwellSec, emptyParams)
+              : 0;
+          rapidZ = zRetract;
+
+          for (let iy = 0; iy < countY; iy++) {
+            for (let ix = 0; ix < countX; ix++) {
+              const dx = ix * spacingX;
+              const dy = iy * spacingY;
+              const hx = startX + dx * cos - dy * sin;
+              const hy = startY + dx * sin + dy * cos;
+              const parts: string[] = [
+                `N${eventNum++}`,
+                'G100',
+                `XA${fmt(hx)}`,
+                `YA${fmt(hy)}`,
+                `ZR${fmt(zRetract)}`,
+                `ZE${fmt(zEnd)}`,
+              ];
+              if (c.drill.kind === 'peck_drill' && peck > EPS) {
+                parts.push(`ZC${fmt(peck)}`);
+              } else if (dwell > EPS) {
+                parts.push(`P${feedFmt(dwell)}`);
+              }
+              parts.push(`FZ${feedFmt(fz)}`, `T${curTool}`);
+              writer.writeLine(`${parts.join(' ')};`, srcLine);
+              curX = hx;
+              curY = hy;
+              curZ = zRetract;
+            }
+          }
+          break;
+        }
+
+        if (c.kind !== 'drill' && c.kind !== 'peck_drill') {
+          break;
+        }
         const hx = evalAxis(op.at?.x, curX);
         const hy = evalAxis(op.at?.y, curY);
-        const surfaceZ = evalIgmExpr(op.cycle.surfaceZ, emptyParams) * scale;
-        const depth = evalIgmExpr(op.cycle.depth, emptyParams) * scale;
+        const surfaceZ = evalIgmExpr(c.surfaceZ, emptyParams) * scale;
+        const depthRaw = evalIgmExpr(c.depth, emptyParams) * scale;
+        const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
         const zEnd = surfaceZ + depth;
-        const zRetract = evalIgmExpr(op.cycle.retractZ, emptyParams) * scale;
-        const fz = Math.max(0.1, evalIgmExpr(op.cycle.feed, emptyParams) * scale);
+        const zRetract = evalIgmExpr(c.retractZ, emptyParams) * scale;
+        const fz = Math.max(0.1, evalIgmExpr(c.feed, emptyParams) * scale);
         rapidZ = zRetract;
 
         const parts: string[] = [
@@ -1281,11 +1589,11 @@ export function emitPrototrakFromProgram(
           `ZR${fmt(zRetract)}`,
           `ZE${fmt(zEnd)}`,
         ];
-        if (op.cycle.kind === 'peck_drill') {
-          const peck = Math.abs(evalIgmExpr(op.cycle.peckDepth, emptyParams) * scale);
+        if (c.kind === 'peck_drill') {
+          const peck = Math.abs(evalIgmExpr(c.peckDepth, emptyParams) * scale);
           if (peck > EPS) parts.push(`ZC${fmt(peck)}`);
-        } else if (op.cycle.dwellSec) {
-          const dwell = evalIgmExpr(op.cycle.dwellSec, emptyParams);
+        } else if (c.dwellSec) {
+          const dwell = evalIgmExpr(c.dwellSec, emptyParams);
           if (dwell > EPS) parts.push(`P${feedFmt(dwell)}`);
         }
         parts.push(`FZ${feedFmt(fz)}`, `T${curTool}`);

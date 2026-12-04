@@ -332,11 +332,24 @@ export function parseGcodeToProgram(
   let motionMode: 'G0' | 'G1' | 'G2' | 'G3' = 'G0';
   let activePlane: ArcPlane = options.defaultPlane ?? 'G17';
   let distanceMode: 'absolute' | 'incremental' = 'absolute';
-  let activeCycleKind: 'G81' | 'G82' | 'G83' | 'G73' | null = null;
+  type Rs274CycleCode =
+    | 'G81'
+    | 'G82'
+    | 'G83'
+    | 'G73'
+    | 'G84'
+    | 'G85'
+    | 'G86'
+    | 'G87'
+    | 'G88'
+    | 'G89';
+  let activeCycleKind: Rs274CycleCode | null = null;
   let cycleZ: IgmExpr = numExpr(0);
   let cycleR: IgmExpr = numExpr(2);
   let cycleQ: IgmExpr = numExpr(0);
   let cycleP: IgmExpr = numExpr(0);
+  let cycleHasP = false;
+  let cycleRetractMode: 'initial' | 'r_plane' | undefined;
   let activeFeed: IgmExpr = numExpr(200);
   let pendingTool: number | undefined;
 
@@ -403,6 +416,7 @@ export function parseGcodeToProgram(
     let qWord: IgmExpr | undefined;
     let lWord: IgmExpr | undefined;
     let dWord: number | undefined;
+    let hWord: number | undefined;
 
     for (const w of words) {
       const n = staticNumber(w.expr);
@@ -474,6 +488,9 @@ export function parseGcodeToProgram(
         case 'D':
           if (n !== undefined) dWord = Math.round(n);
           break;
+        case 'H':
+          if (n !== undefined) hWord = Math.round(n);
+          break;
       }
     }
 
@@ -542,23 +559,101 @@ export function parseGcodeToProgram(
           ...(dWord !== undefined ? { toolOffset: dWord } : {}),
           sourceRef,
         });
+      } else if (g === 43) {
+        pushOp({
+          type: 'tool_length_comp',
+          active: true,
+          ...(hWord !== undefined ? { offsetIndex: hWord } : {}),
+          sourceRef,
+        });
+      } else if (g === 49) {
+        pushOp({ type: 'tool_length_comp', active: false, sourceRef });
+      } else if (
+        g === 53 ||
+        (g >= 54 && g <= 59) ||
+        g === 59.1 ||
+        g === 59.2 ||
+        g === 59.3
+      ) {
+        pushOp({ type: 'work_offset', system: `G${g}`, sourceRef });
+      } else if (g === 98) {
+        cycleRetractMode = 'initial';
+      } else if (g === 99) {
+        cycleRetractMode = 'r_plane';
       } else if (g === 0) {
         motionMode = 'G0';
         activeCycleKind = null;
+        cycleHasP = false;
       } else if (g === 1) {
         motionMode = 'G1';
         activeCycleKind = null;
+        cycleHasP = false;
       } else if (g === 2) {
         motionMode = 'G2';
         activeCycleKind = null;
+        cycleHasP = false;
       } else if (g === 3) {
         motionMode = 'G3';
         activeCycleKind = null;
+        cycleHasP = false;
       } else if (g === 80) {
         activeCycleKind = null;
-      } else if (g === 81 || g === 82 || g === 83 || g === 73) {
-        activeCycleKind = `G${g}` as 'G81' | 'G82' | 'G83' | 'G73';
+        cycleHasP = false;
+      } else if (
+        g === 73 ||
+        g === 81 ||
+        g === 82 ||
+        g === 83 ||
+        g === 84 ||
+        g === 85 ||
+        g === 86 ||
+        g === 87 ||
+        g === 88 ||
+        g === 89
+      ) {
+        const nextCycle = `G${g}` as Rs274CycleCode;
+        if (nextCycle !== activeCycleKind) {
+          cycleHasP = false;
+        }
+        activeCycleKind = nextCycle;
       }
+    }
+
+    // Non-modal G-codes that depend on modal distance mode or consume axis words
+    let consumedAxes = false;
+    if (gCodes.includes(4)) {
+      pushOp({ type: 'dwell', seconds: pWord ?? numExpr(0), sourceRef });
+    }
+    if (gCodes.includes(92.1) || gCodes.includes(92.2)) {
+      pushOp({ type: 'transform', kind: 'datum_shift', reset: true, sourceRef });
+      consumedAxes = true;
+    } else if (gCodes.includes(52) || gCodes.includes(92)) {
+      const hasAnyDatumAxis = Boolean(axisWords.x || axisWords.y || axisWords.z);
+      pushOp({
+        type: 'transform',
+        kind: 'datum_shift',
+        ...(axisWords.x ? { x: axisWords.x } : {}),
+        ...(axisWords.y ? { y: axisWords.y } : {}),
+        ...(axisWords.z ? { z: axisWords.z } : {}),
+        ...(!hasAnyDatumAxis ? { reset: true } : {}),
+        sourceRef,
+      });
+      consumedAxes = true;
+    }
+    const homeCode = gCodes.includes(28) ? 28 : gCodes.includes(30) ? 30 : null;
+    if (homeCode !== null) {
+      const isInc = distanceMode === 'incremental';
+      const axes: Partial<Record<AxisName, IgmAxisExpr>> = {};
+      for (const [k, expr] of Object.entries(axisWords)) {
+        if (expr) axes[k as AxisName] = { value: expr, incremental: isInc };
+      }
+      pushOp({
+        type: 'home',
+        reference: homeCode,
+        ...(Object.keys(axes).length > 0 ? { axes } : {}),
+        sourceRef,
+      });
+      consumedAxes = true;
     }
 
     // Tool change (T<n> M6 or standalone M6 with pending tool)
@@ -582,33 +677,88 @@ export function parseGcodeToProgram(
       pushOp({ type: 'spindle', state: 'off', sourceRef });
     }
 
-    // Canned drilling cycle execution
+    // Coolant control
+    if (mCodes.includes(7)) {
+      pushOp({ type: 'coolant', mode: 'mist', sourceRef });
+    }
+    if (mCodes.includes(8)) {
+      pushOp({ type: 'coolant', mode: 'flood', sourceRef });
+    }
+    if (mCodes.includes(9)) {
+      pushOp({ type: 'coolant', mode: 'off', sourceRef });
+    }
+
+    // Canned drilling/tapping/boring cycle execution
     const hasMotionAxes = Object.keys(axisWords).length > 0;
-    if (activeCycleKind && (gCodes.some((g) => g === 81 || g === 82 || g === 83 || g === 73) || hasMotionAxes)) {
+    const hasCycleGCode = gCodes.some((g) => g === 73 || (g >= 81 && g <= 89));
+    if (!consumedAxes && activeCycleKind && (hasCycleGCode || hasMotionAxes)) {
       if (axisWords.z) cycleZ = axisWords.z;
       if (rWord) cycleR = rWord;
       if (qWord) cycleQ = qWord;
-      if (pWord) cycleP = pWord;
+      if (pWord) {
+        cycleP = pWord;
+        cycleHasP = true;
+      }
 
-      const cycle: IgmCycleSpec =
-        activeCycleKind === 'G83' || activeCycleKind === 'G73'
-          ? {
-              kind: 'peck_drill',
-              surfaceZ: numExpr(0),
-              depth: cycleZ,
-              retractZ: cycleR,
-              peckDepth: cycleQ,
-              feed: fWord ?? activeFeed,
-              ...(activeCycleKind === 'G73' ? { chipBreakOnly: true } : {}),
-            }
-          : {
-              kind: 'drill',
-              surfaceZ: numExpr(0),
-              depth: cycleZ,
-              retractZ: cycleR,
-              feed: fWord ?? activeFeed,
-              ...(activeCycleKind === 'G82' ? { dwellSec: cycleP } : {}),
-            };
+      const cycleFeed = fWord ?? activeFeed;
+      const retractModePart = cycleRetractMode ? { retractMode: cycleRetractMode } : {};
+      let cycle: IgmCycleSpec;
+      if (activeCycleKind === 'G83' || activeCycleKind === 'G73') {
+        cycle = {
+          kind: 'peck_drill',
+          surfaceZ: numExpr(0),
+          depth: cycleZ,
+          retractZ: cycleR,
+          peckDepth: cycleQ,
+          feed: cycleFeed,
+          ...(activeCycleKind === 'G73' ? { chipBreakOnly: true } : {}),
+          ...retractModePart,
+        };
+      } else if (activeCycleKind === 'G84') {
+        cycle = {
+          kind: 'tap',
+          surfaceZ: numExpr(0),
+          depth: cycleZ,
+          retractZ: cycleR,
+          feed: cycleFeed,
+          ...(cycleHasP ? { pitch: cycleP } : {}),
+          ...retractModePart,
+        };
+      } else if (
+        activeCycleKind === 'G85' ||
+        activeCycleKind === 'G86' ||
+        activeCycleKind === 'G87' ||
+        activeCycleKind === 'G88' ||
+        activeCycleKind === 'G89'
+      ) {
+        cycle = {
+          kind: 'bore',
+          surfaceZ: numExpr(0),
+          depth: cycleZ,
+          retractZ: cycleR,
+          feed: cycleFeed,
+          ...(activeCycleKind === 'G85' || activeCycleKind === 'G89'
+            ? { retractFeed: cycleFeed }
+            : {}),
+          ...(activeCycleKind === 'G86' || activeCycleKind === 'G88'
+            ? { stopSpindleAtBottom: true }
+            : {}),
+          ...(activeCycleKind === 'G88' || activeCycleKind === 'G89'
+            ? { dwellSec: cycleP }
+            : {}),
+          ...retractModePart,
+        };
+      } else {
+        cycle = {
+          kind: 'drill',
+          surfaceZ: numExpr(0),
+          depth: cycleZ,
+          retractZ: cycleR,
+          feed: cycleFeed,
+          ...(activeCycleKind === 'G82' ? { dwellSec: cycleP } : {}),
+          ...retractModePart,
+        };
+      }
 
       const at: Partial<Record<'x' | 'y', IgmAxisExpr>> = {};
       if (axisWords.x) at.x = { value: axisWords.x, incremental: distanceMode === 'incremental' };
@@ -625,7 +775,7 @@ export function parseGcodeToProgram(
 
     // Regular motion (G0 / G1 / G2 / G3)
     const hasArcParams = Object.keys(centerWords).length > 0 || rWord !== undefined;
-    if (hasMotionAxes || hasArcParams) {
+    if (!consumedAxes && (hasMotionAxes || hasArcParams)) {
       const isInc = distanceMode === 'incremental';
       if (motionMode === 'G2' || motionMode === 'G3') {
         const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
@@ -660,9 +810,21 @@ export function parseGcodeToProgram(
       }
     }
 
-    // Pass through standalone M-codes (M0, M1, M2, M7, M8, M9, M30, M100..)
+    // Pass through standalone M-codes (M0, M1, M2, M30, M100..)
     for (const m of mCodes) {
-      if (m === 3 || m === 4 || m === 5 || m === 6 || m === 98 || m === 99) continue;
+      if (
+        m === 3 ||
+        m === 4 ||
+        m === 5 ||
+        m === 6 ||
+        m === 7 ||
+        m === 8 ||
+        m === 9 ||
+        m === 98 ||
+        m === 99
+      ) {
+        continue;
+      }
       pushOp({ type: 'm_code', code: m, sourceRef });
     }
   }

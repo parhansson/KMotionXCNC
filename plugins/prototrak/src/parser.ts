@@ -15,7 +15,7 @@ interface ParsedWords {
 }
 
 const WORD_REGEX =
-  /\b(PN[A-Za-z0-9_.-]+|CONRAD|XA|YA|ZA|XI|YI|ZI|XB|YB|ZB|XE|YE|ZE|XC|YC|ZR|ZF|ZC|Z1|Z2|CR|CD|TC|FZ|FC|FE|LE|NH|XO|YO|ZO|MX|MY|A1|[A-Z])([-+]?(?:\d+\.?\d*|\.\d+))?/gi;
+  /\b(PN[A-Za-z0-9_.-]+|CONRAD|FINISH|FIN|XA|YA|ZA|XI|YI|ZI|XB|YB|ZB|XE|YE|ZE|XC|YC|ZR|ZF|ZC|Z1|Z2|CR|CD|TC|FZ|FC|FE|LE|NH|XO|YO|ZO|MX|MY|A1|[A-Z])([-+]?(?:\d+\.?\d*|\.\d+))?/gi;
 
 function stripParenComments(line: string): { code: string; comments: string[] } {
   const comments: string[] = [];
@@ -273,6 +273,7 @@ export function parsePrototrakToAst(source: string): PrototrakProgram {
           const yEnd = getFirst(words, ['YE', 'YA', 'Y', 'YI']);
           const zEnd = getFirst(words, ['ZE', 'ZF', 'ZA', 'Z2', 'Z', 'ZI']);
           const comp = parseComp(words, true);
+          const cornerRadius = getFirst(words, ['CR', 'CONRAD']);
           const incremental =
             modalIncremental ||
             (words.has('XI') || words.has('YI') || words.has('ZI'));
@@ -287,6 +288,7 @@ export function parsePrototrakToAst(source: string): PrototrakProgram {
             ...(zEnd !== undefined ? { zEnd } : {}),
             ...(zRapid !== undefined ? { zRapid } : {}),
             ...(comp !== undefined ? { comp } : {}),
+            ...(cornerRadius !== undefined ? { cornerRadius } : {}),
             ...(feed !== undefined ? { feed } : {}),
             ...(feedZ !== undefined ? { feedZ } : {}),
             ...(tool !== undefined ? { tool: Math.floor(tool) } : {}),
@@ -396,6 +398,7 @@ export function parsePrototrakToAst(source: string): PrototrakProgram {
           const zEnd = getFirst(words, ['ZE', 'ZF', 'ZA', 'Z2', 'Z']) ?? -2;
           const zStep = words.get('ZC');
           const cornerRadius = getFirst(words, ['CR', 'R']);
+          const finishAllowance = getFirst(words, ['FC', 'FIN', 'FINISH']);
           const clockwise = words.get('D') !== 2;
           statements.push({
             ...base,
@@ -408,6 +411,7 @@ export function parsePrototrakToAst(source: string): PrototrakProgram {
             zEnd,
             ...(zStep !== undefined ? { zStep } : {}),
             ...(cornerRadius !== undefined ? { cornerRadius } : {}),
+            ...(finishAllowance !== undefined ? { finishAllowance } : {}),
             clockwise,
             ...(feed !== undefined ? { feed } : {}),
             ...(feedZ !== undefined ? { feedZ } : {}),
@@ -424,6 +428,7 @@ export function parsePrototrakToAst(source: string): PrototrakProgram {
           const radius = Math.abs(getFirst(words, ['R', 'CR']) ?? 10);
           const zEnd = getFirst(words, ['ZE', 'ZF', 'ZA', 'Z2', 'Z']) ?? -2;
           const zStep = words.get('ZC');
+          const finishAllowance = getFirst(words, ['FC', 'FIN', 'FINISH']);
           const clockwise = words.get('D') !== 2;
           statements.push({
             ...base,
@@ -434,6 +439,7 @@ export function parsePrototrakToAst(source: string): PrototrakProgram {
             ...(zRapid !== undefined ? { zRapid } : {}),
             zEnd,
             ...(zStep !== undefined ? { zStep } : {}),
+            ...(finishAllowance !== undefined ? { finishAllowance } : {}),
             clockwise,
             ...(feed !== undefined ? { feed } : {}),
             ...(feedZ !== undefined ? { feedZ } : {}),
@@ -541,6 +547,17 @@ export function parsePrototrakToAst(source: string): PrototrakProgram {
       }
     }
 
+    // Dwell G04 P<sec>
+    if (gCodes.includes(4)) {
+      const seconds = getFirst(words, ['P', 'X']) ?? 0;
+      statements.push({
+        ...base,
+        type: 'dwell',
+        seconds,
+      });
+      continue;
+    }
+
     // Standard G00 / G01 / G02 / G03 fallbacks (sometimes mixed into .CAM files)
     const stdG = gCodes.find((g) => g === 0 || g === 1 || g === 2 || g === 3);
     if (stdG !== undefined) {
@@ -606,6 +623,17 @@ export function parsePrototrakToAst(source: string): PrototrakProgram {
         type: 'spindle',
         state,
         ...(spindleSpeed !== undefined ? { speed: spindleSpeed } : {}),
+      });
+      continue;
+    }
+
+    // Coolant M07 / M08 / M09
+    if (mCodes.includes(7) || mCodes.includes(8) || mCodes.includes(9)) {
+      const mode = mCodes.includes(8) ? 'flood' : mCodes.includes(7) ? 'mist' : 'off';
+      statements.push({
+        ...base,
+        type: 'coolant',
+        mode,
       });
       continue;
     }

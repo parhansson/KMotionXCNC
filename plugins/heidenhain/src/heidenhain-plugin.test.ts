@@ -10,9 +10,13 @@ import {
   parseGcodeToProgram,
 } from '@kmxcnc/plugin-rs274';
 import {
+  HEIDENHAIN_KLARTEXT_CAPABILITIES,
+  emitHeidenhainFromProgram,
+  heidenhainAstToProgram,
   heidenhainDialect,
   heidenhainPlugin,
   heidenhainPostProcessor,
+  parseHeidenhainToAst,
   parseHeidenhainToIgm,
 } from './index.js';
 
@@ -165,5 +169,448 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(backToRs274.code).toContain('O20');
     expect(backToRs274.code).toContain('M99');
     expect(backToRs274.code).toContain('G83');
+  });
+
+  it('converts CYCL DEF 220 (explicit CYCL CALL & auto-flush), 251/4, and 252/5 into IgmProgram cycles and round-trips to Klartext', () => {
+    expect(HEIDENHAIN_KLARTEXT_CAPABILITIES.cycles).toEqual(
+      expect.arrayContaining(['drill', 'peck_drill', 'bolt_circle', 'rect_pocket', 'circ_pocket']),
+    );
+
+    const src = [
+      '0 BEGIN PGM CYCLES_IR MM',
+      '1 TOOL CALL 1 Z S6000',
+      '2 CYCL DEF 200 DRILLING',
+      '  Q200=+2',
+      '  Q201=-12',
+      '  Q202=+4',
+      '  Q203=+0',
+      '  Q204=+10',
+      '  Q206=+180',
+      '3 CYCL DEF 220 POLAR PATTERN',
+      '  Q216=+50',
+      '  Q217=+40',
+      '  Q244=+60',
+      '  Q245=+15',
+      '  Q241=+6',
+      '  Q247=+60',
+      // No explicit CYCL CALL here — tests pendingAutoCycle220 auto-flush before next statement!
+      '4 L X+80 Y+30 Z+5 R0 FMAX',
+      '5 CYCL DEF 251 RECTANGULAR POCKET',
+      '  Q218=+40',
+      '  Q219=+24',
+      '  Q220=+4',
+      '  Q200=+2',
+      '  Q201=-8',
+      '  Q202=+2',
+      '  Q203=+0',
+      '  Q206=+120',
+      '  Q207=+450',
+      '6 CYCL CALL',
+      '7 CYCL DEF 252 CIRCULAR POCKET',
+      '  Q223=+30',
+      '  Q200=+2',
+      '  Q201=-6',
+      '  Q202=+3',
+      '  Q203=+0',
+      '  Q206=+100',
+      '  Q207=+400',
+      '8 L X+120 Y+50 R0 FMAX M99',
+      '9 END PGM CYCLES_IR MM',
+    ].join('\n');
+
+    const ast = parseHeidenhainToAst(src);
+    expect(ast.warnings).toHaveLength(0);
+
+    const prog = heidenhainAstToProgram(ast);
+    const cycleOps = prog.main.filter((op) => op.type === 'cycle');
+    expect(cycleOps).toHaveLength(3);
+
+    // 1. Bolt circle (auto-flushed from CYCL DEF 220)
+    const bcOp = cycleOps[0]!;
+    expect(bcOp.type === 'cycle' && bcOp.cycle.kind).toBe('bolt_circle');
+    if (bcOp.type === 'cycle' && bcOp.cycle.kind === 'bolt_circle') {
+      expect(bcOp.cycle.centerX).toEqual({ type: 'number', value: 50 });
+      expect(bcOp.cycle.centerY).toEqual({ type: 'number', value: 40 });
+      expect(bcOp.cycle.radius).toEqual({ type: 'number', value: 30 });
+      expect(bcOp.cycle.startAngleDeg).toEqual({ type: 'number', value: 15 });
+      expect(bcOp.cycle.holeCount).toEqual({ type: 'number', value: 6 });
+      expect(bcOp.cycle.angleStepDeg).toEqual({ type: 'number', value: 60 });
+      expect(bcOp.cycle.drill.kind).toBe('peck_drill');
+    }
+
+    // 2. Rectangular pocket (CYCL DEF 251 at current position (80, 30))
+    const rpOp = cycleOps[1]!;
+    expect(rpOp.type === 'cycle' && rpOp.cycle.kind).toBe('rect_pocket');
+    if (rpOp.type === 'cycle' && rpOp.cycle.kind === 'rect_pocket') {
+      expect(rpOp.cycle.centerX).toEqual({ type: 'number', value: 80 });
+      expect(rpOp.cycle.centerY).toEqual({ type: 'number', value: 30 });
+      expect(rpOp.cycle.lengthX).toEqual({ type: 'number', value: 40 });
+      expect(rpOp.cycle.widthY).toEqual({ type: 'number', value: 24 });
+      expect(rpOp.cycle.cornerRadius).toEqual({ type: 'number', value: 4 });
+      expect(rpOp.cycle.depth).toEqual({ type: 'number', value: -8 });
+      expect(rpOp.cycle.stepDown).toEqual({ type: 'number', value: 2 });
+      expect(rpOp.cycle.plungeFeed).toEqual({ type: 'number', value: 120 });
+      expect(rpOp.cycle.feed).toEqual({ type: 'number', value: 450 });
+    }
+
+    // 3. Circular pocket (CYCL DEF 252 triggered via L X+120 Y+50 M99)
+    const cpOp = cycleOps[2]!;
+    expect(cpOp.type === 'cycle' && cpOp.cycle.kind).toBe('circ_pocket');
+    if (cpOp.type === 'cycle' && cpOp.cycle.kind === 'circ_pocket') {
+      expect(cpOp.cycle.centerX).toEqual({ type: 'number', value: 120 });
+      expect(cpOp.cycle.centerY).toEqual({ type: 'number', value: 50 });
+      expect(cpOp.cycle.radius).toEqual({ type: 'number', value: 15 });
+      expect(cpOp.cycle.depth).toEqual({ type: 'number', value: -6 });
+      expect(cpOp.cycle.stepDown).toEqual({ type: 'number', value: 3 });
+      expect(cpOp.cycle.plungeFeed).toEqual({ type: 'number', value: 100 });
+      expect(cpOp.cycle.feed).toEqual({ type: 'number', value: 400 });
+    }
+
+    // Round-trip back to Klartext
+    const emitted = emitHeidenhainFromProgram(prog);
+    expect(emitted.warnings).toHaveLength(0);
+    expect(emitted.code).toContain('CYCL DEF 200 DRILLING');
+    expect(emitted.code).toContain('CYCL DEF 220 POLAR PATTERN');
+    expect(emitted.code).toContain('Q244=60');
+    expect(emitted.code).toContain('Q245=+15');
+    expect(emitted.code).toContain('Q241=6');
+    expect(emitted.code).toContain('Q247=+60');
+    expect(emitted.code).toContain('CYCL DEF 251 RECTANGULAR POCKET');
+    expect(emitted.code).toContain('Q218=40');
+    expect(emitted.code).toContain('Q219=24');
+    expect(emitted.code).toContain('Q220=4');
+    expect(emitted.code).toContain('CYCL DEF 252 CIRCULAR POCKET');
+    expect(emitted.code).toContain('Q223=30');
+
+    // Re-parse emitted Klartext cleanly with zero warnings
+    const reparsedAst = parseHeidenhainToAst(emitted.code);
+    expect(reparsedAst.warnings).toHaveLength(0);
+    const reparsedProg = heidenhainAstToProgram(reparsedAst);
+    const reparsedCycles = reparsedProg.main.filter((op) => op.type === 'cycle');
+    expect(reparsedCycles).toHaveLength(3);
+    expect(reparsedCycles.map((op) => (op.type === 'cycle' ? op.cycle.kind : ''))).toEqual([
+      'bolt_circle',
+      'rect_pocket',
+      'circ_pocket',
+    ]);
+
+    // Legacy CYCL DEF 4 (rect pocket) & CYCL DEF 5 (circ pocket) + legacy Q222/Q224/Q225 on 220
+    const legacySrc = [
+      '0 BEGIN PGM LEGACY_CYCL MM',
+      '1 L X+10 Y+20 R0 FMAX',
+      '2 CYCL DEF 4.0 POCKET MILLING',
+      '3 CYCL DEF 4.1 SET UP 2',
+      '4 CYCL DEF 4.2 DEPTH -5',
+      '5 CYCL DEF 4.3 PLNGNG 2.5',
+      '6 CYCL DEF 4.4 X 30',
+      '7 CYCL DEF 4.5 Y 16',
+      '8 CYCL DEF 4.6 F 350',
+      '9 CYCL CALL',
+      '10 CYCL DEF 5.0 CIRCULAR POCKET',
+      '11 CYCL DEF 5.1 SET UP 2',
+      '12 CYCL DEF 5.2 DEPTH -4',
+      '13 CYCL DEF 5.3 PLNGNG 2',
+      '14 CYCL DEF 5.4 RADIUS 12',
+      '15 CYCL DEF 5.5 F 300',
+      '16 M99',
+      '17 END PGM LEGACY_CYCL MM',
+    ].join('\n');
+    const legacyProg = heidenhainAstToProgram(parseHeidenhainToAst(legacySrc));
+    const legacyCycles = legacyProg.main.filter((op) => op.type === 'cycle');
+    expect(legacyCycles).toHaveLength(2);
+    if (legacyCycles[0]?.type === 'cycle' && legacyCycles[0].cycle.kind === 'rect_pocket') {
+      expect(legacyCycles[0].cycle.centerX).toEqual({ type: 'number', value: 10 });
+      expect(legacyCycles[0].cycle.centerY).toEqual({ type: 'number', value: 20 });
+      expect(legacyCycles[0].cycle.lengthX).toEqual({ type: 'number', value: 30 });
+      expect(legacyCycles[0].cycle.widthY).toEqual({ type: 'number', value: 16 });
+    } else {
+      expect.unreachable('Expected rect_pocket from CYCL DEF 4');
+    }
+    if (legacyCycles[1]?.type === 'cycle' && legacyCycles[1].cycle.kind === 'circ_pocket') {
+      expect(legacyCycles[1].cycle.radius).toEqual({ type: 'number', value: 12 });
+      expect(legacyCycles[1].cycle.depth).toEqual({ type: 'number', value: -4 });
+    } else {
+      expect.unreachable('Expected circ_pocket from CYCL DEF 5');
+    }
+  });
+
+  it('round-trips polar (CC/LP/CP), inline labels (FN 9..12 / section repeat), and transforms (CYCL DEF 7/8/10) through IgmProgram', () => {
+    expect(HEIDENHAIN_KLARTEXT_CAPABILITIES.polar).toBe(true);
+    expect(HEIDENHAIN_KLARTEXT_CAPABILITIES.transforms).toBe(true);
+    expect(HEIDENHAIN_KLARTEXT_CAPABILITIES.incrementalArcs).toBe(true);
+
+    const src = [
+      '0 BEGIN PGM FULL_IR MM',
+      '1 CYCL DEF 7.0 DATUM SHIFT',
+      '2 CYCL DEF 7.1 X+10',
+      '3 CYCL DEF 7.2 Y+20',
+      '4 CYCL DEF 8.0 MIRRORING',
+      '5 CYCL DEF 8.1 X',
+      '6 CYCL DEF 10.0 ROTATION',
+      '7 CYCL DEF 10.1 ROT+45',
+      '8 CC X+30 Y+30',
+      '9 LP PR+15 PA+0 R0 FMAX',
+      '10 CP IPA+90 IZ-2 DR+ R0 F400',
+      '11 Q1 = 0',
+      '12 LBL 1',
+      '13 Q1 = Q1 + 1',
+      '14 L IX+5 R0 F500',
+      '15 FN 12: IF +Q1 LT +3 GOTO LBL 1',
+      '16 LBL 2',
+      '17 L IY+4 R0 F500',
+      '18 CALL LBL 2 REP 2',
+      '19 M30',
+      '20 LBL 10',
+      '21 L IX+2 R0 F500',
+      '22 LBL 0',
+      '23 END PGM FULL_IR MM',
+    ].join('\n');
+
+    const prog = heidenhainAstToProgram(parseHeidenhainToAst(src));
+    // LBL 1 and LBL 2 are inline labels (no LBL 0), LBL 10 is a subroutine
+    expect(prog.subroutines.map((s) => s.id)).toEqual([10]);
+    expect(prog.main.filter((op) => op.type === 'label').map((op) => op.type === 'label' && op.id)).toEqual([
+      1,
+      2,
+    ]);
+    expect(prog.main.some((op) => op.type === 'if_goto' && op.op === '<' && op.targetLabel === 1)).toBe(true);
+    expect(
+      prog.main.some((op) => op.type === 'sub_call' && op.target === 2 && op.sectionRepeat === true),
+    ).toBe(true);
+    expect(prog.main.some((op) => op.type === 'pole')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'polar_linear')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'polar_arc')).toBe(true);
+    expect(prog.main.filter((op) => op.type === 'transform')).toHaveLength(3);
+
+    // Emit back to Heidenhain Klartext and re-parse with zero warnings
+    const emitted = emitHeidenhainFromProgram(prog);
+    expect(emitted.warnings).toHaveLength(0);
+    expect(emitted.code).toContain('CYCL DEF 7.0 DATUM SHIFT');
+    expect(emitted.code).toContain('CYCL DEF 8.0 MIRRORING');
+    expect(emitted.code).toContain('CYCL DEF 8.1 X');
+    expect(emitted.code).toContain('CYCL DEF 10.0 ROTATION');
+    expect(emitted.code).toContain('CYCL DEF 10.1 ROT+45');
+    expect(emitted.code).toContain('CC X+30 Y+30');
+    expect(emitted.code).toContain('LP PR+15 PA+0 R0 FMAX');
+    expect(emitted.code).toContain('CP IPA+90 IZ-2 DR+ R0 F400');
+    expect(emitted.code).toContain('FN 12: IF Q1 LT +3 GOTO LBL 1');
+    expect(emitted.code).toContain('CALL LBL 2 REP 2');
+
+    const reparsedAst = parseHeidenhainToAst(emitted.code);
+    expect(reparsedAst.warnings).toHaveLength(0);
+
+    // Compiling transforms to RS274 triggers automatic flattening with warning
+    const rs = heidenhainDialect.compileToRs274(src, 'structured');
+    expect(rs.usedMode).toBe('flattened');
+    expect(rs.fellBack).toBe(true);
+    expect(rs.warnings.some((w) => /transform/i.test(w))).toBe(true);
+  });
+
+  it('resolves CHF chamfer, RND corner rounding, CT tangential arc, and APPR LT / DEP LT moves', () => {
+    const src = [
+      '0 BEGIN PGM CONTOUR_FEATURES MM',
+      '1 TOOL CALL 1 Z S6000',
+      '2 L X+0 Y+0 Z+5 R0 FMAX',
+      '3 L Z-2 R0 F200',
+      '4 APPR LT X+10 Y+10 LEN+5 RL F400',
+      '5 L X+50 Y+10 F400',
+      '6 CHF 5',
+      '7 L X+50 Y+50 F400',
+      '8 RND R8 F300',
+      '9 L X+10 Y+50 F400',
+      '10 CT X+10 Y+30 F400',
+      '11 DEP LT LEN+5 F400',
+      '12 END PGM CONTOUR_FEATURES MM',
+    ].join('\n');
+
+    const ast = parseHeidenhainToAst(src);
+    expect(ast.warnings).toHaveLength(0);
+    expect(ast.statements.some((s) => s.type === 'chamfer')).toBe(true);
+    expect(ast.statements.some((s) => s.type === 'round_corner')).toBe(true);
+    expect(ast.statements.some((s) => s.type === 'tangential_arc')).toBe(true);
+    expect(ast.statements.some((s) => s.type === 'approach' && s.mode === 'LT')).toBe(true);
+    expect(ast.statements.some((s) => s.type === 'depart' && s.mode === 'LT')).toBe(true);
+
+    const res = parseHeidenhainToIgm(src);
+    expect(res.warnings).toHaveLength(0);
+    const segs = res.document.layers[0]!.segments;
+
+    // Chamfer between (10,10)->(50,10) and (50,10)->(50,50) trims corner to (45,10)->(50,15)
+    const chfSeg = segs.find(
+      (s) =>
+        s.type === 'line' &&
+        Math.abs(s.start.x - 45) < 1e-3 &&
+        Math.abs(s.start.y - 10) < 1e-3 &&
+        Math.abs(s.end.x - 50) < 1e-3 &&
+        Math.abs(s.end.y - 15) < 1e-3,
+    );
+    expect(chfSeg).toBeDefined();
+
+    // Rounding R8 between (50,15)->(50,50) and (50,50)->(10,50) creates CCW arc (50,42)->(42,50) centered at (42,42)
+    const arcs = segs.filter((s) => s.type === 'arc');
+    expect(arcs.length).toBeGreaterThanOrEqual(2);
+    const rndArc = arcs[0]!;
+    if (rndArc.type === 'arc') {
+      expect(rndArc.start.x).toBeCloseTo(50, 3);
+      expect(rndArc.start.y).toBeCloseTo(42, 3);
+      expect(rndArc.end.x).toBeCloseTo(42, 3);
+      expect(rndArc.end.y).toBeCloseTo(50, 3);
+      expect(rndArc.center.x).toBeCloseTo(42, 3);
+      expect(rndArc.center.y).toBeCloseTo(42, 3);
+      expect(rndArc.clockwise).toBe(false);
+    }
+
+    // CT tangential arc from (10,50) with incoming tangent (-1,0) to (10,30) => CCW semicircle centered at (10,40)
+    const ctArc = arcs[1]!;
+    if (ctArc.type === 'arc') {
+      expect(ctArc.center.x).toBeCloseTo(10, 3);
+      expect(ctArc.center.y).toBeCloseTo(40, 3);
+      expect(ctArc.end.x).toBeCloseTo(10, 3);
+      expect(ctArc.end.y).toBeCloseTo(30, 3);
+      expect(ctArc.clockwise).toBe(false);
+    }
+
+    // DEP LT departs tangentially from CT end (10,30) along (+1,0) by LEN 5 => (15,30) with comp cleared
+    const lastSeg = segs[segs.length - 1]!;
+    expect(lastSeg.type).toBe('line');
+    expect(lastSeg.end.x).toBeCloseTo(15, 3);
+    expect(lastSeg.end.y).toBeCloseTo(30, 3);
+    expect(lastSeg.comp).toBeUndefined();
+  });
+
+  it('parses, converts, evaluates, and round-trips CYCL DEF 207 (tap), 201 (bore), 253 (slot), 221 (hole_grid), 9 (dwell), 11 (scale), and M7/M8/M9 coolant', () => {
+    expect(HEIDENHAIN_KLARTEXT_CAPABILITIES.cycles).toEqual(
+      expect.arrayContaining(['tap', 'bore', 'slot', 'hole_grid']),
+    );
+
+    const src = [
+      '0 BEGIN PGM NEW_CYCLES MM',
+      '1 TOOL CALL 1 Z S1000',
+      '2 M8',
+      '3 CYCL DEF 11.0 SCALING',
+      '4 CYCL DEF 11.1 SCL+1',
+      '5 CYCL DEF 9.0 DWELL TIME',
+      '6 CYCL DEF 9.1 DWELL 1.5',
+      '7 CYCL CALL',
+      '8 CYCL DEF 207 RIGID TAPPING',
+      '  Q200=+2',
+      '  Q201=-12',
+      '  Q239=+1.25',
+      '  Q203=+0',
+      '  Q204=+10',
+      '9 L X+20 Y+20 R0 FMAX M99',
+      '10 CYCL DEF 201 REAMING',
+      '  Q200=+2',
+      '  Q201=-15',
+      '  Q206=+150',
+      '  Q211=+0.5',
+      '  Q208=+300',
+      '  Q203=+0',
+      '  Q204=+10',
+      '11 L X+40 Y+20 R0 FMAX M99',
+      '12 CYCL DEF 253 SLOT MILLING',
+      '  Q218=+30',
+      '  Q219=+10',
+      '  Q224=+0',
+      '  Q200=+2',
+      '  Q201=-6',
+      '  Q202=+3',
+      '  Q203=+0',
+      '  Q206=+120',
+      '  Q207=+400',
+      '13 L X+60 Y+40 R0 FMAX M99',
+      '14 CYCL DEF 200 DRILLING',
+      '  Q200=+2',
+      '  Q201=-8',
+      '  Q202=+4',
+      '  Q203=+0',
+      '  Q206=+200',
+      '15 CYCL DEF 221 CARTESIAN PATTERN',
+      '  Q225=+10',
+      '  Q226=+60',
+      '  Q237=+15',
+      '  Q238=+12',
+      '  Q242=+3',
+      '  Q243=+2',
+      '  Q224=+0',
+      '16 CYCL CALL',
+      '17 M9',
+      '18 END PGM NEW_CYCLES MM',
+    ].join('\n');
+
+    const ast = parseHeidenhainToAst(src);
+    expect(ast.warnings).toHaveLength(0);
+
+    const prog = heidenhainAstToProgram(ast);
+    expect(prog.main.some((op) => op.type === 'coolant' && op.mode === 'flood')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'coolant' && op.mode === 'off')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'transform' && op.kind === 'scale')).toBe(true);
+    expect(prog.main.some((op) => op.type === 'dwell')).toBe(true);
+
+    const cycleKinds = prog.main
+      .filter((op) => op.type === 'cycle')
+      .map((op) => (op.type === 'cycle' ? op.cycle.kind : ''));
+    expect(cycleKinds).toEqual(['tap', 'bore', 'slot', 'hole_grid']);
+
+    // Evaluate cleanly to IGM segments
+    const evaluated = parseHeidenhainToIgm(src);
+    expect(evaluated.warnings).toHaveLength(0);
+    expect(evaluated.document.layers[0]!.segments.length).toBeGreaterThan(10);
+
+    // Round-trip back to Klartext and re-parse with zero warnings
+    const emitted = emitHeidenhainFromProgram(prog);
+    expect(emitted.warnings).toHaveLength(0);
+    expect(emitted.code).toContain('M8');
+    expect(emitted.code).toContain('M9');
+    expect(emitted.code).toContain('CYCL DEF 11.0 SCALING');
+    expect(emitted.code).toContain('CYCL DEF 9.0 DWELL TIME');
+    expect(emitted.code).toContain('CYCL DEF 207 RIGID TAPPING');
+    expect(emitted.code).toContain('CYCL DEF 201 REAMING');
+    expect(emitted.code).toContain('CYCL DEF 253 SLOT MILLING');
+    expect(emitted.code).toContain('CYCL DEF 221 CARTESIAN PATTERN');
+
+    const reparsedAst = parseHeidenhainToAst(emitted.code);
+    expect(reparsedAst.warnings).toHaveLength(0);
+    const reparsedProg = heidenhainAstToProgram(reparsedAst);
+    const reparsedCycleKinds = reparsedProg.main
+      .filter((op) => op.type === 'cycle')
+      .map((op) => (op.type === 'cycle' ? op.cycle.kind : ''));
+    expect(reparsedCycleKinds).toEqual(['tap', 'bore', 'slot', 'hole_grid']);
+  });
+
+  it('parses and evaluates iTNC 530 inline Q-parameter formulas with trig and math functions', () => {
+    const src = [
+      '0 BEGIN PGM FORMULA_TEST MM',
+      '1 Q2 = 20',
+      '2 Q1 = Q2 * SIN(30) + 5',
+      '3 Q3 = SQRT(ABS(-16)) + COS(60) * 10',
+      '4 L X+Q1 Y+Q3 Z+0 R0 F500',
+      '5 END PGM FORMULA_TEST MM',
+    ].join('\n');
+
+    const ast = parseHeidenhainToAst(src);
+    expect(ast.warnings).toHaveLength(0);
+
+    const prog = heidenhainAstToProgram(ast);
+    const q1Assign = prog.main.find((op) => op.type === 'param_assign' && op.target === 1);
+    expect(q1Assign).toBeDefined();
+    expect(q1Assign?.type === 'param_assign' && q1Assign.expr.type).toBe('binary');
+
+    const res = parseHeidenhainToIgm(src);
+    expect(res.warnings).toHaveLength(0);
+    // Q1 = 20 * 0.5 + 5 = 15; Q3 = sqrt(16) + 0.5 * 10 = 9
+    expect(res.qParams[1]).toBeCloseTo(15, 6);
+    expect(res.qParams[3]).toBeCloseTo(9, 6);
+    expect(res.document.bounds.max.x).toBeCloseTo(15, 4);
+    expect(res.document.bounds.max.y).toBeCloseTo(9, 4);
+
+    // Round-trip formula back through Klartext emitter & parser
+    const emitted = emitHeidenhainFromProgram(prog);
+    expect(emitted.warnings).toHaveLength(0);
+    expect(emitted.code).toContain('SIN(30)');
+    const reparsed = parseHeidenhainToIgm(emitted.code);
+    expect(reparsed.warnings).toHaveLength(0);
+    expect(reparsed.qParams[1]).toBeCloseTo(15, 6);
+    expect(reparsed.qParams[3]).toBeCloseTo(9, 6);
   });
 });

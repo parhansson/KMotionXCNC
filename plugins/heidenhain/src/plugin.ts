@@ -10,14 +10,14 @@ import { heidenhainLanguageExtension } from './language.js';
 import { parseHeidenhainToAst } from './parser.js';
 import { HeidenhainPostProcessor } from './postprocessor.js';
 import {
+  compileProgramToRs274,
+  type CompileProgramToRs274Mode,
+} from '@kmxcnc/plugin-rs274';
+import {
   HEIDENHAIN_KLARTEXT_CAPABILITIES,
   emitHeidenhainFromProgram,
   heidenhainAstToProgram,
 } from './program-bridge.js';
-import {
-  transpileHeidenhainToGcode,
-  type HeidenhainTranspileMode,
-} from './transpiler.js';
 
 export class HeidenhainPluginPostProcessor
   extends HeidenhainPostProcessor
@@ -80,18 +80,10 @@ export const heidenhainDialect: PluginDialect = {
     };
   },
   compileToRs274(source: string, mode?: string) {
-    const ast = parseHeidenhainToAst(source);
-    const requested: HeidenhainTranspileMode =
+    const program = heidenhainAstToProgram(parseHeidenhainToAst(source));
+    const requested: CompileProgramToRs274Mode =
       mode === 'flattened' ? 'flattened' : 'structured';
-    const res = transpileHeidenhainToGcode(ast, { mode: requested });
-    return {
-      gcode: res.gcode,
-      lineMap: res.lineMap,
-      requestedMode: res.requestedMode,
-      usedMode: res.usedMode,
-      fellBack: res.fellBack,
-      warnings: res.warnings,
-    };
+    return compileProgramToRs274(program, { mode: requested });
   },
   capabilities: HEIDENHAIN_KLARTEXT_CAPABILITIES,
   parseToProgram(source: string) {

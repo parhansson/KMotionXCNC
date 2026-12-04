@@ -62,6 +62,8 @@ export interface PrototrakMillNode extends PrototrakBaseNode {
   rapid?: boolean;
   /** True if coordinates were incremental (`XI`/`YI`/`ZI` or `G91`). */
   incremental?: boolean;
+  /** Optional corner rounding radius (`CR` / `CONRAD`) to blend into next mill segment. */
+  cornerRadius?: number;
 }
 
 export interface PrototrakArcNode extends PrototrakBaseNode {
@@ -111,6 +113,7 @@ export interface PrototrakRectPocketNode extends PrototrakBaseNode {
   zEnd: number;
   zStep?: number;
   cornerRadius?: number;
+  finishAllowance?: number;
   clockwise: boolean;
   feed?: number;
   feedZ?: number;
@@ -126,6 +129,7 @@ export interface PrototrakCircPocketNode extends PrototrakBaseNode {
   zRapid?: number;
   zEnd: number;
   zStep?: number;
+  finishAllowance?: number;
   clockwise: boolean;
   feed?: number;
   feedZ?: number;
@@ -147,6 +151,7 @@ export interface PrototrakFrameNode extends PrototrakBaseNode {
   zRapid?: number;
   zEnd: number;
   zStep?: number;
+  finishAllowance?: number;
   clockwise: boolean;
   comp?: RadiusCompMode;
   feed?: number;
@@ -187,6 +192,16 @@ export interface PrototrakSpindleNode extends PrototrakBaseNode {
   speed?: number;
 }
 
+export interface PrototrakCoolantNode extends PrototrakBaseNode {
+  type: 'coolant';
+  mode: 'flood' | 'mist' | 'off';
+}
+
+export interface PrototrakDwellNode extends PrototrakBaseNode {
+  type: 'dwell';
+  seconds: number;
+}
+
 export interface PrototrakProgramEndNode extends PrototrakBaseNode {
   type: 'program_end';
   code?: number;
@@ -216,6 +231,8 @@ export type PrototrakStatement =
   | PrototrakMirrorNode
   | PrototrakToolChangeNode
   | PrototrakSpindleNode
+  | PrototrakCoolantNode
+  | PrototrakDwellNode
   | PrototrakProgramEndNode
   | PrototrakCommentNode
   | PrototrakUnknownNode;

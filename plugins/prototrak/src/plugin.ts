@@ -5,6 +5,7 @@ import type {
   PluginDialect,
   PluginPostProcessor,
 } from '@kmxcnc/plugin-sdk';
+import { compileProgramToRs274 } from '@kmxcnc/plugin-rs274';
 import { evaluatePrototrakToIgm } from './evaluator.js';
 import { prototrakLanguageExtension } from './language.js';
 import { parsePrototrakToAst } from './parser.js';
@@ -14,10 +15,6 @@ import {
   emitPrototrakFromProgram,
   prototrakAstToProgram,
 } from './program-bridge.js';
-import {
-  transpilePrototrakToGcode,
-  type PrototrakTranspileMode,
-} from './transpiler.js';
 
 export class PrototrakPluginPostProcessor
   extends PrototrakPostProcessor
@@ -57,18 +54,10 @@ export const prototrakDialect: PluginDialect = {
     };
   },
   compileToRs274(source: string, mode?: string) {
-    const ast = parsePrototrakToAst(source);
-    const requested: PrototrakTranspileMode =
-      mode === 'flattened' ? 'flattened' : 'structured';
-    const res = transpilePrototrakToGcode(ast, { mode: requested });
-    return {
-      gcode: res.gcode,
-      lineMap: res.lineMap,
-      requestedMode: res.requestedMode,
-      usedMode: res.usedMode,
-      fellBack: res.fellBack,
-      warnings: res.warnings,
-    };
+    return compileProgramToRs274(
+      prototrakAstToProgram(parsePrototrakToAst(source)),
+      { mode: mode === 'flattened' ? 'flattened' : 'structured' },
+    );
   },
   capabilities: PROTOTRAK_MX3_CAPABILITIES,
   parseToProgram(source: string) {

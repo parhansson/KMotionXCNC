@@ -134,8 +134,8 @@ export type IgmOp =
 ### 2.3 Semantiska cykler (`IgmCycleSpec`)
 Neutrala cykler med kanoniska enheter (`mm`, `mm/min`, `s`):
 
-- **Fas 1 (implementerat):** `drill` (`G81`/`G82` ↔ `CYCL DEF 200` utan peck) och `peck_drill` (`G83`/`G73` ↔ `CYCL DEF 200` med `Q202`).
-- **Planerat (Fas 2+):** `rect_pocket` (`CYCL DEF 4/251`), `circ_pocket` (`CYCL DEF 5/252`), hålcirkel (`CYCL DEF 220`), gängning (`G84`/`CYCL DEF 207`), uppborrning (`G85–G89`).
+- **Implementerat:** `drill` (`G81`/`G82` ↔ `CYCL DEF 200` utan peck), `peck_drill` (`G83`/`G73` ↔ `CYCL DEF 200` med `Q202`), `bolt_circle` (`CYCL DEF 220` ↔ `G100`), `rect_pocket` (`CYCL DEF 4/251` ↔ ProtoTRAK), `circ_pocket` (`CYCL DEF 5/252` ↔ ProtoTRAK).
+- **Planerat:** gängning (`G84`/`CYCL DEF 207`), uppborrning (`G85–G89`).
 
 ### 2.4 Programcontainer (`IgmProgram`)
 ```ts
@@ -236,10 +236,15 @@ Den generiska motorn `convertProgramBetweenDialects` (`apps/web/src/lib/dialect-
    - `apps/web/src/lib/dialect-converter.ts` (`listConvertTargets`, `convertProgramBetweenDialects`)
    - **`Convert`**-meny i `GcodeEditorPanel` / `CncWorkspaceView` samt strukturerad `.ngc → .h` i `ImportCamView`
 
+### Fas 2 & 3 — Klart ✅
+6. **Generisk RS274-kompilering & borttagna dialekt-transpilers:**
+   - `compileProgramToRs274` i `plugins/rs274/src/rs274-emitter.ts` ersätter både `plugins/prototrak/src/transpiler.ts` och `plugins/heidenhain/src/transpiler.ts` (båda filerna borttagna).
+7. **Semantiska cykler i `IgmProgram`:**
+   - `bolt_circle`, `rect_pocket` och `circ_pocket` i `packages/igm/src/program.ts`, `packages/cam-engine/src/program-evaluator.ts` (utvärdering + partiell in-place lowering), Heidenhain (`CYCL DEF 4/5/220/251/252`) och ProtoTRAK.
+8. **Polära rörelser, villkorligt flöde & koordinattransformationer:**
+   - `pole` (`CC`), `polar_linear` (`LP`), `polar_arc` (`CP`) med strukturerad `#4901–#4910`-emission till KMotionX RS274.
+   - `label`, `if_goto` (`FN 9–12`), `sub_call.sectionRepeat` (bakåt-upprepning `CALL LBL n REP m`) och `transform` (`datum_shift` / `mirror` / `rotation` — `CYCL DEF 7/8/10`) med automatisk lowering när måldialekten saknar stöd.
+
 ### Kvar till senare faser (Roadmap)
-- **Fickfräsning & avancerade cykler:** `rect_pocket` (`CYCL DEF 4 / 251`), `circ_pocket` (`CYCL DEF 5 / 252`), hålcirkel (`CYCL DEF 220`), gängning (`G84` / `CYCL DEF 207`), uppborrning (`G85–G89`).
-- **Polära rörelser i `IgmProgram`:** `LP`/`CP` (och Fanuc `G16`/`G15`) som egna strukturerade opkoder med automatisk lowering till kartesiska `#`-uttryck eller platta segment.
-- **Villkorligt kontrollflöde & loopar:** `IF ... GOTO` (`FN 9–12` i Heidenhain, `IF [...] GOTO` i Fanuc Macro B) och `WHILE [...] DO/END` med partiell utrullning till mål som saknar villkorliga hopp (som KMotionX `rs274ngc`).
-- **Koordinattransformationer:** Rotation (`CYCL DEF 10` / `G68`), spegling (`CYCL DEF 8` / `G51.1`), skalning (`CYCL DEF 11` / `G51`) och datumskifte (`CYCL DEF 7` / `G52`).
-- **Ersätta kvarvarande specialfall i `plugins/heidenhain/src/transpiler.ts`:** När fickfräsning, polärt och `FN 9–12` finns i `IgmProgram` kan hela `transpiler.ts` ersättas av den generiska `convertProgramBetweenDialects`-motorn.
+- **Fler cykler:** gängning (`G84` / `CYCL DEF 207`), uppborrning (`G85–G89`), `WHILE [...] DO/END`-loopar och skalning (`CYCL DEF 11` / `G51`).
 - **Nya dialektplugins (t.ex. `@kmxcnc/plugin-fanuc`):** Fanuc Macro B (`O<n>`, `M98 P.. L..`, `G65 P.. A.. B..`, `#1–#33` lokala argument, `WHILE/DO/END`, `G81–G84`) kopplas direkt på samma `PluginDialect`-kontrakt utan ändringar i kärnan eller UI:t.

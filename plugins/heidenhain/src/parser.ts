@@ -1,4 +1,6 @@
 import type {
+  ApproachDepartMode,
+  ApproachNode,
   ArcDirection,
   ArcMoveNode,
   ArcRadiusMoveNode,
@@ -6,14 +8,17 @@ import type {
   BeginPgmNode,
   BlkFormNode,
   CallLabelNode,
+  ChamferNode,
   CircleCenterNode,
   CyclCallNode,
   CyclDefNode,
+  DepartNode,
   EndPgmNode,
   FnCompareOp,
   FnConditionalGotoNode,
   FnMathOp,
   HeidenhainExpr,
+  HeidenhainMathFn,
   HeidenhainProgram,
   HeidenhainStatement,
   HeidenhainUnit,
@@ -23,17 +28,31 @@ import type {
   MCodeNode,
   PolarArcMoveNode,
   PolarLinearMoveNode,
+  PolarTangentialArcNode,
   QParamAssignNode,
   RadiusComp,
+  RoundCornerNode,
+  TangentialArcNode,
   ToolCallNode,
 } from './ast';
 
 // ---------------------------------------------------------------------------
-// Expression parser (numbers, Q<n>, unary +/-, binary + - * /, parentheses)
+// Expression parser (numbers, Q<n>, math calls, unary +/-, binary + - * /, parens)
 // ---------------------------------------------------------------------------
 
+const MATH_FN_MAP: Record<string, HeidenhainMathFn> = {
+  SIN: 'sin',
+  COS: 'cos',
+  TAN: 'tan',
+  ASIN: 'asin',
+  ACOS: 'acos',
+  ATAN: 'atan',
+  SQRT: 'sqrt',
+  ABS: 'abs',
+};
+
 interface ExprToken {
-  kind: 'num' | 'qparam' | 'op' | 'lparen' | 'rparen';
+  kind: 'num' | 'qparam' | 'ident' | 'op' | 'lparen' | 'rparen' | 'comma';
   text: string;
   value?: number;
 }
@@ -59,20 +78,36 @@ function tokenizeExpr(input: string): ExprToken[] {
       i++;
       continue;
     }
+    if (ch === ',') {
+      tokens.push({ kind: 'comma', text: ',' });
+      i++;
+      continue;
+    }
     if (ch === '+' || ch === '-' || ch === '*' || ch === '/') {
       tokens.push({ kind: 'op', text: ch });
       i++;
       continue;
     }
-    if (ch === 'Q' || ch === 'q') {
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_') {
       let j = i + 1;
-      while (j < s.length && s[j]! >= '0' && s[j]! <= '9') j++;
-      if (j > i + 1) {
-        const idx = Number.parseInt(s.slice(i + 1, j), 10);
-        tokens.push({ kind: 'qparam', text: s.slice(i, j), value: idx });
-        i = j;
-        continue;
+      while (
+        j < s.length &&
+        ((s[j]! >= 'A' && s[j]! <= 'Z') ||
+          (s[j]! >= 'a' && s[j]! <= 'z') ||
+          (s[j]! >= '0' && s[j]! <= '9') ||
+          s[j]! === '_')
+      ) {
+        j++;
       }
+      const word = s.slice(i, j);
+      const qm = /^Q(\d+)$/i.exec(word);
+      if (qm) {
+        tokens.push({ kind: 'qparam', text: word, value: Number.parseInt(qm[1]!, 10) });
+      } else {
+        tokens.push({ kind: 'ident', text: word.toUpperCase() });
+      }
+      i = j;
+      continue;
     }
     if ((ch >= '0' && ch <= '9') || ch === '.') {
       let j = i;
@@ -180,6 +215,32 @@ class ExprParser {
     if (t.kind === 'qparam') {
       this.consume();
       return { type: 'qparam', index: t.value ?? 0 };
+    }
+    if (t.kind === 'ident') {
+      const fn = MATH_FN_MAP[t.text];
+      if (!fn) {
+        throw new Error(`Unknown function "${t.text}" in expression`);
+      }
+      this.consume();
+      const open = this.peek();
+      if (!open || open.kind !== 'lparen') {
+        throw new Error(`Expected "(" after function "${t.text}"`);
+      }
+      this.consume();
+      const args: HeidenhainExpr[] = [];
+      if (this.peek()?.kind !== 'rparen') {
+        args.push(this.parseAddSub());
+        while (this.peek()?.kind === 'comma') {
+          this.consume();
+          args.push(this.parseAddSub());
+        }
+      }
+      const close = this.peek();
+      if (!close || close.kind !== 'rparen') {
+        throw new Error(`Missing closing parenthesis for function "${t.text}"`);
+      }
+      this.consume();
+      return { type: 'call', fn, args };
     }
     if (t.kind === 'lparen') {
       this.consume();
@@ -758,6 +819,310 @@ function parsePolarArcMove(tokens: string[], line: number, warnings: string[]): 
   return applyMotionTail(node, tail);
 }
 
+function parseChamfer(tokens: string[], line: number, warnings: string[]): ChamferNode {
+  let length: HeidenhainExpr = { type: 'number', value: 0 };
+  const tail: MotionTail = { mCodes: [] };
+
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    const next = tokens[i + 1];
+
+    const consumed = parseMotionTailToken(tok, next, tail, line, warnings);
+    if (consumed > 0) {
+      i += consumed;
+      continue;
+    }
+
+    const expr = tryParseExpr(tok, line, warnings);
+    if (expr) {
+      length = expr;
+    }
+    i++;
+  }
+
+  return {
+    type: 'chamfer',
+    line,
+    length,
+    ...(tail.feedRate ? { feedRate: tail.feedRate } : {}),
+  };
+}
+
+function parseRoundCorner(tokens: string[], line: number, warnings: string[]): RoundCornerNode {
+  let radius: HeidenhainExpr = { type: 'number', value: 0 };
+  const tail: MotionTail = { mCodes: [] };
+
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    const next = tokens[i + 1];
+
+    const consumed = parseMotionTailToken(tok, next, tail, line, warnings);
+    if (consumed > 0) {
+      i += consumed;
+      continue;
+    }
+
+    if (/^R(?![0LR]$)(.+)?$/i.test(tok)) {
+      let rawVal = tok.slice(1);
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      const expr = tryParseExpr(rawVal, line, warnings);
+      if (expr) radius = expr;
+      i++;
+      continue;
+    }
+
+    const expr = tryParseExpr(tok, line, warnings);
+    if (expr) radius = expr;
+    i++;
+  }
+
+  return {
+    type: 'round_corner',
+    line,
+    radius,
+    ...(tail.feedRate ? { feedRate: tail.feedRate } : {}),
+  };
+}
+
+function parseTangentialArc(tokens: string[], line: number, warnings: string[]): TangentialArcNode {
+  const node: TangentialArcNode = {
+    type: 'tangential_arc',
+    line,
+    incremental: {},
+  };
+  const tail: MotionTail = { mCodes: [] };
+
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    const next = tokens[i + 1];
+
+    const consumed = parseMotionTailToken(tok, next, tail, line, warnings);
+    if (consumed > 0) {
+      i += consumed;
+      continue;
+    }
+
+    const m = /^(I)?([XYZ])(.+)?$/i.exec(tok);
+    if (m) {
+      const isInc = Boolean(m[1]);
+      const axis = m[2]!.toLowerCase() as 'x' | 'y' | 'z';
+      let rawVal = m[3];
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      if (rawVal) {
+        const expr = tryParseExpr(rawVal, line, warnings);
+        if (expr) {
+          node[axis] = expr;
+          if (isInc) node.incremental[axis] = true;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    warnings.push(`Line ${line}: unrecognized token "${tok}" in CT block`);
+    i++;
+  }
+
+  return applyMotionTail(node, tail);
+}
+
+function parsePolarTangentialArc(
+  tokens: string[],
+  line: number,
+  warnings: string[],
+): PolarTangentialArcNode {
+  const node: PolarTangentialArcNode = {
+    type: 'polar_tangential_arc',
+    line,
+    incrementalPr: false,
+    incrementalPa: false,
+  };
+  const tail: MotionTail = { mCodes: [] };
+
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    const next = tokens[i + 1];
+
+    const consumed = parseMotionTailToken(tok, next, tail, line, warnings);
+    if (consumed > 0) {
+      i += consumed;
+      continue;
+    }
+
+    const prMatch = /^(I)?PR(.+)?$/i.exec(tok);
+    if (prMatch) {
+      const isInc = Boolean(prMatch[1]);
+      let rawVal = prMatch[2];
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      if (rawVal) {
+        const expr = tryParseExpr(rawVal, line, warnings);
+        if (expr) {
+          node.pr = expr;
+          node.incrementalPr = isInc;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    const paMatch = /^(I)?PA(.+)?$/i.exec(tok);
+    if (paMatch) {
+      const isInc = Boolean(paMatch[1]);
+      let rawVal = paMatch[2];
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      if (rawVal) {
+        const expr = tryParseExpr(rawVal, line, warnings);
+        if (expr) {
+          node.pa = expr;
+          node.incrementalPa = isInc;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    const zMatch = /^(I)?Z(.+)?$/i.exec(tok);
+    if (zMatch) {
+      const isInc = Boolean(zMatch[1]);
+      let rawVal = zMatch[2];
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      if (rawVal) {
+        const expr = tryParseExpr(rawVal, line, warnings);
+        if (expr) {
+          node.z = expr;
+          node.incrementalZ = isInc;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    warnings.push(`Line ${line}: unrecognized token "${tok}" in CTP block`);
+    i++;
+  }
+
+  return applyMotionTail(node, tail);
+}
+
+function parseApproachOrDepart(
+  kind: 'approach' | 'depart',
+  tokens: string[],
+  line: number,
+  warnings: string[],
+): ApproachNode | DepartNode | undefined {
+  const modeToken = tokens[1]?.toUpperCase();
+  if (modeToken !== 'LT' && modeToken !== 'LN' && modeToken !== 'CT' && modeToken !== 'LCT') {
+    warnings.push(`Line ${line}: unrecognized ${kind.toUpperCase()} mode "${tokens[1] ?? ''}"`);
+    return undefined;
+  }
+  const mode: ApproachDepartMode = modeToken;
+  const node: ApproachNode | DepartNode = {
+    type: kind,
+    line,
+    mode,
+    incremental: {},
+  };
+  const tail: MotionTail = { mCodes: [] };
+
+  let i = 2;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    const next = tokens[i + 1];
+
+    const consumed = parseMotionTailToken(tok, next, tail, line, warnings);
+    if (consumed > 0) {
+      i += consumed;
+      continue;
+    }
+
+    const lenMatch = /^LEN(.+)?$/i.exec(tok);
+    if (lenMatch) {
+      let rawVal = lenMatch[1];
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      if (rawVal) {
+        const expr = tryParseExpr(rawVal, line, warnings);
+        if (expr) node.len = expr;
+      }
+      i++;
+      continue;
+    }
+
+    const ccaMatch = /^CCA(.+)?$/i.exec(tok);
+    if (ccaMatch) {
+      let rawVal = ccaMatch[1];
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      if (rawVal) {
+        const expr = tryParseExpr(rawVal, line, warnings);
+        if (expr) node.cca = expr;
+      }
+      i++;
+      continue;
+    }
+
+    if (/^R(?![0LR]$)(.+)?$/i.test(tok)) {
+      let rawVal = tok.slice(1);
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      const expr = tryParseExpr(rawVal, line, warnings);
+      if (expr) node.radius = expr;
+      i++;
+      continue;
+    }
+
+    const axisMatch = /^(I)?([XYZ])(.+)?$/i.exec(tok);
+    if (axisMatch) {
+      const isInc = Boolean(axisMatch[1]);
+      const axis = axisMatch[2]!.toLowerCase() as 'x' | 'y' | 'z';
+      let rawVal = axisMatch[3];
+      if (!rawVal && next !== undefined) {
+        rawVal = next;
+        i++;
+      }
+      if (rawVal) {
+        const expr = tryParseExpr(rawVal, line, warnings);
+        if (expr) {
+          node[axis] = expr;
+          if (isInc) node.incremental[axis] = true;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    warnings.push(`Line ${line}: unrecognized token "${tok}" in ${kind.toUpperCase()} ${mode} block`);
+    i++;
+  }
+
+  return applyMotionTail(node, tail);
+}
+
 function parseFnStatement(
   body: string,
   line: number,
@@ -1016,6 +1381,60 @@ function applyLegacyCycleSubLine(
         } else if (subNum === 5) cycle.params[207] = expr;
       }
     }
+    return;
+  }
+
+  // CYCL DEF 2: Tapping (2.1 SET UP, 2.2 DEPTH, 2.3 DWELL, 2.4 F)
+  if (cycle.cycleNumber === 2) {
+    const valMatch = /([+-]?(?:Q\d+|\d+(?:\.\d+)?))$/i.exec(rest.trim());
+    if (valMatch) {
+      const expr = tryParseExpr(valMatch[1]!, line, warnings);
+      if (expr) {
+        if (subNum === 1) cycle.params[200] = expr;
+        else if (subNum === 2) cycle.params[201] = expr;
+        else if (subNum === 3) cycle.params[211] = expr;
+        else if (subNum === 4) cycle.params[206] = expr;
+      }
+    }
+    return;
+  }
+
+  // CYCL DEF 3: Slot Milling (3.1 SET UP, 3.2 DEPTH, 3.3 PLNGNG, 3.4 F, 3.5 X, 3.6 Y)
+  if (cycle.cycleNumber === 3) {
+    const valMatch = /([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(
+      rest.replace(/^(?:SET\s*UP|DEPTH|PLNGNG|F|X|Y)\s*/i, '').trim(),
+    );
+    if (valMatch) {
+      const expr = tryParseExpr(valMatch[1]!, line, warnings);
+      if (expr) {
+        if (subNum === 1) cycle.params[200] = expr;
+        else if (subNum === 2) cycle.params[201] = expr;
+        else if (subNum === 3) cycle.params[202] = expr;
+        else if (subNum === 4) cycle.params[207] = expr;
+        else if (subNum === 5) cycle.params[218] = expr;
+        else if (subNum === 6) cycle.params[219] = expr;
+      }
+    }
+    return;
+  }
+
+  // CYCL DEF 9: Dwell Time (9.1 DWELL <sec>)
+  if (cycle.cycleNumber === 9) {
+    const cleaned = rest.replace(/^DWELL(?:\s+TIME)?\s*/i, '').trim();
+    if (cleaned) {
+      const expr = tryParseExpr(cleaned, line, warnings);
+      if (expr) cycle.dwellTime = expr;
+    }
+    return;
+  }
+
+  // CYCL DEF 11: Scaling Factor (11.1 SCL <factor> or 11.1 SCL+0.5)
+  if (cycle.cycleNumber === 11) {
+    const cleaned = rest.replace(/^SCL\s*/i, '').trim();
+    if (cleaned) {
+      const expr = tryParseExpr(cleaned, line, warnings);
+      if (expr) cycle.scaleFactor = expr;
+    }
   }
 }
 
@@ -1062,7 +1481,8 @@ export function parseHeidenhainToAst(source: string): HeidenhainProgram {
       const qCont = /^Q(\d+)\s*=\s*(.+)$/i.exec(body);
       if (qCont && activeCyclDef.cycleNumber >= 100) {
         const qNum = Number.parseInt(qCont[1]!, 10);
-        const expr = tryParseExpr(qCont[2]!, lineNum, warnings);
+        const rhsClean = qCont[2]!.replace(/\s*~\s*$/, '').trim();
+        const expr = tryParseExpr(rhsClean, lineNum, warnings);
         if (expr) {
           activeCyclDef.params[qNum] = expr;
         }
@@ -1222,12 +1642,18 @@ export function parseHeidenhainToAst(source: string): HeidenhainProgram {
           name,
           params: {},
         };
-        // Check for inline parameters on CYCL DEF 7 / 8 / 10 (e.g. "CYCL DEF 7 DATUM SHIFT X+10 Y+20")
+        // Check for inline parameters on CYCL DEF 7 / 9 / 10 / 11
         if (cycleNumber === 7 && /\b[XYZ][+-]?(?:Q\d+|\d)/i.test(name)) {
           applyLegacyCycleSubLine(node, 1, name, lineNum, warnings);
+        } else if (cycleNumber === 9 && /\bDWELL\s+[+-]?(?:Q\d+|\d)/i.test(name)) {
+          const dwellPart = /\bDWELL\s+([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(name);
+          if (dwellPart) applyLegacyCycleSubLine(node, 1, dwellPart[1]!, lineNum, warnings);
         } else if (cycleNumber === 10 && /\bI?ROT\s*[+-]?(?:Q\d+|\d)/i.test(name)) {
           const rotPart = /\b(I?ROT\s*[+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(name);
           if (rotPart) applyLegacyCycleSubLine(node, 1, rotPart[1]!, lineNum, warnings);
+        } else if (cycleNumber === 11 && /\bSCL\s*[+-]?(?:Q\d+|\d)/i.test(name)) {
+          const sclPart = /\bSCL\s*([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(name);
+          if (sclPart) applyLegacyCycleSubLine(node, 1, sclPart[1]!, lineNum, warnings);
         }
         statements.push(node);
         activeCyclDef = node;
@@ -1360,6 +1786,32 @@ export function parseHeidenhainToAst(source: string): HeidenhainProgram {
     }
     if (cmd === 'CP') {
       statements.push(parsePolarArcMove(tokens, lineNum, warnings));
+      continue;
+    }
+    if (cmd === 'CHF') {
+      statements.push(parseChamfer(tokens, lineNum, warnings));
+      continue;
+    }
+    if (cmd === 'RND') {
+      statements.push(parseRoundCorner(tokens, lineNum, warnings));
+      continue;
+    }
+    if (cmd === 'CT') {
+      statements.push(parseTangentialArc(tokens, lineNum, warnings));
+      continue;
+    }
+    if (cmd === 'CTP') {
+      statements.push(parsePolarTangentialArc(tokens, lineNum, warnings));
+      continue;
+    }
+    if (cmd === 'APPR') {
+      const appr = parseApproachOrDepart('approach', tokens, lineNum, warnings);
+      if (appr) statements.push(appr);
+      continue;
+    }
+    if (cmd === 'DEP') {
+      const dep = parseApproachOrDepart('depart', tokens, lineNum, warnings);
+      if (dep) statements.push(dep);
       continue;
     }
 

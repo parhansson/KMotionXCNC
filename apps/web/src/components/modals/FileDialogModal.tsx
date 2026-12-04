@@ -50,7 +50,13 @@ export const FileDialogModal: React.FC<FileDialogModalProps> = ({
     listDirRef
       .current(dir)
       .then((items) => {
-        if (!cancelled) setEntries(items);
+        if (!cancelled) {
+          const sorted = [...items].sort((a, b) => {
+            if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+            return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+          });
+          setEntries(sorted);
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
