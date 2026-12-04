@@ -160,7 +160,7 @@ const ViewerDockPanel: React.FC<{
   theme: 'dark' | 'light';
   machineBounds: MachineBounds;
 }> = ({ profileId, theme, machineBounds }) => {
-  const { controller, igm, rawIgm, hasRadiusComp, compWarnings, activeTool } = useCncRuntime();
+  const { controller, pluginRegistry, igm, rawIgm, hasRadiusComp, compWarnings, activeTool } = useCncRuntime();
   const profile = UI_PROFILES[profileId];
   const [rotary, setRotary] = useState(profile.defaultRotary4thAxis);
   const [activeToolMesh, setActiveToolMesh] = useState<MeshGeometryData | null>(null);
@@ -194,24 +194,14 @@ const ViewerDockPanel: React.FC<{
   const handleApplyStockToProgram = (
     stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>,
   ) => {
-    const lines = gcode.text.split(/\r?\n/);
-    if (gcode.dialect === 'heidenhain' && stock.type === 'box') {
-      const fmt = (n: number) => {
-        const r = Math.round(n * 1000) / 1000;
-        return r >= 0 ? `+${r}` : String(r);
-      };
-      const blk1 = `1 BLK FORM 0.1 Z X${fmt(stock.min.x)} Y${fmt(stock.min.y)} Z${fmt(stock.min.z)}`;
-      const blk2 = `2 BLK FORM 0.2 X${fmt(stock.max.x)} Y${fmt(stock.max.y)} Z${fmt(stock.max.z)}`;
-      const filtered = lines.filter((l) => !/^\s*\d*\s*BLK\s+FORM\b/i.test(l));
-      const beginIdx = filtered.findIndex((l) => /\bBEGIN\s+PGM\b/i.test(l));
-      if (beginIdx >= 0) {
-        filtered.splice(beginIdx + 1, 0, blk1, blk2);
-      } else {
-        filtered.unshift(blk1, blk2);
-      }
-      controller.setGcodeText(filtered.join('\n'));
+    const activeDialect =
+      gcode.dialect !== 'gcode' ? pluginRegistry.getDialect(gcode.dialect) : undefined;
+    const dialectUpdated = activeDialect?.applyStockToSource?.(gcode.text, stock);
+    if (dialectUpdated != null) {
+      controller.setGcodeText(dialectUpdated);
       return;
     }
+    const lines = gcode.text.split(/\r?\n/);
 
     const commentLine = formatStockGcodeComment(stock, displayUnit);
     const stockRe = /^\s*\(\s*STOCK\s*\/\s*(?:BLOCK|CYLINDER)\b.*\)\s*$/i;
@@ -232,20 +222,29 @@ const ViewerDockPanel: React.FC<{
 
   const sourceExecLine = useMemo(() => {
     if (gcode.currentLine <= 0) return null;
-    if (gcode.dialect === 'heidenhain') {
+    if (gcode.dialect !== 'gcode') {
       return gcode.lineMap[gcode.currentLine] ?? null;
     }
     return gcode.currentLine;
   }, [gcode.currentLine, gcode.dialect, gcode.lineMap]);
 
+  const toLineSourceRef = (line: number): SourceRef =>
+    gcode.dialect === 'gcode'
+      ? { kind: 'gcode', line }
+      : gcode.dialect === 'heidenhain'
+        ? { kind: 'heidenhain', line }
+        : { kind: 'dialect', dialect: gcode.dialect, line };
+
   const activeExecSource: SourceRef | null = useMemo(
-    () => (sourceExecLine != null ? { kind: gcode.dialect, line: sourceExecLine } : null),
+    () => (sourceExecLine != null ? toLineSourceRef(sourceExecLine) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [sourceExecLine, gcode.dialect],
   );
 
   const highlight: SourceRef | null = useMemo(() => {
     const line = gcode.selectedLine ?? sourceExecLine;
-    return line ? { kind: gcode.dialect, line } : null;
+    return line ? toLineSourceRef(line) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gcode.selectedLine, sourceExecLine, gcode.dialect]);
 
   const workVec8 = useMemo(
@@ -301,7 +300,7 @@ const ViewerDockPanel: React.FC<{
       onApplyStockToProgram={handleApplyStockToProgram}
       onToggleRotary={() => setRotary((r) => !r)}
       onSelectSource={(src) => {
-        if (src?.kind === 'gcode' || src?.kind === 'heidenhain') {
+        if (src?.kind === 'gcode' || src?.kind === 'heidenhain' || src?.kind === 'dialect') {
           controller.store.getState().setGcode({ selectedLine: src.line });
         } else {
           controller.store.getState().setGcode({ selectedLine: null });
@@ -315,10 +314,14 @@ const GcodeDockPanel: React.FC<{
   theme: 'dark' | 'light';
   onOpenFileDialog: (mode: 'open' | 'save-as') => void;
 }> = ({ theme, onOpenFileDialog }) => {
-  const { controller } = useCncRuntime();
+  const { controller, pluginRegistry } = useCncRuntime();
   const gcode = useCncStore((s) => s.gcode);
   const machineState = useCncStore((s) => s.machineState);
   const isRunning = machineState === 'running' || machineState === 'simulating';
+  const activeDialect = useMemo(
+    () => (gcode.dialect !== 'gcode' ? pluginRegistry.getDialect(gcode.dialect) ?? null : null),
+    [gcode.dialect, pluginRegistry],
+  );
 
   return (
     <GcodeEditorPanel
@@ -326,6 +329,7 @@ const GcodeDockPanel: React.FC<{
       text={gcode.text}
       dirty={gcode.dirty}
       dialect={gcode.dialect}
+      activeDialect={activeDialect}
       compiledGcode={gcode.compiledGcode}
       transpileMode={gcode.transpileMode}
       transpileWarnings={gcode.transpileWarnings}

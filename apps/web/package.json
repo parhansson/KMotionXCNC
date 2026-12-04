@@ -20,6 +20,7 @@
     "@kmxcnc/igm": "*",
     "@kmxcnc/kmx-protocol": "*",
     "@kmxcnc/plugin-generators": "*",
+    "@kmxcnc/plugin-heidenhain": "*",
     "@kmxcnc/plugin-kflop": "*",
     "@kmxcnc/plugin-laser": "*",
     "@kmxcnc/plugin-sdk": "*",

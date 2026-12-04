@@ -23,6 +23,7 @@ export interface Vec8 {
 export type SourceRef =
   | { kind: 'gcode'; line: number; callStack?: number[] }
   | { kind: 'heidenhain'; line: number; callStack?: number[] }
+  | { kind: 'dialect'; dialect: string; line: number; callStack?: number[] }
   | { kind: 'svg'; elementId: string }
   | { kind: 'dxf'; handle: string }
   | { kind: 'pdf'; page: number; opIndex: number };

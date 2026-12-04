@@ -1,0 +1,324 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type ArcSegment,
+  type IgmDocument,
+  computeBounds,
+  createEmptyDocument,
+} from '@kmxcnc/igm';
+import {
+  PostProcessorRegistry,
+  igmToGcode,
+  parseGcodeToIgm,
+  runPostProcessor,
+} from '@kmxcnc/cam-engine';
+import {
+  HEIDENHAIN_POSTPROCESSOR_FIELDS,
+  HeidenhainPostProcessor,
+  evaluateHeidenhainToIgm,
+  parseHeidenhainToAst,
+} from './index';
+
+function makeCadGeometryDoc(): IgmDocument {
+  const doc = createEmptyDocument(false, { sourceFile: 'bracket.svg' });
+  doc.layers.push({
+    id: 'layer-1',
+    name: 'Contour',
+    visible: true,
+    segments: [
+      {
+        type: 'line',
+        kind: 'cut',
+        start: { x: 0, y: 0, z: 0 },
+        end: { x: 40, y: 0, z: 0 },
+        layer: 'layer-1',
+      },
+      // 90 deg CCW arc from (40, 0) to (50, 10), center (40, 10)
+      {
+        type: 'arc',
+        kind: 'cut',
+        start: { x: 40, y: 0, z: 0 },
+        end: { x: 50, y: 10, z: 0 },
+        center: { x: 40, y: 10 },
+        clockwise: false,
+        plane: 'G17',
+        layer: 'layer-1',
+      },
+      // 90 deg CW arc from (50, 10) to (60, 20), center (60, 10)
+      {
+        type: 'arc',
+        kind: 'cut',
+        start: { x: 50, y: 10, z: 0 },
+        end: { x: 60, y: 20, z: 0 },
+        center: { x: 60, y: 10 },
+        clockwise: true,
+        plane: 'G17',
+        layer: 'layer-1',
+      },
+      {
+        type: 'line',
+        kind: 'cut',
+        start: { x: 60, y: 20, z: 0 },
+        end: { x: 60, y: 40, z: 0 },
+        layer: 'layer-1',
+      },
+    ],
+  });
+  doc.bounds = computeBounds(doc);
+  return doc;
+}
+
+describe('HeidenhainPostProcessor', () => {
+  it('exposes expected metadata and parameter schema fields', () => {
+    const pp = new HeidenhainPostProcessor();
+    expect(pp.id).toBe('heidenhain');
+    expect(pp.name).toBe('Heidenhain Klartext (.h)');
+    expect(pp.dialect).toBe('heidenhain');
+    expect(pp.fileExtension).toBe('.h');
+    expect(pp.paramsSchema).toBe(HEIDENHAIN_POSTPROCESSOR_FIELDS);
+
+    const fieldNames = HEIDENHAIN_POSTPROCESSOR_FIELDS.map((f) => f.name);
+    expect(fieldNames).toEqual([
+      'feedRate',
+      'safeZ',
+      'cutZ',
+      'passCount',
+      'spindleSpeed',
+      'toolNumber',
+      'unit',
+    ]);
+  });
+
+  it('posts CAD/SVG geometry IGM with multipass, safeZ, cutZ, lines & arcs and round-trips through parser+evaluator', () => {
+    const doc = makeCadGeometryDoc();
+    const pp = new HeidenhainPostProcessor();
+    const result = pp.generateResult(doc, {
+      feedRate: 500,
+      safeZ: 5,
+      cutZ: -4,
+      passCount: 2,
+      spindleSpeed: 8000,
+      custom: { toolNumber: 2 },
+    });
+
+    expect(result.warnings).toHaveLength(0);
+    const lines = result.code.trimEnd().split('\n');
+
+    // 0-based sequential Heidenhain block numbers
+    lines.forEach((line, idx) => {
+      expect(line.startsWith(`${idx} `)).toBe(true);
+    });
+    expect(lines[0]).toBe('0 BEGIN PGM bracket MM');
+    expect(lines[lines.length - 1]).toMatch(/^\d+ END PGM bracket MM$/);
+    expect(result.code).toContain('TOOL CALL 2 Z S8000');
+    expect(result.code).toContain('L Z+5 R0 FMAX');
+    expect(result.code).toContain('L Z-2 R0 F500');
+    expect(result.code).toContain('L Z-4 R0 F500');
+    expect(result.code).toContain('CC X+40 Y+10');
+    expect(result.code).toContain('C X+50 Y+10 DR+ R0 F500');
+    expect(result.code).toContain('CC X+60 Y+10');
+    expect(result.code).toContain('C X+60 Y+20 DR- R0 F500');
+
+    // Round-trip back through parseHeidenhainToAst + evaluateHeidenhainToIgm
+    const ast = parseHeidenhainToAst(result.code);
+    expect(ast.warnings).toHaveLength(0);
+    expect(ast.name).toBe('bracket');
+    expect(ast.units).toBe('mm');
+
+    const evalRes = evaluateHeidenhainToIgm(ast);
+    expect(evalRes.warnings).toHaveLength(0);
+    expect(evalRes.truncated).toBe(false);
+    expect(evalRes.document.bounds.min.x).toBeCloseTo(0, 3);
+    expect(evalRes.document.bounds.max.x).toBeCloseTo(60, 3);
+    expect(evalRes.document.bounds.min.y).toBeCloseTo(0, 3);
+    expect(evalRes.document.bounds.max.y).toBeCloseTo(40, 3);
+    expect(evalRes.document.bounds.min.z).toBeCloseTo(-4, 3);
+    expect(evalRes.document.bounds.max.z).toBeCloseTo(5, 3);
+
+    const rtArcs = evalRes.document.layers[0]!.segments.filter(
+      (s): s is ArcSegment => s.type === 'arc',
+    );
+    // 2 arcs per pass * 2 passes = 4 arcs
+    expect(rtArcs).toHaveLength(4);
+    expect(rtArcs[0]!.clockwise).toBe(false);
+    expect(rtArcs[0]!.center.x).toBeCloseTo(40, 3);
+    expect(rtArcs[0]!.center.y).toBeCloseTo(10, 3);
+    expect(rtArcs[1]!.clockwise).toBe(true);
+    expect(rtArcs[1]!.center.x).toBeCloseTo(60, 3);
+    expect(rtArcs[1]!.center.y).toBeCloseTo(10, 3);
+  });
+
+  it('posts executable G-code IGM with stock, tools, rapids, arcs, and lineMap, and round-trips accurately', () => {
+    const gcode = [
+      '(STOCK/BLOCK, 100, 80, 20, 0, 0, 20)', // line 1
+      'G21 G90 G17', // line 2
+      'T1 M6', // line 3
+      'G0 X10 Y10 Z5', // line 4
+      'G1 Z-2 F200', // line 5
+      'G2 X20 Y10 I5 J0 F400', // line 6 (CW arc, center (15, 10))
+      'G3 X30 Y10 I5 J0 F400', // line 7 (CCW arc, center (25, 10))
+      'T3 M6', // line 8
+      'G1 X50 Y20 Z-3 F600', // line 9
+      'G0 Z10', // line 10
+      'M30', // line 11
+    ].join('\n');
+
+    const execDoc = parseGcodeToIgm(gcode);
+    const pp = new HeidenhainPostProcessor();
+    const res = pp.generateResult(execDoc, {
+      custom: { programName: 'EXEC_PART' },
+    });
+
+    expect(res.warnings).toHaveLength(0);
+    expect(res.code).toContain('0 BEGIN PGM EXEC_PART MM');
+    expect(res.code).toContain('BLK FORM 0.1 Z X+0 Y+0 Z-20');
+    expect(res.code).toContain('BLK FORM 0.2 X+100 Y+80 Z+0');
+    expect(res.code).toContain('TOOL CALL 1 Z');
+    expect(res.code).toContain('TOOL CALL 3 Z');
+    expect(res.code).toContain('L X+10 Y+10 Z+5 R0 FMAX');
+    expect(res.code).toContain('CC X+15 Y+10');
+    expect(res.code).toContain('C X+20 Y+10 DR- R0 F400');
+    expect(res.code).toContain('CC X+25 Y+10');
+    expect(res.code).toContain('C X+30 Y+10 DR+ R0');
+    expect(res.code).toContain('END PGM EXEC_PART MM');
+
+    // Verify lineMap maps output lines back to G-code source lines
+    const outLines = res.code.trimEnd().split('\n');
+    const findOutLine = (needle: string): number => {
+      const idx = outLines.findIndex((l) => l.includes(needle));
+      expect(idx).toBeGreaterThanOrEqual(0);
+      return idx + 1;
+    };
+    expect(res.lineMap[findOutLine('L X+10 Y+10 Z+5 R0 FMAX')]).toBe(4);
+    expect(res.lineMap[findOutLine('C X+20 Y+10 DR-')]).toBe(6);
+    expect(res.lineMap[findOutLine('C X+30 Y+10 DR+')]).toBe(7);
+    expect(res.lineMap[findOutLine('L X+50 Y+20 Z-3 R0 F600')]).toBe(9);
+
+    // Round-trip back through parseHeidenhainToAst + evaluateHeidenhainToIgm
+    const ast = parseHeidenhainToAst(res.code);
+    expect(ast.warnings).toHaveLength(0);
+    const rt = evaluateHeidenhainToIgm(ast);
+    expect(rt.warnings).toHaveLength(0);
+    expect(rt.document.stock).toEqual({
+      type: 'box',
+      min: { x: 0, y: 0, z: -20 },
+      max: { x: 100, y: 80, z: 0 },
+    });
+    expect(rt.document.tools?.map((t) => t.number)).toEqual([1, 3]);
+    expect(rt.document.bounds.min.x).toBeCloseTo(execDoc.bounds.min.x, 3);
+    expect(rt.document.bounds.max.x).toBeCloseTo(execDoc.bounds.max.x, 3);
+    expect(rt.document.bounds.min.y).toBeCloseTo(execDoc.bounds.min.y, 3);
+    expect(rt.document.bounds.max.y).toBeCloseTo(execDoc.bounds.max.y, 3);
+    expect(rt.document.bounds.min.z).toBeCloseTo(execDoc.bounds.min.z, 3);
+    expect(rt.document.bounds.max.z).toBeCloseTo(execDoc.bounds.max.z, 3);
+
+    const rtArcs = rt.document.layers[0]!.segments.filter(
+      (s): s is ArcSegment => s.type === 'arc',
+    );
+    expect(rtArcs).toHaveLength(2);
+    expect(rtArcs[0]!.clockwise).toBe(true);
+    expect(rtArcs[1]!.clockwise).toBe(false);
+  });
+
+  it('supports INCH unit output and round-trips back to canonical mm', () => {
+    const doc = createEmptyDocument(true, { programName: 'INCH_PART' });
+    doc.stock = {
+      type: 'box',
+      min: { x: 0, y: 0, z: -25.4 },
+      max: { x: 101.6, y: 50.8, z: 0 },
+    };
+    doc.layers.push({
+      id: 'main',
+      name: 'Main',
+      visible: true,
+      segments: [
+        {
+          type: 'line',
+          kind: 'rapid',
+          start: { x: 0, y: 0, z: 0 },
+          end: { x: 25.4, y: 50.8, z: 0 },
+          layer: 'main',
+        },
+        {
+          type: 'line',
+          kind: 'cut',
+          start: { x: 25.4, y: 50.8, z: 0 },
+          end: { x: 50.8, y: 50.8, z: 0 },
+          feedRate: 254,
+          layer: 'main',
+        },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const pp = new HeidenhainPostProcessor();
+    const code = pp.generate(doc, { unit: 'in' });
+    expect(code).toContain('0 BEGIN PGM INCH_PART INCH');
+    expect(code).toContain('BLK FORM 0.1 Z X+0 Y+0 Z-1');
+    expect(code).toContain('BLK FORM 0.2 X+4 Y+2 Z+0');
+    expect(code).toContain('L X+1 Y+2 Z+0 R0 FMAX');
+    expect(code).toContain('L X+2 Y+2 Z+0 R0 F10');
+    expect(code).toContain('END PGM INCH_PART INCH');
+
+    const rt = evaluateHeidenhainToIgm(parseHeidenhainToAst(code));
+    expect(rt.warnings).toHaveLength(0);
+    expect(rt.stockBounds?.max.x).toBeCloseTo(101.6, 3);
+    expect(rt.document.bounds.max.x).toBeCloseTo(50.8, 3);
+    const cut = rt.document.layers[0]!.segments.find((s) => s.kind === 'cut');
+    expect(cut?.feedRate).toBeCloseTo(254, 3);
+  });
+
+  it('includes rotary A/B/C axes and warns when linearizing non-G17 arcs', () => {
+    const doc = createEmptyDocument(true, { programName: 'ROT_TEST' });
+    doc.layers.push({
+      id: 'main',
+      name: 'Main',
+      visible: true,
+      segments: [
+        {
+          type: 'line',
+          kind: 'cut',
+          start: { x: 0, y: 0, z: 0, a: 0 },
+          end: { x: 10, y: 0, z: 0, a: 45, c: -90 },
+          feedRate: 300,
+          layer: 'main',
+        },
+        {
+          type: 'arc',
+          kind: 'cut',
+          start: { x: 10, y: 0, z: 0 },
+          end: { x: 20, y: 0, z: 0 },
+          center: { x: 15, y: 0, z: 0 },
+          clockwise: true,
+          plane: 'G18',
+          feedRate: 300,
+          layer: 'main',
+        },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const pp = new HeidenhainPostProcessor();
+    const res = pp.generateResult(doc);
+    expect(res.code).toContain('L X+10 Y+0 Z+0 A+45 C-90 R0 F300');
+    expect(res.warnings.some((w) => w.includes('G18'))).toBe(true);
+    const ast = parseHeidenhainToAst(res.code);
+    expect(ast.warnings).toHaveLength(0);
+  });
+
+  it('works when registered in a PostProcessorRegistry via runPostProcessor & igmToGcode', () => {
+    const registry = new PostProcessorRegistry([new HeidenhainPostProcessor()]);
+    const pp = registry.get('heidenhain');
+    expect(pp).toBeInstanceOf(HeidenhainPostProcessor);
+    expect(pp?.dialect).toBe('heidenhain');
+    expect(pp?.fileExtension).toBe('.h');
+
+    const doc = makeCadGeometryDoc();
+    const res = runPostProcessor(doc, { feedRate: 400, cutZ: -1 }, 'heidenhain', registry);
+    expect(res.code).toContain('0 BEGIN PGM bracket MM');
+    expect(res.code).toContain('END PGM bracket MM');
+    expect(res.warnings).toHaveLength(0);
+
+    const code = igmToGcode(doc, { feedRate: 400, cutZ: -1 }, 'heidenhain', registry);
+    expect(code).toBe(res.code);
+  });
+});

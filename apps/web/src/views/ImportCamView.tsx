@@ -15,18 +15,22 @@ import {
   Square,
 } from 'lucide-react';
 import {
-  evaluateHeidenhainToIgm,
+  defaultPostProcessorRegistry,
   optimizeIgm,
   parseDxfToIgm,
   parseGcodeToIgm,
-  parseHeidenhainToAst,
   parsePdfToIgm,
   parseSvgToIgm,
-  transpileHeidenhainToGcode,
-  MillPostProcessor,
+  type PostParamField,
+  type PostProcessorParams,
 } from '@kmxcnc/cam-engine';
 import { analyzePreflight, type IgmDocument, type StockBounds } from '@kmxcnc/igm';
-import { laserPostProcessor } from '@kmxcnc/plugin-laser';
+import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
+import type { LaserLayerOverride, LaserMaterialPreset } from '@kmxcnc/plugin-laser';
+import {
+  LaserPostAssistant,
+  loadLaserMaterials,
+} from '../components/cam/LaserPostAssistant';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
 import { useCncRuntime } from '../context/CncContext';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
@@ -46,26 +50,87 @@ const SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"
   </g>
 </svg>`;
 
-const millPost = new MillPostProcessor();
+interface AvailablePostProcessor {
+  id: string;
+  name: string;
+  description?: string;
+  dialect: string;
+  fileExtension: string;
+  paramsSchema?: readonly PostParamField[];
+  generate: (doc: IgmDocument, params?: Record<string, unknown>) => string;
+}
+
+function collectPostProcessors(pluginRegistry: PluginRegistry): AvailablePostProcessor[] {
+  const byId = new Map<string, AvailablePostProcessor>();
+
+  for (const pp of defaultPostProcessorRegistry.list()) {
+    byId.set(pp.id, {
+      id: pp.id,
+      name: pp.name,
+      description: pp.description,
+      dialect: pp.dialect ?? 'rs274',
+      fileExtension: pp.fileExtension ?? '.ngc',
+      paramsSchema: pp.paramsSchema,
+      generate: (doc, params) => pp.generate(doc, params as PostProcessorParams),
+    });
+  }
+
+  // PluginRegistry.getPostProcessors() spreads entries, which can drop prototype methods on
+  // class instances; look up the live instance from listPlugins() when needed.
+  const liveByPluginAndId = new Map<string, PluginPostProcessor>();
+  for (const plugin of pluginRegistry.listPlugins()) {
+    for (const livePp of plugin.postProcessors ?? []) {
+      liveByPluginAndId.set(`${plugin.id}:${livePp.id}`, livePp);
+    }
+  }
+
+  for (const pp of pluginRegistry.getPostProcessors()) {
+    if (byId.has(pp.id)) continue;
+    const live = liveByPluginAndId.get(`${pp.pluginId}:${pp.id}`) ?? pp;
+    const run =
+      typeof live.generate === 'function'
+        ? (doc: IgmDocument, params?: Record<string, unknown>) => live.generate!(doc, params)
+        : (doc: IgmDocument, params?: Record<string, unknown>) => live.process(doc, params);
+
+    byId.set(pp.id, {
+      id: live.id,
+      name: live.name,
+      description: live.description,
+      dialect: live.dialect ?? 'rs274',
+      fileExtension: live.fileExtension ?? '.ngc',
+      paramsSchema: live.paramsSchema,
+      generate: run,
+    });
+  }
+
+  return Array.from(byId.values());
+}
 
 export interface ImportCamViewProps {
   theme: 'dark' | 'light';
   machineBounds: MachineBounds;
   onSendGcodeToController: (filename: string, gcode: string) => void;
+  canSendMdi?: boolean;
+  onSendMdi?: (command: string) => void;
 }
 
 const GCODE_EXTENSIONS = new Set(['nc', 'ngc', 'gcode', 'gco', 'tap', 'cnc', 'txt']);
+const PDF_EXTENSIONS = new Set(['pdf', 'ai']);
 
 export const ImportCamView: React.FC<ImportCamViewProps> = ({
   theme,
   machineBounds,
   onSendGcodeToController,
+  canSendMdi = false,
+  onSendMdi,
 }) => {
-  const { controller } = useCncRuntime();
+  const { controller, pluginRegistry } = useCncRuntime();
+  const postProcessors = useMemo(() => collectPostProcessors(pluginRegistry), [pluginRegistry]);
   const [sourceName, setSourceName] = useState('sample-bracket.svg');
-  const [sourceFormat, setSourceFormat] = useState<'svg' | 'dxf' | 'gcode' | 'pdf' | 'heidenhain'>('svg');
+  const [sourceFormat, setSourceFormat] = useState<'svg' | 'dxf' | 'gcode' | 'pdf' | 'dialect'>('svg');
+  const [sourceDialectId, setSourceDialectId] = useState<string | null>(null);
   const [rawText, setRawText] = useState(SAMPLE_SVG);
-  const [heidenhainMode, setHeidenhainMode] = useState<'structured' | 'flattened'>('structured');
+  const [dialectMode, setDialectMode] = useState<string>('structured');
   const [pdfBytes, setPdfBytes] = useState<ArrayBuffer | null>(null);
   const [pdfPage, setPdfPage] = useState(1);
   const [pdfPageCount, setPdfPageCount] = useState(1);
@@ -78,20 +143,79 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   const [pdfLoading, setPdfLoading] = useState(false);
   const [dragging, setDragging] = useState(false);
 
-  // Layer visibility overrides
+  // Layer visibility & per-layer laser preset overrides
   const [hiddenLayers, setHiddenLayers] = useState<Record<string, boolean>>({});
+  const [laserMaterials, setLaserMaterials] = useState<LaserMaterialPreset[]>(loadLaserMaterials);
+  const [layerPresetIds, setLayerPresetIds] = useState<Record<string, string>>({});
 
   // CAM Options
   const [scale, setScale] = useState(1);
   const [translateToOrigin, setTranslateToOrigin] = useState(true);
   const [joinAdjacent, setJoinAdjacent] = useState(true);
   const [shortestPath, setShortestPath] = useState(true);
-  const [postId, setPostId] = useState<'mill' | 'laser'>('mill');
-  const [feedRate, setFeedRate] = useState(600);
-  const [safeZ, setSafeZ] = useState(5);
-  const [cutZ, setCutZ] = useState(-1.5);
-  const [passCount, setPassCount] = useState(1);
-  const [ppiMcode, setPpiMcode] = useState('M100 P1000 Q100');
+  const [selectedPostId, setSelectedPostId] = useState<string>('mill');
+  const [preserveExecutableZ, setPreserveExecutableZ] = useState(true);
+  const [postParamsById, setPostParamsById] = useState<
+    Record<string, Record<string, number | string | boolean>>
+  >({});
+
+  const selectedPost = useMemo(
+    () => postProcessors.find((p) => p.id === selectedPostId) ?? postProcessors[0],
+    [postProcessors, selectedPostId],
+  );
+  const isLaserPost =
+    selectedPost?.id === 'laser-ppi' ||
+    Boolean(selectedPost?.paramsSchema?.some((f) => f.name === 'ppiMcode'));
+
+  const activePostParams = useMemo(() => {
+    const defaults: Record<string, number | string | boolean> = {};
+    for (const field of selectedPost?.paramsSchema ?? []) {
+      defaults[field.name] = field.defaultValue;
+    }
+    return {
+      ...defaults,
+      ...(selectedPost ? postParamsById[selectedPost.id] : undefined),
+    };
+  }, [selectedPost, postParamsById]);
+
+  const updatePostParamsBatch = (patch: Record<string, number | string | boolean | undefined>) => {
+    if (!selectedPost) return;
+    setPostParamsById((prev) => {
+      const nextForPost: Record<string, number | string | boolean> = {
+        ...(prev[selectedPost.id] ?? {}),
+      };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) nextForPost[k] = v;
+      }
+      return {
+        ...prev,
+        [selectedPost.id]: nextForPost,
+      };
+    });
+  };
+
+  const updatePostParam = (name: string, value: number | string | boolean) => {
+    updatePostParamsBatch({ [name]: value });
+  };
+
+  const visiblePostFields = useMemo(() => {
+    const fields = selectedPost?.paramsSchema ?? [];
+    return [...fields]
+      .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+      .filter((field) => {
+        if (
+          sourceFormat === 'gcode' &&
+          preserveExecutableZ &&
+          (field.name === 'cutZ' || field.name === 'safeZ' || field.name === 'passCount')
+        ) {
+          return false;
+        }
+        if (!field.visibleWhen) return true;
+        const depField = fields.find((f) => f.name === field.visibleWhen!.field);
+        const depVal = activePostParams[field.visibleWhen.field] ?? depField?.defaultValue;
+        return field.visibleWhen.values.includes(depVal as string | number | boolean);
+      });
+  }, [selectedPost, activePostParams, sourceFormat, preserveExecutableZ]);
 
   const [parseError, setParseError] = useState<string | null>(null);
 
@@ -158,32 +282,38 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     };
   }, [controller, sourceFormat, pdfBytes, pdfPage, pdfRotation, pdfIncludeText, pdfFontBuffer]);
 
-  const heidenhainPipeline = useMemo(() => {
-    if (sourceFormat !== 'heidenhain') return null;
+  const sourceDialect = useMemo(
+    () =>
+      sourceFormat === 'dialect' && sourceDialectId
+        ? pluginRegistry.getDialect(sourceDialectId) ?? null
+        : null,
+    [sourceFormat, sourceDialectId, pluginRegistry],
+  );
+
+  const dialectPipeline = useMemo(() => {
+    if (sourceFormat !== 'dialect' || !sourceDialect) return null;
     try {
-      const ast = parseHeidenhainToAst(rawText);
-      const evalResult = evaluateHeidenhainToIgm(ast);
-      const transpileResult = transpileHeidenhainToGcode(ast, { mode: heidenhainMode });
-      return { ast, evalResult, transpileResult, error: null as string | null };
+      const evalResult = sourceDialect.parseToIgm(rawText);
+      const transpileResult = sourceDialect.compileToRs274(rawText, dialectMode);
+      return { evalResult, transpileResult, error: null as string | null };
     } catch (err) {
       return {
-        ast: null,
         evalResult: null,
         transpileResult: null,
         error: err instanceof Error ? err.message : String(err),
       };
     }
-  }, [rawText, sourceFormat, heidenhainMode]);
+  }, [rawText, sourceFormat, sourceDialect, dialectMode]);
 
   useEffect(() => {
-    if (sourceFormat === 'heidenhain') {
-      setParseError(heidenhainPipeline?.error ?? null);
+    if (sourceFormat === 'dialect') {
+      setParseError(dialectPipeline?.error ?? null);
     }
-  }, [sourceFormat, heidenhainPipeline]);
+  }, [sourceFormat, dialectPipeline]);
 
   const parsedIgm = useMemo<IgmDocument | null>(() => {
     if (sourceFormat === 'pdf') return pdfIgm;
-    if (sourceFormat === 'heidenhain') return heidenhainPipeline?.evalResult?.document ?? null;
+    if (sourceFormat === 'dialect') return dialectPipeline?.evalResult?.document ?? null;
     try {
       setParseError(null);
       if (sourceFormat === 'svg') return parseSvgToIgm(rawText);
@@ -193,7 +323,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       setParseError(err instanceof Error ? err.message : String(err));
       return null;
     }
-  }, [rawText, sourceFormat, pdfIgm, heidenhainPipeline]);
+  }, [rawText, sourceFormat, pdfIgm, dialectPipeline]);
 
   const optimizedIgm = useMemo<IgmDocument | null>(() => {
     if (!parsedIgm) return null;
@@ -204,7 +334,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
         visible: !hiddenLayers[l.id],
       })),
     };
-    if (sourceFormat === 'heidenhain') {
+    if (sourceFormat === 'dialect') {
       return {
         ...withVisibility,
         layers: withVisibility.layers.filter((l) => l.visible),
@@ -220,33 +350,76 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     });
   }, [parsedIgm, sourceFormat, hiddenLayers, scale, translateToOrigin, joinAdjacent, shortestPath]);
 
-  const generatedGcode = useMemo(() => {
-    if (sourceFormat === 'heidenhain') {
-      return heidenhainPipeline?.transpileResult?.gcode ?? '';
+  const generatedCode = useMemo(() => {
+    if (sourceFormat === 'dialect') {
+      return dialectPipeline?.transpileResult?.gcode ?? '';
     }
-    if (!optimizedIgm) return '';
-    if (postId === 'laser') {
-      return laserPostProcessor.generate(optimizedIgm, {
-        feedRate,
-        ppiMcode,
-        passes: passCount,
-        cutZ: 0,
-      });
+    if (!optimizedIgm || !selectedPost) return '';
+
+    const params: Record<string, unknown> = { ...activePostParams };
+    if (isLaserPost) {
+      const overrides: Record<string, LaserLayerOverride> = {};
+      for (const [layerId, presetId] of Object.entries(layerPresetIds)) {
+        if (!presetId) continue;
+        const preset = laserMaterials.find((m) => m.id === presetId);
+        if (!preset) continue;
+        overrides[layerId] = {
+          presetName: preset.name,
+          ppiMcode: preset.ppiMcode,
+          feedRate: preset.feedRate,
+          passes: preset.passes,
+        };
+      }
+      if (Object.keys(overrides).length > 0) {
+        params.layerOverrides = overrides;
+      }
     }
-    return millPost.generate(optimizedIgm, {
-      feedRate,
-      safeZ,
-      cutZ,
-      passCount,
-      materialThickness: passCount > 1 ? Math.abs(cutZ) : undefined,
-    });
-  }, [sourceFormat, heidenhainPipeline, optimizedIgm, postId, feedRate, safeZ, cutZ, passCount, ppiMcode]);
+    if (sourceFormat === 'gcode' && preserveExecutableZ) {
+      delete params.cutZ;
+      delete params.safeZ;
+      delete params.passCount;
+      delete params.materialThickness;
+    } else if (
+      typeof params.passCount === 'number' &&
+      params.passCount > 1 &&
+      typeof params.cutZ === 'number'
+    ) {
+      params.materialThickness = Math.abs(params.cutZ);
+    }
+
+    try {
+      return selectedPost.generate(optimizedIgm, params);
+    } catch {
+      return '';
+    }
+  }, [
+    sourceFormat,
+    dialectPipeline,
+    optimizedIgm,
+    selectedPost,
+    isLaserPost,
+    activePostParams,
+    layerPresetIds,
+    laserMaterials,
+    preserveExecutableZ,
+  ]);
 
   const previewIgm = useMemo(() => {
-    if (sourceFormat === 'heidenhain') return optimizedIgm;
-    if (!generatedGcode) return optimizedIgm;
-    return parseGcodeToIgm(generatedGcode);
-  }, [sourceFormat, generatedGcode, optimizedIgm]);
+    if (sourceFormat === 'dialect') return optimizedIgm;
+    if (!generatedCode) return optimizedIgm;
+    const outputDialect =
+      selectedPost?.dialect && selectedPost.dialect !== 'rs274'
+        ? pluginRegistry.getDialect(selectedPost.dialect)
+        : undefined;
+    if (outputDialect) {
+      try {
+        return outputDialect.parseToIgm(generatedCode).document;
+      } catch {
+        return optimizedIgm;
+      }
+    }
+    return parseGcodeToIgm(generatedCode);
+  }, [sourceFormat, generatedCode, optimizedIgm, selectedPost?.dialect, pluginRegistry]);
 
   const preflight = useMemo(() => {
     if (!previewIgm) return null;
@@ -261,10 +434,12 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     setParseError(null);
 
-    if (ext === 'pdf') {
+    if (PDF_EXTENSIONS.has(ext)) {
       const buf = await file.arrayBuffer();
       setSourceName(file.name);
       setHiddenLayers({});
+      setLayerPresetIds({});
+      setSourceDialectId(null);
       setPdfPage(1);
       setPdfPageCount(1);
       setPdfBytes(buf);
@@ -272,12 +447,16 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       return;
     }
 
-    if (ext === 'h') {
+    const detectedDialect = pluginRegistry.detectDialect(file.name);
+    if (detectedDialect) {
       const text = await file.text();
       setSourceName(file.name);
       setHiddenLayers({});
+      setLayerPresetIds({});
       setPdfBytes(null);
-      setSourceFormat('heidenhain');
+      setSourceDialectId(detectedDialect.id);
+      setDialectMode(detectedDialect.defaultMode ?? detectedDialect.modes?.[0]?.id ?? 'structured');
+      setSourceFormat('dialect');
       setRawText(text);
       return;
     }
@@ -286,14 +465,20 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       const text = await file.text();
       setSourceName(file.name);
       setHiddenLayers({});
+      setLayerPresetIds({});
+      setSourceDialectId(null);
       setPdfBytes(null);
       setSourceFormat(ext === 'svg' ? 'svg' : ext === 'dxf' ? 'dxf' : 'gcode');
       setRawText(text);
       return;
     }
 
+    const dialectExts = pluginRegistry
+      .getDialects()
+      .flatMap((d) => d.extensions)
+      .join('/');
     setParseError(
-      `Unsupported file type ".${ext || 'unknown'}". Supported formats: SVG, DXF, PDF, Heidenhain (.h), and G-Code (.nc/.ngc/.gcode/.tap).`,
+      `Unsupported file type ".${ext || 'unknown'}". Supported formats: SVG, DXF, PDF/AI (.pdf/.ai)${dialectExts ? `, ${dialectExts}` : ''}, and G-Code (.nc/.ngc/.gcode/.tap).`,
     );
   };
 
@@ -303,10 +488,15 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     setPdfFontName(file.name);
   };
 
+  const outputExtension =
+    sourceFormat === 'dialect' ? '.ngc' : (selectedPost?.fileExtension ?? '.ngc');
+  const isNonRs274Output =
+    sourceFormat !== 'dialect' && Boolean(selectedPost && selectedPost.dialect !== 'rs274');
+
   const handleSend = () => {
-    if (!generatedGcode) return;
+    if (!generatedCode) return;
     const base = sourceName.replace(/\.[^.]+$/, '');
-    onSendGcodeToController(`${base}.ngc`, generatedGcode);
+    onSendGcodeToController(`${base}${outputExtension}`, generatedCode);
   };
 
   return (
@@ -334,7 +524,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
         >
           <FileUp className="h-6 w-6 text-[var(--accent-primary)]" />
           <div className="text-xs font-bold text-[var(--text-primary)]">
-            Drop SVG, DXF, PDF, Heidenhain (.h), or G-Code file
+            Drop SVG, DXF, PDF/AI, Heidenhain (.h), or G-Code file
           </div>
           <div className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
             Loaded: {sourceName} ({sourceFormat.toUpperCase()})
@@ -343,7 +533,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             Browse File
             <input
               type="file"
-              accept=".svg,.dxf,.pdf,.h,.nc,.ngc,.gcode,.gco,.tap,.cnc,.txt"
+              accept=".svg,.dxf,.pdf,.ai,.h,.nc,.ngc,.gcode,.gco,.tap,.cnc,.txt"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -354,7 +544,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           {pdfLoading && (
             <div className="flex items-center gap-1.5 text-xs text-[var(--accent-cyan)]">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Parsing PDF opcodes…
+              Parsing PDF/AI opcodes…
             </div>
           )}
           {parseError && <div className="text-xs text-red-400">{parseError}</div>}
@@ -365,7 +555,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
             <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               <FileType className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-              PDF Options
+              PDF / AI Options
             </div>
             <div className="grid grid-cols-2 gap-2">
               <label className="flex flex-col gap-1">
@@ -405,7 +595,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                 checked={pdfIncludeText}
                 onChange={(e) => setPdfIncludeText(e.target.checked)}
               />
-              <span>Extract PDF Text into separate layer</span>
+              <span>Extract PDF/AI Text into separate layer</span>
             </label>
 
             {pdfIncludeText && (
@@ -447,62 +637,100 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             <div className="space-y-1">
               {parsedIgm.layers.map((layer) => {
                 const visible = !hiddenLayers[layer.id];
+                const assignedPresetId = layerPresetIds[layer.id] ?? '';
                 return (
-                  <button
+                  <div
                     key={layer.id}
-                    type="button"
-                    onClick={() =>
-                      setHiddenLayers((prev) => ({ ...prev, [layer.id]: visible }))
-                    }
-                    className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-hover)]"
+                    className="flex flex-col gap-1 rounded px-1.5 py-1 hover:bg-[var(--bg-hover)]"
                   >
-                    <span className="flex items-center gap-2">
-                      {visible ? (
-                        <CheckSquare className="h-3.5 w-3.5 text-emerald-400" />
-                      ) : (
-                        <Square className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      )}
-                      <span className={visible ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)] line-through'}>
-                        {layer.name || layer.id}
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHiddenLayers((prev) => ({ ...prev, [layer.id]: visible }))
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs"
+                      >
+                        {visible ? (
+                          <CheckSquare className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        ) : (
+                          <Square className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        )}
+                        <span
+                          className={`truncate ${
+                            visible
+                              ? 'text-[var(--text-primary)]'
+                              : 'text-[var(--text-muted)] line-through'
+                          }`}
+                        >
+                          {layer.name || layer.id}
+                        </span>
+                      </button>
+                      <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                        {layer.segments.length} segs
                       </span>
-                    </span>
-                    <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                      {layer.segments.length} segs
-                    </span>
-                  </button>
+                    </div>
+                    {isLaserPost && visible && sourceFormat !== 'dialect' && (
+                      <div className="pl-5">
+                        <select
+                          aria-label={`Laser preset for layer ${layer.name || layer.id}`}
+                          value={assignedPresetId}
+                          onChange={(e) =>
+                            setLayerPresetIds((prev) => ({
+                              ...prev,
+                              [layer.id]: e.target.value,
+                            }))
+                          }
+                          className={`w-full rounded border px-1.5 py-0.5 text-[11px] ${
+                            assignedPresetId
+                              ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary)]/10 text-[var(--accent-primary)] font-semibold'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          <option value="">Default laser preset</option>
+                          {laserMaterials.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.feedRate} mm/m, {m.passes}×)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
           </section>
         )}
 
-        {/* Heidenhain Klartext Options */}
-        {sourceFormat === 'heidenhain' && (
+        {/* Non-RS274 Dialect Options (e.g. Heidenhain Klartext) */}
+        {sourceFormat === 'dialect' && sourceDialect && (
           <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
             <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               <Code2 className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-              Heidenhain Klartext Options
+              {sourceDialect.name} Options
             </div>
 
-            <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                G-Code Output Mode
-              </span>
-              <select
-                value={heidenhainMode}
-                onChange={(e) =>
-                  setHeidenhainMode(e.target.value as 'structured' | 'flattened')
-                }
-                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
-              >
-                <option value="structured">
-                  Structured KMotionX (M98/O/#/G81–G83)
-                </option>
-                <option value="flattened">Flattened via IGM</option>
-              </select>
-            </label>
+            {sourceDialect.modes && sourceDialect.modes.length > 0 && (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                  G-Code Output Mode
+                </span>
+                <select
+                  value={dialectMode}
+                  onChange={(e) => setDialectMode(e.target.value)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
+                >
+                  {sourceDialect.modes.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.description ?? m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
-            {heidenhainPipeline?.transpileResult?.fellBack && (
+            {dialectPipeline?.transpileResult?.fellBack && (
               <div className="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                 <span>
@@ -514,7 +742,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
 
             {(() => {
               const sb =
-                heidenhainPipeline?.evalResult?.stockBounds ??
+                dialectPipeline?.evalResult?.stockBounds ??
                 (parsedIgm?.metadata?.stockBounds as StockBounds | undefined);
               if (!sb) return null;
               const dx = sb.max.x - sb.min.x;
@@ -553,13 +781,13 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               );
             })()}
 
-            {(heidenhainPipeline?.transpileResult?.warnings.length ||
-              heidenhainPipeline?.evalResult?.warnings.length) ? (
+            {(dialectPipeline?.transpileResult?.warnings.length ||
+              dialectPipeline?.evalResult?.warnings.length) ? (
               <div className="space-y-1">
                 {Array.from(
                   new Set([
-                    ...(heidenhainPipeline?.transpileResult?.warnings ?? []),
-                    ...(heidenhainPipeline?.evalResult?.warnings ?? []),
+                    ...(dialectPipeline?.transpileResult?.warnings ?? []),
+                    ...(dialectPipeline?.evalResult?.warnings ?? []),
                   ]),
                 ).map((w, idx) => (
                   <div
@@ -575,18 +803,18 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
 
             <button
               type="button"
-              disabled={!generatedGcode}
+              disabled={!generatedCode}
               onClick={handleSend}
               className="btn-workshop w-full !min-h-9 !bg-emerald-600 !text-white !border-transparent hover:!bg-emerald-500"
             >
               <Send className="h-4 w-4" />
-              Send G-Code to Controller
+              Send G-Code (.ngc) to Controller
             </button>
           </section>
         )}
 
-        {/* CAM & Postprocessor Options (hidden for Heidenhain Klartext which carries Z depths, feeds, and tool calls) */}
-        {sourceFormat !== 'heidenhain' && (
+        {/* CAM & Postprocessor Options (hidden for dialect files which carry Z depths, feeds, and tool calls) */}
+        {sourceFormat !== 'dialect' && (
           <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
           <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
             <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
@@ -595,16 +823,24 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="col-span-2 flex flex-col gap-1">
-              <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                Postprocessor
+              <span className="flex items-center justify-between text-[11px] font-semibold text-[var(--text-secondary)]">
+                <span>Postprocessor</span>
+                {selectedPost && (
+                  <span className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-tabular text-[10px] uppercase text-[var(--accent-cyan)]">
+                    {selectedPost.dialect} · {selectedPost.fileExtension}
+                  </span>
+                )}
               </span>
               <select
-                value={postId}
-                onChange={(e) => setPostId(e.target.value as 'mill' | 'laser')}
+                value={selectedPost?.id ?? selectedPostId}
+                onChange={(e) => setSelectedPostId(e.target.value)}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
               >
-                <option value="mill">Mill / Router (3-Axis Z Plunge)</option>
-                <option value="laser">Laser PPI (M100 + M3/M5)</option>
+                {postProcessors.map((pp) => (
+                  <option key={pp.id} value={pp.id}>
+                    {pp.name} ({pp.fileExtension})
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -620,65 +856,98 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               />
             </label>
 
-            <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">Feed (mm/min)</span>
-              <input
-                type="number"
-                step={50}
-                min={1}
-                value={feedRate}
-                onChange={(e) => setFeedRate(Math.max(1, Number(e.target.value)))}
-                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+            {isLaserPost ? (
+              <LaserPostAssistant
+                ppiMcode={String(activePostParams.ppiMcode ?? 'M100 P1000 Q100')}
+                feedRate={Number(activePostParams.feedRate ?? 250)}
+                passes={Number(activePostParams.passes ?? 1)}
+                zStepPerPassMm={Number(activePostParams.zStepPerPassMm ?? 0)}
+                laserOnCode={String(activePostParams.laserOnCode ?? 'M3')}
+                laserOffCode={String(activePostParams.laserOffCode ?? 'M5')}
+                materials={laserMaterials}
+                onMaterialsChange={setLaserMaterials}
+                onChange={(patch) => updatePostParamsBatch(patch)}
+                canSendMdi={canSendMdi}
+                onSendMdi={onSendMdi}
               />
-            </label>
-
-            {postId === 'mill' ? (
-              <>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">Safe Z (mm)</span>
-                  <input
-                    type="number"
-                    step={1}
-                    value={safeZ}
-                    onChange={(e) => setSafeZ(Number(e.target.value))}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">Cut Z (mm)</span>
-                  <input
-                    type="number"
-                    step={0.5}
-                    value={cutZ}
-                    onChange={(e) => setCutZ(Number(e.target.value))}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
-                  />
-                </label>
-              </>
             ) : (
-              <label className="col-span-2 flex flex-col gap-1">
-                <span className="text-[11px] text-[var(--text-secondary)]">Laser PPI M-Code</span>
-                <input
-                  type="text"
-                  value={ppiMcode}
-                  onChange={(e) => setPpiMcode(e.target.value)}
-                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
-                />
-              </label>
+              visiblePostFields.map((field) => {
+              const val = activePostParams[field.name] ?? field.defaultValue;
+              if (field.type === 'boolean') {
+                return (
+                  <label
+                    key={field.name}
+                    className="col-span-2 flex cursor-pointer items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+                  >
+                    <span className="text-[11px] text-[var(--text-secondary)]">{field.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(val)}
+                      onChange={(e) => updatePostParam(field.name, e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                  </label>
+                );
+              }
+              if (field.type === 'select' && field.options) {
+                return (
+                  <label key={field.name} className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-secondary)]">{field.label}</span>
+                    <select
+                      value={String(val)}
+                      onChange={(e) => updatePostParam(field.name, e.target.value)}
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs text-[var(--text-primary)]"
+                    >
+                      {field.options.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              }
+              return (
+                <label
+                  key={field.name}
+                  className={`flex flex-col gap-1 ${field.type === 'string' ? 'col-span-2' : ''}`}
+                >
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    {field.label}
+                    {field.unit ? ` (${field.unit})` : ''}
+                  </span>
+                  <input
+                    type={field.type === 'number' ? 'number' : 'text'}
+                    min={field.min}
+                    max={field.max}
+                    step={field.step ?? (field.type === 'number' ? 'any' : undefined)}
+                    placeholder={field.placeholder}
+                    value={String(val)}
+                    onChange={(e) =>
+                      updatePostParam(
+                        field.name,
+                        field.type === 'number' ? Number(e.target.value) : e.target.value,
+                      )
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+                  />
+                </label>
+              );
+            })
             )}
-
-            <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">Passes</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={passCount}
-                onChange={(e) => setPassCount(Math.max(1, Math.round(Number(e.target.value))))}
-                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
-              />
-            </label>
           </div>
+
+          {sourceFormat === 'gcode' && (
+            <label className="flex cursor-pointer items-center gap-1.5 pt-0.5 text-[11px]">
+              <input
+                type="checkbox"
+                checked={preserveExecutableZ}
+                onChange={(e) => setPreserveExecutableZ(e.target.checked)}
+                className="accent-amber-500"
+              />
+              <span>Preserve 3D Z depths &amp; tool changes from source G-Code</span>
+            </label>
+          )}
 
           <div className="flex flex-wrap gap-3 pt-1">
             <label className="flex items-center gap-1.5 cursor-pointer">
@@ -712,12 +981,14 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
 
           <button
             type="button"
-            disabled={!generatedGcode}
+            disabled={!generatedCode}
             onClick={handleSend}
             className="btn-workshop w-full !min-h-9 !bg-emerald-600 !text-white !border-transparent hover:!bg-emerald-500"
           >
             <Send className="h-4 w-4" />
-            Send G-Code to Controller
+            {isNonRs274Output
+              ? `Send ${selectedPost?.name ?? 'Program'} (${outputExtension}) to Editor`
+              : `Send G-Code (${outputExtension}) to Controller`}
           </button>
           </section>
         )}
@@ -728,13 +999,13 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-xs">
           <span className="flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
             <Sparkles className="h-4 w-4 text-[var(--accent-cyan)]" />
-            {sourceFormat === 'heidenhain'
-              ? `Live CAM Preview (Heidenhain Klartext → ${
-                  heidenhainPipeline?.transpileResult?.usedMode === 'structured'
+            {sourceFormat === 'dialect' && sourceDialect
+              ? `Live CAM Preview (${sourceDialect.name} → ${
+                  dialectPipeline?.transpileResult?.usedMode === 'structured'
                     ? 'Structured KMotionX'
                     : 'Flattened'
                 } G-Code)`
-              : `Live CAM Preview (IGM → ${postId === 'laser' ? 'Laser PPI' : 'Mill'} G-Code)`}
+              : `Live CAM Preview (IGM → ${selectedPost?.name ?? selectedPostId} · ${outputExtension})`}
           </span>
           {preflight && (
             <div className="flex items-center gap-3 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
@@ -742,7 +1013,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               <span>Rapid: {preflight.rapidDistanceMm.toFixed(1)} mm</span>
               <span>Est: ~{Math.round(preflight.estimatedTimeSec)}s</span>
               <span className="text-[var(--accent-cyan)]">
-                {generatedGcode.split('\n').length} lines
+                {generatedCode ? generatedCode.split('\n').length : 0} lines
               </span>
             </div>
           )}

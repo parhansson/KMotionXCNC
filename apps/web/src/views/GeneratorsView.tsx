@@ -1,22 +1,114 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Send, Sparkles } from 'lucide-react';
-import { getDefaultParams, type ParamField, type PluginGenerator } from '@kmxcnc/plugin-sdk';
+import {
+  getDefaultParams,
+  type ParamField,
+  type PluginGenerator,
+  type PluginPostProcessor,
+  type PluginRegistry,
+} from '@kmxcnc/plugin-sdk';
 import { generatorsPlugin } from '@kmxcnc/plugin-generators';
-import { MillPostProcessor, optimizeIgm, parseSvgToIgm } from '@kmxcnc/cam-engine';
-import { laserPostProcessor } from '@kmxcnc/plugin-laser';
+import {
+  defaultPostProcessorRegistry,
+  optimizeIgm,
+  parseSvgToIgm,
+  type PostParamField,
+  type PostProcessorParams,
+} from '@kmxcnc/cam-engine';
+import type { IgmDocument } from '@kmxcnc/igm';
+import { useCncRuntime } from '../context/CncContext';
+import type { LaserMaterialPreset } from '@kmxcnc/plugin-laser';
+import {
+  LaserPostAssistant,
+  loadLaserMaterials,
+} from '../components/cam/LaserPostAssistant';
 
-const millPost = new MillPostProcessor();
+interface AvailablePostProcessor {
+  id: string;
+  name: string;
+  dialect: string;
+  fileExtension: string;
+  paramsSchema?: readonly PostParamField[];
+  generate: (doc: IgmDocument, params?: Record<string, unknown>) => string;
+}
+
+function collectPostProcessors(pluginRegistry: PluginRegistry): AvailablePostProcessor[] {
+  const byId = new Map<string, AvailablePostProcessor>();
+
+  for (const pp of defaultPostProcessorRegistry.list()) {
+    byId.set(pp.id, {
+      id: pp.id,
+      name: pp.name,
+      dialect: pp.dialect ?? 'rs274',
+      fileExtension: pp.fileExtension ?? '.ngc',
+      paramsSchema: pp.paramsSchema,
+      generate: (doc, params) => pp.generate(doc, params as PostProcessorParams),
+    });
+  }
+
+  const liveByPluginAndId = new Map<string, PluginPostProcessor>();
+  for (const plugin of pluginRegistry.listPlugins()) {
+    for (const livePp of plugin.postProcessors ?? []) {
+      liveByPluginAndId.set(`${plugin.id}:${livePp.id}`, livePp);
+    }
+  }
+
+  for (const pp of pluginRegistry.getPostProcessors()) {
+    if (byId.has(pp.id)) continue;
+    const live = liveByPluginAndId.get(`${pp.pluginId}:${pp.id}`) ?? pp;
+    const run =
+      typeof live.generate === 'function'
+        ? (doc: IgmDocument, params?: Record<string, unknown>) => live.generate!(doc, params)
+        : (doc: IgmDocument, params?: Record<string, unknown>) => live.process(doc, params);
+
+    byId.set(pp.id, {
+      id: live.id,
+      name: live.name,
+      dialect: live.dialect ?? 'rs274',
+      fileExtension: live.fileExtension ?? '.ngc',
+      paramsSchema: live.paramsSchema,
+      generate: run,
+    });
+  }
+
+  return Array.from(byId.values());
+}
 
 export interface GeneratorsViewProps {
   onLoadGcode: (filename: string, gcode: string) => void;
+  canSendMdi?: boolean;
+  onSendMdi?: (command: string) => void;
 }
 
-export const GeneratorsView: React.FC<GeneratorsViewProps> = ({ onLoadGcode }) => {
+export const GeneratorsView: React.FC<GeneratorsViewProps> = ({
+  onLoadGcode,
+  canSendMdi = false,
+  onSendMdi,
+}) => {
+  const { pluginRegistry } = useCncRuntime();
+  const postProcessors = useMemo(() => collectPostProcessors(pluginRegistry), [pluginRegistry]);
   const generators: PluginGenerator[] = generatorsPlugin.generators ?? [];
   const [selectedId, setSelectedId] = useState<string>(generators[0]?.id ?? '');
-  const [postMode, setPostMode] = useState<'mill' | 'laser'>('laser');
-  const [feedRate, setFeedRate] = useState(400);
+  const [selectedPostId, setSelectedPostId] = useState<string>(() => {
+    const hasLaser = postProcessors.some((p) => p.id === 'laser-ppi');
+    return hasLaser ? 'laser-ppi' : (postProcessors[0]?.id ?? 'mill');
+  });
+  const [feedRate, setFeedRate] = useState(250);
   const [cutZ, setCutZ] = useState(-1);
+  const [laserPpiMcode, setLaserPpiMcode] = useState('M100 P1000 Q100');
+  const [laserPasses, setLaserPasses] = useState(1);
+  const [laserZStep, setLaserZStep] = useState(0);
+  const [laserOnCode, setLaserOnCode] = useState('M3');
+  const [laserOffCode, setLaserOffCode] = useState('M5');
+  const [laserMaterials, setLaserMaterials] = useState<LaserMaterialPreset[]>(loadLaserMaterials);
+
+  const selectedPost = useMemo(
+    () => postProcessors.find((p) => p.id === selectedPostId) ?? postProcessors[0],
+    [postProcessors, selectedPostId],
+  );
+  const isLaserPost =
+    selectedPost?.id === 'laser-ppi' ||
+    Boolean(selectedPost?.paramsSchema?.some((f) => f.name === 'ppiMcode'));
 
   const [paramsByGen, setParamsByGen] = useState<
     Record<string, Record<string, number | string | boolean>>
@@ -58,19 +150,26 @@ export const GeneratorsView: React.FC<GeneratorsViewProps> = ({ onLoadGcode }) =
   };
 
   const handleConvertAndLoad = () => {
-    if (!activeGen || !generated?.svg) return;
+    if (!activeGen || !generated?.svg || !selectedPost) return;
     const igm = generated.igm ?? parseSvgToIgm(generated.svg);
     const opt = optimizeIgm(igm, {
       translateToOrigin: true,
       removeSingularities: true,
       shortestPath: true,
     });
-    const gcode =
-      postMode === 'laser'
-        ? laserPostProcessor.generate(opt, { feedRate, ppiMcode: 'M100 P1000 Q100' })
-        : millPost.generate(opt, { feedRate, safeZ: 5, cutZ });
+    const output = isLaserPost
+      ? selectedPost.generate(opt, {
+          feedRate,
+          ppiMcode: laserPpiMcode,
+          passes: laserPasses,
+          zStepPerPassMm: laserZStep,
+          laserOnCode,
+          laserOffCode,
+        })
+      : selectedPost.generate(opt, { feedRate, safeZ: 5, cutZ });
+    const ext = selectedPost.fileExtension ?? '.ngc';
     const baseName = (generated.suggestedFilename ?? `${activeGen.id}.svg`).replace(/\.svg$/i, '');
-    onLoadGcode(`${baseName}.ngc`, gcode);
+    onLoadGcode(`${baseName}${ext}`, output);
   };
 
   const handleDownloadSvg = () => {
@@ -219,50 +318,86 @@ export const GeneratorsView: React.FC<GeneratorsViewProps> = ({ onLoadGcode }) =
 
           {/* Export / Convert Options */}
           <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
-            <div className="grid grid-cols-3 gap-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-[var(--text-secondary)]">Post</span>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="col-span-2 flex flex-col gap-1">
+                <span className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                  <span>Postprocessor</span>
+                  {selectedPost && (
+                    <span className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-tabular text-[10px] uppercase text-[var(--accent-cyan)]">
+                      {selectedPost.dialect} · {selectedPost.fileExtension}
+                    </span>
+                  )}
+                </span>
                 <select
-                  value={postMode}
-                  onChange={(e) => setPostMode(e.target.value as 'mill' | 'laser')}
-                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 text-xs"
+                  value={selectedPost?.id ?? selectedPostId}
+                  onChange={(e) => setSelectedPostId(e.target.value)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 text-xs text-[var(--text-primary)]"
                 >
-                  <option value="laser">Laser</option>
-                  <option value="mill">Mill</option>
+                  {postProcessors.map((pp) => (
+                    <option key={pp.id} value={pp.id}>
+                      {pp.name} ({pp.fileExtension})
+                    </option>
+                  ))}
                 </select>
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-[var(--text-secondary)]">Feed</span>
-                <input
-                  type="number"
-                  value={feedRate}
-                  onChange={(e) => setFeedRate(Number(e.target.value))}
-                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-xs"
+
+              {isLaserPost ? (
+                <LaserPostAssistant
+                  ppiMcode={laserPpiMcode}
+                  feedRate={feedRate}
+                  passes={laserPasses}
+                  zStepPerPassMm={laserZStep}
+                  laserOnCode={laserOnCode}
+                  laserOffCode={laserOffCode}
+                  materials={laserMaterials}
+                  onMaterialsChange={setLaserMaterials}
+                  onChange={(patch) => {
+                    if (patch.ppiMcode !== undefined) setLaserPpiMcode(patch.ppiMcode);
+                    if (patch.feedRate !== undefined) setFeedRate(patch.feedRate);
+                    if (patch.passes !== undefined) setLaserPasses(patch.passes);
+                    if (patch.zStepPerPassMm !== undefined) setLaserZStep(patch.zStepPerPassMm);
+                    if (patch.laserOnCode !== undefined) setLaserOnCode(patch.laserOnCode);
+                    if (patch.laserOffCode !== undefined) setLaserOffCode(patch.laserOffCode);
+                  }}
+                  canSendMdi={canSendMdi}
+                  onSendMdi={onSendMdi}
                 />
-              </label>
-              {postMode === 'mill' && (
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">Cut Z</span>
-                  <input
-                    type="number"
-                    step={0.5}
-                    value={cutZ}
-                    onChange={(e) => setCutZ(Number(e.target.value))}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-xs"
-                  />
-                </label>
+              ) : (
+                <>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-secondary)]">Feed</span>
+                    <input
+                      type="number"
+                      value={feedRate}
+                      onChange={(e) => setFeedRate(Number(e.target.value))}
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-xs"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-secondary)]">Cut Z</span>
+                    <input
+                      type="number"
+                      step={0.5}
+                      value={cutZ}
+                      onChange={(e) => setCutZ(Number(e.target.value))}
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-xs"
+                    />
+                  </label>
+                </>
               )}
             </div>
 
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={!generated?.svg}
+                disabled={!generated?.svg || !selectedPost}
                 onClick={handleConvertAndLoad}
                 className="btn-workshop flex-1 !bg-emerald-600 !text-white !border-transparent hover:!bg-emerald-500"
               >
                 <Send className="h-3.5 w-3.5" />
-                Convert to G-Code &amp; Load
+                {selectedPost?.dialect === 'heidenhain'
+                  ? `Convert to Klartext (${selectedPost.fileExtension}) & Load`
+                  : `Convert to G-Code (${selectedPost?.fileExtension ?? '.ngc'}) & Load`}
               </button>
               <button
                 type="button"

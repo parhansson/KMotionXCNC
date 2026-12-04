@@ -16,10 +16,9 @@ import type { MachineConfigEditable } from './views/KflopConfigView';
 // Lazy-loaded secondary views
 const ImportCamView = lazy(() => import('./views/ImportCamView'));
 const GeneratorsView = lazy(() => import('./views/GeneratorsView'));
-const LaserToolsView = lazy(() => import('./views/LaserToolsView'));
 const KflopConfigView = lazy(() => import('./views/KflopConfigView'));
 
-const VALID_VIEWS = new Set<AppViewId>(['cnc', 'cam', 'generators', 'laser', 'kflop']);
+const VALID_VIEWS = new Set<AppViewId>(['cnc', 'cam', 'generators', 'kflop']);
 
 function readHashView(): AppViewId {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0] as AppViewId;
@@ -34,7 +33,7 @@ const ViewFallback: React.FC = () => (
 );
 
 const AppShell: React.FC = () => {
-  const { controller, connectionSettings, applyConnection } = useCncRuntime();
+  const { controller, pluginRegistry, connectionSettings, applyConnection } = useCncRuntime();
 
   const [activeView, setActiveView] = useState<AppViewId>(readHashView);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -195,7 +194,25 @@ const AppShell: React.FC = () => {
 
   const handleLoadGeneratedGcode = (filename: string, gcode: string) => {
     const targetPath = filename.includes('/') ? filename : `gcode/${filename}`;
+    const detectedDialect = pluginRegistry.detectDialect(targetPath);
+    const programLabel = detectedDialect ? `${detectedDialect.name} program` : 'G-code';
     controller.setGcodeText(gcode, targetPath);
+    if (detectedDialect) {
+      try {
+        const mode =
+          controller.store.getState().gcode.transpileMode ||
+          detectedDialect.defaultMode ||
+          'structured';
+        const compiled = detectedDialect.compileToRs274(gcode, mode);
+        controller.setCompiledProgram({
+          compiledGcode: compiled.gcode,
+          lineMap: compiled.lineMap,
+          warnings: compiled.warnings,
+        });
+      } catch {
+        // Reactive pipeline in CncContext will also surface any parse/compile errors
+      }
+    }
     navigate('cnc');
     if (canExecute(controller.store.getState().machineState, 'saveGcode')) {
       void controller
@@ -203,7 +220,7 @@ const AppShell: React.FC = () => {
         .then(() => {
           controller.store
             .getState()
-            .appendLog('console', `Uploaded & selected G-code on controller: ${targetPath}`);
+            .appendLog('console', `Uploaded & selected ${programLabel} on controller: ${targetPath}`);
         })
         .catch((err) => {
           const msg = err instanceof Error ? err.message : String(err);
@@ -214,7 +231,7 @@ const AppShell: React.FC = () => {
     } else {
       controller.store
         .getState()
-        .appendLog('console', `Loaded generated G-code locally: ${targetPath}`);
+        .appendLog('console', `Loaded generated ${programLabel} locally: ${targetPath}`);
     }
   };
 
@@ -265,19 +282,16 @@ const AppShell: React.FC = () => {
               theme={theme}
               machineBounds={machineBounds}
               onSendGcodeToController={handleLoadGeneratedGcode}
+              canSendMdi={canExecute(machineState, 'mdi')}
+              onSendMdi={(cmd) => void controller.sendMdi(cmd)}
             />
           </Suspense>
         )}
 
         {activeView === 'generators' && (
           <Suspense fallback={<ViewFallback />}>
-            <GeneratorsView onLoadGcode={handleLoadGeneratedGcode} />
-          </Suspense>
-        )}
-
-        {activeView === 'laser' && (
-          <Suspense fallback={<ViewFallback />}>
-            <LaserToolsView
+            <GeneratorsView
+              onLoadGcode={handleLoadGeneratedGcode}
               canSendMdi={canExecute(machineState, 'mdi')}
               onSendMdi={(cmd) => void controller.sendMdi(cmd)}
             />

@@ -120,4 +120,140 @@ describe('Laser materials & postprocessor', () => {
     expect(laserPostProcessor.process(doc, { feedRate: 200 })).toContain('M100 P1000 Q100');
     expect(laserPlugin.capabilities).toEqual(['laser']);
   });
+
+  it('exposes dialect, fileExtension, and generateResult with accurate lineMap', () => {
+    expect(laserPostProcessor.dialect).toBe('rs274');
+    expect(laserPostProcessor.fileExtension).toBe('.ngc');
+
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: false,
+      bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 20, y: 10, z: 0 }, empty: false },
+      layers: [
+        {
+          id: 'cut',
+          name: 'Cut Layer',
+          visible: true,
+          segments: [
+            {
+              type: 'line',
+              kind: 'rapid',
+              start: { x: 0, y: 0, z: 0 },
+              end: { x: 5, y: 0, z: 0 },
+              layer: 'cut',
+              sourceRef: { kind: 'gcode', line: 10 },
+            },
+            {
+              type: 'line',
+              kind: 'geometry',
+              start: { x: 5, y: 0, z: 0 },
+              end: { x: 15, y: 0, z: 0 },
+              layer: 'cut',
+              sourceRef: { kind: 'gcode', line: 12 },
+            },
+            {
+              type: 'arc',
+              kind: 'geometry',
+              start: { x: 15, y: 0, z: 0 },
+              end: { x: 20, y: 5, z: 0 },
+              center: { x: 15, y: 5, z: 0 },
+              clockwise: false,
+              plane: 'G17',
+              layer: 'cut',
+              sourceRef: { kind: 'gcode', line: 15 },
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = laserPostProcessor.generateResult(doc, { feedRate: 300 });
+    expect(result.warnings).toEqual([]);
+    expect(result.code).toBe(laserPostProcessor.generate(doc, { feedRate: 300 }));
+    expect(result.code).toBe(laserPostProcessor.process(doc, { feedRate: 300 }));
+    expect(result.code).toBe(laserIgmToGcode(doc, { feedRate: 300 }));
+
+    const lines = result.code.trimEnd().split('\n');
+    const rapidLineNum = lines.indexOf('G0 X5 Y0') + 1;
+    const cutLineNum = lines.indexOf('G1 X15 Y0') + 1;
+    const arcLineNum = lines.indexOf('G3 X20 Y5 I0 J5') + 1;
+
+    expect(rapidLineNum).toBeGreaterThan(0);
+    expect(cutLineNum).toBeGreaterThan(0);
+    expect(arcLineNum).toBeGreaterThan(0);
+    expect(result.lineMap[rapidLineNum]).toBe(10);
+    expect(result.lineMap[cutLineNum]).toBe(12);
+    expect(result.lineMap[arcLineNum]).toBe(15);
+  });
+
+  it('supports per-layer material overrides (different PPI, feed rate, and pass count per IGM layer)', () => {
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: false,
+      bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 50, y: 50, z: 0 }, empty: false },
+      layers: [
+        {
+          id: 'engrave',
+          name: 'Engrave Text',
+          visible: true,
+          segments: [
+            {
+              type: 'line',
+              kind: 'geometry',
+              start: { x: 5, y: 5, z: 0 },
+              end: { x: 25, y: 5, z: 0 },
+              layer: 'engrave',
+            },
+          ],
+        },
+        {
+          id: 'cut',
+          name: 'Outer Cut',
+          visible: true,
+          segments: [
+            {
+              type: 'line',
+              kind: 'geometry',
+              start: { x: 0, y: 0, z: 0 },
+              end: { x: 50, y: 0, z: 0 },
+              layer: 'cut',
+            },
+          ],
+        },
+      ],
+    };
+
+    const gcode = laserIgmToGcode(doc, {
+      ppiMcode: 'M100 P1000 Q100',
+      feedRate: 200,
+      passes: 1,
+      layerOverrides: {
+        engrave: {
+          presetName: 'Engrave wood',
+          ppiMcode: 'M100 P400 Q40',
+          feedRate: 800,
+          passes: 1,
+        },
+        cut: {
+          presetName: 'Cut 3mm plywood',
+          ppiMcode: 'M100 P700 Q100',
+          feedRate: 150,
+          passes: 2,
+        },
+      },
+    });
+
+    expect(gcode).toContain('(Layer: Engrave Text [Engrave wood])');
+    expect(gcode).toContain('M100 P400 Q40');
+    expect(gcode).toContain('F800');
+    expect(gcode).toContain('(Layer: Outer Cut [Cut 3mm plywood])');
+    expect(gcode).toContain('M100 P700 Q100');
+    expect(gcode).toContain('F150');
+    expect(gcode).toContain('(Pass 1 of 2)');
+    expect(gcode).toContain('(Pass 2 of 2)');
+    // Engrave layer appears before Cut layer
+    expect(gcode.indexOf('M100 P400 Q40')).toBeLessThan(gcode.indexOf('M100 P700 Q100'));
+  });
 });

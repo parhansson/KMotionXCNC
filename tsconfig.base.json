@@ -22,7 +22,8 @@
       "@kmxcnc/plugin-sdk": ["./packages/plugin-sdk/src/index.ts"],
       "@kmxcnc/plugin-kflop": ["./plugins/kflop/src/index.ts"],
       "@kmxcnc/plugin-laser": ["./plugins/laser/src/index.ts"],
-      "@kmxcnc/plugin-generators": ["./plugins/generators/src/index.ts"]
+      "@kmxcnc/plugin-generators": ["./plugins/generators/src/index.ts"],
+      "@kmxcnc/plugin-heidenhain": ["./plugins/heidenhain/src/index.ts"]
     }
   }
 }

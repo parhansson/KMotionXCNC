@@ -1,0 +1,103 @@
+import type { IgmDocument, IgmStock } from '@kmxcnc/igm';
+import type { PostProcessorParams } from '@kmxcnc/cam-engine';
+import type {
+  KmxPlugin,
+  PluginDialect,
+  PluginPostProcessor,
+} from '@kmxcnc/plugin-sdk';
+import { evaluateHeidenhainToIgm } from './evaluator.js';
+import { heidenhainLanguageExtension } from './language.js';
+import { parseHeidenhainToAst } from './parser.js';
+import { HeidenhainPostProcessor } from './postprocessor.js';
+import {
+  transpileHeidenhainToGcode,
+  type HeidenhainTranspileMode,
+} from './transpiler.js';
+
+export class HeidenhainPluginPostProcessor
+  extends HeidenhainPostProcessor
+  implements PluginPostProcessor
+{
+  process(doc: IgmDocument, params?: Record<string, unknown>): string {
+    return this.generate(doc, params as PostProcessorParams | undefined);
+  }
+}
+
+export const heidenhainPostProcessor = new HeidenhainPluginPostProcessor();
+
+function applyBlkFormStock(
+  source: string,
+  stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>,
+): string | null {
+  if (stock.type !== 'box') return null;
+  const fmt = (n: number) => {
+    const r = Math.round(n * 1000) / 1000;
+    return r >= 0 ? `+${r}` : String(r);
+  };
+  const lines = source.split(/\r?\n/);
+  const blk1 = `1 BLK FORM 0.1 Z X${fmt(stock.min.x)} Y${fmt(stock.min.y)} Z${fmt(stock.min.z)}`;
+  const blk2 = `2 BLK FORM 0.2 X${fmt(stock.max.x)} Y${fmt(stock.max.y)} Z${fmt(stock.max.z)}`;
+  const filtered = lines.filter((l) => !/^\s*\d*\s*BLK\s+FORM\b/i.test(l));
+  const beginIdx = filtered.findIndex((l) => /\bBEGIN\s+PGM\b/i.test(l));
+  if (beginIdx >= 0) {
+    filtered.splice(beginIdx + 1, 0, blk1, blk2);
+  } else {
+    filtered.unshift(blk1, blk2);
+  }
+  return filtered.join('\n');
+}
+
+export const heidenhainDialect: PluginDialect = {
+  id: 'heidenhain',
+  name: 'Heidenhain Klartext',
+  badge: 'KLARTEXT .H',
+  extensions: ['.h'],
+  defaultMode: 'structured',
+  modes: [
+    {
+      id: 'structured',
+      label: 'Structured',
+      description: 'Structured KMotionX (M98/O/#/G81–G83)',
+    },
+    {
+      id: 'flattened',
+      label: 'Flattened',
+      description: 'Flattened via IGM',
+    },
+  ],
+  parseToIgm(source: string) {
+    const ast = parseHeidenhainToAst(source);
+    const evalRes = evaluateHeidenhainToIgm(ast);
+    return {
+      document: evalRes.document,
+      warnings: evalRes.warnings,
+      ...(evalRes.stockBounds ? { stockBounds: evalRes.stockBounds } : {}),
+    };
+  },
+  compileToRs274(source: string, mode?: string) {
+    const ast = parseHeidenhainToAst(source);
+    const requested: HeidenhainTranspileMode =
+      mode === 'flattened' ? 'flattened' : 'structured';
+    const res = transpileHeidenhainToGcode(ast, { mode: requested });
+    return {
+      gcode: res.gcode,
+      lineMap: res.lineMap,
+      requestedMode: res.requestedMode,
+      usedMode: res.usedMode,
+      fellBack: res.fellBack,
+      warnings: res.warnings,
+    };
+  },
+  applyStockToSource: applyBlkFormStock,
+  editorLanguage: (theme) => heidenhainLanguageExtension(theme),
+};
+
+export const heidenhainPlugin: KmxPlugin = {
+  id: 'heidenhain',
+  name: 'Heidenhain Klartext',
+  version: '0.1.0',
+  description:
+    'Heidenhain TNC Klartext (.h) program dialect (parser, evaluator, RS274 transpiler, syntax highlighting) and IGM-to-Klartext postprocessor.',
+  dialects: [heidenhainDialect],
+  postProcessors: [heidenhainPostProcessor],
+};

@@ -1,4 +1,4 @@
-import type { IgmDocument } from '@kmxcnc/igm';
+import type { IgmDocument, IgmStock, StockBounds } from '@kmxcnc/igm';
 
 export type FormFieldType = 'number' | 'string' | 'boolean' | 'select' | 'textarea';
 
@@ -94,8 +94,59 @@ export interface PluginPostProcessor {
   id: string;
   name: string;
   description?: string;
-  paramsSchema?: FormFieldSchema[];
+  dialect?: string;
+  fileExtension?: string;
+  paramsSchema?: readonly FormFieldSchema[];
   process: (doc: IgmDocument, params?: Record<string, unknown>) => string;
+  generate?(doc: IgmDocument, params?: Record<string, unknown>): string;
+}
+
+export interface PluginDialectMode {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface PluginDialectParseResult {
+  document: IgmDocument;
+  warnings: string[];
+  stockBounds?: StockBounds;
+}
+
+export interface PluginDialectCompileResult {
+  gcode: string;
+  lineMap: Record<number, number>;
+  requestedMode?: string;
+  usedMode?: string;
+  fellBack?: boolean;
+  warnings: string[];
+}
+
+/**
+ * Pluggable CNC program dialect (e.g. Heidenhain Klartext, Siemens Sinumerik, Fanuc Macro B).
+ * Non-native dialects are parsed to IGM for 3D preview/preflight and compiled to KMotionX RS274
+ * for controller execution with bidirectional line mapping.
+ */
+export interface PluginDialect {
+  id: string;
+  name: string;
+  /** Short UI badge shown in the editor toolbar (e.g. 'KLARTEXT .H'). */
+  badge?: string;
+  /** File extensions handled by this dialect, with leading dot (e.g. ['.h']). */
+  extensions: readonly string[];
+  /** Optional compilation/transpilation modes selectable in the UI. */
+  modes?: readonly PluginDialectMode[];
+  /** Default compilation mode ID (e.g. 'structured'). */
+  defaultMode?: string;
+  parseToIgm: (source: string) => PluginDialectParseResult;
+  compileToRs274: (source: string, mode?: string) => PluginDialectCompileResult;
+  /** Optional dialect-specific stock header updater (e.g. Heidenhain `BLK FORM 0.1/0.2`). Return `null` to fall back to generic comment header. */
+  applyStockToSource?: (
+    source: string,
+    stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>,
+  ) => string | null;
+  /** Optional CodeMirror 6 Extension factory for syntax highlighting in the editor. */
+  editorLanguage?: (theme: 'dark' | 'light') => unknown;
 }
 
 export interface PluginSettingsSection {
@@ -118,6 +169,7 @@ export interface KmxPlugin {
   panels?: PluginPanel[];
   generators?: PluginGenerator[];
   postProcessors?: PluginPostProcessor[];
+  dialects?: PluginDialect[];
   settingsSections?: PluginSettingsSection[];
   onActivate?: (ctx: PluginContext) => void | PluginMountCleanup;
 }

@@ -57,7 +57,7 @@ export interface Viewer3DPanelProps {
   activeToolMesh?: MeshGeometryData | null;
   isRunning?: boolean;
   activeExecSource?: SourceRef | null;
-  programDialect?: 'gcode' | 'heidenhain';
+  programDialect?: 'gcode' | (string & {});
   displayUnit?: 'mm' | 'in';
   onApplyStockToProgram?: (stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>) => void;
   onToggleRotary?: () => void;
@@ -1169,11 +1169,13 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               ? `G-Code Line ${hoveredRef.line}`
               : hoveredRef.kind === 'heidenhain'
                 ? `Klartext Line ${hoveredRef.line}`
-                : hoveredRef.kind === 'svg'
-                  ? `SVG #${hoveredRef.elementId}`
-                  : hoveredRef.kind === 'pdf'
-                    ? `PDF p.${hoveredRef.page} #${hoveredRef.opIndex}`
-                    : `DXF ${hoveredRef.handle}`}
+                : hoveredRef.kind === 'dialect'
+                  ? `${hoveredRef.dialect} Line ${hoveredRef.line}`
+                  : hoveredRef.kind === 'svg'
+                    ? `SVG #${hoveredRef.elementId}`
+                    : hoveredRef.kind === 'pdf'
+                      ? `PDF p.${hoveredRef.page} #${hoveredRef.opIndex}`
+                      : `DXF ${hoveredRef.handle}`}
           </div>
         )}
       </div>

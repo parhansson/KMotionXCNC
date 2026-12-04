@@ -2,7 +2,6 @@ import React from 'react';
 import {
   Activity,
   Cpu,
-  Flame,
   FolderInput,
   LayoutGrid,
   Moon,
@@ -17,7 +16,7 @@ import {
 } from 'lucide-react';
 import { UI_PROFILE_LIST, type UiProfileId } from '../../profiles/ui-profiles';
 
-export type AppViewId = 'cnc' | 'cam' | 'generators' | 'laser' | 'kflop';
+export type AppViewId = 'cnc' | 'cam' | 'generators' | 'kflop';
 
 export interface TopBarProps {
   activeView: AppViewId;
@@ -54,7 +53,6 @@ const NAV_TABS: { id: AppViewId; label: string; icon: React.ComponentType<{ clas
   { id: 'kflop', label: 'KFLOP & Config', icon: Settings },
   { id: 'cam', label: 'Import & CAM', icon: FolderInput },
   { id: 'generators', label: 'Generators', icon: Sparkles },
-  { id: 'laser', label: 'Laser', icon: Flame },
 ];
 
 export const TopBar: React.FC<TopBarProps> = ({

@@ -63,6 +63,8 @@ export interface CncControllerOptions {
   store?: CncStore;
   /** Interval in ms for deadman jog heartbeat refreshes (default: 150ms). */
   jogHeartbeatMs?: number;
+  /** Optional pluggable dialect detector (e.g. backed by `PluginRegistry.detectDialect`). */
+  detectDialect?: (filename: string) => ProgramDialect;
 }
 
 interface ActiveJogEntry {
@@ -77,6 +79,7 @@ export class CncController {
   private transport: KmxTransport;
   private storage: FileStorage;
   private readonly jogHeartbeatMs: number;
+  private readonly detectDialectFn: (filename: string) => ProgramDialect;
 
   private unsubscribers: Array<() => void> = [];
   private activeJogs = new Map<AxisName, ActiveJogEntry>();
@@ -94,6 +97,7 @@ export class CncController {
     this.storage = options.storage;
     this.store = options.store ?? createCncStore();
     this.jogHeartbeatMs = options.jogHeartbeatMs ?? 150;
+    this.detectDialectFn = options.detectDialect ?? detectProgramDialect;
 
     this.bindTransport(this.transport);
     this.attachSafetyWindowListeners();
@@ -317,10 +321,10 @@ export class CncController {
     }
 
     // Auto-load active G-code file when backend reports a new file or timestamp (unless user has unsaved edits
-    // or backend is reporting the shadow compiled `.h.ngc` file for the currently open Heidenhain program)
+    // or backend is reporting the shadow compiled `.ngc` file for the currently open non-RS274 dialect program)
     if (status.gcodeFile) {
       const shadowPath =
-        s.gcode.dialect === 'heidenhain' && s.gcode.filename
+        s.gcode.dialect !== 'gcode' && s.gcode.filename
           ? `${s.gcode.filename}.ngc`
           : null;
       const gcodeKey = `${status.gcodeFile}:${status.gcodeFileTimestamp}`;
@@ -426,11 +430,11 @@ export class CncController {
     const s = this.store.getState();
     if (s.gcode.dirty && s.gcode.text.trim().length > 0 && canExecute(s.machineState, 'saveGcode')) {
       const defaultName =
-        s.gcode.dialect === 'heidenhain' ? 'gcode/program.h' : 'gcode/unsaved.ngc';
+        s.gcode.dialect !== 'gcode' ? 'gcode/program.h' : 'gcode/unsaved.ngc';
       await this.saveGcodeFile(s.gcode.filename || defaultName, s.gcode.text);
       return;
     }
-    if (s.gcode.dialect === 'heidenhain' && s.gcode.compiledGcode !== null) {
+    if (s.gcode.dialect !== 'gcode' && s.gcode.compiledGcode !== null) {
       const shadowPath = `${s.gcode.filename || 'gcode/program.h'}.ngc`;
       await this.storage.writeFile(shadowPath, s.gcode.compiledGcode);
       if (this.store.getState().connectionState === 'connected') {
@@ -731,7 +735,7 @@ export class CncController {
   async loadGcodeFile(path: string, notifyBackend = true): Promise<string> {
     this.assertCanExecute('loadGcode');
     const text = await this.storage.readFile(path);
-    const dialect = detectProgramDialect(path);
+    const dialect = this.detectDialectFn(path);
     this.store.getState().setGcode({
       filename: path,
       text,
@@ -746,7 +750,7 @@ export class CncController {
     });
     if (
       notifyBackend &&
-      dialect !== 'heidenhain' &&
+      dialect === 'gcode' &&
       this.store.getState().connectionState === 'connected'
     ) {
       await this.transport.setGcodeFile(path);
@@ -758,7 +762,7 @@ export class CncController {
     const s = this.store.getState();
     const nextFilename = filename ?? s.gcode.filename;
     const nextDialect =
-      filename !== undefined ? detectProgramDialect(filename) : s.gcode.dialect;
+      filename !== undefined ? this.detectDialectFn(filename) : s.gcode.dialect;
     s.setGcode({
       text,
       filename: nextFilename,
@@ -793,7 +797,7 @@ export class CncController {
       throw new Error('No G-code filename specified');
     }
     const content = text ?? s.gcode.text;
-    const dialect = path !== undefined ? detectProgramDialect(targetPath) : s.gcode.dialect;
+    const dialect = path !== undefined ? this.detectDialectFn(targetPath) : s.gcode.dialect;
     await this.storage.writeFile(targetPath, content);
     s.setGcode({
       filename: targetPath,
@@ -803,7 +807,7 @@ export class CncController {
       timestamp: Date.now(),
     });
 
-    if (dialect === 'heidenhain') {
+    if (dialect !== 'gcode') {
       const compiledGcode = this.store.getState().gcode.compiledGcode;
       if (compiledGcode !== null) {
         const shadowPath = `${targetPath}.ngc`;

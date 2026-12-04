@@ -99,3 +99,20 @@ export function formatM100PpiCommand(ppi: number, powerPercent: number): string 
   const q = Math.round(Math.max(0, Math.min(100, powerPercent)));
   return `M100 P${p} Q${q}`;
 }
+
+/**
+ * Parses `P` (PPI) and `Q` (power %) values from an M100 command string.
+ */
+export function parseM100PpiCommand(command: string): {
+  ppi?: number;
+  powerPercent?: number;
+} {
+  const pMatch = command.match(/\bP\s*(\d+(?:\.\d+)?)/i);
+  const qMatch = command.match(/\bQ\s*(\d+(?:\.\d+)?)/i);
+  const ppi = pMatch ? Number(pMatch[1]) : undefined;
+  const powerPercent = qMatch ? Number(qMatch[1]) : undefined;
+  return {
+    ...(ppi !== undefined && Number.isFinite(ppi) ? { ppi } : {}),
+    ...(powerPercent !== undefined && Number.isFinite(powerPercent) ? { powerPercent } : {}),
+  };
+}

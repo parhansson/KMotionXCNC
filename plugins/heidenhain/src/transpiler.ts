@@ -1,4 +1,5 @@
 import type { IgmDocument } from '@kmxcnc/igm';
+import { MillPostProcessor } from '@kmxcnc/cam-engine';
 import type {
   CyclDefNode,
   HeidenhainExpr,
@@ -208,41 +209,33 @@ interface EmittedGcode {
   lineMap: Record<number, number>;
 }
 
+const flattenedMillPostProcessor = new MillPostProcessor();
+
 /**
- * Emits clean, deterministic RS274 G-code from an evaluated flat IGM document.
+ * Emits clean, deterministic RS274 G-code from an evaluated flat IGM document
+ * by delegating motion/arc/modal emission to `MillPostProcessor.generateResult`.
  */
 function emitFlattenedGcode(
   program: HeidenhainProgram,
   doc: IgmDocument,
   digits: number,
 ): EmittedGcode {
-  const fmt = (v: number) => formatNum(v, digits);
-  const lines: string[] = [];
-  const lineMap: Record<number, number> = {};
-  const emit = (text: string, srcLine?: number): void => {
-    lines.push(text);
-    if (srcLine !== undefined) {
-      lineMap[lines.length] = srcLine;
-    }
-  };
+  // Inspect initial TOOL CALL before the first motion block for spindle speed / source line attribution
+  let initialToolNum: number | undefined;
+  let initialToolComment: string | undefined;
+  let initialToolLine: number | undefined;
+  let initialSpindleSpeed: number | undefined;
 
-  emit(rs274Comment(`Transpiled from Heidenhain Klartext: ${program.name} - flattened`));
-  emit('G21');
-  emit('G90');
-  emit('G17');
-
-  // Emit initial tool call / spindle speed if present before first move
-  let spindleStarted = false;
   for (const stmt of program.statements) {
     if (stmt.type === 'tool_call') {
+      initialToolLine = stmt.line;
       if (typeof stmt.tool === 'number') {
-        emit(`T${stmt.tool} M6`, stmt.line);
+        initialToolNum = stmt.tool;
       } else {
-        emit(rs274Comment(`Tool: ${stmt.tool}`), stmt.line);
+        initialToolComment = rs274Comment(`Tool: ${stmt.tool}`);
       }
       if (stmt.spindleSpeed && stmt.spindleSpeed.type === 'number' && stmt.spindleSpeed.value > 0) {
-        emit(`S${fmt(stmt.spindleSpeed.value)} M3`, stmt.line);
-        spindleStarted = true;
+        initialSpindleSpeed = stmt.spindleSpeed.value;
       }
       break;
     }
@@ -257,54 +250,47 @@ function emitFlattenedGcode(
     }
   }
 
-  let currentFeed: number | undefined;
+  const millResult = flattenedMillPostProcessor.generateResult(doc, {
+    fractionalDigits: digits,
+    unit: 'mm',
+    ...(initialToolComment ? { initCode: [initialToolComment] } : {}),
+    ...(initialSpindleSpeed !== undefined ? { spindleSpeed: initialSpindleSpeed } : {}),
+    endCode: ['M30'],
+  });
 
-  for (const layer of doc.layers) {
-    if (!layer.visible) continue;
-    for (const seg of layer.segments) {
-      const srcLine = seg.sourceRef?.kind === 'heidenhain' ? seg.sourceRef.line : undefined;
-      if (seg.type === 'line') {
-        const cmd = seg.kind === 'rapid' ? 'G0' : 'G1';
-        const parts = [cmd, `X${fmt(seg.end.x)}`, `Y${fmt(seg.end.y)}`, `Z${fmt(seg.end.z)}`];
-        if (seg.end.a !== undefined) parts.push(`A${fmt(seg.end.a)}`);
-        if (seg.end.b !== undefined) parts.push(`B${fmt(seg.end.b)}`);
-        if (seg.end.c !== undefined) parts.push(`C${fmt(seg.end.c)}`);
-        if (seg.kind !== 'rapid' && seg.feedRate !== undefined) {
-          const rounded = Number(fmt(seg.feedRate));
-          if (rounded !== currentFeed) {
-            parts.push(`F${fmt(seg.feedRate)}`);
-            currentFeed = rounded;
-          }
-        }
-        emit(parts.join(' '), srcLine);
-      } else {
-        const cmd = seg.clockwise ? 'G2' : 'G3';
-        const iOff = seg.center.x - seg.start.x;
-        const jOff = seg.center.y - seg.start.y;
-        const parts = [
-          cmd,
-          `X${fmt(seg.end.x)}`,
-          `Y${fmt(seg.end.y)}`,
-          `Z${fmt(seg.end.z)}`,
-          `I${fmt(iOff)}`,
-          `J${fmt(jOff)}`,
-        ];
-        if (seg.feedRate !== undefined) {
-          const rounded = Number(fmt(seg.feedRate));
-          if (rounded !== currentFeed) {
-            parts.push(`F${fmt(seg.feedRate)}`);
-            currentFeed = rounded;
-          }
-        }
-        emit(parts.join(' '), srcLine);
+  const headerLine = rs274Comment(`Transpiled from Heidenhain Klartext: ${program.name} - flattened`);
+  const bodyLines = millResult.code.endsWith('\n')
+    ? millResult.code.slice(0, -1).split('\n')
+    : millResult.code.split('\n');
+  const lines = [headerLine, ...bodyLines];
+
+  // Shift MillPostProcessor 1-based lineMap by +1 for the prepended header comment
+  const lineMap: Record<number, number> = {};
+  for (const [outLineStr, srcLine] of Object.entries(millResult.lineMap)) {
+    lineMap[Number(outLineStr) + 1] = srcLine;
+  }
+
+  // Attribute the initial tool call / spindle start lines back to the TOOL CALL source line
+  if (initialToolLine !== undefined) {
+    if (initialToolNum !== undefined) {
+      const toolIdx = lines.findIndex((l) => l === `T${initialToolNum} M6`);
+      if (toolIdx >= 0) {
+        lineMap[toolIdx + 1] = initialToolLine;
+      }
+    } else if (initialToolComment) {
+      const commentIdx = lines.findIndex((l) => l === initialToolComment);
+      if (commentIdx >= 0) {
+        lineMap[commentIdx + 1] = initialToolLine;
+      }
+    }
+    if (initialSpindleSpeed !== undefined) {
+      const spindleIdx = lines.findIndex((l) => /^S\d+(?:\.\d+)? M3$/.test(l));
+      if (spindleIdx >= 0) {
+        lineMap[spindleIdx + 1] = initialToolLine;
       }
     }
   }
 
-  if (spindleStarted) {
-    emit('M5');
-  }
-  emit('M30');
   return {
     gcode: lines.join('\n') + '\n',
     lineMap,

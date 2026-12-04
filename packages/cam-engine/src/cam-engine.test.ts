@@ -143,6 +143,77 @@ describe('@kmxcnc/cam-engine svg-to-igm', () => {
     expect(doc.bounds.min.x).toBeGreaterThanOrEqual(0);
     expect(doc.bounds.max.x).toBeCloseTo(100, 3);
   });
+
+  it('emits native ArcSegments for <circle>, circular <ellipse>, and rounded <rect rx>', () => {
+    const sampleBracketSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="120mm" height="80mm">
+      <g id="outer-frame">
+        <rect id="frame" x="10" y="10" width="100" height="60" rx="6" fill="none" stroke="#000"/>
+      </g>
+      <g id="mounting-holes">
+        <circle id="h1" cx="22" cy="22" r="3" fill="none" stroke="#000"/>
+        <circle id="h2" cx="98" cy="22" r="3" fill="none" stroke="#000"/>
+      </g>
+      <g id="ellipses">
+        <ellipse id="circle-like" cx="60" cy="40" rx="10" ry="10" />
+        <ellipse id="true-ellipse" cx="60" cy="40" rx="12" ry="6" />
+        <circle id="scaled-circle" cx="10" cy="10" r="5" transform="scale(2, 1)" />
+      </g>
+    </svg>`;
+
+    const doc = parseSvgToIgm(sampleBracketSvg, { flipY: true });
+
+    // Outer rounded rect: 4 straight edges + 4 corner arcs
+    const frameLayer = doc.layers.find((l) => l.id === 'outer-frame');
+    expect(frameLayer?.segments.filter((s) => s.type === 'line')).toHaveLength(4);
+    const cornerArcs = frameLayer?.segments.filter((s) => s.type === 'arc') ?? [];
+    expect(cornerArcs).toHaveLength(4);
+    // With flipY: true, SVG sweep=1 corners become clockwise (G2 / DR-) in CNC XY
+    expect(cornerArcs.every((a) => a.type === 'arc' && a.clockwise)).toBe(true);
+
+    // Mounting holes: 1 full-circle ArcSegment each
+    const holesLayer = doc.layers.find((l) => l.id === 'mounting-holes');
+    expect(holesLayer?.segments).toHaveLength(2);
+    for (const seg of holesLayer?.segments ?? []) {
+      expect(seg.type).toBe('arc');
+      if (seg.type === 'arc') {
+        expect(seg.start.x).toBeCloseTo(seg.end.x, 6);
+        expect(seg.start.y).toBeCloseTo(seg.end.y, 6);
+        expect(Math.hypot(seg.start.x - seg.center.x, seg.start.y - seg.center.y)).toBeCloseTo(3, 6);
+      }
+    }
+
+    // Circular ellipse emits 1 ArcSegment; true ellipse and non-uniformly scaled circle fall back to lines
+    const ellipseLayer = doc.layers.find((l) => l.id === 'ellipses');
+    const circleLikeSegs = ellipseLayer?.segments.filter(
+      (s) => s.sourceRef?.kind === 'svg' && s.sourceRef.elementId === 'circle-like',
+    );
+    expect(circleLikeSegs).toHaveLength(1);
+    expect(circleLikeSegs?.[0]?.type).toBe('arc');
+
+    const trueEllipseSegs = ellipseLayer?.segments.filter(
+      (s) => s.sourceRef?.kind === 'svg' && s.sourceRef.elementId === 'true-ellipse',
+    );
+    expect(trueEllipseSegs && trueEllipseSegs.length > 8).toBe(true);
+    expect(trueEllipseSegs?.every((s) => s.type === 'line')).toBe(true);
+
+    const scaledCircleSegs = ellipseLayer?.segments.filter(
+      (s) => s.sourceRef?.kind === 'svg' && s.sourceRef.elementId === 'scaled-circle',
+    );
+    expect(scaledCircleSegs && scaledCircleSegs.length > 8).toBe(true);
+    expect(scaledCircleSegs?.every((s) => s.type === 'line')).toBe(true);
+
+    // With flipY: false, the same rect corners are CCW in right-handed XY
+    const docNoFlip = parseSvgToIgm(sampleBracketSvg, { flipY: false });
+    const noFlipArcs = docNoFlip.layers
+      .find((l) => l.id === 'outer-frame')
+      ?.segments.filter((s) => s.type === 'arc') ?? [];
+    expect(noFlipArcs).toHaveLength(4);
+    expect(noFlipArcs.every((a) => a.type === 'arc' && !a.clockwise)).toBe(true);
+
+    // Post-processing emits native G2/G3 (RS274)
+    const gcode = igmToGcode(doc, { feedRate: 600, safeZ: 5, cutZ: -1 }, 'mill');
+    expect(gcode).toMatch(/\bG[23]\b/);
+  });
 });
 
 describe('@kmxcnc/cam-engine dxf-to-igm', () => {

@@ -66,6 +66,7 @@ export default defineConfig({
       '@kmxcnc/plugin-kflop': path.resolve(rootDir, 'plugins/kflop/src/index.ts'),
       '@kmxcnc/plugin-laser': path.resolve(rootDir, 'plugins/laser/src/index.ts'),
       '@kmxcnc/plugin-generators': path.resolve(rootDir, 'plugins/generators/src/index.ts'),
+      '@kmxcnc/plugin-heidenhain': path.resolve(rootDir, 'plugins/heidenhain/src/index.ts'),
     },
   },
   worker: {

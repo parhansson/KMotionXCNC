@@ -1,6 +1,7 @@
 /// <reference path="./types-svg-path-parser.d.ts" />
 import parseSVG from 'svg-path-parser';
 import {
+  type ArcSegment,
   type IgmDocument,
   type IgmLayer,
   type IgmSegment,
@@ -247,11 +248,20 @@ function sampleQuadraticBezier(
   return pts;
 }
 
+interface SvgArcCenterParams {
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  phi: number;
+  theta1: number;
+  dTheta: number;
+}
+
 /**
- * Samples an SVG elliptical arc (endpoint parameterization) into polyline points.
- * Implements the W3C SVG 1.1 F.6.5 conversion from endpoint to center parameterization.
+ * Converts W3C SVG 1.1 F.6.5 endpoint arc parameterization to center parameterization.
  */
-function sampleSvgArc(
+function computeSvgArcCenter(
   x1: number,
   y1: number,
   rxIn: number,
@@ -261,12 +271,11 @@ function sampleSvgArc(
   sweep: boolean,
   x2: number,
   y2: number,
-  steps: number,
-): Array<{ x: number; y: number }> {
-  if (Math.hypot(x2 - x1, y2 - y1) < 1e-9) return [];
+): SvgArcCenterParams | null {
+  if (Math.hypot(x2 - x1, y2 - y1) < 1e-9) return null;
   let rx = Math.abs(rxIn);
   let ry = Math.abs(ryIn);
-  if (rx < 1e-9 || ry < 1e-9) return [{ x: x2, y: y2 }];
+  if (rx < 1e-9 || ry < 1e-9) return null;
 
   const phi = (phiDeg * Math.PI) / 180;
   const cosPhi = Math.cos(phi);
@@ -317,6 +326,34 @@ function sampleSvgArc(
 
   if (!sweep && dTheta > 0) dTheta -= 2 * Math.PI;
   if (sweep && dTheta < 0) dTheta += 2 * Math.PI;
+
+  return { cx, cy, rx, ry, phi, theta1, dTheta };
+}
+
+/**
+ * Samples an SVG elliptical arc (endpoint parameterization) into polyline points.
+ * Implements the W3C SVG 1.1 F.6.5 conversion from endpoint to center parameterization.
+ */
+function sampleSvgArc(
+  x1: number,
+  y1: number,
+  rxIn: number,
+  ryIn: number,
+  phiDeg: number,
+  largeArc: boolean,
+  sweep: boolean,
+  x2: number,
+  y2: number,
+  steps: number,
+): Array<{ x: number; y: number }> {
+  if (Math.hypot(x2 - x1, y2 - y1) < 1e-9) return [];
+  if (Math.abs(rxIn) < 1e-9 || Math.abs(ryIn) < 1e-9) return [{ x: x2, y: y2 }];
+  const arc = computeSvgArcCenter(x1, y1, rxIn, ryIn, phiDeg, largeArc, sweep, x2, y2);
+  if (!arc) return [{ x: x2, y: y2 }];
+
+  const { cx, cy, rx, ry, phi, theta1, dTheta } = arc;
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
 
   const pts: Array<{ x: number; y: number }> = [];
   const segCount = Math.max(4, Math.ceil((Math.abs(dTheta) / (Math.PI / 2)) * (steps / 2)));
@@ -414,6 +451,57 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
     const yRaw = (pt.y - viewBoxMinY) * scaleY;
     const y = flipY ? (viewBoxHeightMm > 0 ? viewBoxHeightMm - yRaw : -yRaw) : yRaw;
     return { x, y };
+  };
+
+  /**
+   * Checks whether `toMm ∘ matrix` is a similarity transform (uniform scale + rotation/reflection),
+   * which preserves circles as true circular arcs in canonical mm space.
+   */
+  const analyzeCircleTransform = (
+    matrix: Matrix2D,
+  ): { isCirclePreserving: boolean; det: number } => {
+    const ySign = flipY ? -1 : 1;
+    const v1x = matrix[0] * scaleX;
+    const v1y = matrix[1] * scaleY * ySign;
+    const v2x = matrix[2] * scaleX;
+    const v2y = matrix[3] * scaleY * ySign;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    const dot = v1x * v2x + v1y * v2y;
+    const det = v1x * v2y - v1y * v2x;
+    const isCirclePreserving =
+      len1 > 1e-9 &&
+      Math.abs(len1 - len2) <= 1e-6 * Math.max(1, len1) &&
+      Math.abs(dot) <= 1e-6 * len1 * len2;
+    return { isCirclePreserving, det };
+  };
+
+  const pushCircleArc = (
+    layer: IgmLayer,
+    cx: number,
+    cy: number,
+    r: number,
+    matrix: Matrix2D,
+    elementId: string,
+  ): boolean => {
+    const { isCirclePreserving } = analyzeCircleTransform(matrix);
+    if (!isCirclePreserving) return false;
+    const center = toMm(applyMatrix(matrix, cx, cy));
+    const startPt = toMm(applyMatrix(matrix, cx + r, cy));
+    if (Math.hypot(startPt.x - center.x, startPt.y - center.y) <= 1e-9) return true;
+    const seg: ArcSegment = {
+      type: 'arc',
+      kind: 'geometry',
+      start: { x: startPt.x, y: startPt.y, z: 0 },
+      end: { x: startPt.x, y: startPt.y, z: 0 },
+      center: { x: center.x, y: center.y },
+      clockwise: false,
+      plane: 'G17',
+      layer: layer.id,
+      sourceRef: { kind: 'svg', elementId },
+    };
+    layer.segments.push(seg);
+    return true;
   };
 
   const layerMap = new Map<string, IgmLayer>();
@@ -560,24 +648,67 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
         curX = x;
         curY = y;
       } else if (code === 'A') {
-        const pts = sampleSvgArc(
-          curX,
-          curY,
-          cmd.rx ?? 0,
-          cmd.ry ?? 0,
-          cmd.xAxisRotation ?? 0,
-          Boolean(cmd.largeArc),
-          Boolean(cmd.sweep),
-          x,
-          y,
-          curveSteps,
-        );
-        let px = curX;
-        let py = curY;
-        for (const pt of pts) {
-          emitLine(px, py, pt.x, pt.y);
-          px = pt.x;
-          py = pt.y;
+        const rxIn = Math.abs(cmd.rx ?? 0);
+        const ryIn = Math.abs(cmd.ry ?? 0);
+        const { isCirclePreserving, det } = analyzeCircleTransform(matrix);
+        const isCircular =
+          isCirclePreserving &&
+          rxIn > 1e-9 &&
+          ryIn > 1e-9 &&
+          Math.abs(rxIn - ryIn) <= 1e-6 * Math.max(1, rxIn);
+
+        const arcCenter = isCircular
+          ? computeSvgArcCenter(
+              curX,
+              curY,
+              rxIn,
+              ryIn,
+              cmd.xAxisRotation ?? 0,
+              Boolean(cmd.largeArc),
+              Boolean(cmd.sweep),
+              x,
+              y,
+            )
+          : null;
+
+        if (arcCenter) {
+          const p0 = toMm(applyMatrix(matrix, curX, curY));
+          const p1 = toMm(applyMatrix(matrix, x, y));
+          const c = toMm(applyMatrix(matrix, arcCenter.cx, arcCenter.cy));
+          // Positive dTheta in SVG (+Y down) maps to CW when det < 0 (e.g. flipY: true), CCW when det > 0
+          const clockwise = (arcCenter.dTheta > 0) !== (det > 0);
+          const seg: ArcSegment = {
+            type: 'arc',
+            kind: 'geometry',
+            start: { x: p0.x, y: p0.y, z: 0 },
+            end: { x: p1.x, y: p1.y, z: 0 },
+            center: { x: c.x, y: c.y },
+            clockwise,
+            plane: 'G17',
+            layer: layer.id,
+            sourceRef: { kind: 'svg', elementId },
+          };
+          layer.segments.push(seg);
+        } else {
+          const pts = sampleSvgArc(
+            curX,
+            curY,
+            cmd.rx ?? 0,
+            cmd.ry ?? 0,
+            cmd.xAxisRotation ?? 0,
+            Boolean(cmd.largeArc),
+            Boolean(cmd.sweep),
+            x,
+            y,
+            curveSteps,
+          );
+          let px = curX;
+          let py = curY;
+          for (const pt of pts) {
+            emitLine(px, py, pt.x, pt.y);
+            px = pt.x;
+            py = pt.y;
+          }
         }
         curX = x;
         curY = y;
@@ -685,7 +816,7 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
       const cx = Number.parseFloat(node.attrs.cx ?? '0');
       const cy = Number.parseFloat(node.attrs.cy ?? '0');
       const r = Number.parseFloat(node.attrs.r ?? '0');
-      if (r > 0) {
+      if (r > 0 && !pushCircleArc(layer, cx, cy, r, matrix, elementId)) {
         const steps = Math.max(16, curveSteps * 2);
         const pts: Array<{ x: number; y: number }> = [];
         for (let i = 0; i < steps; i++) {
@@ -700,13 +831,16 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
       const rx = Number.parseFloat(node.attrs.rx ?? '0');
       const ry = Number.parseFloat(node.attrs.ry ?? '0');
       if (rx > 0 && ry > 0) {
-        const steps = Math.max(16, curveSteps * 2);
-        const pts: Array<{ x: number; y: number }> = [];
-        for (let i = 0; i < steps; i++) {
-          const theta = (2 * Math.PI * i) / steps;
-          pts.push({ x: cx + rx * Math.cos(theta), y: cy + ry * Math.sin(theta) });
+        const isCircle = Math.abs(rx - ry) <= 1e-6 * Math.max(1, rx);
+        if (!isCircle || !pushCircleArc(layer, cx, cy, rx, matrix, elementId)) {
+          const steps = Math.max(16, curveSteps * 2);
+          const pts: Array<{ x: number; y: number }> = [];
+          for (let i = 0; i < steps; i++) {
+            const theta = (2 * Math.PI * i) / steps;
+            pts.push({ x: cx + rx * Math.cos(theta), y: cy + ry * Math.sin(theta) });
+          }
+          pushPolyline(layer, pts, matrix, elementId, true);
         }
-        pushPolyline(layer, pts, matrix, elementId, true);
       }
     } else if (node.tag === 'polyline' || node.tag === 'polygon') {
       const nums = (node.attrs.points ?? '')

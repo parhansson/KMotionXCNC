@@ -97,6 +97,8 @@ export function sourceRefEquals(
       return b.kind === 'gcode' && a.line === b.line;
     case 'heidenhain':
       return b.kind === 'heidenhain' && a.line === b.line;
+    case 'dialect':
+      return b.kind === 'dialect' && a.dialect === b.dialect && a.line === b.line;
     case 'svg':
       return b.kind === 'svg' && a.elementId === b.elementId;
     case 'dxf':

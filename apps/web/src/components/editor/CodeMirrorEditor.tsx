@@ -15,7 +15,6 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { cpp } from '@codemirror/lang-cpp';
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { gcodeLanguageExtension } from './gcode-language';
-import { heidenhainLanguageExtension } from './heidenhain-language';
 
 const setHighlightLinesEffect = StateEffect.define<{
   activeExecLine: number | null;
@@ -92,7 +91,9 @@ function buildEditorTheme(theme: 'dark' | 'light'): Extension {
 export interface CodeMirrorEditorProps {
   value: string;
   onChange?: (value: string) => void;
-  language: 'gcode' | 'heidenhain' | 'cpp';
+  language: 'gcode' | 'cpp' | (string & {});
+  /** Optional custom CodeMirror language extension factory (e.g. from a PluginDialect). */
+  languageExtension?: ((theme: 'dark' | 'light') => Extension) | null;
   theme: 'dark' | 'light';
   readOnly?: boolean;
   /** 1-based line number currently executing */
@@ -108,6 +109,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   value,
   onChange,
   language,
+  languageExtension = null,
   theme,
   readOnly = false,
   activeExecLine = null,
@@ -131,12 +133,11 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     const el = containerRef.current;
     if (!el) return;
 
-    const langExt =
-      language === 'gcode'
-        ? gcodeLanguageExtension(theme)
-        : language === 'heidenhain'
-          ? heidenhainLanguageExtension(theme)
-          : [cpp(), syntaxHighlighting(defaultHighlightStyle)];
+    const langExt = languageExtension
+      ? languageExtension(theme)
+      : language === 'cpp'
+        ? [cpp(), syntaxHighlighting(defaultHighlightStyle)]
+        : gcodeLanguageExtension(theme);
 
     const state = EditorState.create({
       doc: value,
@@ -193,19 +194,18 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const langExt =
-      language === 'gcode'
-        ? gcodeLanguageExtension(theme)
-        : language === 'heidenhain'
-          ? heidenhainLanguageExtension(theme)
-          : [cpp(), syntaxHighlighting(defaultHighlightStyle)];
+    const langExt = languageExtension
+      ? languageExtension(theme)
+      : language === 'cpp'
+        ? [cpp(), syntaxHighlighting(defaultHighlightStyle)]
+        : gcodeLanguageExtension(theme);
     view.dispatch({
       effects: [
         themeCompartment.current.reconfigure(buildEditorTheme(theme)),
         langCompartment.current.reconfigure(langExt),
       ],
     });
-  }, [theme, language]);
+  }, [theme, language, languageExtension]);
 
   // Sync readOnly
   useEffect(() => {

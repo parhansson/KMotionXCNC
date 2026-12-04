@@ -27,15 +27,13 @@ import {
 } from '@kmxcnc/igm';
 import {
   applyRadiusCompensation,
-  evaluateHeidenhainToIgm,
   parseGcodeToIgm,
-  parseHeidenhainToAst,
-  transpileHeidenhainToGcode,
 } from '@kmxcnc/cam-engine';
 import { PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
 import { generatorsPlugin } from '@kmxcnc/plugin-generators';
+import { heidenhainPlugin } from '@kmxcnc/plugin-heidenhain';
 import type { ConnectionSettings } from '../components/modals/ConnectionModal';
 
 const CONN_STORAGE_KEY = 'kmxcnc:connection-settings:v1';
@@ -115,6 +113,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     reg.register(kflopPlugin);
     reg.register(laserPlugin);
     reg.register(generatorsPlugin);
+    reg.register(heidenhainPlugin);
     return reg;
   }, []);
 
@@ -123,7 +122,12 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const storage = new MockFileStorage();
     const transport = new MockTransport({ storage, tickIntervalMs: 100 });
     const store = createCncStore({ mode: 'mock', baseUrl: '' });
-    controllerRef.current = new CncController({ transport, storage, store });
+    controllerRef.current = new CncController({
+      transport,
+      storage,
+      store,
+      detectDialect: (fn) => pluginRegistry.detectDialect(fn)?.id ?? 'gcode',
+    });
   }
   const controller = controllerRef.current;
 
@@ -250,10 +254,12 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       warnings: string[];
     } | null = null;
 
-    if (dialect === 'heidenhain') {
-      const ast = parseHeidenhainToAst(gcodeText);
-      const evalResult = evaluateHeidenhainToIgm(ast);
-      const transpileResult = transpileHeidenhainToGcode(ast, { mode: transpileMode });
+    const activeDialect =
+      dialect !== 'gcode' ? pluginRegistry.getDialect(dialect) : undefined;
+
+    if (activeDialect) {
+      const evalResult = activeDialect.parseToIgm(gcodeText);
+      const transpileResult = activeDialect.compileToRs274(gcodeText, transpileMode);
       const warningSet = new Set<string>([...evalResult.warnings, ...transpileResult.warnings]);
       parsed = evalResult.document;
       compiledOut = {
@@ -313,7 +319,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       preflight: pf,
       compiled: compiledOut,
     };
-  }, [gcodeText, dialect, transpileMode, blockDelete, machineConfig, toolTable]);
+  }, [gcodeText, dialect, transpileMode, blockDelete, machineConfig, toolTable, pluginRegistry]);
 
   // Log cutter radius compensation warnings to the Logs panel (deduplicated per unique warning set)
   const lastCompWarnKeyRef = useRef('');
@@ -328,9 +334,9 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [controller, compWarnings]);
 
-  // Sync compiled Heidenhain RS274 output into controller store outside render
+  // Sync compiled non-RS274 dialect output into controller store outside render
   useEffect(() => {
-    if (dialect !== 'heidenhain') return;
+    if (dialect === 'gcode') return;
     if (!compiled) {
       controller.setCompiledProgram({ compiledGcode: '', lineMap: {}, warnings: [] });
       return;

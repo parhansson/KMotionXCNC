@@ -1,6 +1,7 @@
 import type {
   FormFieldSchema,
   KmxPlugin,
+  PluginDialect,
   PluginFilterOptions,
   PluginGenerator,
   PluginPanel,
@@ -113,10 +114,54 @@ export class PluginRegistry {
     const postProcessors: WithPluginId<PluginPostProcessor>[] = [];
     for (const plugin of this.listPlugins(filter)) {
       for (const pp of plugin.postProcessors ?? []) {
-        postProcessors.push({ ...pp, pluginId: plugin.id });
+        const cloned = Object.assign(
+          Object.create(Object.getPrototypeOf(pp) as object | null),
+          pp,
+          { pluginId: plugin.id },
+        ) as WithPluginId<PluginPostProcessor>;
+        postProcessors.push(cloned);
       }
     }
     return postProcessors;
+  }
+
+  getDialects(filter?: PluginFilterOptions): WithPluginId<PluginDialect>[] {
+    const dialects: WithPluginId<PluginDialect>[] = [];
+    for (const plugin of this.listPlugins(filter)) {
+      for (const dialect of plugin.dialects ?? []) {
+        const cloned = Object.assign(
+          Object.create(Object.getPrototypeOf(dialect) as object | null),
+          dialect,
+          { pluginId: plugin.id },
+        ) as WithPluginId<PluginDialect>;
+        dialects.push(cloned);
+      }
+    }
+    return dialects;
+  }
+
+  getDialect(
+    id: string,
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginDialect> | undefined {
+    return this.getDialects(filter).find((d) => d.id === id);
+  }
+
+  detectDialect(
+    filename: string,
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginDialect> | undefined {
+    const lower = filename.trim().toLowerCase();
+    if (!lower) return undefined;
+    for (const dialect of this.getDialects(filter)) {
+      for (const ext of dialect.extensions) {
+        const normalized = ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`;
+        if (lower.endsWith(normalized)) {
+          return dialect;
+        }
+      }
+    }
+    return undefined;
   }
 
   getSettingsSections(

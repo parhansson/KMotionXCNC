@@ -165,4 +165,11 @@ describe('pdf-to-igm', () => {
     expect(textLayer).toBeDefined();
     expect(textLayer!.segments.length).toBeGreaterThan(0);
   });
+
+  it('throws a clear error for legacy PostScript/EPS .ai files without PDF data', async () => {
+    const legacyAi = new TextEncoder().encode(
+      '%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n%%EOF\n',
+    );
+    await expect(parsePdfToIgm(legacyAi)).rejects.toThrow(/Create PDF Compatible File/i);
+  });
 });

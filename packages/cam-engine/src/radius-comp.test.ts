@@ -7,10 +7,9 @@ import {
   applyRadiusCompensation,
   hasRadiusCompensation,
   parseGcodeToIgm,
-  parseHeidenhainToIgm,
 } from './index';
 
-describe('2D Cutter Radius Compensation (G41/G42/G40 & Heidenhain RL/RR/R0)', () => {
+describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
   it('offsets G41/G42 G-code square contour with outside rolling arcs and preserves original contour layer', () => {
     // Clockwise square (0,0)->(40,0)->(40,-40)->(0,-40)->(0,0) with G41 (left = outside)
     const gcode = [
@@ -48,41 +47,6 @@ describe('2D Cutter Radius Compensation (G41/G42/G40 & Heidenhain RL/RR/R0)', ()
     expect(cutArcs.length).toBe(3);
     expect(res.document.bounds.max.x).toBeCloseTo(45, 2);
     expect(res.document.bounds.min.y).toBeCloseTo(-45, 2);
-  });
-
-  it('offsets Heidenhain Klartext RL/RR arcs and warns on inner-arc gouge', () => {
-    const klartext = [
-      '0 BEGIN PGM CIRCLE MM',
-      '1 TOOL CALL 1 Z S6000',
-      '2 CC X0 Y0',
-      '3 L X20 Y0 RL F400',
-      '4 C X20 Y0 DR+ RL', // CCW circle R=20, RL = inward -> offset R = 20 - 5 = 15
-      '5 L X0 Y0 R0',
-      '6 END PGM CIRCLE MM',
-    ].join('\n');
-
-    const raw = parseHeidenhainToIgm(klartext, { toolDiameter: 10 }).document;
-    expect(hasRadiusCompensation(raw)).toBe(true);
-
-    const res = applyRadiusCompensation(raw, {
-      tools: [{ number: 1, type: 'flat', diameter: 10, length: 40 }],
-    });
-    expect(res.compensated).toBe(true);
-    expect(res.warnings).toHaveLength(0);
-
-    const compArc = res.document.layers[0]!.segments.find((s) => s.type === 'arc');
-    expect(compArc).toBeDefined();
-    if (compArc && compArc.type === 'arc') {
-      const rOff = Math.hypot(compArc.start.x - compArc.center.x, compArc.start.y - compArc.center.y);
-      expect(rOff).toBeCloseTo(15, 2);
-    }
-
-    // Now test with a huge 50mm tool (radius 25 > arc radius 20) -> gouge warning
-    const gougeRes = applyRadiusCompensation(raw, {
-      tools: [{ number: 1, type: 'flat', diameter: 50, length: 40 }],
-    });
-    expect(gougeRes.warnings.length).toBeGreaterThan(0);
-    expect(gougeRes.warnings[0]).toMatch(/exceeds inner arc radius/i);
   });
 
   it('trims inside line-line corners to their exact offset intersection', () => {

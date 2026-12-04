@@ -79,9 +79,9 @@ export interface OverridesState {
   sso: number;
 }
 
-export type ProgramDialect = 'gcode' | 'heidenhain';
+export type ProgramDialect = 'gcode' | (string & {});
 
-export type TranspileMode = 'structured' | 'flattened';
+export type TranspileMode = 'structured' | 'flattened' | (string & {});
 
 export interface GcodeBufferState {
   filename: string;

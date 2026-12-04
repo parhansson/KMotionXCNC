@@ -929,8 +929,9 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
 let pdfWorkerPort: Worker | null = null;
 
 /**
- * Lazy-loads `pdfjs-dist` and parses a PDF binary (`ArrayBuffer` or `Uint8Array`) directly
- * from PDF graphics opcodes (`page.getOperatorList()`) into an `IgmDocument` without DOM/SVG.
+ * Lazy-loads `pdfjs-dist` and parses a PDF or PDF-compatible Adobe Illustrator (`.ai`) binary
+ * (`ArrayBuffer` or `Uint8Array`) directly from PDF graphics opcodes (`page.getOperatorList()`)
+ * into an `IgmDocument` without DOM/SVG.
  *
  * Text (`OPS.showText`) is optionally vectorized into a separate `pdf-text` layer using
  * embedded PDF fonts (via `opentype.js`), an optional fallback/loaded `.ttf`/`.otf` font,
@@ -940,6 +941,14 @@ export async function parsePdfToIgm(
   pdfData: ArrayBuffer | Uint8Array,
   options: PdfParseOptions = {},
 ): Promise<PdfImportResult> {
+  const bytes = pdfData instanceof Uint8Array ? new Uint8Array(pdfData) : new Uint8Array(pdfData);
+  const header = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 64)));
+  if (header.startsWith('%!PS-Adobe') && !header.includes('%PDF-')) {
+    throw new Error(
+      'This Adobe Illustrator (.ai) file uses legacy PostScript/EPS format without embedded PDF data. Re-save it in Illustrator with "Create PDF Compatible File" enabled, or export as SVG/PDF.',
+    );
+  }
+
   const pdfjs = await import('pdfjs-dist');
 
   if (!pdfWorkerPort && typeof window !== 'undefined' && typeof Worker !== 'undefined') {
@@ -953,7 +962,6 @@ export async function parsePdfToIgm(
     }
   }
 
-  const bytes = pdfData instanceof Uint8Array ? new Uint8Array(pdfData) : new Uint8Array(pdfData);
   const loadingTask = pdfjs.getDocument({
     data: bytes,
     useSystemFonts: false,

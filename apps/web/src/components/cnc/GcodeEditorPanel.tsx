@@ -8,7 +8,9 @@ import {
   SaveAll,
   Upload,
 } from 'lucide-react';
+import type { Extension } from '@codemirror/state';
 import type { ProgramDialect, TranspileMode } from '@kmxcnc/cnc-core';
+import type { PluginDialect } from '@kmxcnc/plugin-sdk';
 import { CodeMirrorEditor } from '../editor/CodeMirrorEditor';
 
 export interface GcodeEditorPanelProps {
@@ -16,6 +18,8 @@ export interface GcodeEditorPanelProps {
   text: string;
   dirty: boolean;
   dialect: ProgramDialect;
+  /** Registered plugin dialect metadata when editing a non-RS274 program. */
+  activeDialect?: PluginDialect | null;
   compiledGcode?: string | null;
   transpileMode?: TranspileMode;
   transpileWarnings?: string[];
@@ -40,6 +44,7 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
   text,
   dirty,
   dialect,
+  activeDialect = null,
   compiledGcode = null,
   transpileMode = 'structured',
   transpileWarnings = [],
@@ -59,25 +64,35 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
   const [dragging, setDragging] = useState(false);
   const [sideBySide, setSideBySide] = useState(true);
 
-  const isHeidenhain = dialect === 'heidenhain';
+  const isNonNativeDialect = dialect !== 'gcode';
+  const dialectBadge =
+    activeDialect?.badge ?? (isNonNativeDialect ? dialect.toUpperCase() : null);
+  const dialectModes =
+    activeDialect?.modes ??
+    (isNonNativeDialect
+      ? [
+          { id: 'structured', label: 'Structured' },
+          { id: 'flattened', label: 'Flattened' },
+        ]
+      : []);
 
-  // Map controller execution line (which runs compiled RS274 for .h files) to source Klartext line
+  // Map controller execution line (which runs compiled RS274 for non-native dialects) to source line
   const sourceExecLine = useMemo(() => {
     if (activeExecLine == null || activeExecLine <= 0) return null;
-    if (!isHeidenhain) return activeExecLine;
+    if (!isNonNativeDialect) return activeExecLine;
     return lineMap[activeExecLine] ?? null;
-  }, [activeExecLine, isHeidenhain, lineMap]);
+  }, [activeExecLine, isNonNativeDialect, lineMap]);
 
-  // Reverse-lookup first compiled G-code line matching the selected Klartext line
+  // Reverse-lookup first compiled G-code line matching the selected source line
   const compiledSelectedLine = useMemo(() => {
-    if (!isHeidenhain || selectedLine == null) return null;
+    if (!isNonNativeDialect || selectedLine == null) return null;
     for (const [gcodeLineStr, srcLine] of Object.entries(lineMap)) {
       if (srcLine === selectedLine) {
         return Number(gcodeLineStr);
       }
     }
     return null;
-  }, [isHeidenhain, selectedLine, lineMap]);
+  }, [isNonNativeDialect, selectedLine, lineMap]);
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -105,9 +120,9 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
           <span className="truncate font-mono-tabular text-xs font-semibold text-[var(--text-primary)]">
             {filename || 'untitled.ngc'}
           </span>
-          {isHeidenhain && (
+          {isNonNativeDialect && dialectBadge && (
             <span className="shrink-0 rounded border border-cyan-400/40 bg-cyan-500/15 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold tracking-wide text-cyan-300">
-              KLARTEXT .H
+              {dialectBadge}
             </span>
           )}
           {dirty && (
@@ -119,15 +134,15 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
           {sourceExecLine != null && sourceExecLine > 0 ? (
             <span
               title={
-                isHeidenhain && activeExecLine != null
-                  ? `Klartext L${sourceExecLine} (RS274 L${activeExecLine})`
+                isNonNativeDialect && activeExecLine != null
+                  ? `${activeDialect?.name ?? dialect} L${sourceExecLine} (RS274 L${activeExecLine})`
                   : `Executing line ${sourceExecLine}`
               }
               className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-emerald-400"
             >
               EXEC L{sourceExecLine}
             </span>
-          ) : isHeidenhain && activeExecLine != null && activeExecLine > 0 ? (
+          ) : isNonNativeDialect && activeExecLine != null && activeExecLine > 0 ? (
             <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-emerald-400">
               RS274 L{activeExecLine}
             </span>
@@ -135,35 +150,29 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
-          {isHeidenhain && (
+          {isNonNativeDialect && (
             <>
-              <div
-                className="flex items-center overflow-hidden rounded border border-[var(--border-default)] bg-[var(--bg-panel)]"
-                title="Heidenhain → RS274 transpilation mode"
-              >
-                <button
-                  type="button"
-                  onClick={() => onChangeTranspileMode?.('structured')}
-                  className={`px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                    transpileMode === 'structured'
-                      ? 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
+              {dialectModes.length > 1 && (
+                <div
+                  className="flex items-center overflow-hidden rounded border border-[var(--border-default)] bg-[var(--bg-panel)]"
+                  title={`${activeDialect?.name ?? dialect} → RS274 transpilation mode`}
                 >
-                  Structured
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeTranspileMode?.('flattened')}
-                  className={`border-l border-[var(--border-default)] px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                    transpileMode === 'flattened'
-                      ? 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Flattened
-                </button>
-              </div>
+                  {dialectModes.map((m, idx) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onChangeTranspileMode?.(m.id)}
+                      className={`${idx > 0 ? 'border-l border-[var(--border-default)] ' : ''}px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                        transpileMode === m.id
+                          ? 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setSideBySide((s) => !s)}
@@ -209,8 +218,8 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
         </div>
       </div>
 
-      {/* Transpile warnings banner (Heidenhain mode) */}
-      {isHeidenhain && transpileWarnings.length > 0 && (
+      {/* Transpile warnings banner (non-native dialect mode) */}
+      {isNonNativeDialect && transpileWarnings.length > 0 && (
         <div className="flex items-start gap-1.5 border-b border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
           <div className="min-w-0 flex-1 space-y-0.5">
@@ -234,7 +243,12 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
           <CodeMirrorEditor
             value={text}
             onChange={onChangeText}
-            language={isHeidenhain ? 'heidenhain' : 'gcode'}
+            language={dialect}
+            languageExtension={
+              activeDialect?.editorLanguage
+                ? (t) => activeDialect.editorLanguage!(t) as Extension
+                : null
+            }
             theme={theme}
             readOnly={readOnly}
             activeExecLine={sourceExecLine}
@@ -243,7 +257,7 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
           />
         </div>
 
-        {isHeidenhain && sideBySide && (
+        {isNonNativeDialect && sideBySide && (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-[var(--border-default)]">
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               <span>RS274 Preview ({transpileMode})</span>
