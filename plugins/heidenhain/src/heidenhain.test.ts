@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type ArcSegment, type StockBounds, computeBounds } from '@kmxcnc/igm';
-import { parseGcodeToIgm } from '@kmxcnc/cam-engine';
+import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
 import {
   evaluateHeidenhainToIgm,
   parseHeidenhainToAst,

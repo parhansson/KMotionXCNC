@@ -195,15 +195,17 @@ const AppShell: React.FC = () => {
   const handleLoadGeneratedGcode = (filename: string, gcode: string) => {
     const targetPath = filename.includes('/') ? filename : `gcode/${filename}`;
     const detectedDialect = pluginRegistry.detectDialect(targetPath);
-    const programLabel = detectedDialect ? `${detectedDialect.name} program` : 'G-code';
+    const nonNativeDialect =
+      detectedDialect && !detectedDialect.nativeTarget ? detectedDialect : undefined;
+    const programLabel = nonNativeDialect ? `${nonNativeDialect.name} program` : 'G-code';
     controller.setGcodeText(gcode, targetPath);
-    if (detectedDialect) {
+    if (nonNativeDialect) {
       try {
         const mode =
           controller.store.getState().gcode.transpileMode ||
-          detectedDialect.defaultMode ||
+          nonNativeDialect.defaultMode ||
           'structured';
-        const compiled = detectedDialect.compileToRs274(gcode, mode);
+        const compiled = nonNativeDialect.compileToRs274(gcode, mode);
         controller.setCompiledProgram({
           compiledGcode: compiled.gcode,
           lineMap: compiled.lineMap,

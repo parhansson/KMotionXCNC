@@ -14,7 +14,7 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { cpp } from '@codemirror/lang-cpp';
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { gcodeLanguageExtension } from './gcode-language';
+import { gcodeLanguageExtension } from '@kmxcnc/plugin-rs274';
 
 const setHighlightLinesEffect = StateEffect.define<{
   activeExecLine: number | null;

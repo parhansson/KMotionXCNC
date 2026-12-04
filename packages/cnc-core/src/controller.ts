@@ -51,6 +51,25 @@ export function detectProgramDialect(filename: string): ProgramDialect {
   return /\.(h)$/i.test(filename.trim()) ? 'heidenhain' : 'gcode';
 }
 
+function normalizeProgramPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+}
+
+/**
+ * Returns true if `reportedPath` (which may be absolute, relative, or basename-only from kmxWeb)
+ * is the compiled `.ngc` shadow file for `sourceFilename` (e.g. `gcode/part.h` -> `.../part.h.ngc`).
+ */
+function isShadowPathOf(reportedPath: string, sourceFilename: string): boolean {
+  const rep = normalizeProgramPath(reportedPath);
+  const src = normalizeProgramPath(sourceFilename);
+  if (!rep || !src) return false;
+  const shadow = `${src}.ngc`;
+  if (rep === shadow || rep.endsWith(`/${shadow}`)) return true;
+  const repBase = rep.split('/').pop() ?? rep;
+  const shadowBase = shadow.split('/').pop() ?? shadow;
+  return repBase === shadowBase;
+}
+
 /**
  * Offset in KMotionX `Interpreter->McodeActions[]` where `userActions[0..9]` begin.
  * See `WebController.cpp`: M2-M9/S = 2..10, userButtons = 11..20, M100-M119 = 21..40, Special = 41..48.
@@ -323,20 +342,29 @@ export class CncController {
     // Auto-load active G-code file when backend reports a new file or timestamp (unless user has unsaved edits
     // or backend is reporting the shadow compiled `.ngc` file for the currently open non-RS274 dialect program)
     if (status.gcodeFile) {
-      const shadowPath =
-        s.gcode.dialect !== 'gcode' && s.gcode.filename
-          ? `${s.gcode.filename}.ngc`
-          : null;
+      const isCurrentShadow =
+        s.gcode.dialect !== 'gcode' &&
+        Boolean(s.gcode.filename) &&
+        isShadowPathOf(status.gcodeFile, s.gcode.filename);
       const gcodeKey = `${status.gcodeFile}:${status.gcodeFileTimestamp}`;
-      if (
-        status.gcodeFile !== shadowPath &&
-        gcodeKey !== this.lastLoadedGcodeKey &&
-        !s.gcode.dirty
-      ) {
+      if (!isCurrentShadow && gcodeKey !== this.lastLoadedGcodeKey && !s.gcode.dirty) {
         this.lastLoadedGcodeKey = gcodeKey;
-        void this.loadGcodeFile(status.gcodeFile, false).catch(() => {
-          // Non-fatal
-        });
+        // If backend reports a compiled shadow file (e.g. `part.h.ngc`), prefer loading the
+        // primary source file (`part.h`) when it exists in storage.
+        const maybeSource = /\.ngc$/i.test(status.gcodeFile)
+          ? status.gcodeFile.replace(/\.ngc$/i, '')
+          : null;
+        if (maybeSource && this.detectDialectFn(maybeSource) !== 'gcode') {
+          void this.loadGcodeFile(maybeSource, false).catch(() =>
+            this.loadGcodeFile(status.gcodeFile, false).catch(() => {
+              // Non-fatal
+            }),
+          );
+        } else {
+          void this.loadGcodeFile(status.gcodeFile, false).catch(() => {
+            // Non-fatal
+          });
+        }
       }
     }
   }
@@ -799,14 +827,9 @@ export class CncController {
     const content = text ?? s.gcode.text;
     const dialect = path !== undefined ? this.detectDialectFn(targetPath) : s.gcode.dialect;
     await this.storage.writeFile(targetPath, content);
-    s.setGcode({
-      filename: targetPath,
-      text: content,
-      dialect,
-      dirty: false,
-      timestamp: Date.now(),
-    });
 
+    // Upload shadow compiled .ngc and notify backend BEFORE clearing `dirty`, so an
+    // interleaved status tick reporting the previous file cannot overwrite the editor buffer.
     if (dialect !== 'gcode') {
       const compiledGcode = this.store.getState().gcode.compiledGcode;
       if (compiledGcode !== null) {
@@ -819,6 +842,14 @@ export class CncController {
     } else if (this.store.getState().connectionState === 'connected') {
       await this.transport.setGcodeFile(targetPath);
     }
+
+    s.setGcode({
+      filename: targetPath,
+      text: content,
+      dialect,
+      dirty: false,
+      timestamp: Date.now(),
+    });
   }
 
   async loadToolTable(): Promise<IgmTool[]> {

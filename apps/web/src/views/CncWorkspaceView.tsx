@@ -6,7 +6,7 @@ import {
   type IDockviewPanelProps,
 } from 'dockview';
 import type { IgmStock, SourceRef } from '@kmxcnc/igm';
-import { formatStockGcodeComment } from '@kmxcnc/cam-engine';
+import { formatStockGcodeComment } from '@kmxcnc/plugin-rs274';
 import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
 import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
 import {
@@ -32,6 +32,10 @@ import { JogPanel } from '../components/cnc/JogPanel';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
 import { GcodeEditorPanel } from '../components/cnc/GcodeEditorPanel';
 import { LogsPanel } from '../components/cnc/LogsPanel';
+import {
+  convertProgramBetweenDialects,
+  listConvertTargets,
+} from '../lib/dialect-converter';
 
 export interface CncWorkspaceViewProps {
   profileId: UiProfileId;
@@ -322,6 +326,32 @@ const GcodeDockPanel: React.FC<{
     () => (gcode.dialect !== 'gcode' ? pluginRegistry.getDialect(gcode.dialect) ?? null : null),
     [gcode.dialect, pluginRegistry],
   );
+  const convertTargets = useMemo(
+    () => listConvertTargets(gcode.dialect, pluginRegistry),
+    [gcode.dialect, pluginRegistry],
+  );
+
+  const handleConvertToDialect = (targetDialectId: string) => {
+    try {
+      const res = convertProgramBetweenDialects({
+        source: gcode.text,
+        filename: gcode.filename || 'gcode/program.ngc',
+        fromDialect: gcode.dialect,
+        toDialect: targetDialectId,
+        pluginRegistry,
+      });
+      controller.setGcodeText(res.code, res.newFilename);
+      controller.store
+        .getState()
+        .appendLog('console', `Converted program to ${res.targetName}: ${res.newFilename}`);
+      for (const w of res.warnings) {
+        controller.store.getState().appendLog('error', `[Convert] ${w}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      controller.store.getState().appendLog('error', `Dialect conversion failed: ${msg}`);
+    }
+  };
 
   return (
     <GcodeEditorPanel
@@ -330,6 +360,8 @@ const GcodeDockPanel: React.FC<{
       dirty={gcode.dirty}
       dialect={gcode.dialect}
       activeDialect={activeDialect}
+      convertTargets={convertTargets}
+      onConvertToDialect={handleConvertToDialect}
       compiledGcode={gcode.compiledGcode}
       transpileMode={gcode.transpileMode}
       transpileWarnings={gcode.transpileWarnings}

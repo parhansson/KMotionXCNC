@@ -519,4 +519,36 @@ describe('Program dialect detection & Heidenhain shadow .h.ngc execution', () =>
 
     controller.dispose();
   });
+
+  it('keeps primary .h file open when backend reports shadow .h.ngc (relative or absolute) and prefers .h on auto-load', async () => {
+    const storage = new MockFileStorage();
+    const klartext = '0 BEGIN PGM PDF_PART MM\n1 L X+10 Y+20 R0 FMAX\n2 END PGM PDF_PART MM\n';
+    const compiled = 'G21\nG90\nG0 X10 Y20\nM30\n';
+    await storage.writeFile('gcode/pdf_part.h', klartext);
+    await storage.writeFile('gcode/pdf_part.h.ngc', compiled);
+
+    // 1. Fresh connect when backend already has shadow .h.ngc selected -> should auto-load primary .h
+    const transport = new MockTransport({
+      storage,
+      tickIntervalMs: 0,
+      initialGcodeFile: 'gcode/pdf_part.h.ngc',
+    });
+    const controller = new CncController({ transport, storage });
+    await controller.connect();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(controller.store.getState().gcode.filename).toBe('gcode/pdf_part.h');
+    expect(controller.store.getState().gcode.dialect).toBe('heidenhain');
+    expect(controller.store.getState().gcode.text).toBe(klartext);
+
+    // 2. Saving a generated .h file keeps .h primary even if backend reports an absolute shadow path
+    controller.setGcodeText(klartext, 'gcode/pdf_part.h');
+    controller.setCompiledProgram({ compiledGcode: compiled, lineMap: {}, warnings: [] });
+    await controller.saveGcodeFile('gcode/pdf_part.h', klartext);
+
+    expect(controller.store.getState().gcode.filename).toBe('gcode/pdf_part.h');
+    expect(controller.store.getState().gcode.dialect).toBe('heidenhain');
+    expect(controller.store.getState().gcode.text).toBe(klartext);
+
+    controller.dispose();
+  });
 });

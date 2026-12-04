@@ -25,11 +25,9 @@ import {
   type IgmTool,
   type PreflightResult,
 } from '@kmxcnc/igm';
-import {
-  applyRadiusCompensation,
-  parseGcodeToIgm,
-} from '@kmxcnc/cam-engine';
+import { applyRadiusCompensation } from '@kmxcnc/cam-engine';
 import { PluginRegistry } from '@kmxcnc/plugin-sdk';
+import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
 import { generatorsPlugin } from '@kmxcnc/plugin-generators';
@@ -110,6 +108,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const pluginRegistry = useMemo(() => {
     const reg = new PluginRegistry();
+    reg.register(rs274Plugin);
     reg.register(kflopPlugin);
     reg.register(laserPlugin);
     reg.register(generatorsPlugin);
@@ -254,10 +253,9 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       warnings: string[];
     } | null = null;
 
-    const activeDialect =
-      dialect !== 'gcode' ? pluginRegistry.getDialect(dialect) : undefined;
+    const activeDialect = pluginRegistry.getDialect(dialect);
 
-    if (activeDialect) {
+    if (activeDialect && !activeDialect.nativeTarget) {
       const evalResult = activeDialect.parseToIgm(gcodeText);
       const transpileResult = activeDialect.compileToRs274(gcodeText, transpileMode);
       const warningSet = new Set<string>([...evalResult.warnings, ...transpileResult.warnings]);

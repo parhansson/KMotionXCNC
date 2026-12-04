@@ -8,9 +8,9 @@ import {
 import {
   PostProcessorRegistry,
   igmToGcode,
-  parseGcodeToIgm,
   runPostProcessor,
 } from '@kmxcnc/cam-engine';
+import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
 import {
   HEIDENHAIN_POSTPROCESSOR_FIELDS,
   HeidenhainPostProcessor,

@@ -6,16 +6,22 @@ import {
   computeSegmentLength,
 } from '@kmxcnc/igm';
 import {
+  parseDxfToIgm,
+  parseSvgToIgm,
+} from '@kmxcnc/cad-importers';
+import {
   MillPostProcessor,
+  parseGcodeToIgm,
+} from '@kmxcnc/plugin-rs274';
+import {
   PostProcessorRegistry,
   igmToGcode,
   optimizeIgm,
-  parseDxfToIgm,
-  parseGcodeToIgm,
   parseKmxJob,
-  parseSvgToIgm,
   safeParseKmxJob,
 } from './index';
+
+const millRegistry = new PostProcessorRegistry([new MillPostProcessor()]);
 
 describe('@kmxcnc/cam-engine gcode-to-igm', () => {
   it('parses 8-axis G-code with modal state, G90/G91, and 1-based sourceRef line numbers', () => {
@@ -211,7 +217,7 @@ describe('@kmxcnc/cam-engine svg-to-igm', () => {
     expect(noFlipArcs.every((a) => a.type === 'arc' && !a.clockwise)).toBe(true);
 
     // Post-processing emits native G2/G3 (RS274)
-    const gcode = igmToGcode(doc, { feedRate: 600, safeZ: 5, cutZ: -1 }, 'mill');
+    const gcode = igmToGcode(doc, { feedRate: 600, safeZ: 5, cutZ: -1 }, 'mill', millRegistry);
     expect(gcode).toMatch(/\bG[23]\b/);
   });
 });
@@ -361,16 +367,21 @@ describe('@kmxcnc/cam-engine postprocessor & roundtrip', () => {
     const svg = `<svg width="20mm" height="20mm" viewBox="0 0 20 20"><rect x="0" y="0" width="20" height="20"/></svg>`;
     const cadDoc = parseSvgToIgm(svg, { flipY: true });
 
-    const gcode = igmToGcode(cadDoc, {
-      feedRate: 800,
-      plungeFeedRate: 200,
-      safeZ: 5,
-      materialThickness: 6,
-      passCount: 3,
-      fractionalDigits: 3,
-      initCode: ['(Start job)'],
-      endCode: ['G0 X0 Y0', 'M30'],
-    });
+    const gcode = igmToGcode(
+      cadDoc,
+      {
+        feedRate: 800,
+        plungeFeedRate: 200,
+        safeZ: 5,
+        materialThickness: 6,
+        passCount: 3,
+        fractionalDigits: 3,
+        initCode: ['(Start job)'],
+        endCode: ['G0 X0 Y0', 'M30'],
+      },
+      'mill',
+      millRegistry,
+    );
 
     expect(gcode).toContain('G21');
     expect(gcode).toContain('(Start job)');
@@ -411,7 +422,7 @@ describe('@kmxcnc/cam-engine postprocessor & roundtrip', () => {
     ].join('\n');
 
     const doc1 = parseGcodeToIgm(original);
-    const regenerated = igmToGcode(doc1, { fractionalDigits: 3 });
+    const regenerated = igmToGcode(doc1, { fractionalDigits: 3 }, 'mill', millRegistry);
     const doc2 = parseGcodeToIgm(regenerated);
 
     const len1 = (doc1.layers[0]?.segments ?? []).reduce((s, seg) => s + computeSegmentLength(seg), 0);

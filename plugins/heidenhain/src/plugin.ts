@@ -10,6 +10,11 @@ import { heidenhainLanguageExtension } from './language.js';
 import { parseHeidenhainToAst } from './parser.js';
 import { HeidenhainPostProcessor } from './postprocessor.js';
 import {
+  HEIDENHAIN_KLARTEXT_CAPABILITIES,
+  emitHeidenhainFromProgram,
+  heidenhainAstToProgram,
+} from './program-bridge.js';
+import {
   transpileHeidenhainToGcode,
   type HeidenhainTranspileMode,
 } from './transpiler.js';
@@ -87,6 +92,17 @@ export const heidenhainDialect: PluginDialect = {
       fellBack: res.fellBack,
       warnings: res.warnings,
     };
+  },
+  capabilities: HEIDENHAIN_KLARTEXT_CAPABILITIES,
+  parseToProgram(source: string) {
+    return heidenhainAstToProgram(parseHeidenhainToAst(source));
+  },
+  emitFromProgram(program, options) {
+    return emitHeidenhainFromProgram(program, {
+      ...(options?.fractionalDigits !== undefined
+        ? { fractionalDigits: options.fractionalDigits }
+        : {}),
+    });
   },
   applyStockToSource: applyBlkFormStock,
   editorLanguage: (theme) => heidenhainLanguageExtension(theme),

@@ -15,15 +15,20 @@ import {
   Square,
 } from 'lucide-react';
 import {
-  defaultPostProcessorRegistry,
-  optimizeIgm,
   parseDxfToIgm,
-  parseGcodeToIgm,
   parsePdfToIgm,
   parseSvgToIgm,
+} from '@kmxcnc/cad-importers';
+import {
+  defaultPostProcessorRegistry,
+  optimizeIgm,
   type PostParamField,
   type PostProcessorParams,
 } from '@kmxcnc/cam-engine';
+import {
+  parseGcodeToIgm,
+  parseGcodeToProgram,
+} from '@kmxcnc/plugin-rs274';
 import { analyzePreflight, type IgmDocument, type StockBounds } from '@kmxcnc/igm';
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import type { LaserLayerOverride, LaserMaterialPreset } from '@kmxcnc/plugin-laser';
@@ -375,6 +380,22 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       }
     }
     if (sourceFormat === 'gcode' && preserveExecutableZ) {
+      // If targeting a registered dialect plugin with structured IgmProgram emission (e.g. Heidenhain .h),
+      // preserve subroutines, #-parameters, and drilling cycles via IgmProgram!
+      const targetDialectPlugin =
+        selectedPost.dialect !== 'rs274'
+          ? pluginRegistry.getDialect(selectedPost.dialect)
+          : undefined;
+      if (targetDialectPlugin?.emitFromProgram) {
+        try {
+          const prog = parseGcodeToProgram(rawText, {
+            programName: sourceName.replace(/\.[^.]+$/, ''),
+          });
+          return targetDialectPlugin.emitFromProgram(prog).code;
+        } catch {
+          // Fall back to flat IGM postprocessor
+        }
+      }
       delete params.cutZ;
       delete params.safeZ;
       delete params.passCount;
@@ -448,7 +469,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     }
 
     const detectedDialect = pluginRegistry.detectDialect(file.name);
-    if (detectedDialect) {
+    if (detectedDialect && !detectedDialect.nativeTarget) {
       const text = await file.text();
       setSourceName(file.name);
       setHiddenLayers({});

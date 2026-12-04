@@ -1,16 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { IgmDocument } from '@kmxcnc/igm';
+import { MillPostProcessor, parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
 import {
   IgmPostWalker,
   MM_PER_INCH,
-  MillPostProcessor,
   PostProcessorRegistry,
   PostWriter,
   createFormat,
   createModalGroup,
   createModalVariable,
   getSourceLine,
-  parseGcodeToIgm,
   runPostProcessor,
   walkIgmDocument,
 } from './index';
@@ -424,7 +423,8 @@ describe('MillPostProcessor & runPostProcessor', () => {
     ].join('\n');
 
     const doc = parseGcodeToIgm(gcode);
-    const result = runPostProcessor(doc, { spindleSpeed: 12000 });
+    const registry = new PostProcessorRegistry([new MillPostProcessor()]);
+    const result = runPostProcessor(doc, { spindleSpeed: 12000 }, 'mill', registry);
 
     expect(result.warnings).toEqual([]);
     expect(result.code).toContain('S12000 M3');

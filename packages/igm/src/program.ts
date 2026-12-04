@@ -1,0 +1,276 @@
+import type {
+  ArcPlane,
+  AxisName,
+  IgmDocument,
+  IgmStock,
+  IgmTool,
+  RadiusCompMode,
+  SourceRef,
+} from './types';
+
+export type IgmUnaryOp = '+' | '-';
+
+export type IgmBinaryOp = '+' | '-' | '*' | '/' | 'mod' | 'pow';
+
+export type IgmMathFn =
+  | 'sin'
+  | 'cos'
+  | 'tan'
+  | 'asin'
+  | 'acos'
+  | 'atan'
+  | 'sqrt'
+  | 'abs'
+  | 'round'
+  | 'floor'
+  | 'ceil'
+  | 'hypot';
+
+export type IgmExpr =
+  | { type: 'number'; value: number }
+  | { type: 'param'; id: number | string }
+  | { type: 'unary'; op: IgmUnaryOp; operand: IgmExpr }
+  | { type: 'binary'; op: IgmBinaryOp; left: IgmExpr; right: IgmExpr }
+  | { type: 'call'; fn: IgmMathFn; args: IgmExpr[] };
+
+export interface IgmAxisExpr {
+  value: IgmExpr;
+  /** True when this axis word is incremental relative to current position (e.g. G91 or Heidenhain IX/IY/IZ). */
+  incremental?: boolean;
+}
+
+export type IgmCompareOp = '==' | '!=' | '<' | '<=' | '>' | '>=';
+
+export type IgmCycleSpec =
+  | {
+      kind: 'drill';
+      /** Workpiece surface Z (mm in canonical units or program units when units='in'). */
+      surfaceZ: IgmExpr;
+      /** Signed final depth relative to surfaceZ (negative = downward). */
+      depth: IgmExpr;
+      /** Retract / R-plane Z height (absolute Z). */
+      retractZ: IgmExpr;
+      feed: IgmExpr;
+      dwellSec?: IgmExpr;
+    }
+  | {
+      kind: 'peck_drill';
+      surfaceZ: IgmExpr;
+      depth: IgmExpr;
+      retractZ: IgmExpr;
+      peckDepth: IgmExpr;
+      feed: IgmExpr;
+      /** True for chip-breaking peck (G73), false/omitted for full-retract peck (G83 / CYCL 200). */
+      chipBreakOnly?: boolean;
+    };
+
+export type IgmCycleKind = IgmCycleSpec['kind'];
+
+export type IgmOp =
+  | {
+      type: 'rapid' | 'linear';
+      axes: Partial<Record<AxisName, IgmAxisExpr>>;
+      feed?: IgmExpr;
+      comp?: RadiusCompMode;
+      mCodes?: number[];
+      sourceRef?: SourceRef;
+    }
+  | {
+      type: 'arc';
+      axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>>;
+      /** Center specification: relative offset (I/J/K), absolute center (CC), or radius (R/CR). */
+      centerMode: 'offset' | 'absolute' | 'radius';
+      center?: Partial<Record<'x' | 'y' | 'z', IgmExpr>>;
+      radius?: IgmExpr;
+      clockwise: boolean;
+      plane?: ArcPlane;
+      feed?: IgmExpr;
+      comp?: RadiusCompMode;
+      sourceRef?: SourceRef;
+    }
+  | { type: 'units'; unit: 'mm' | 'in'; sourceRef?: SourceRef }
+  | { type: 'plane'; plane: ArcPlane; sourceRef?: SourceRef }
+  | { type: 'distance_mode'; mode: 'absolute' | 'incremental'; sourceRef?: SourceRef }
+  | {
+      type: 'tool_change';
+      tool: number | string;
+      spindleSpeed?: IgmExpr;
+      feed?: IgmExpr;
+      sourceRef?: SourceRef;
+    }
+  | { type: 'spindle'; state: 'cw' | 'ccw' | 'off'; speed?: IgmExpr; sourceRef?: SourceRef }
+  | { type: 'radius_comp'; mode: RadiusCompMode; toolOffset?: number; sourceRef?: SourceRef }
+  | { type: 'm_code'; code: number; params?: Record<string, IgmExpr>; sourceRef?: SourceRef }
+  | { type: 'comment'; text: string; sourceRef?: SourceRef }
+  | { type: 'param_assign'; target: number | string; expr: IgmExpr; sourceRef?: SourceRef }
+  | {
+      type: 'sub_call';
+      target: number | string;
+      /** Total number of executions (1 = once, 5 = five times; maps M98 L5 and CALL LBL REP 4). */
+      repeat?: IgmExpr;
+      sourceRef?: SourceRef;
+    }
+  | { type: 'label'; id: number | string; sourceRef?: SourceRef }
+  | {
+      type: 'if_goto';
+      left: IgmExpr;
+      op: IgmCompareOp;
+      right: IgmExpr;
+      targetLabel: number | string;
+      sourceRef?: SourceRef;
+    }
+  | {
+      type: 'cycle';
+      cycle: IgmCycleSpec;
+      /** Optional positioning before executing the cycle (e.g. G81 X10 Y20 Z-15 R2). */
+      at?: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>>;
+      sourceRef?: SourceRef;
+    };
+
+export interface IgmSubroutine {
+  id: number | string;
+  body: IgmOp[];
+  sourceRef?: SourceRef;
+}
+
+/**
+ * Structured Intermediate G-code Program (High-level IR).
+ * Preserves subroutines, parameters/expressions, and semantic cycles across CNC dialects,
+ * while evaluating deterministically into a flat `IgmDocument` for 3D rendering, cut sim, and preflight.
+ */
+export interface IgmProgram {
+  version: 1;
+  name?: string;
+  units: 'mm' | 'in';
+  sourceDialect?: string;
+  stock?: IgmStock;
+  tools?: IgmTool[];
+  main: IgmOp[];
+  subroutines: IgmSubroutine[];
+  warnings?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Declares which structured `IgmProgram` features a target dialect/postprocessor supports natively.
+ * Features not supported are automatically lowered before emission.
+ */
+export interface PostCapabilities {
+  subroutines: boolean;
+  namedSubroutines: boolean;
+  params: boolean;
+  /** Optional mapping when parameter index 0 is disallowed (e.g. RS274 maps Q0 -> #4900). */
+  zeroParamMapsTo?: number;
+  conditionals: boolean;
+  mixedAbsIncPerBlock: boolean;
+  cycles: readonly IgmCycleKind[];
+}
+
+export const FLAT_ONLY_CAPABILITIES: PostCapabilities = {
+  subroutines: false,
+  namedSubroutines: false,
+  params: false,
+  conditionals: false,
+  mixedAbsIncPerBlock: false,
+  cycles: [],
+};
+
+export function numExpr(value: number): IgmExpr {
+  return { type: 'number', value };
+}
+
+export function createEmptyProgram(
+  units: 'mm' | 'in' = 'mm',
+  metadata?: Record<string, unknown>,
+): IgmProgram {
+  return {
+    version: 1,
+    units,
+    main: [],
+    subroutines: [],
+    ...(metadata ? { metadata } : {}),
+  };
+}
+
+/**
+ * Converts an evaluated flat `IgmDocument` into a flat `IgmProgram` (no subroutines/params/cycles).
+ */
+export function documentToFlatProgram(doc: IgmDocument, name?: string): IgmProgram {
+  const main: IgmOp[] = [];
+  let activeTool: number | undefined;
+  let activePlane: ArcPlane = 'G17';
+
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    for (const seg of layer.segments) {
+      if (seg.toolNumber !== undefined && seg.toolNumber !== activeTool) {
+        activeTool = seg.toolNumber;
+        main.push({
+          type: 'tool_change',
+          tool: seg.toolNumber,
+          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+        });
+      }
+
+      if (seg.type === 'line') {
+        const axes: Partial<Record<AxisName, IgmAxisExpr>> = {
+          x: { value: numExpr(seg.end.x) },
+          y: { value: numExpr(seg.end.y) },
+          z: { value: numExpr(seg.end.z) },
+        };
+        if (seg.end.a !== undefined) axes.a = { value: numExpr(seg.end.a) };
+        if (seg.end.b !== undefined) axes.b = { value: numExpr(seg.end.b) };
+        if (seg.end.c !== undefined) axes.c = { value: numExpr(seg.end.c) };
+        if (seg.end.u !== undefined) axes.u = { value: numExpr(seg.end.u) };
+        if (seg.end.v !== undefined) axes.v = { value: numExpr(seg.end.v) };
+
+        main.push({
+          type: seg.kind === 'rapid' ? 'rapid' : 'linear',
+          axes,
+          ...(seg.feedRate !== undefined ? { feed: numExpr(seg.feedRate) } : {}),
+          ...(seg.comp ? { comp: seg.comp } : {}),
+          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+        });
+      } else {
+        if (seg.plane !== activePlane) {
+          activePlane = seg.plane;
+          main.push({
+            type: 'plane',
+            plane: seg.plane,
+            ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+          });
+        }
+        main.push({
+          type: 'arc',
+          axes: {
+            x: { value: numExpr(seg.end.x) },
+            y: { value: numExpr(seg.end.y) },
+            z: { value: numExpr(seg.end.z) },
+          },
+          centerMode: 'absolute',
+          center: {
+            x: numExpr(seg.center.x),
+            y: numExpr(seg.center.y),
+            ...(seg.center.z !== undefined ? { z: numExpr(seg.center.z) } : {}),
+          },
+          clockwise: seg.clockwise,
+          plane: seg.plane,
+          ...(seg.feedRate !== undefined ? { feed: numExpr(seg.feedRate) } : {}),
+          ...(seg.comp ? { comp: seg.comp } : {}),
+          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+        });
+      }
+    }
+  }
+
+  return {
+    version: 1,
+    ...(name ? { name } : {}),
+    units: 'mm',
+    ...(doc.stock ? { stock: doc.stock } : {}),
+    ...(doc.tools ? { tools: doc.tools } : {}),
+    main,
+    subroutines: [],
+    ...(doc.metadata ? { metadata: { ...doc.metadata } } : {}),
+  };
+}

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Columns2,
   FileCode2,
   FolderOpen,
@@ -11,6 +12,7 @@ import {
 import type { Extension } from '@codemirror/state';
 import type { ProgramDialect, TranspileMode } from '@kmxcnc/cnc-core';
 import type { PluginDialect } from '@kmxcnc/plugin-sdk';
+import type { DialectConvertTarget } from '../../lib/dialect-converter';
 import { CodeMirrorEditor } from '../editor/CodeMirrorEditor';
 
 export interface GcodeEditorPanelProps {
@@ -37,6 +39,9 @@ export interface GcodeEditorPanelProps {
   onSave: () => void;
   onSaveAsDialog: () => void;
   onDropLocalFile: (filename: string, content: string) => void;
+  /** Other registered dialects the open program can be converted into. */
+  convertTargets?: DialectConvertTarget[];
+  onConvertToDialect?: (targetDialectId: string) => void;
 }
 
 export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
@@ -60,9 +65,12 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
   onSave,
   onSaveAsDialog,
   onDropLocalFile,
+  convertTargets = [],
+  onConvertToDialect,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [sideBySide, setSideBySide] = useState(true);
+  const [convertMenuOpen, setConvertMenuOpen] = useState(false);
 
   const isNonNativeDialect = dialect !== 'gcode';
   const dialectBadge =
@@ -187,6 +195,46 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
                 RS274
               </button>
             </>
+          )}
+          {convertTargets.length > 0 && onConvertToDialect && (
+            <div className="relative">
+              <button
+                type="button"
+                disabled={readOnly || !text.trim()}
+                onClick={() => setConvertMenuOpen((v) => !v)}
+                title="Convert program to another registered CNC dialect"
+                className="btn-workshop !min-h-6 !px-2 !text-[11px]"
+              >
+                <ArrowRightLeft className="h-3 w-3" />
+                Convert
+              </button>
+              {convertMenuOpen && (
+                <div
+                  className="absolute right-0 top-full z-30 mt-1 min-w-48 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 shadow-xl"
+                  onMouseLeave={() => setConvertMenuOpen(false)}
+                >
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Convert to dialect
+                  </div>
+                  {convertTargets.map((target) => (
+                    <button
+                      key={target.id}
+                      type="button"
+                      onClick={() => {
+                        setConvertMenuOpen(false);
+                        onConvertToDialect(target.id);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <span>{target.name}</span>
+                      <span className="font-mono-tabular text-[10px] text-[var(--accent-cyan)]">
+                        {target.extension}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           <button
             type="button"

@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { PluginRegistry } from '@kmxcnc/plugin-sdk';
+import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
   applyRadiusCompensation,
   hasRadiusCompensation,
-  parseSvgToIgm,
 } from '@kmxcnc/cam-engine';
+import {
+  MillPostProcessor,
+  parseGcodeToProgram,
+} from '@kmxcnc/plugin-rs274';
 import {
   heidenhainDialect,
   heidenhainPlugin,
@@ -108,5 +112,58 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(updated).toContain('1 BLK FORM 0.1 Z X+0 Y+0 Z-15');
     expect(updated).toContain('2 BLK FORM 0.2 X+100 Y+60 Z+0');
     expect(heidenhainDialect.editorLanguage?.('dark')).toBeDefined();
+  });
+
+  it('converts RS274 with subroutines, #-params, and G83 peck drill -> Heidenhain .h -> RS274 structurally', () => {
+    const rs274 = [
+      '(STOCK/BLOCK, 100, 60, 15, 0, 0, 15)',
+      'G21 G90 G17',
+      'T3 M6',
+      'S5000 M3',
+      '#1 = 10',
+      '#2 = [#1 + 5]',
+      'G0 X#1 Y#2 Z5',
+      'M98 P20 L3',
+      'G83 X50 Y30 Z-12 R2 Q4 F180',
+      'G80',
+      'M30',
+      'O20',
+      'G91',
+      'G1 X8 F400',
+      'G90',
+      'M99',
+    ].join('\n');
+
+    // RS274 -> IgmProgram -> Heidenhain Klartext (.h)
+    const prog1 = parseGcodeToProgram(rs274, { programName: 'ROUNDTRIP' });
+    const hhRes = heidenhainDialect.emitFromProgram!(prog1);
+    expect(hhRes.warnings).toHaveLength(0);
+    expect(hhRes.code).toContain('0 BEGIN PGM ROUNDTRIP MM');
+    expect(hhRes.code).toContain('BLK FORM 0.1 Z X+0 Y+0 Z-15');
+    expect(hhRes.code).toContain('BLK FORM 0.2 X+100 Y+60 Z+0');
+    expect(hhRes.code).toContain('TOOL CALL 3 Z');
+    expect(hhRes.code).toContain('FN 0: Q1 = +10');
+    expect(hhRes.code).toContain('FN 1: Q2 = Q1 + +5');
+    expect(hhRes.code).toContain('CALL LBL 20 REP 2');
+    expect(hhRes.code).toContain('LBL 20');
+    expect(hhRes.code).toContain('LBL 0');
+    expect(hhRes.code).toContain('CYCL DEF 200 DRILLING');
+    expect(hhRes.code).toContain('L X+50 Y+30 R0 FMAX M99');
+
+    // Heidenhain Klartext (.h) -> IgmProgram -> RS274 (.ngc)
+    const prog2 = heidenhainDialect.parseToProgram!(hhRes.code);
+    expect(prog2.subroutines).toHaveLength(1);
+    expect(prog2.subroutines[0]?.id).toBe(20);
+
+    const mill = new MillPostProcessor();
+    const backToRs274 = mill.generateFromProgram(prog2);
+    expect(backToRs274.warnings).toHaveLength(0);
+    expect(backToRs274.code).toContain('T3 M6');
+    expect(backToRs274.code).toContain('#1 = 10');
+    expect(backToRs274.code).toContain('#2 = [#1 + 5]');
+    expect(backToRs274.code).toContain('M98 P20 L3');
+    expect(backToRs274.code).toContain('O20');
+    expect(backToRs274.code).toContain('M99');
+    expect(backToRs274.code).toContain('G83');
   });
 });

@@ -8,10 +8,10 @@ import {
   type PluginRegistry,
 } from '@kmxcnc/plugin-sdk';
 import { generatorsPlugin } from '@kmxcnc/plugin-generators';
+import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
   defaultPostProcessorRegistry,
   optimizeIgm,
-  parseSvgToIgm,
   type PostParamField,
   type PostProcessorParams,
 } from '@kmxcnc/cam-engine';

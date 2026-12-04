@@ -1,5 +1,5 @@
 import type { IgmDocument } from '@kmxcnc/igm';
-import { MillPostProcessor } from '@kmxcnc/cam-engine';
+import { MillPostProcessor } from '@kmxcnc/plugin-rs274';
 import type {
   CyclDefNode,
   HeidenhainExpr,

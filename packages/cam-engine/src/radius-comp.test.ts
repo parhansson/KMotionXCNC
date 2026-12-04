@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { IgmTool } from '@kmxcnc/igm';
+import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
 import {
   PROGRAMMED_CONTOUR_LAYER_ID,
   applyRadiusCompensation,
   hasRadiusCompensation,
-  parseGcodeToIgm,
 } from './index';
 
 describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {

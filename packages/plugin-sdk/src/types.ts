@@ -1,4 +1,10 @@
-import type { IgmDocument, IgmStock, StockBounds } from '@kmxcnc/igm';
+import type {
+  IgmDocument,
+  IgmProgram,
+  IgmStock,
+  PostCapabilities,
+  StockBounds,
+} from '@kmxcnc/igm';
 
 export type FormFieldType = 'number' | 'string' | 'boolean' | 'select' | 'textarea';
 
@@ -132,6 +138,8 @@ export interface PluginDialect {
   name: string;
   /** Short UI badge shown in the editor toolbar (e.g. 'KLARTEXT .H'). */
   badge?: string;
+  /** True for the controller's native execution dialect (e.g. RS274 G-Code — no shadow compilation needed). */
+  nativeTarget?: boolean;
   /** File extensions handled by this dialect, with leading dot (e.g. ['.h']). */
   extensions: readonly string[];
   /** Optional compilation/transpilation modes selectable in the UI. */
@@ -140,6 +148,15 @@ export interface PluginDialect {
   defaultMode?: string;
   parseToIgm: (source: string) => PluginDialectParseResult;
   compileToRs274: (source: string, mode?: string) => PluginDialectCompileResult;
+  /** Target capabilities used for partial lowering when converting programs into this dialect. */
+  capabilities?: PostCapabilities;
+  /** Parses dialect source into a structured `IgmProgram` (subroutines, params, cycles). */
+  parseToProgram?: (source: string) => IgmProgram;
+  /** Emits dialect source from a structured `IgmProgram`. */
+  emitFromProgram?: (
+    program: IgmProgram,
+    options?: { fractionalDigits?: number },
+  ) => { code: string; lineMap: Record<number, number>; warnings: string[] };
   /** Optional dialect-specific stock header updater (e.g. Heidenhain `BLK FORM 0.1/0.2`). Return `null` to fall back to generic comment header. */
   applyStockToSource?: (
     source: string,
