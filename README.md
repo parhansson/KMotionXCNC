@@ -28,10 +28,13 @@ npm run dev
 
 ### Documentation
 
-- [Feature Overview](doc/features.md)
-- [Architecture](doc/architecture.md)
-- [Tech Stack](doc/tech-stack.md)
-- [PWA & LAN Deployment Plan](doc/pwa-lan-plan.md)
+- [Architecture](doc/architecture.md) — language- and platform-agnostic system architecture
+- [Feature Specification](doc/features.md) — implemented vs. planned capabilities
+- [Tech Stack](doc/tech-stack.md) — web implementation choices, alternatives, and package map
+- Detailed specs (`doc/specs/`):
+  - [IgmProgram & Dialect Design](doc/specs/igm-program.md)
+  - [3D Voxel & 4/5-Axis Cut Simulation](doc/specs/voxel-cut-sim.md)
+  - [PWA & LAN Deployment Plan](doc/specs/pwa-lan-deployment.md)
 
 ---
 
@@ -169,7 +172,7 @@ DESTDIR=/absolute/staging ./build-web.sh install --prefix=/usr/local
 
 - `KMX_WEB_OFFLINE=1`: Starts `kmxWeb` in offline file/UI preview mode (motion RPCs return `403`, file & settings APIs remain active).
 - `KMX_JOG_TIMEOUT_MS`: Deadman heartbeat timeout for continuous jogging in milliseconds (`100`–`5000`, default `500`).
-- `KMX_ALLOWED_ORIGINS`: Comma-separated list of allowed CORS origins for remote PWA/LAN deployments (defaults to safe same-origin; see [PWA & LAN Deployment Plan](doc/pwa-lan-plan.md)).
+- `KMX_ALLOWED_ORIGINS`: Comma-separated list of allowed CORS origins for remote PWA/LAN deployments (defaults to safe same-origin; see [PWA & LAN Deployment Plan](doc/specs/pwa-lan-deployment.md)).
 
 ---
 
