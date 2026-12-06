@@ -18,6 +18,11 @@ import {
   partitionMCodesByTiming,
 } from '@kmxcnc/igm';
 
+import {
+  solveCornerFillet,
+  type ContourElement2D,
+} from './corner-fillet';
+
 export const HEIDENHAIN_KLARTEXT_CAPABILITIES: PostCapabilities = {
   subroutines: true,
   namedSubroutines: true,
@@ -133,6 +138,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
   let numCcY = 0;
   let lastLinearStartX = 0;
   let lastLinearStartY = 0;
+  let lastContourElem: ContourElement2D | null = null;
   let lastTangent: { dx: number; dy: number } | null = null;
   let activeCompMode: RadiusCompMode = 'none';
   let savedMainCompMode: RadiusCompMode | null = null;
@@ -150,6 +156,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
     sourceRef: SourceRef;
     targetList: IgmOp[];
     opIndex: number;
+    prevElement: ContourElement2D;
     startX: number;
     startY: number;
     cornerX: number;
@@ -262,6 +269,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         ...(mCodes && mCodes.length > 0 ? { mCodes } : {}),
         sourceRef,
       });
+      lastContourElem = { kind: 'line', startX: sx, startY: sy, endX: ex, endY: ey };
       setLinearTangent(sx, sy, ex, ey);
       return;
     }
@@ -283,33 +291,47 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       ...(mCodes && mCodes.length > 0 ? { mCodes } : {}),
       sourceRef,
     });
+    lastContourElem = {
+      kind: 'arc',
+      startX: sx,
+      startY: sy,
+      endX: ex,
+      endY: ey,
+      centerX: cx,
+      centerY: cy,
+      clockwise,
+    };
     setArcEndTangent(cx, cy, ex, ey, clockwise);
   };
 
-  const resolvePendingCorner = (nextX: number, nextY: number) => {
+  const resolvePendingCorner = (
+    nextElement: ContourElement2D,
+  ): { startX: number; startY: number } | null => {
     const corner = pendingCorner;
     pendingCorner = null;
-    if (!corner) return;
+    if (!corner) return null;
 
     const prevOp = corner.targetList[corner.opIndex];
-    if (!prevOp || prevOp.type !== 'linear') return;
-
-    const v1x = corner.cornerX - corner.startX;
-    const v1y = corner.cornerY - corner.startY;
-    const L1 = Math.hypot(v1x, v1y);
-    const v2x = nextX - corner.cornerX;
-    const v2y = nextY - corner.cornerY;
-    const L2 = Math.hypot(v2x, v2y);
-    if (L1 < 1e-9 || L2 < 1e-9) return;
-
-    const u1x = v1x / L1;
-    const u1y = v1y / L1;
-    const u2x = v2x / L2;
-    const u2y = v2y / L2;
+    if (!prevOp || (prevOp.type !== 'linear' && prevOp.type !== 'arc')) return null;
 
     if (corner.kind === 'chamfer') {
+      if (prevOp.type !== 'linear' || nextElement.kind !== 'line') return null;
+
+      const v1x = corner.cornerX - corner.startX;
+      const v1y = corner.cornerY - corner.startY;
+      const L1 = Math.hypot(v1x, v1y);
+      const v2x = nextElement.endX - corner.cornerX;
+      const v2y = nextElement.endY - corner.cornerY;
+      const L2 = Math.hypot(v2x, v2y);
+      if (L1 < 1e-9 || L2 < 1e-9) return null;
+
+      const u1x = v1x / L1;
+      const u1y = v1y / L1;
+      const u2x = v2x / L2;
+      const u2y = v2y / L2;
+
       const d = Math.min(Math.abs(corner.value), L1 * 0.999, L2 * 0.999);
-      if (d < 1e-9) return;
+      if (d < 1e-9) return null;
       const ax = corner.cornerX - u1x * d;
       const ay = corner.cornerY - u1y * d;
       const bx = corner.cornerX + u2x * d;
@@ -332,56 +354,44 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         ...(activeCompMode !== 'none' ? { comp: activeCompMode } : {}),
         sourceRef: corner.sourceRef,
       });
-    } else {
-      const cross = u1x * u2y - u1y * u2x;
-      const dot = u1x * u2x + u1y * u2y;
-      if (Math.abs(cross) < 1e-9) return;
-      const alpha = Math.atan2(Math.abs(cross), dot);
-      const tanHalf = Math.tan(alpha / 2);
-      if (tanHalf < 1e-9) return;
-
-      let r = Math.abs(corner.value);
-      let t = r * tanHalf;
-      const maxT = Math.min(L1, L2) * 0.999;
-      if (t > maxT) {
-        t = maxT;
-        r = t / tanHalf;
-      }
-      if (r < 1e-9) return;
-
-      const ax = corner.cornerX - u1x * t;
-      const ay = corner.cornerY - u1y * t;
-      const bx = corner.cornerX + u2x * t;
-      const by = corner.cornerY + u2y * t;
-
-      const clockwise = cross < 0;
-      const nx = clockwise ? u1y : -u1y;
-      const ny = clockwise ? -u1x : u1x;
-      const cx = ax + nx * r;
-      const cy = ay + ny * r;
-
-      prevOp.axes = {
-        ...prevOp.axes,
-        x: { value: numExpr(ax), incremental: false },
-        y: { value: numExpr(ay), incremental: false },
-      };
-
-      const feed = corner.feedRate ?? activeFeedExpr;
-      pushOp({
-        type: 'arc',
-        axes: {
-          x: { value: numExpr(bx), incremental: false },
-          y: { value: numExpr(by), incremental: false },
-        },
-        centerMode: 'absolute',
-        center: { x: numExpr(cx), y: numExpr(cy) },
-        clockwise,
-        plane: 'G17',
-        ...(feed ? { feed } : {}),
-        ...(activeCompMode !== 'none' ? { comp: activeCompMode } : {}),
-        sourceRef: corner.sourceRef,
-      });
+      return { startX: bx, startY: by };
     }
+
+    // RND corner rounding: supports Line→Line, Arc→Line, Line→Arc, and Arc→Arc
+    const sol = solveCornerFillet(corner.prevElement, nextElement, corner.value);
+    if (!sol) return null;
+
+    prevOp.axes = {
+      ...prevOp.axes,
+      x: { value: numExpr(sol.trimEndX), incremental: false },
+      y: { value: numExpr(sol.trimEndY), incremental: false },
+    };
+    // If trimming a CR (radius-mode) arc, lock its absolute center so trimming cannot flip the arc
+    if (prevOp.type === 'arc' && corner.prevElement.kind === 'arc' && prevOp.centerMode === 'radius') {
+      prevOp.centerMode = 'absolute';
+      prevOp.center = {
+        x: numExpr(corner.prevElement.centerX),
+        y: numExpr(corner.prevElement.centerY),
+      };
+      delete prevOp.radius;
+    }
+
+    const feed = corner.feedRate ?? activeFeedExpr;
+    pushOp({
+      type: 'arc',
+      axes: {
+        x: { value: numExpr(sol.trimStartX), incremental: false },
+        y: { value: numExpr(sol.trimStartY), incremental: false },
+      },
+      centerMode: 'absolute',
+      center: { x: numExpr(sol.centerX), y: numExpr(sol.centerY) },
+      clockwise: sol.clockwise,
+      plane: 'G17',
+      ...(feed ? { feed } : {}),
+      ...(activeCompMode !== 'none' ? { comp: activeCompMode } : {}),
+      sourceRef: corner.sourceRef,
+    });
+    return { startX: sol.trimStartX, startY: sol.trimStartY };
   };
 
   const lookaheadDirectionFrom = (
@@ -1042,14 +1052,29 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           stmt.y,
           stmt.incremental.y,
         );
+        let elemStartX = prevX;
+        let elemStartY = prevY;
         if (pendingCorner && !stmt.fMax) {
-          resolvePendingCorner(nextX, nextY);
+          const resolved = resolvePendingCorner({
+            kind: 'line',
+            startX: prevX,
+            startY: prevY,
+            endX: nextX,
+            endY: nextY,
+          });
+          if (resolved) {
+            elemStartX = resolved.startX;
+            elemStartY = resolved.startY;
+          }
         } else {
           pendingCorner = null;
         }
-        lastLinearStartX = prevX;
-        lastLinearStartY = prevY;
-        setLinearTangent(prevX, prevY, nextX, nextY);
+        lastLinearStartX = elemStartX;
+        lastLinearStartY = elemStartY;
+        lastContourElem = stmt.fMax
+          ? null
+          : { kind: 'line', startX: elemStartX, startY: elemStartY, endX: nextX, endY: nextY };
+        setLinearTangent(elemStartX, elemStartY, nextX, nextY);
         const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         pushOp({
           type: stmt.fMax ? 'rapid' : 'linear',
@@ -1077,6 +1102,13 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
             sourceRef,
             targetList: list,
             opIndex: lastIdx,
+            prevElement: lastContourElem ?? {
+              kind: 'line',
+              startX: lastLinearStartX,
+              startY: lastLinearStartY,
+              endX: numX,
+              endY: numY,
+            },
             startX: lastLinearStartX,
             startY: lastLinearStartY,
             cornerX: numX,
@@ -1090,7 +1122,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         const list = activeOpList();
         const lastIdx = list.length - 1;
         const prevOp = lastIdx >= 0 ? list[lastIdx] : undefined;
-        if (prevOp && prevOp.type === 'linear') {
+        if (prevOp && (prevOp.type === 'linear' || prevOp.type === 'arc') && lastContourElem) {
           pendingCorner = {
             kind: 'round',
             value: evalStatic(stmt.radius),
@@ -1098,6 +1130,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
             sourceRef,
             targetList: list,
             opIndex: lastIdx,
+            prevElement: lastContourElem,
             startX: lastLinearStartX,
             startY: lastLinearStartY,
             cornerX: numX,
@@ -1404,51 +1437,6 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       }
 
       case 'arc': {
-        pendingCorner = null;
-        const comp = hhCompToIgm(stmt.comp);
-        setCompMode(comp, sourceRef);
-        if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
-        const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
-        for (const ax of ['x', 'y', 'z'] as const) {
-          const val = stmt[ax];
-          if (val) {
-            axes[ax] = {
-              value: hhExprToIgmExpr(val),
-              incremental: Boolean(stmt.incremental[ax]),
-            };
-          }
-        }
-        const { nextX, nextY } = updateCurXY(
-          stmt.x,
-          stmt.incremental.x,
-          stmt.y,
-          stmt.incremental.y,
-        );
-        setArcEndTangent(numCcX, numCcY, nextX, nextY, stmt.dr === '-');
-        const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
-        pushOp({
-          type: 'arc',
-          axes,
-          centerMode: 'absolute',
-          center: {
-            ...(ccX ? { x: ccX } : {}),
-            ...(ccY ? { y: ccY } : {}),
-          },
-          clockwise: stmt.dr === '-',
-          plane: 'G17',
-          ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
-          ...(comp !== undefined ? { comp } : {}),
-          ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
-          sourceRef,
-        });
-        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
-          emitActiveCycle(sourceRef);
-        }
-        break;
-      }
-
-      case 'arc_radius': {
-        pendingCorner = null;
         const comp = hhCompToIgm(stmt.comp);
         setCompMode(comp, sourceRef);
         if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
@@ -1468,27 +1456,144 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           stmt.y,
           stmt.incremental.y,
         );
-        // Approximate end tangent from radius center
+        const clockwise = stmt.dr === '-';
+        let elemStartX = prevX;
+        let elemStartY = prevY;
+        if (pendingCorner) {
+          const resolved = resolvePendingCorner({
+            kind: 'arc',
+            startX: prevX,
+            startY: prevY,
+            endX: nextX,
+            endY: nextY,
+            centerX: numCcX,
+            centerY: numCcY,
+            clockwise,
+          });
+          if (resolved) {
+            elemStartX = resolved.startX;
+            elemStartY = resolved.startY;
+          }
+        }
+        lastContourElem = {
+          kind: 'arc',
+          startX: elemStartX,
+          startY: elemStartY,
+          endX: nextX,
+          endY: nextY,
+          centerX: numCcX,
+          centerY: numCcY,
+          clockwise,
+        };
+        setArcEndTangent(numCcX, numCcY, nextX, nextY, clockwise);
+        const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
+        pushOp({
+          type: 'arc',
+          axes,
+          centerMode: 'absolute',
+          center: {
+            ...(ccX ? { x: ccX } : {}),
+            ...(ccY ? { y: ccY } : {}),
+          },
+          clockwise,
+          plane: 'G17',
+          ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
+          ...(comp !== undefined ? { comp } : {}),
+          ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
+          sourceRef,
+        });
+        if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
+          emitActiveCycle(sourceRef);
+        }
+        break;
+      }
+
+      case 'arc_radius': {
+        const comp = hhCompToIgm(stmt.comp);
+        setCompMode(comp, sourceRef);
+        if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
+        const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
+        for (const ax of ['x', 'y', 'z'] as const) {
+          const val = stmt[ax];
+          if (val) {
+            axes[ax] = {
+              value: hhExprToIgmExpr(val),
+              incremental: Boolean(stmt.incremental[ax]),
+            };
+          }
+        }
+        const { prevX, prevY, nextX, nextY } = updateCurXY(
+          stmt.x,
+          stmt.incremental.x,
+          stmt.y,
+          stmt.incremental.y,
+        );
+        const clockwise = stmt.dr === '-';
+        // Compute circle center from start, end, radius, and DR
         const rVal = evalStatic(stmt.radius);
         const chordDx = nextX - prevX;
         const chordDy = nextY - prevY;
         const chordLen = Math.hypot(chordDx, chordDy);
+        let computedCenter: { x: number; y: number } | null = null;
         if (chordLen > 1e-9) {
           const half = chordLen / 2;
           const absR = Math.max(Math.abs(rVal), half);
           const h = Math.sqrt(Math.max(0, absR * absR - half * half));
           const sign = (stmt.dr === '+' ? 1 : -1) * (rVal >= 0 ? 1 : -1);
-          const cx = (prevX + nextX) / 2 + (sign * -chordDy * h) / chordLen;
-          const cy = (prevY + nextY) / 2 + (sign * chordDx * h) / chordLen;
-          setArcEndTangent(cx, cy, nextX, nextY, stmt.dr === '-');
+          computedCenter = {
+            x: (prevX + nextX) / 2 + (sign * -chordDy * h) / chordLen,
+            y: (prevY + nextY) / 2 + (sign * chordDx * h) / chordLen,
+          };
+          setArcEndTangent(computedCenter.x, computedCenter.y, nextX, nextY, clockwise);
         }
+        let elemStartX = prevX;
+        let elemStartY = prevY;
+        let cornerResolved = false;
+        if (pendingCorner && computedCenter) {
+          const resolved = resolvePendingCorner({
+            kind: 'arc',
+            startX: prevX,
+            startY: prevY,
+            endX: nextX,
+            endY: nextY,
+            centerX: computedCenter.x,
+            centerY: computedCenter.y,
+            clockwise,
+          });
+          if (resolved) {
+            elemStartX = resolved.startX;
+            elemStartY = resolved.startY;
+            cornerResolved = true;
+          }
+        } else {
+          pendingCorner = null;
+        }
+        lastContourElem = computedCenter
+          ? {
+              kind: 'arc',
+              startX: elemStartX,
+              startY: elemStartY,
+              endX: nextX,
+              endY: nextY,
+              centerX: computedCenter.x,
+              centerY: computedCenter.y,
+              clockwise,
+            }
+          : null;
         const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         pushOp({
           type: 'arc',
           axes,
-          centerMode: 'radius',
-          radius: hhExprToIgmExpr(stmt.radius),
-          clockwise: stmt.dr === '-',
+          ...(cornerResolved && computedCenter
+            ? {
+                centerMode: 'absolute' as const,
+                center: { x: numExpr(computedCenter.x), y: numExpr(computedCenter.y) },
+              }
+            : {
+                centerMode: 'radius' as const,
+                radius: hhExprToIgmExpr(stmt.radius),
+              }),
+          clockwise,
           plane: 'G17',
           ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
           ...(comp !== undefined ? { comp } : {}),

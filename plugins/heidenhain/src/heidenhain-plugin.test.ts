@@ -478,6 +478,103 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(lastSeg.comp).toBeUndefined();
   });
 
+  it('resolves RND corner rounding between Arc->Line, Line->Arc, and Arc->Arc', () => {
+    // 1. Arc -> RND -> Line (external CCW fillet, opposite sense to DR- arc)
+    // Circle center (50,50) R=30, from (50,80) CW to (80,50), then RND R5, then L X+110 Y+50
+    const arcToLineSrc = [
+      '0 BEGIN PGM ARC_RND_LINE MM',
+      '1 TOOL CALL 1 Z S1000',
+      '2 L X+50 Y+80 Z+5 R0 FMAX',
+      '3 L Z-2 R0 F200',
+      '4 CC X+50 Y+50',
+      '5 C X+80 Y+50 DR- R0 F500',
+      '6 RND R5 F200',
+      '7 L X+110 Y+50 R0 F500',
+      '8 END PGM ARC_RND_LINE MM',
+    ].join('\n');
+
+    const res1 = parseHeidenhainToIgm(arcToLineSrc);
+    const segs1 = res1.document.layers.flatMap((l) => l.segments);
+    const arcs1 = segs1.filter((s) => s.type === 'arc');
+    expect(arcs1).toHaveLength(2);
+
+    const trimmedArc = arcs1[0]!;
+    const filletArc = arcs1[1]!;
+    if (trimmedArc.type === 'arc' && filletArc.type === 'arc') {
+      const expectedCx = 50 + Math.sqrt(1200); // ~84.6410
+      expect(filletArc.clockwise).toBe(false); // CCW fillet
+      expect(filletArc.center.x).toBeCloseTo(expectedCx, 3);
+      expect(filletArc.center.y).toBeCloseTo(55, 3);
+      expect(filletArc.end.x).toBeCloseTo(expectedCx, 3);
+      expect(filletArc.end.y).toBeCloseTo(50, 3);
+      expect(filletArc.feedRate).toBe(200);
+      // Trimmed original arc ends exactly where fillet starts, on R=30 circle
+      expect(trimmedArc.end.x).toBeCloseTo(filletArc.start.x, 4);
+      expect(trimmedArc.end.y).toBeCloseTo(filletArc.start.y, 4);
+      expect(Math.hypot(trimmedArc.end.x - 50, trimmedArc.end.y - 50)).toBeCloseTo(30, 4);
+      expect(Math.hypot(filletArc.start.x - filletArc.center.x, filletArc.start.y - filletArc.center.y)).toBeCloseTo(5, 4);
+    }
+
+    // 2. Arc -> RND -> Line (internal CW fillet, same sense as DR- arc)
+    const arcToLineInternalSrc = [
+      '0 BEGIN PGM ARC_RND_INT MM',
+      '1 TOOL CALL 1 Z S1000',
+      '2 L X+50 Y+80 Z-2 R0 F500',
+      '3 CC X+50 Y+50',
+      '4 C X+80 Y+50 DR- R0 F500',
+      '5 RND R5 F200',
+      '6 L X+50 Y+50 R0 F500',
+      '7 END PGM ARC_RND_INT MM',
+    ].join('\n');
+
+    const res2 = parseHeidenhainToIgm(arcToLineInternalSrc);
+    const arcs2 = res2.document.layers.flatMap((l) => l.segments).filter((s) => s.type === 'arc');
+    expect(arcs2).toHaveLength(2);
+    if (arcs2[1]!.type === 'arc') {
+      const expectedCx = 50 + Math.sqrt(600); // ~74.4949
+      expect(arcs2[1]!.clockwise).toBe(true); // CW fillet
+      expect(arcs2[1]!.center.x).toBeCloseTo(expectedCx, 3);
+      expect(arcs2[1]!.center.y).toBeCloseTo(55, 3);
+    }
+
+    // 3. Line -> RND -> Arc
+    const lineToArcSrc = [
+      '0 BEGIN PGM LINE_RND_ARC MM',
+      '1 TOOL CALL 1 Z S1000',
+      '2 L X+110 Y+50 Z-2 R0 F500',
+      '3 L X+80 Y+50 R0 F500',
+      '4 RND R5 F200',
+      '5 CC X+50 Y+50',
+      '6 C X+50 Y+80 DR+ R0 F500',
+      '7 END PGM LINE_RND_ARC MM',
+    ].join('\n');
+
+    const res3 = parseHeidenhainToIgm(lineToArcSrc);
+    const arcs3 = res3.document.layers.flatMap((l) => l.segments).filter((s) => s.type === 'arc');
+    expect(arcs3).toHaveLength(2); // RND fillet + trimmed C arc
+    if (arcs3[0]!.type === 'arc' && arcs3[1]!.type === 'arc') {
+      expect(arcs3[0]!.clockwise).toBe(true);
+      expect(arcs3[0]!.end.x).toBeCloseTo(arcs3[1]!.start.x, 4);
+      expect(arcs3[0]!.end.y).toBeCloseTo(arcs3[1]!.start.y, 4);
+      expect(Math.hypot(arcs3[1]!.start.x - 50, arcs3[1]!.start.y - 50)).toBeCloseTo(30, 4);
+    }
+
+    // 4. Already-tangent Arc -> RND -> Line produces no extra fillet arc
+    const tangentSrc = [
+      '0 BEGIN PGM TANGENT_RND MM',
+      '1 TOOL CALL 1 Z S1000',
+      '2 L X+50 Y+80 Z-2 R0 F500',
+      '3 CC X+50 Y+50',
+      '4 C X+80 Y+50 DR- R0 F500',
+      '5 RND R5 F200',
+      '6 L X+80 Y+10 R0 F500',
+      '7 END PGM TANGENT_RND MM',
+    ].join('\n');
+    const res4 = parseHeidenhainToIgm(tangentSrc);
+    const arcs4 = res4.document.layers.flatMap((l) => l.segments).filter((s) => s.type === 'arc');
+    expect(arcs4).toHaveLength(1);
+  });
+
   it('parses, converts, evaluates, and round-trips CYCL DEF 207 (tap), 201 (bore), 253 (slot), 221 (hole_grid), 9 (dwell), 11 (scale), and M7/M8/M9 coolant', () => {
     expect(HEIDENHAIN_KLARTEXT_CAPABILITIES.cycles).toEqual(
       expect.arrayContaining(['tap', 'bore', 'slot', 'hole_grid']),
