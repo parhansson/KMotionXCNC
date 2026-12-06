@@ -26,7 +26,8 @@ export type SourceRef =
   | { kind: 'dialect'; dialect: string; line: number; callStack?: number[] }
   | { kind: 'svg'; elementId: string }
   | { kind: 'dxf'; handle: string }
-  | { kind: 'pdf'; page: number; opIndex: number };
+  | { kind: 'pdf'; page: number; opIndex: number }
+  | { kind: 'cad'; id: string };
 
 export interface Vec3 {
   x: number;
@@ -77,6 +78,8 @@ export type ArcPlane = 'G17' | 'G18' | 'G19';
 export type RadiusCompMode = 'none' | 'left' | 'right';
 
 export interface LineSegment {
+  /** Optional stable identifier for interactive CAD editing & selection. */
+  id?: string;
   type: 'line';
   kind: MoveKind;
   start: Vec8;
@@ -94,6 +97,8 @@ export interface LineSegment {
 }
 
 export interface ArcSegment {
+  /** Optional stable identifier for interactive CAD editing & selection. */
+  id?: string;
   type: 'arc';
   kind: MoveKind;
   start: Vec8;

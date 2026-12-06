@@ -128,5 +128,7 @@ export function sourceRefEquals(
       return b.kind === 'dxf' && a.handle === b.handle;
     case 'pdf':
       return b.kind === 'pdf' && a.page === b.page && a.opIndex === b.opIndex;
+    case 'cad':
+      return b.kind === 'cad' && a.id === b.id;
   }
 }

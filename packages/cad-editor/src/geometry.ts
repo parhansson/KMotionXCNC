@@ -1,0 +1,321 @@
+import {
+  computeSegmentBounds,
+  createSegmentId,
+  getArcGeometry,
+  type ArcSegment,
+  type IgmDocument,
+  type IgmSegment,
+  type LineSegment,
+} from '@kmxcnc/igm';
+import type {
+  ArcMetrics,
+  HitTestResult,
+  LineMetrics,
+  Point2D,
+  SegmentMetrics,
+} from './types';
+
+const RAD_TO_DEG = 180 / Math.PI;
+const TWO_PI = Math.PI * 2;
+const EPS = 1e-9;
+
+function normalizeAngleRad(a: number): number {
+  let out = a % TWO_PI;
+  if (out < 0) out += TWO_PI;
+  return out;
+}
+
+export function getLineMetrics(seg: LineSegment): LineMetrics {
+  const dx = seg.end.x - seg.start.x;
+  const dy = seg.end.y - seg.start.y;
+  const dz = seg.end.z - seg.start.z;
+  const length2d = Math.hypot(dx, dy);
+  const length3d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  const angleDeg = Math.atan2(dy, dx) * RAD_TO_DEG;
+  return {
+    type: 'line',
+    length2d,
+    length3d,
+    dx,
+    dy,
+    angleDeg,
+    midpoint: {
+      x: (seg.start.x + seg.end.x) / 2,
+      y: (seg.start.y + seg.end.y) / 2,
+    },
+  };
+}
+
+export function getArcMetrics(seg: ArcSegment): ArcMetrics {
+  const { cu, cv, radius, startAngle, endAngle, sweep } = getArcGeometry(seg);
+  const isFullCircle = Math.abs(sweep) >= TWO_PI - 1e-6;
+  const midAngle = startAngle + sweep / 2;
+  return {
+    type: 'arc',
+    center: { x: cu, y: cv },
+    radius,
+    diameter: radius * 2,
+    startAngleDeg: startAngle * RAD_TO_DEG,
+    endAngleDeg: endAngle * RAD_TO_DEG,
+    sweepDeg: Math.abs(sweep) * RAD_TO_DEG,
+    arcLength: radius * Math.abs(sweep),
+    isFullCircle,
+    clockwise: seg.clockwise,
+    midpoint: {
+      x: cu + radius * Math.cos(midAngle),
+      y: cv + radius * Math.sin(midAngle),
+    },
+  };
+}
+
+export function getSegmentMetrics(seg: IgmSegment): SegmentMetrics {
+  return seg.type === 'line' ? getLineMetrics(seg) : getArcMetrics(seg);
+}
+
+export function distancePointToLine2D(p: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= EPS) return Math.hypot(p.x - a.x, p.y - a.y);
+  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  const projX = a.x + t * dx;
+  const projY = a.y + t * dy;
+  return Math.hypot(p.x - projX, p.y - projY);
+}
+
+function isAngleWithinSweep(angle: number, startAngle: number, sweep: number): boolean {
+  if (Math.abs(sweep) >= TWO_PI - 1e-6) return true;
+  if (sweep > 0) {
+    const delta = normalizeAngleRad(angle - startAngle);
+    return delta <= sweep + 1e-6;
+  }
+  const delta = normalizeAngleRad(startAngle - angle);
+  return delta <= -sweep + 1e-6;
+}
+
+export function distancePointToArc2D(p: Point2D, seg: ArcSegment): number {
+  const { cu, cv, radius, startAngle, sweep } = getArcGeometry(seg);
+  if (radius <= EPS) {
+    return Math.hypot(p.x - cu, p.y - cv);
+  }
+  const dx = p.x - cu;
+  const dy = p.y - cv;
+  const distToCenter = Math.hypot(dx, dy);
+  const angle = Math.atan2(dy, dx);
+
+  if (isAngleWithinSweep(angle, startAngle, sweep)) {
+    return Math.abs(distToCenter - radius);
+  }
+  const dStart = Math.hypot(p.x - seg.start.x, p.y - seg.start.y);
+  const dEnd = Math.hypot(p.x - seg.end.x, p.y - seg.end.y);
+  return Math.min(dStart, dEnd);
+}
+
+export function distancePointToSegment2D(p: Point2D, seg: IgmSegment): number {
+  if (seg.type === 'line') {
+    return distancePointToLine2D(p, seg.start, seg.end);
+  }
+  return distancePointToArc2D(p, seg);
+}
+
+export function hitTestDocument(
+  doc: IgmDocument,
+  point: Point2D,
+  toleranceMm: number,
+): HitTestResult | null {
+  let best: HitTestResult | null = null;
+
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    for (const seg of layer.segments) {
+      if (!seg.id) continue;
+      const dist = distancePointToSegment2D(point, seg);
+      if (dist <= toleranceMm && (!best || dist < best.distanceMm)) {
+        best = {
+          layerId: layer.id,
+          segmentId: seg.id,
+          segment: seg,
+          distanceMm: dist,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+export function hitTestMarquee(
+  doc: IgmDocument,
+  p1: Point2D,
+  p2: Point2D,
+): string[] {
+  const minX = Math.min(p1.x, p2.x);
+  const maxX = Math.max(p1.x, p2.x);
+  const minY = Math.min(p1.y, p2.y);
+  const maxY = Math.max(p1.y, p2.y);
+
+  const ids: string[] = [];
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    for (const seg of layer.segments) {
+      if (!seg.id) continue;
+      const b = computeSegmentBounds(seg);
+      if (b.empty) continue;
+      const overlaps =
+        b.max.x >= minX && b.min.x <= maxX && b.max.y >= minY && b.min.y <= maxY;
+      if (overlaps) {
+        ids.push(seg.id);
+      }
+    }
+  }
+  return ids;
+}
+
+// --- Primitive constructors ---
+
+export function createLineSegment(
+  start: Point2D,
+  end: Point2D,
+  layerId: string,
+  z = 0,
+): LineSegment {
+  const id = createSegmentId('line');
+  return {
+    id,
+    type: 'line',
+    kind: 'geometry',
+    start: { x: start.x, y: start.y, z },
+    end: { x: end.x, y: end.y, z },
+    layer: layerId,
+    sourceRef: { kind: 'cad', id },
+  };
+}
+
+export function createCircleSegment(
+  center: Point2D,
+  radius: number,
+  layerId: string,
+  z = 0,
+): ArcSegment {
+  const r = Math.max(0.01, radius);
+  const id = createSegmentId('circle');
+  const startPt = { x: center.x + r, y: center.y, z };
+  return {
+    id,
+    type: 'arc',
+    kind: 'geometry',
+    start: { ...startPt },
+    end: { ...startPt },
+    center: { x: center.x, y: center.y },
+    clockwise: false,
+    plane: 'G17',
+    layer: layerId,
+    sourceRef: { kind: 'cad', id },
+  };
+}
+
+/**
+ * Creates a circular arc passing from `start` through `mid` to `end`.
+ * Falls back to a straight line if the 3 points are collinear.
+ */
+export function createArcFrom3Points(
+  start: Point2D,
+  mid: Point2D,
+  end: Point2D,
+  layerId: string,
+  z = 0,
+): IgmSegment {
+  const ax = start.x;
+  const ay = start.y;
+  const bx = mid.x;
+  const by = mid.y;
+  const cx = end.x;
+  const cy = end.y;
+
+  const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+  if (Math.abs(d) < 1e-7) {
+    return createLineSegment(start, end, layerId, z);
+  }
+
+  const aSq = ax * ax + ay * ay;
+  const bSq = bx * bx + by * by;
+  const cSq = cx * cx + cy * cy;
+
+  const ux = (aSq * (by - cy) + bSq * (cy - ay) + cSq * (ay - by)) / d;
+  const uy = (aSq * (cx - bx) + bSq * (ax - cx) + cSq * (bx - ax)) / d;
+
+  // Cross product (mid - start) x (end - start) determines orientation:
+  // > 0 means CCW from start -> mid -> end; < 0 means CW.
+  const cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  const clockwise = cross < 0;
+
+  const id = createSegmentId('arc');
+  return {
+    id,
+    type: 'arc',
+    kind: 'geometry',
+    start: { x: start.x, y: start.y, z },
+    end: { x: end.x, y: end.y, z },
+    center: { x: ux, y: uy },
+    clockwise,
+    plane: 'G17',
+    layer: layerId,
+    sourceRef: { kind: 'cad', id },
+  };
+}
+
+export function createRectSegments(
+  p1: Point2D,
+  p2: Point2D,
+  layerId: string,
+  z = 0,
+): LineSegment[] {
+  const minX = Math.min(p1.x, p2.x);
+  const maxX = Math.max(p1.x, p2.x);
+  const minY = Math.min(p1.y, p2.y);
+  const maxY = Math.max(p1.y, p2.y);
+  if (maxX - minX < 1e-6 || maxY - minY < 1e-6) return [];
+
+  const bl = { x: minX, y: minY };
+  const br = { x: maxX, y: minY };
+  const tr = { x: maxX, y: maxY };
+  const tl = { x: minX, y: maxY };
+  return [
+    createLineSegment(bl, br, layerId, z),
+    createLineSegment(br, tr, layerId, z),
+    createLineSegment(tr, tl, layerId, z),
+    createLineSegment(tl, bl, layerId, z),
+  ];
+}
+
+/**
+ * Constrains `target` relative to `anchor` to the nearest 45-degree increment (0°, 45°, 90°, ...).
+ */
+export function applyOrthoConstraint(anchor: Point2D, target: Point2D): Point2D {
+  const dx = target.x - anchor.x;
+  const dy = target.y - anchor.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < EPS) return target;
+  const angle = Math.atan2(dy, dx);
+  const snappedAngle = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+  return {
+    x: anchor.x + dist * Math.cos(snappedAngle),
+    y: anchor.y + dist * Math.sin(snappedAngle),
+  };
+}
+
+/**
+ * Computes an endpoint at an exact distance from `anchor` in the direction of `towards`.
+ */
+export function pointAtDistance(anchor: Point2D, towards: Point2D, distanceMm: number): Point2D {
+  const dx = towards.x - anchor.x;
+  const dy = towards.y - anchor.y;
+  const len = Math.hypot(dx, dy);
+  if (len < EPS) {
+    return { x: anchor.x + distanceMm, y: anchor.y };
+  }
+  return {
+    x: anchor.x + (dx / len) * distanceMm,
+    y: anchor.y + (dy / len) * distanceMm,
+  };
+}

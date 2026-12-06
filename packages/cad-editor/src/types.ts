@@ -1,0 +1,72 @@
+import type { IgmSegment } from '@kmxcnc/igm';
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export type CadToolId =
+  | 'select'
+  | 'line'
+  | 'polyline'
+  | 'arc'
+  | 'circle'
+  | 'rect'
+  | 'measure'
+  | 'pan';
+
+export type SnapKind = 'endpoint' | 'midpoint' | 'center' | 'grid' | 'none';
+
+export interface SnapResult {
+  point: Point2D;
+  kind: SnapKind;
+  segmentId?: string;
+}
+
+export interface SnapOptions {
+  enabled: boolean;
+  endpoint: boolean;
+  midpoint: boolean;
+  center: boolean;
+  grid: boolean;
+  gridStepMm: number;
+  /** Maximum snap capture radius in mm (typically scaled from screen pixels). */
+  snapRadiusMm: number;
+  /** Optional segment IDs to exclude from object snapping. */
+  excludeSegmentIds?: ReadonlySet<string>;
+}
+
+export type LineLengthAnchor = 'start' | 'center' | 'end';
+
+export interface HitTestResult {
+  layerId: string;
+  segmentId: string;
+  segment: IgmSegment;
+  distanceMm: number;
+}
+
+export interface LineMetrics {
+  type: 'line';
+  length2d: number;
+  length3d: number;
+  dx: number;
+  dy: number;
+  angleDeg: number;
+  midpoint: Point2D;
+}
+
+export interface ArcMetrics {
+  type: 'arc';
+  center: Point2D;
+  radius: number;
+  diameter: number;
+  startAngleDeg: number;
+  endAngleDeg: number;
+  sweepDeg: number;
+  arcLength: number;
+  isFullCircle: boolean;
+  clockwise: boolean;
+  midpoint: Point2D;
+}
+
+export type SegmentMetrics = LineMetrics | ArcMetrics;

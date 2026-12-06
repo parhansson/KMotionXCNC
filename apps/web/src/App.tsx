@@ -15,14 +15,14 @@ import type { MachineConfigEditable } from './views/KflopConfigView';
 
 // Lazy-loaded secondary views
 const ImportCamView = lazy(() => import('./views/ImportCamView'));
-const GeneratorsView = lazy(() => import('./views/GeneratorsView'));
 const KflopConfigView = lazy(() => import('./views/KflopConfigView'));
 
-const VALID_VIEWS = new Set<AppViewId>(['cnc', 'cam', 'generators', 'kflop']);
+const VALID_VIEWS = new Set<AppViewId>(['cnc', 'cam', 'kflop']);
 
 function readHashView(): AppViewId {
-  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0] as AppViewId;
-  return VALID_VIEWS.has(raw) ? raw : 'cnc';
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+  if (raw === 'generators') return 'cam';
+  return VALID_VIEWS.has(raw as AppViewId) ? (raw as AppViewId) : 'cnc';
 }
 
 const ViewFallback: React.FC = () => (
@@ -283,16 +283,6 @@ const AppShell: React.FC = () => {
               theme={theme}
               machineBounds={machineBounds}
               onSendGcodeToController={handleLoadGeneratedGcode}
-              canSendMdi={canExecute(machineState, 'mdi')}
-              onSendMdi={(cmd) => void controller.sendMdi(cmd)}
-            />
-          </Suspense>
-        )}
-
-        {activeView === 'generators' && (
-          <Suspense fallback={<ViewFallback />}>
-            <GeneratorsView
-              onLoadGcode={handleLoadGeneratedGcode}
               canSendMdi={canExecute(machineState, 'mdi')}
               onSendMdi={(cmd) => void controller.sendMdi(cmd)}
             />

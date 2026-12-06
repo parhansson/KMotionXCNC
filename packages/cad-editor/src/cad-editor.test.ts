@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest';
+import { createEmptyDocument } from '@kmxcnc/igm';
+import {
+  DEFAULT_SNAP_OPTIONS,
+  addSegmentsToLayer,
+  applyOrthoConstraint,
+  canRedo,
+  canUndo,
+  createArcFrom3Points,
+  createCircleSegment,
+  createHistory,
+  createLineSegment,
+  createRectSegments,
+  deleteSegments,
+  duplicateSegments,
+  findSegmentById,
+  findSnapPoint,
+  getSegmentMetrics,
+  hitTestDocument,
+  hitTestMarquee,
+  mergeDocumentInto,
+  moveSegments,
+  pointAtDistance,
+  pushHistory,
+  redoHistory,
+  rotateSegments,
+  scaleSelectionToSize,
+  setArcCenter,
+  setArcRadius,
+  setLineAngle,
+  setLineLength,
+  undoHistory,
+} from './index';
+
+describe('@kmxcnc/cad-editor', () => {
+  it('creates lines, computes metrics, and updates exact line length with anchors', () => {
+    const line = createLineSegment({ x: 10, y: 20 }, { x: 40, y: 20 }, 'sketch');
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'sketch', [line], 'Sketch');
+
+    const m0 = getSegmentMetrics(line);
+    expect(m0.type).toBe('line');
+    if (m0.type === 'line') {
+      expect(m0.length2d).toBeCloseTo(30, 6);
+      expect(m0.angleDeg).toBeCloseTo(0, 6);
+    }
+
+    // Set length to 50 keeping start fixed
+    doc = setLineLength(doc, line.id!, 50, 'start');
+    const updated1 = findSegmentById(doc, line.id!)!.segment;
+    expect(updated1.start.x).toBeCloseTo(10, 6);
+    expect(updated1.end.x).toBeCloseTo(60, 6);
+
+    // Set length to 20 keeping center fixed (center was x=35)
+    doc = setLineLength(doc, line.id!, 20, 'center');
+    const updated2 = findSegmentById(doc, line.id!)!.segment;
+    expect(updated2.start.x).toBeCloseTo(25, 6);
+    expect(updated2.end.x).toBeCloseTo(45, 6);
+
+    // Set angle to 90 degrees keeping start fixed
+    doc = setLineAngle(doc, line.id!, 90, 'start');
+    const updated3 = findSegmentById(doc, line.id!)!.segment;
+    expect(updated3.end.x).toBeCloseTo(25, 6);
+    expect(updated3.end.y).toBeCloseTo(40, 6);
+  });
+
+  it('creates 3-point arcs and circles, and updates radius & center', () => {
+    const arc = createArcFrom3Points({ x: 10, y: 0 }, { x: 0, y: 10 }, { x: -10, y: 0 }, 'sketch');
+    expect(arc.type).toBe('arc');
+    if (arc.type === 'arc') {
+      expect(arc.center.x).toBeCloseTo(0, 6);
+      expect(arc.center.y).toBeCloseTo(0, 6);
+      expect(arc.clockwise).toBe(false);
+    }
+
+    const circle = createCircleSegment({ x: 50, y: 50 }, 15, 'sketch');
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'sketch', [arc, circle], 'Sketch');
+
+    const cm = getSegmentMetrics(circle);
+    expect(cm.type).toBe('arc');
+    if (cm.type === 'arc') {
+      expect(cm.radius).toBeCloseTo(15, 6);
+      expect(cm.isFullCircle).toBe(true);
+      expect(cm.arcLength).toBeCloseTo(2 * Math.PI * 15, 5);
+    }
+
+    doc = setArcRadius(doc, circle.id!, 25);
+    doc = setArcCenter(doc, circle.id!, 100, 80);
+    const nextCircle = findSegmentById(doc, circle.id!)!.segment;
+    const cm2 = getSegmentMetrics(nextCircle);
+    if (cm2.type === 'arc') {
+      expect(cm2.radius).toBeCloseTo(25, 6);
+      expect(cm2.center.x).toBeCloseTo(100, 6);
+      expect(cm2.center.y).toBeCloseTo(80, 6);
+    }
+  });
+
+  it('performs hit testing, marquee selection, and snapping', () => {
+    const rectSegs = createRectSegments({ x: 0, y: 0 }, { x: 40, y: 20 }, 'sketch');
+    const circle = createCircleSegment({ x: 20, y: 10 }, 5, 'sketch');
+    const doc = addSegmentsToLayer(createEmptyDocument(false), 'sketch', [...rectSegs, circle]);
+
+    const hit = hitTestDocument(doc, { x: 20, y: 0.4 }, 1.5);
+    expect(hit).not.toBeNull();
+    expect(hit!.segmentId).toBe(rectSegs[0]!.id);
+
+    const marquee = hitTestMarquee(doc, { x: 14, y: 4 }, { x: 26, y: 16 });
+    expect(marquee).toContain(circle.id);
+
+    // Endpoint snap beats grid
+    const epSnap = findSnapPoint(doc, { x: 39.2, y: 19.3 }, { ...DEFAULT_SNAP_OPTIONS, snapRadiusMm: 2 });
+    expect(epSnap.kind).toBe('endpoint');
+    expect(epSnap.point.x).toBeCloseTo(40, 6);
+    expect(epSnap.point.y).toBeCloseTo(20, 6);
+
+    // Center snap on circle
+    const cSnap = findSnapPoint(doc, { x: 20.5, y: 9.8 }, { ...DEFAULT_SNAP_OPTIONS, snapRadiusMm: 2 });
+    expect(cSnap.kind).toBe('center');
+    expect(cSnap.point.x).toBeCloseTo(20, 6);
+    expect(cSnap.point.y).toBeCloseTo(10, 6);
+
+    // Grid snap when away from objects
+    const gSnap = findSnapPoint(doc, { x: 101.2, y: 98.9 }, { ...DEFAULT_SNAP_OPTIONS, gridStepMm: 5, snapRadiusMm: 2 });
+    expect(gSnap.kind).toBe('grid');
+    expect(gSnap.point.x).toBe(100);
+    expect(gSnap.point.y).toBe(100);
+  });
+
+  it('moves, rotates, scales to target size, duplicates, deletes, and merges documents', () => {
+    const rect = createRectSegments({ x: 0, y: 0 }, { x: 20, y: 10 }, 'base');
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'base', rect, 'Base');
+    const ids = new Set(rect.map((s) => s.id!));
+
+    doc = scaleSelectionToSize(doc, ids, 60, undefined, true);
+    expect(doc.bounds.max.x - doc.bounds.min.x).toBeCloseTo(60, 5);
+    expect(doc.bounds.max.y - doc.bounds.min.y).toBeCloseTo(30, 5);
+
+    doc = moveSegments(doc, ids, 10, 5);
+    expect(doc.bounds.min.x).toBeCloseTo(10, 5);
+    expect(doc.bounds.min.y).toBeCloseTo(5, 5);
+
+    doc = rotateSegments(doc, ids, 90);
+    expect(doc.bounds.max.x - doc.bounds.min.x).toBeCloseTo(30, 5);
+    expect(doc.bounds.max.y - doc.bounds.min.y).toBeCloseTo(60, 5);
+
+    const { doc: dupDoc, newIds } = duplicateSegments(doc, ids, 50, 0);
+    expect(newIds).toHaveLength(4);
+    expect(dupDoc.layers[0]!.segments).toHaveLength(8);
+
+    const afterDelete = deleteSegments(dupDoc, new Set(newIds));
+    expect(afterDelete.layers[0]!.segments).toHaveLength(4);
+
+    // Merge another doc
+    const extra = addSegmentsToLayer(
+      createEmptyDocument(false),
+      'holes',
+      [createCircleSegment({ x: 5, y: 5 }, 2, 'holes')],
+      'Holes',
+    );
+    const merged = mergeDocumentInto(afterDelete, extra, { layerNamePrefix: 'Gen', offset: { x: 100, y: 0 } });
+    expect(merged.doc.layers).toHaveLength(2);
+    expect(merged.addedSegmentIds).toHaveLength(1);
+    expect(merged.doc.layers[1]!.name).toBe('Gen · Holes');
+  });
+
+  it('supports ortho constraint, exact distance helper, and undo/redo history', () => {
+    const ortho = applyOrthoConstraint({ x: 0, y: 0 }, { x: 10, y: 1 });
+    expect(ortho.y).toBeCloseTo(0, 6);
+
+    const pt = pointAtDistance({ x: 0, y: 0 }, { x: 3, y: 4 }, 10);
+    expect(pt.x).toBeCloseTo(6, 6);
+    expect(pt.y).toBeCloseTo(8, 6);
+
+    let h = createHistory(1);
+    expect(canUndo(h)).toBe(false);
+    h = pushHistory(h, 2);
+    h = pushHistory(h, 3);
+    expect(canUndo(h)).toBe(true);
+    h = undoHistory(h);
+    expect(h.present).toBe(2);
+    expect(canRedo(h)).toBe(true);
+    h = redoHistory(h);
+    expect(h.present).toBe(3);
+  });
+});

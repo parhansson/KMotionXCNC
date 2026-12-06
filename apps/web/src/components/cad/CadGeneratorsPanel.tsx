@@ -1,0 +1,228 @@
+import React, { useMemo, useState } from 'react';
+import { PlusCircle, Sparkles } from 'lucide-react';
+import {
+  getDefaultParams,
+  type ParamField,
+  type PluginGenerator,
+} from '@kmxcnc/plugin-sdk';
+import { generatorsPlugin } from '@kmxcnc/plugin-generators';
+import { parseSvgToIgm } from '@kmxcnc/cad-importers';
+import type { IgmDocument } from '@kmxcnc/igm';
+
+export interface CadGeneratorsPanelProps {
+  onInsertDocument: (
+    doc: IgmDocument,
+    label: string,
+    offset: { x: number; y: number },
+  ) => void;
+}
+
+export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
+  onInsertDocument,
+}) => {
+  const generators: PluginGenerator[] = generatorsPlugin.generators ?? [];
+  const [selectedId, setSelectedId] = useState<string>(generators[0]?.id ?? '');
+  const [offsetX, setOffsetX] = useState(0);
+  const [offsetY, setOffsetY] = useState(0);
+
+  const [paramsByGen, setParamsByGen] = useState<
+    Record<string, Record<string, number | string | boolean>>
+  >(() => {
+    const map: Record<string, Record<string, number | string | boolean>> = {};
+    for (const g of generators) {
+      map[g.id] = getDefaultParams(g.params);
+    }
+    return map;
+  });
+
+  const activeGen = generators.find((g) => g.id === selectedId) ?? generators[0];
+  const activeParams = (activeGen ? paramsByGen[activeGen.id] : undefined) ?? {};
+
+  const { generated, error } = useMemo(() => {
+    if (!activeGen) return { generated: null, error: null as string | null };
+    try {
+      const res = activeGen.generate(activeParams);
+      if (res instanceof Promise) return { generated: null, error: null };
+      return { generated: res, error: null };
+    } catch (err) {
+      return {
+        generated: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }, [activeGen, activeParams]);
+
+  const updateField = (field: ParamField, value: number | string | boolean) => {
+    if (!activeGen) return;
+    setParamsByGen((prev) => ({
+      ...prev,
+      [activeGen.id]: {
+        ...(prev[activeGen.id] ?? {}),
+        [field.name]: value,
+      },
+    }));
+  };
+
+  const handleInsert = () => {
+    if (!activeGen || !generated) return;
+    const igm = generated.igm ?? (generated.svg ? parseSvgToIgm(generated.svg) : null);
+    if (!igm) return;
+    onInsertDocument(igm, activeGen.name, { x: offsetX, y: offsetY });
+  };
+
+  if (!activeGen) {
+    return (
+      <div className="p-3 text-xs text-[var(--text-muted)]">
+        No parametric generators registered.
+      </div>
+    );
+  }
+
+  const sortedFields = [...activeGen.params]
+    .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+    .filter((field) => {
+      if (!field.visibleWhen) return true;
+      const depField = activeGen.params.find((p) => p.name === field.visibleWhen!.field);
+      const depVal = activeParams[field.visibleWhen.field] ?? depField?.defaultValue;
+      return field.visibleWhen.values.includes(depVal as string | number | boolean);
+    });
+
+  return (
+    <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
+      <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+        <Sparkles className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+        Parametric Generators
+      </div>
+
+      {/* Generator pills */}
+      <div className="flex flex-wrap gap-1">
+        {generators.map((g) => (
+          <button
+            key={g.id}
+            type="button"
+            onClick={() => setSelectedId(g.id)}
+            className={`rounded px-2 py-1 text-[11px] font-semibold transition ${
+              g.id === activeGen.id
+                ? 'bg-[var(--accent-primary)] text-slate-950'
+                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {g.name}
+          </button>
+        ))}
+      </div>
+
+      {activeGen.description && (
+        <p className="text-[11px] text-[var(--text-muted)]">{activeGen.description}</p>
+      )}
+
+      {/* Compact SVG Preview */}
+      {generated?.svg && (
+        <div
+          className="flex max-h-36 items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-white p-2 [&_svg]:max-h-32 [&_svg]:max-w-full"
+          dangerouslySetInnerHTML={{ __html: generated.svg }}
+        />
+      )}
+
+      {error && <div className="text-[11px] text-red-400">{error}</div>}
+
+      {/* Parameter Form */}
+      <div className="grid grid-cols-2 gap-2">
+        {sortedFields.map((field) => {
+          const val = activeParams[field.name] ?? field.defaultValue;
+          if (field.type === 'boolean') {
+            return (
+              <label
+                key={field.name}
+                className="col-span-2 flex cursor-pointer items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+              >
+                <span className="text-[11px] text-[var(--text-secondary)]">{field.label}</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(val)}
+                  onChange={(e) => updateField(field, e.target.checked)}
+                  className="accent-amber-500"
+                />
+              </label>
+            );
+          }
+          if (field.type === 'select' && field.options) {
+            return (
+              <label key={field.name} className="col-span-2 flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-secondary)]">{field.label}</span>
+                <select
+                  value={String(val)}
+                  onChange={(e) => updateField(field, e.target.value)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs text-[var(--text-primary)]"
+                >
+                  {field.options.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            );
+          }
+          return (
+            <label
+              key={field.name}
+              className={`flex flex-col gap-1 ${field.type === 'string' ? 'col-span-2' : ''}`}
+            >
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                {field.label}
+                {field.unit ? ` (${field.unit})` : ''}
+              </span>
+              <input
+                type={field.type === 'number' ? 'number' : 'text'}
+                min={field.min}
+                max={field.max}
+                step={field.step ?? (field.type === 'number' ? 'any' : undefined)}
+                value={String(val)}
+                onChange={(e) =>
+                  updateField(
+                    field,
+                    field.type === 'number' ? Number(e.target.value) : e.target.value,
+                  )
+                }
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+              />
+            </label>
+          );
+        })}
+
+        {/* Insertion offset */}
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] text-[var(--text-secondary)]">Insert X (mm)</span>
+          <input
+            type="number"
+            step="any"
+            value={offsetX}
+            onChange={(e) => setOffsetX(Number(e.target.value) || 0)}
+            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] text-[var(--text-secondary)]">Insert Y (mm)</span>
+          <input
+            type="number"
+            step="any"
+            value={offsetY}
+            onChange={(e) => setOffsetY(Number(e.target.value) || 0)}
+            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+          />
+        </label>
+      </div>
+
+      <button
+        type="button"
+        disabled={!generated}
+        onClick={handleInsert}
+        className="btn-workshop w-full !min-h-8 !bg-[var(--accent-primary)] !text-slate-950 !border-transparent font-bold hover:opacity-90 disabled:opacity-40"
+      >
+        <PlusCircle className="h-4 w-4" />
+        Insert {activeGen.name} into IGM
+      </button>
+    </section>
+  );
+};

@@ -25,7 +25,7 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
 - **Jogging & Input**:
   - Continuous jog (slow/fast) with periodic client heartbeat paired with a backend deadman timeout, plus automatic stop on release, focus loss, or disconnect.
   - Step jog with selectable increments (`0.01`, `0.1`, `1`, `10` mm).
-  - Keyboard jog input adapter.
+  - Keyboard jog input adapter and on-screen jog pad that automatically follow the configured machine coordinate system (`xDir`/`yDir`/`zDir` and `XY`/`XZ` primary plane).
 - **Pre-Flight Analysis**:
   - Checks 8-axis program bounds against machine work envelope and soft limits, and computes rapid distance, cutting distance, and estimated runtime prior to execution.
 - **Non-Blocking Operator Callbacks & Diagnostics Logs**:
@@ -60,6 +60,7 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
   - Evaluates to IGM with bidirectional `lineMap`, transpiles to RS274 (`Structured` / `Flattened`), and converts to/from any registered dialect via `IgmProgram`. *(Note: native binary `.MX3` pendant files are proprietary; ASCII `.CAM`/event field details should be verified against an official SWI CAD/CAM Interface Manual or sample machine file.)*
 - **N-to-N Dialect Conversion via `IgmProgram`** (see [specs/igm-program.md](./specs/igm-program.md)):
   - Capability-based partial lowering converts programs between any registered dialects (e.g. RS274 ↔ Heidenhain Klartext ↔ ProtoTRAK MX3), preserving subroutines, parameters, and drilling cycles where supported by the target dialect.
+  - Core modal state tracking (`IgmModalTracker`) and canonical M-code execution timing (`before` / `during` / `after` via `STANDARD_MCODE_SPECS`) eliminate redundant modal outputs (`G40–G42`, `G20/G21`, `G17–G19`, `G90/G91`, `F`, `M3–M5`, `M7–M9`) and preserve block M-code ordering across RS274 and Heidenhain transpilation.
 
 ### Planned / Undone
 - **Expanded `IgmProgram` IR**: Native IR representation for pocket milling, bolt-hole patterns, polar moves, conditionals (`IF`/`GOTO`/`WHILE`), and coordinate transforms (rotation, mirroring, scaling, datum shift) so legacy special-case transpilation can be fully retired.
@@ -76,7 +77,7 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
   - **PDF**: Direct vector extraction from PDF graphics opcodes (no DOM/SVG), color-based stroke/fill layers, adaptive Bézier flattening, clipping-path discard, page selection, rotation (`0°/90°/180°/270°`), and an optional separate **PDF Text** layer vectorized via embedded/user `.ttf`/`.otf` fonts or a built-in single-line stroke fallback.
 - **IGM Optimization & 2D Cutter Radius Compensation**:
   - Per-layer visibility, scaling, rotation, translate-to-origin, singularity removal, adjacent-segment joining, and nearest-neighbor shortest-path sorting.
-  - 2D cutter radius compensation (`G41`/`G42`/`G40` and `RL`/`RR`/`R0`) using active tool diameter from the tool table, with outside rolling arcs, inside corner intersections, lead-in/lead-out, inner-arc gouge warnings, and preserved original contour for visual comparison.
+  - 2D cutter radius compensation (`G41`/`G42`/`G40` and `RL`/`RR`/`R0`) using active tool diameter from the tool table, with outside rolling arcs, inside corner intersections, lead-in/lead-out, inner-arc gouge and mismatched-arc-radius warnings, and preserved original contour for visual comparison.
 - **Unified Post-Processing**:
   - **Mill / Router (RS274)**: Safe Z, cut depth, multipass, and structured `IgmProgram` output.
   - **Laser PPI**: `M100 P... Q...`, `M3`/`M5`, multipass, material presets, and **per-layer overrides** (material, power/PPI, feed, passes).
@@ -94,8 +95,8 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
 
 ### Implemented
 - **Toolpath Visualization**:
-  - Background-threaded IGM tessellation with `SourceRef` picking (bidirectional link between 3D segments and source program lines).
-  - Work-envelope bounds, reference grid, color-coded rapids/cuts/geometry, camera presets (`Top`, `Front`, `Iso`, `Fit`), 4th-axis (`A`) cylindrical projection, live 5-axis tool axis orientation, and articulated/parallel kinematics link visualization.
+  - Background-threaded IGM tessellation (fine circular arc tessellation at `0.015 mm` chord tolerance / `5°` max step) with `SourceRef` picking (bidirectional link between 3D segments and source program lines).
+  - Machine-coordinate-aware work envelope anchored to Machine Zero (`G53`), reference grid, screen-space-scaled labeled axes (`+X/-X`, `+Y/-Y`, `+Z/-Z`) and CNC datum markers (`G53` Machine Zero & active `G54–G59.3` Work Zero) with an **Axes** toggle, color-coded rapids/cuts/geometry, camera presets (`Top`, `Front`, `Iso`, `Fit`), 4th-axis (`A`) cylindrical projection, live 5-axis tool axis orientation, and articulated/parallel kinematics link visualization.
   - Cutter compensation overlay modes: **Compensated + Original**, **Compensated only**, or **Original only**.
 - **Stock, Reference Models & 3D Tool Geometry**:
   - First-class Box and Cylinder stock definition with auto-fit from toolpath bounds and insertion into RS274 comments or Heidenhain `BLK FORM`.
@@ -121,7 +122,7 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
 - **Laser Plugin**:
   - **Laser PPI Calculator** (pulses/mm, pulses/sec, pulse period, duty cycle, energy/pulse, energy density, delivered power, `M100 P... Q...` output), reusable **Material Presets**, and embedded per-layer post-processing assistant.
 - **KFLOP / Kogna Hardware & Machine Configuration Plugin**:
-  - **Machine Configuration**: Work envelope, 8-axis `MOTION_PARAMS` (scales, velocity, acceleration, jerk, jog velocity, soft limits, rotary degrees/radius), 3rd-order trajectory planner flags, 8-slot actuator-space limits, 10 user buttons, standard M-codes (`M0–M9`, `S`), special actions, and extended M-codes (`M100–M119`).
+  - **Machine Configuration**: Work envelope, **Coordinate System & Axis Directions** presets (`mill-xy`, `laser-top-left`, `lathe-xz`, `custom` with `xDir`/`yDir`/`zDir`, `primaryPlane`, `originCorner`, `zOrigin`), 8-axis `MOTION_PARAMS` (scales, velocity, acceleration, jerk, jog velocity, soft limits, rotary degrees/radius), 3rd-order trajectory planner flags, 8-slot actuator-space limits, 10 user buttons, standard M-codes (`M0–M9`, `S`), special actions, and extended M-codes (`M100–M119`) with optional execution `timing` (`before`/`during`/`after`).
   - **Tool Table (`Default.tbl`)**: Lossless round-trip editing (all fields preserved), unit-aware editing (`mm`/`in`), live 3D tool preview, and 3D tool shape upload/selection.
   - **Kinematics (`Kinematics.txt`)**: Support for all 13 KMotionX kinematics classes (Cartesian, 5-axis table/gimbal/hybrid, SCARA/articulated robots, 3-rod/Geppetto parallel mechanisms).
   - **Hardware Diagnostics**: Live KFLOP pinouts (`JP4–JP7`), extensible VirtualBits and Kogna bit definitions, live `ADC`/`DAC`/`PWM` readouts, C-program editor, and live thread status (`ThreadActive` 1–7).

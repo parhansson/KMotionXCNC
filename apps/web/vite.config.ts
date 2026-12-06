@@ -60,6 +60,7 @@ export default defineConfig({
       '@kmxcnc/kmx-protocol': path.resolve(rootDir, 'packages/kmx-protocol/src/index.ts'),
       '@kmxcnc/cnc-core': path.resolve(rootDir, 'packages/cnc-core/src/index.ts'),
       '@kmxcnc/igm': path.resolve(rootDir, 'packages/igm/src/index.ts'),
+      '@kmxcnc/cad-editor': path.resolve(rootDir, 'packages/cad-editor/src/index.ts'),
       '@kmxcnc/cam-engine': path.resolve(rootDir, 'packages/cam-engine/src/index.ts'),
       '@kmxcnc/cad-importers': path.resolve(rootDir, 'packages/cad-importers/src/index.ts'),
       '@kmxcnc/viewer-3d': path.resolve(rootDir, 'packages/viewer-3d/src/index.ts'),

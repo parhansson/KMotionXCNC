@@ -17,6 +17,7 @@
       "@kmxcnc/kmx-protocol": ["./packages/kmx-protocol/src/index.ts"],
       "@kmxcnc/cnc-core": ["./packages/cnc-core/src/index.ts"],
       "@kmxcnc/igm": ["./packages/igm/src/index.ts"],
+      "@kmxcnc/cad-editor": ["./packages/cad-editor/src/index.ts"],
       "@kmxcnc/cam-engine": ["./packages/cam-engine/src/index.ts"],
       "@kmxcnc/cad-importers": ["./packages/cad-importers/src/index.ts"],
       "@kmxcnc/viewer-3d": ["./packages/viewer-3d/src/index.ts"],

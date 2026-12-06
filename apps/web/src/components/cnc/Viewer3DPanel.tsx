@@ -41,6 +41,8 @@ type SimQuality = 'fast' | 'high' | 'ultra';
 type CompViewMode = 'both' | 'compensated' | 'original';
 
 export interface Viewer3DPanelProps {
+  /** 'run' shows a streamlined operator toolbar for CNC Control; 'cam' shows full Stock, Cut Sim & 3D Model tools. */
+  mode?: 'run' | 'cam';
   igm: IgmDocument | null;
   rawIgm?: IgmDocument | null;
   hasRadiusComp?: boolean;
@@ -89,6 +91,7 @@ function sourceRefMatches(a: SourceRef | undefined, b: SourceRef): boolean {
 }
 
 export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
+  mode = 'cam',
   igm,
   rawIgm = null,
   hasRadiusComp = false,
@@ -704,123 +707,128 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             </div>
           )}
 
-          {/* Stock / BLK FORM Popover Trigger */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!stockPopoverOpen) {
-                syncFormFromStock(effectiveStock);
-              }
-              setStockPopoverOpen((v) => !v);
-            }}
-            title="Define Stock / Blank (BLK FORM equivalent for G-code & Cut Sim)"
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition ${
-              stockPopoverOpen || effectiveStock
-                ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
-                : 'border-[var(--border-default)] bg-[var(--bg-panel)]/90 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Box className="h-3.5 w-3.5" />
-            Stock
-          </button>
-
-          {/* Stock / Cut Sim Toggle */}
-          <button
-            type="button"
-            disabled={!hasCutSegments}
-            onClick={() => setCutSimEnabled((v) => !v)}
-            title={
-              hasCutSegments
-                ? 'Toggle 3D Stock & Cut Removal Simulation'
-                : 'Load a program with cut moves to simulate material removal'
-            }
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition disabled:cursor-not-allowed disabled:opacity-45 ${
-              cutSimEnabled
-                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
-                : 'border-[var(--border-default)] bg-[var(--bg-panel)]/90 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {simulating ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Cuboid className="h-3.5 w-3.5" />
-            )}
-            Cut Sim
-          </button>
-
-          {/* Cut Sim Engine & Quality Selectors */}
-          {cutSimEnabled && (
+          {/* Stock, Cut Sim, Renderer & 3D Reference Model tools (CAM verification mode only) */}
+          {mode === 'cam' && (
             <>
-              <select
-                aria-label="Cut simulation engine"
-                value={simEngineId}
-                onChange={(e) => setSimEngineId(e.target.value as StockSimEngineId)}
-                title={resolvedSimEngine.description}
-                className="rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-emerald-300 backdrop-blur-sm"
+              {/* Stock / BLK FORM Popover Trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!stockPopoverOpen) {
+                    syncFormFromStock(effectiveStock);
+                  }
+                  setStockPopoverOpen((v) => !v);
+                }}
+                title="Define Stock / Blank (BLK FORM equivalent for G-code & Cut Sim)"
+                className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition ${
+                  stockPopoverOpen || effectiveStock
+                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                    : 'border-[var(--border-default)] bg-[var(--bg-panel)]/90 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
               >
-                <option value="auto">Auto ({resolvedSimEngine.shortLabel})</option>
-                {simEngines.map((eng) => (
-                  <option key={eng.id} value={eng.id}>
-                    {eng.label}
+                <Box className="h-3.5 w-3.5" />
+                Stock
+              </button>
+
+              {/* Stock / Cut Sim Toggle */}
+              <button
+                type="button"
+                disabled={!hasCutSegments}
+                onClick={() => setCutSimEnabled((v) => !v)}
+                title={
+                  hasCutSegments
+                    ? 'Toggle 3D Stock & Cut Removal Simulation'
+                    : 'Load a program with cut moves to simulate material removal'
+                }
+                className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                  cutSimEnabled
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                    : 'border-[var(--border-default)] bg-[var(--bg-panel)]/90 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {simulating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Cuboid className="h-3.5 w-3.5" />
+                )}
+                Cut Sim
+              </button>
+
+              {/* Cut Sim Engine & Quality Selectors */}
+              {cutSimEnabled && (
+                <>
+                  <select
+                    aria-label="Cut simulation engine"
+                    value={simEngineId}
+                    onChange={(e) => setSimEngineId(e.target.value as StockSimEngineId)}
+                    title={resolvedSimEngine.description}
+                    className="rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-emerald-300 backdrop-blur-sm"
+                  >
+                    <option value="auto">Auto ({resolvedSimEngine.shortLabel})</option>
+                    {simEngines.map((eng) => (
+                      <option key={eng.id} value={eng.id}>
+                        {eng.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="Cut simulation quality"
+                    value={simQuality}
+                    onChange={(e) => setSimQuality(e.target.value as SimQuality)}
+                    title="Cut simulation grid resolution (auto-uses fast preview while scrubbing)"
+                    className="rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-emerald-300 backdrop-blur-sm"
+                  >
+                    <option value="fast">Fast ({resolvedSimEngine.qualityResolutions.fast})</option>
+                    <option value="high">High ({resolvedSimEngine.qualityResolutions.high})</option>
+                    <option value="ultra">Ultra ({resolvedSimEngine.qualityResolutions.ultra})</option>
+                  </select>
+                </>
+              )}
+
+              {/* 3D Renderer Backend Selector (WebGL / future WebGPU) */}
+              <select
+                aria-label="3D renderer backend"
+                value={selectedRendererId}
+                onChange={(e) => setSelectedRendererId(e.target.value as RendererBackendId)}
+                title={rendererNotice ?? 'Select 3D rendering backend (WebGL active; WebGPU ready for future backend)'}
+                className="rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm"
+              >
+                {rendererProviders.map((prov) => (
+                  <option key={prov.id} value={prov.id}>
+                    {prov.shortLabel}
+                    {prov.status === 'planned' ? ' (Planned)' : ''}
                   </option>
                 ))}
               </select>
 
-              <select
-                aria-label="Cut simulation quality"
-                value={simQuality}
-                onChange={(e) => setSimQuality(e.target.value as SimQuality)}
-                title="Cut simulation grid resolution (auto-uses fast preview while scrubbing)"
-                className="rounded-md border border-emerald-400/50 bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-emerald-300 backdrop-blur-sm"
-              >
-                <option value="fast">Fast ({resolvedSimEngine.qualityResolutions.fast})</option>
-                <option value="high">High ({resolvedSimEngine.qualityResolutions.high})</option>
-                <option value="ultra">Ultra ({resolvedSimEngine.qualityResolutions.ultra})</option>
-              </select>
+              {/* Load 3D Reference Model (.stl / .3mf / .wrl / .obj) */}
+              {loadedModel ? (
+                <div className="flex items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-300 backdrop-blur-sm">
+                  <span className="max-w-[110px] truncate" title={loadedModel.filename}>
+                    {loadedModel.filename}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLoadedModel(null)}
+                    title="Remove 3D model"
+                    className="rounded p-0.5 hover:bg-cyan-500/25"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Overlay a 3D reference part/stock (.stl, .3mf, .wrl, .obj)"
+                  className="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-2 py-1 text-[11px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm transition hover:text-[var(--text-primary)]"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  3D Model
+                </button>
+              )}
             </>
-          )}
-
-          {/* 3D Renderer Backend Selector (WebGL / future WebGPU) */}
-          <select
-            aria-label="3D renderer backend"
-            value={selectedRendererId}
-            onChange={(e) => setSelectedRendererId(e.target.value as RendererBackendId)}
-            title={rendererNotice ?? 'Select 3D rendering backend (WebGL active; WebGPU ready for future backend)'}
-            className="rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm"
-          >
-            {rendererProviders.map((prov) => (
-              <option key={prov.id} value={prov.id}>
-                {prov.shortLabel}
-                {prov.status === 'planned' ? ' (Planned)' : ''}
-              </option>
-            ))}
-          </select>
-
-          {/* Load 3D Reference Model (.stl / .3mf / .wrl / .obj) */}
-          {loadedModel ? (
-            <div className="flex items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-300 backdrop-blur-sm">
-              <span className="max-w-[110px] truncate" title={loadedModel.filename}>
-                {loadedModel.filename}
-              </span>
-              <button
-                type="button"
-                onClick={() => setLoadedModel(null)}
-                title="Remove 3D model"
-                className="rounded p-0.5 hover:bg-cyan-500/25"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Overlay a 3D reference part/stock (.stl, .3mf, .wrl, .obj)"
-              className="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-2 py-1 text-[11px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm transition hover:text-[var(--text-primary)]"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              3D Model
-            </button>
           )}
 
           {onToggleRotary && (
@@ -1246,7 +1254,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     ? `SVG #${hoveredRef.elementId}`
                     : hoveredRef.kind === 'pdf'
                       ? `PDF p.${hoveredRef.page} #${hoveredRef.opIndex}`
-                      : `DXF ${hoveredRef.handle}`}
+                      : hoveredRef.kind === 'cad'
+                        ? `CAD #${hoveredRef.id}`
+                        : `DXF ${hoveredRef.handle}`}
           </div>
         )}
       </div>

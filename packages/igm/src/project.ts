@@ -1,0 +1,197 @@
+import { computeBounds } from './bounds';
+import {
+  cloneVec8,
+  type IgmDocument,
+  type IgmLayer,
+  type IgmSegment,
+} from './types';
+
+export const IGM_PROJECT_FORMAT = 'kmxcnc-igm-project' as const;
+
+export interface IgmProjectCamSettings {
+  selectedPostId?: string;
+  postParamsById?: Record<string, Record<string, number | string | boolean>>;
+  layerPresetIds?: Record<string, string>;
+  optimize?: {
+    scale?: number;
+    translateToOrigin?: boolean;
+    joinAdjacent?: boolean;
+    shortestPath?: boolean;
+  };
+}
+
+export interface IgmProjectFile {
+  format: typeof IGM_PROJECT_FORMAT;
+  version: 1;
+  name: string;
+  savedAt?: string;
+  document: IgmDocument;
+  cam?: IgmProjectCamSettings;
+}
+
+let idCounter = 0;
+
+export function createSegmentId(prefix = 'seg'): string {
+  idCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${idCounter.toString(36)}`;
+}
+
+/**
+ * Ensures every segment in an IgmDocument has a unique, non-empty `id`
+ * and recalculates `bounds`. Returns a new shallow-cloned document.
+ */
+export function ensureSegmentIds(doc: IgmDocument): IgmDocument {
+  const seen = new Set<string>();
+  const layers: IgmLayer[] = doc.layers.map((layer) => {
+    const segments: IgmSegment[] = layer.segments.map((seg) => {
+      let id = seg.id && seg.id.trim().length > 0 ? seg.id : createSegmentId();
+      while (seen.has(id)) {
+        id = createSegmentId();
+      }
+      seen.add(id);
+      return seg.id === id ? seg : { ...seg, id };
+    });
+    return { ...layer, segments };
+  });
+
+  return {
+    ...doc,
+    layers,
+    bounds: computeBounds(layers),
+  };
+}
+
+/**
+ * Deep-clones an IgmDocument so undo/redo snapshots are fully isolated.
+ */
+export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
+  const layers: IgmLayer[] = doc.layers.map((layer) => ({
+    ...layer,
+    segments: layer.segments.map((seg): IgmSegment => {
+      if (seg.type === 'line') {
+        return {
+          ...seg,
+          start: cloneVec8(seg.start),
+          end: cloneVec8(seg.end),
+          ...(seg.sourceRef ? { sourceRef: { ...seg.sourceRef } } : {}),
+        };
+      }
+      return {
+        ...seg,
+        start: cloneVec8(seg.start),
+        end: cloneVec8(seg.end),
+        center: { ...seg.center },
+        ...(seg.sourceRef ? { sourceRef: { ...seg.sourceRef } } : {}),
+      };
+    }),
+  }));
+
+  return {
+    ...doc,
+    layers,
+    bounds: computeBounds(layers),
+    ...(doc.stock ? { stock: JSON.parse(JSON.stringify(doc.stock)) } : {}),
+    ...(doc.tools ? { tools: doc.tools.map((t) => ({ ...t })) } : {}),
+    ...(doc.metadata ? { metadata: JSON.parse(JSON.stringify(doc.metadata)) } : {}),
+  };
+}
+
+export function serializeIgmProject(
+  input: Omit<IgmProjectFile, 'format' | 'version'>,
+): string {
+  const normalizedDoc = ensureSegmentIds(input.document);
+  const payload: IgmProjectFile = {
+    format: IGM_PROJECT_FORMAT,
+    version: 1,
+    name: input.name || 'untitled',
+    savedAt: input.savedAt ?? new Date().toISOString(),
+    document: normalizedDoc,
+    ...(input.cam ? { cam: input.cam } : {}),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function validateIgmDocument(raw: unknown): IgmDocument {
+  if (!isRecord(raw)) {
+    throw new Error('Invalid IGM document: expected an object.');
+  }
+  if (raw.version !== 1) {
+    throw new Error(`Unsupported IGM document version: ${String(raw.version)}`);
+  }
+  if (!Array.isArray(raw.layers)) {
+    throw new Error('Invalid IGM document: missing layers array.');
+  }
+
+  const layers: IgmLayer[] = raw.layers.map((l, idx) => {
+    if (!isRecord(l) || !Array.isArray(l.segments)) {
+      throw new Error(`Invalid IGM layer at index ${idx}.`);
+    }
+    const id = typeof l.id === 'string' && l.id.trim() ? l.id : `layer-${idx + 1}`;
+    const name = typeof l.name === 'string' ? l.name : id;
+    const visible = typeof l.visible === 'boolean' ? l.visible : true;
+    const color = typeof l.color === 'string' ? l.color : undefined;
+    const segments = l.segments as IgmSegment[];
+    return { id, name, visible, ...(color ? { color } : {}), segments };
+  });
+
+  const doc: IgmDocument = {
+    version: 1,
+    units: 'mm',
+    executable: Boolean(raw.executable),
+    layers,
+    bounds: computeBounds(layers),
+    ...(isRecord(raw.stock) ? { stock: raw.stock as IgmDocument['stock'] } : {}),
+    ...(Array.isArray(raw.tools) ? { tools: raw.tools as IgmDocument['tools'] } : {}),
+    ...(isRecord(raw.metadata) ? { metadata: raw.metadata } : {}),
+  };
+
+  return ensureSegmentIds(doc);
+}
+
+/**
+ * Parses either a full `IgmProjectFile` (`.igm.json`) or a raw `IgmDocument` JSON file.
+ */
+export function parseIgmProject(json: string, fallbackName = 'imported-project'): IgmProjectFile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch (err) {
+    throw new Error(`Failed to parse IGM JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  if (!isRecord(parsed)) {
+    throw new Error('Invalid IGM project file: expected JSON object.');
+  }
+
+  if (parsed.format === IGM_PROJECT_FORMAT) {
+    if (parsed.version !== 1) {
+      throw new Error(`Unsupported IGM project version: ${String(parsed.version)}`);
+    }
+    const document = validateIgmDocument(parsed.document);
+    return {
+      format: IGM_PROJECT_FORMAT,
+      version: 1,
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name : fallbackName,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : undefined,
+      document,
+      cam: isRecord(parsed.cam) ? (parsed.cam as IgmProjectCamSettings) : undefined,
+    };
+  }
+
+  // Fallback: accept a bare IgmDocument JSON
+  if (parsed.version === 1 && Array.isArray(parsed.layers)) {
+    const document = validateIgmDocument(parsed);
+    return {
+      format: IGM_PROJECT_FORMAT,
+      version: 1,
+      name: fallbackName,
+      document,
+    };
+  }
+
+  throw new Error('Unrecognized file format: expected a KMXCNC IGM project (.igm.json).');
+}

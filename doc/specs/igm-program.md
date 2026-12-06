@@ -89,6 +89,7 @@ export type IgmOp =
       plane?: ArcPlane;
       feed?: IgmExpr;
       comp?: RadiusCompMode;
+      mCodes?: number[];
       sourceRef?: SourceRef;
     }
 
@@ -99,7 +100,7 @@ export type IgmOp =
   | { type: 'tool_change'; tool: number | string; spindleSpeed?: IgmExpr; feed?: IgmExpr; sourceRef?: SourceRef }
   | { type: 'spindle'; state: 'cw' | 'ccw' | 'off'; speed?: IgmExpr; sourceRef?: SourceRef }
   | { type: 'radius_comp'; mode: RadiusCompMode; toolOffset?: number; sourceRef?: SourceRef }
-  | { type: 'm_code'; code: number; params?: Record<string, IgmExpr>; sourceRef?: SourceRef }
+  | { type: 'm_code'; code: number; timing?: MCodeTiming; params?: Record<string, IgmExpr>; sourceRef?: SourceRef }
   | { type: 'comment'; text: string; sourceRef?: SourceRef }
 
   // Parametrar & kontrollflöde
@@ -158,6 +159,12 @@ export interface IgmProgram {
   metadata?: Record<string, unknown>;
 }
 ```
+
+### 2.5 Modalt tillstånd & M-kodstiming (`packages/igm/src/modals.ts`)
+För att undvika redundanta modala koder vid transpilering (t.ex. upprepad `G42`, `F`, `M3`, `M8`) och garantera korrekt exekveringsordning kring rörelseblock innehåller `@kmxcnc/igm`:
+
+- **`STANDARD_MCODE_SPECS`**, **`getMCodeTiming(code, dialect?, customTimings?)`** och **`partitionMCodesByTiming(codes, dialect?, customTimings?)`**: klassificerar M-koder i `before` (`M3/M4/M6/M7/M8/M13/M14`), `during` (`M62–M67`, `M90–M92`, `M126/M128/M129`) och `after` (`M0/M1/M2/M5/M9/M30/M89/M99`), med stöd för dialekt-overrides och maskinspecifik `timing` i `machine.json`.
+- **`IgmModalTracker`**: gemensam modal-spårare för `units`, `plane`, `distanceMode`, `motion`, `radiusComp`, `toolLengthComp`, `feed`, `spindle`, `spindleSpeed`, `coolant`, `tool`, `retractMode` samt modala M-koder (`shouldEmitMCode`), med `resetForSubroutine()` vid subrutin-gränser.
 
 ---
 
@@ -244,6 +251,8 @@ Den generiska motorn `convertProgramBetweenDialects` (`apps/web/src/lib/dialect-
 8. **Polära rörelser, villkorligt flöde & koordinattransformationer:**
    - `pole` (`CC`), `polar_linear` (`LP`), `polar_arc` (`CP`) med strukturerad `#4901–#4910`-emission till KMotionX RS274.
    - `label`, `if_goto` (`FN 9–12`), `sub_call.sectionRepeat` (bakåt-upprepning `CALL LBL n REP m`) och `transform` (`datum_shift` / `mirror` / `rotation` — `CYCL DEF 7/8/10`) med automatisk lowering när måldialekten saknar stöd.
+9. **Central modal spårning & M-kodstiming:**
+   - `packages/igm/src/modals.ts` (`IgmModalTracker`, `STANDARD_MCODE_SPECS`, `partitionMCodesByTiming`) inkopplat i både `plugins/rs274` och `plugins/heidenhain`, inklusive `arc.mCodes` och `m_code.timing`.
 
 ### Kvar till senare faser (Roadmap)
 - **Fler cykler:** gängning (`G84` / `CYCL DEF 207`), uppborrning (`G85–G89`), `WHILE [...] DO/END`-loopar och skalning (`CYCL DEF 11` / `G51`).

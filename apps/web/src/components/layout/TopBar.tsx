@@ -9,14 +9,13 @@ import {
   RotateCcw,
   Settings,
   Sliders,
-  Sparkles,
   Sun,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import { UI_PROFILE_LIST, type UiProfileId } from '../../profiles/ui-profiles';
 
-export type AppViewId = 'cnc' | 'cam' | 'generators' | 'kflop';
+export type AppViewId = 'cnc' | 'cam' | 'kflop';
 
 export interface TopBarProps {
   activeView: AppViewId;
@@ -50,9 +49,8 @@ const STATE_BADGE_STYLES: Record<string, string> = {
 
 const NAV_TABS: { id: AppViewId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'cnc', label: 'CNC Control', icon: Sliders },
+  { id: 'cam', label: 'CAD & CAM', icon: FolderInput },
   { id: 'kflop', label: 'KFLOP & Config', icon: Settings },
-  { id: 'cam', label: 'Import & CAM', icon: FolderInput },
-  { id: 'generators', label: 'Generators', icon: Sparkles },
 ];
 
 export const TopBar: React.FC<TopBarProps> = ({

@@ -1,0 +1,615 @@
+import {
+  computeBounds,
+  createSegmentId,
+  ensureSegmentIds,
+  type ArcSegment,
+  type Bounds8,
+  type IgmDocument,
+  type IgmLayer,
+  type IgmSegment,
+  type LineSegment,
+} from '@kmxcnc/igm';
+import type { LineLengthAnchor, Point2D } from './types';
+
+const DEG_TO_RAD = Math.PI / 180;
+const EPS = 1e-9;
+
+function rebuildDoc(doc: IgmDocument, layers: IgmLayer[]): IgmDocument {
+  return {
+    ...doc,
+    layers,
+    bounds: computeBounds(layers),
+  };
+}
+
+function mapSegments(
+  doc: IgmDocument,
+  fn: (seg: IgmSegment, layer: IgmLayer) => IgmSegment | null,
+): IgmDocument {
+  const layers = doc.layers.map((layer) => {
+    const nextSegs: IgmSegment[] = [];
+    for (const seg of layer.segments) {
+      const res = fn(seg, layer);
+      if (res) nextSegs.push(res);
+    }
+    return { ...layer, segments: nextSegs };
+  });
+  return rebuildDoc(doc, layers);
+}
+
+export function findSegmentById(
+  doc: IgmDocument,
+  segmentId: string,
+): { layer: IgmLayer; segment: IgmSegment } | null {
+  for (const layer of doc.layers) {
+    for (const seg of layer.segments) {
+      if (seg.id === segmentId) {
+        return { layer, segment: seg };
+      }
+    }
+  }
+  return null;
+}
+
+export function getSelectedSegments(
+  doc: IgmDocument,
+  selectedIds: ReadonlySet<string>,
+): IgmSegment[] {
+  const out: IgmSegment[] = [];
+  for (const layer of doc.layers) {
+    for (const seg of layer.segments) {
+      if (seg.id && selectedIds.has(seg.id)) {
+        out.push(seg);
+      }
+    }
+  }
+  return out;
+}
+
+export function getSelectionBounds(
+  doc: IgmDocument,
+  selectedIds: ReadonlySet<string>,
+): Bounds8 {
+  return computeBounds(getSelectedSegments(doc, selectedIds));
+}
+
+// --- Layer operations ---
+
+export function ensureLayer(
+  doc: IgmDocument,
+  layerId: string,
+  layerName?: string,
+): IgmDocument {
+  if (doc.layers.some((l) => l.id === layerId)) return doc;
+  const newLayer: IgmLayer = {
+    id: layerId,
+    name: layerName ?? layerId,
+    visible: true,
+    segments: [],
+  };
+  return rebuildDoc(doc, [...doc.layers, newLayer]);
+}
+
+export function createLayer(
+  doc: IgmDocument,
+  name: string,
+  color?: string,
+): { doc: IgmDocument; layerId: string } {
+  const baseId =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'layer';
+  let id = baseId;
+  let suffix = 2;
+  while (doc.layers.some((l) => l.id === id)) {
+    id = `${baseId}-${suffix++}`;
+  }
+  const newLayer: IgmLayer = {
+    id,
+    name: name.trim() || id,
+    visible: true,
+    ...(color ? { color } : {}),
+    segments: [],
+  };
+  return {
+    doc: rebuildDoc(doc, [...doc.layers, newLayer]),
+    layerId: id,
+  };
+}
+
+export function renameLayer(doc: IgmDocument, layerId: string, newName: string): IgmDocument {
+  const trimmed = newName.trim();
+  if (!trimmed) return doc;
+  const layers = doc.layers.map((l) => (l.id === layerId ? { ...l, name: trimmed } : l));
+  return rebuildDoc(doc, layers);
+}
+
+export function deleteLayer(doc: IgmDocument, layerId: string): IgmDocument {
+  const layers = doc.layers.filter((l) => l.id !== layerId);
+  return rebuildDoc(doc, layers);
+}
+
+export function toggleLayerVisibility(doc: IgmDocument, layerId: string): IgmDocument {
+  const layers = doc.layers.map((l) => (l.id === layerId ? { ...l, visible: !l.visible } : l));
+  return { ...doc, layers };
+}
+
+// --- Segment add / delete / layer move ---
+
+export function addSegmentsToLayer(
+  doc: IgmDocument,
+  layerId: string,
+  segments: readonly IgmSegment[],
+  layerName?: string,
+): IgmDocument {
+  if (segments.length === 0) return doc;
+  const withLayer = ensureLayer(doc, layerId, layerName);
+  const normalized = segments.map((s) => {
+    const id = s.id && s.id.trim().length > 0 ? s.id : createSegmentId();
+    return { ...s, id, layer: layerId };
+  });
+  const layers = withLayer.layers.map((l) =>
+    l.id === layerId ? { ...l, segments: [...l.segments, ...normalized] } : l,
+  );
+  return rebuildDoc(withLayer, layers);
+}
+
+export function deleteSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+): IgmDocument {
+  if (segmentIds.size === 0) return doc;
+  return mapSegments(doc, (seg) => (seg.id && segmentIds.has(seg.id) ? null : seg));
+}
+
+export function moveSegmentsToLayer(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+  targetLayerId: string,
+): IgmDocument {
+  if (segmentIds.size === 0) return doc;
+  const moved: IgmSegment[] = [];
+  const stripped = doc.layers.map((l) => {
+    const kept: IgmSegment[] = [];
+    for (const seg of l.segments) {
+      if (seg.id && segmentIds.has(seg.id)) {
+        moved.push({ ...seg, layer: targetLayerId });
+      } else {
+        kept.push(seg);
+      }
+    }
+    return { ...l, segments: kept };
+  });
+  const ensured = ensureLayer(rebuildDoc(doc, stripped), targetLayerId);
+  const layers = ensured.layers.map((l) =>
+    l.id === targetLayerId ? { ...l, segments: [...l.segments, ...moved] } : l,
+  );
+  return rebuildDoc(ensured, layers);
+}
+
+// --- Parametric Line & Arc editing (set length, angle, radius, endpoints) ---
+
+export function setLineLength(
+  doc: IgmDocument,
+  segmentId: string,
+  newLengthMm: number,
+  anchor: LineLengthAnchor = 'start',
+): IgmDocument {
+  if (!Number.isFinite(newLengthMm) || newLengthMm <= 0) return doc;
+
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'line') return seg;
+    const dx = seg.end.x - seg.start.x;
+    const dy = seg.end.y - seg.start.y;
+    const curLen = Math.hypot(dx, dy);
+    const ux = curLen > EPS ? dx / curLen : 1;
+    const uy = curLen > EPS ? dy / curLen : 0;
+
+    let nextStart = { ...seg.start };
+    let nextEnd = { ...seg.end };
+
+    if (anchor === 'start') {
+      nextEnd = {
+        ...seg.end,
+        x: seg.start.x + ux * newLengthMm,
+        y: seg.start.y + uy * newLengthMm,
+      };
+    } else if (anchor === 'end') {
+      nextStart = {
+        ...seg.start,
+        x: seg.end.x - ux * newLengthMm,
+        y: seg.end.y - uy * newLengthMm,
+      };
+    } else {
+      const mx = (seg.start.x + seg.end.x) / 2;
+      const my = (seg.start.y + seg.end.y) / 2;
+      const half = newLengthMm / 2;
+      nextStart = { ...seg.start, x: mx - ux * half, y: my - uy * half };
+      nextEnd = { ...seg.end, x: mx + ux * half, y: my + uy * half };
+    }
+
+    const updated: LineSegment = { ...seg, start: nextStart, end: nextEnd };
+    return updated;
+  });
+}
+
+export function setLineAngle(
+  doc: IgmDocument,
+  segmentId: string,
+  newAngleDeg: number,
+  anchor: LineLengthAnchor = 'start',
+): IgmDocument {
+  if (!Number.isFinite(newAngleDeg)) return doc;
+  const rad = newAngleDeg * DEG_TO_RAD;
+  const ux = Math.cos(rad);
+  const uy = Math.sin(rad);
+
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'line') return seg;
+    const len = Math.hypot(seg.end.x - seg.start.x, seg.end.y - seg.start.y);
+    if (len <= EPS) return seg;
+
+    if (anchor === 'start') {
+      return {
+        ...seg,
+        end: { ...seg.end, x: seg.start.x + ux * len, y: seg.start.y + uy * len },
+      };
+    }
+    if (anchor === 'end') {
+      return {
+        ...seg,
+        start: { ...seg.start, x: seg.end.x - ux * len, y: seg.end.y - uy * len },
+      };
+    }
+    const mx = (seg.start.x + seg.end.x) / 2;
+    const my = (seg.start.y + seg.end.y) / 2;
+    const half = len / 2;
+    return {
+      ...seg,
+      start: { ...seg.start, x: mx - ux * half, y: my - uy * half },
+      end: { ...seg.end, x: mx + ux * half, y: my + uy * half },
+    };
+  });
+}
+
+export function setLineEndpoints(
+  doc: IgmDocument,
+  segmentId: string,
+  start: Partial<Point2D>,
+  end: Partial<Point2D>,
+): IgmDocument {
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'line') return seg;
+    return {
+      ...seg,
+      start: {
+        ...seg.start,
+        x: start.x !== undefined && Number.isFinite(start.x) ? start.x : seg.start.x,
+        y: start.y !== undefined && Number.isFinite(start.y) ? start.y : seg.start.y,
+      },
+      end: {
+        ...seg.end,
+        x: end.x !== undefined && Number.isFinite(end.x) ? end.x : seg.end.x,
+        y: end.y !== undefined && Number.isFinite(end.y) ? end.y : seg.end.y,
+      },
+    };
+  });
+}
+
+export function setArcRadius(
+  doc: IgmDocument,
+  segmentId: string,
+  newRadiusMm: number,
+): IgmDocument {
+  if (!Number.isFinite(newRadiusMm) || newRadiusMm <= 0) return doc;
+
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'arc') return seg;
+    const cx = seg.center.x;
+    const cy = seg.center.y;
+    const startAngle = Math.atan2(seg.start.y - cy, seg.start.x - cx);
+    const endAngle = Math.atan2(seg.end.y - cy, seg.end.x - cx);
+    const isFull =
+      Math.hypot(seg.end.x - seg.start.x, seg.end.y - seg.start.y) <= 1e-6;
+
+    const nextStart = {
+      ...seg.start,
+      x: cx + newRadiusMm * Math.cos(startAngle),
+      y: cy + newRadiusMm * Math.sin(startAngle),
+    };
+    const nextEnd = isFull
+      ? { ...seg.end, x: nextStart.x, y: nextStart.y }
+      : {
+          ...seg.end,
+          x: cx + newRadiusMm * Math.cos(endAngle),
+          y: cy + newRadiusMm * Math.sin(endAngle),
+        };
+
+    const updated: ArcSegment = { ...seg, start: nextStart, end: nextEnd };
+    return updated;
+  });
+}
+
+export function setArcCenter(
+  doc: IgmDocument,
+  segmentId: string,
+  cx: number,
+  cy: number,
+): IgmDocument {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return doc;
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'arc') return seg;
+    const dx = cx - seg.center.x;
+    const dy = cy - seg.center.y;
+    return {
+      ...seg,
+      center: { ...seg.center, x: cx, y: cy },
+      start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy },
+      end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy },
+    };
+  });
+}
+
+export function toggleArcDirection(doc: IgmDocument, segmentId: string): IgmDocument {
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'arc') return seg;
+    return { ...seg, clockwise: !seg.clockwise };
+  });
+}
+
+// --- Selection Transforms (Move, Rotate, Scale, Duplicate) ---
+
+export function moveSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+  dx: number,
+  dy: number,
+  dz = 0,
+): IgmDocument {
+  if (segmentIds.size === 0 || (dx === 0 && dy === 0 && dz === 0)) return doc;
+  return mapSegments(doc, (seg) => {
+    if (!seg.id || !segmentIds.has(seg.id)) return seg;
+    if (seg.type === 'line') {
+      return {
+        ...seg,
+        start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
+        end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
+      };
+    }
+    return {
+      ...seg,
+      start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
+      end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
+      center: {
+        ...seg.center,
+        x: seg.center.x + dx,
+        y: seg.center.y + dy,
+        ...(seg.center.z !== undefined ? { z: seg.center.z + dz } : {}),
+      },
+    };
+  });
+}
+
+function rotatePoint(p: Point2D, pivot: Point2D, cos: number, sin: number): Point2D {
+  const rx = p.x - pivot.x;
+  const ry = p.y - pivot.y;
+  return {
+    x: pivot.x + rx * cos - ry * sin,
+    y: pivot.y + rx * sin + ry * cos,
+  };
+}
+
+export function rotateSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+  angleDeg: number,
+  pivot?: Point2D,
+): IgmDocument {
+  if (segmentIds.size === 0 || !Number.isFinite(angleDeg) || angleDeg === 0) return doc;
+  const bounds = getSelectionBounds(doc, segmentIds);
+  if (bounds.empty) return doc;
+
+  const p = pivot ?? {
+    x: (bounds.min.x + bounds.max.x) / 2,
+    y: (bounds.min.y + bounds.max.y) / 2,
+  };
+  const rad = angleDeg * DEG_TO_RAD;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  return mapSegments(doc, (seg) => {
+    if (!seg.id || !segmentIds.has(seg.id)) return seg;
+    const s = rotatePoint(seg.start, p, cos, sin);
+    const e = rotatePoint(seg.end, p, cos, sin);
+    if (seg.type === 'line') {
+      return {
+        ...seg,
+        start: { ...seg.start, x: s.x, y: s.y },
+        end: { ...seg.end, x: e.x, y: e.y },
+      };
+    }
+    const c = rotatePoint(seg.center, p, cos, sin);
+    return {
+      ...seg,
+      start: { ...seg.start, x: s.x, y: s.y },
+      end: { ...seg.end, x: e.x, y: e.y },
+      center: { ...seg.center, x: c.x, y: c.y },
+    };
+  });
+}
+
+export function scaleSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+  sx: number,
+  sy: number,
+  pivot?: Point2D,
+): IgmDocument {
+  if (segmentIds.size === 0 || !Number.isFinite(sx) || !Number.isFinite(sy) || sx === 0 || sy === 0) {
+    return doc;
+  }
+  const bounds = getSelectionBounds(doc, segmentIds);
+  if (bounds.empty) return doc;
+
+  const p = pivot ?? { x: bounds.min.x, y: bounds.min.y };
+  const flipHandedness = sx * sy < 0;
+
+  return mapSegments(doc, (seg) => {
+    if (!seg.id || !segmentIds.has(seg.id)) return seg;
+    const sxPt = (x: number) => p.x + (x - p.x) * sx;
+    const syPt = (y: number) => p.y + (y - p.y) * sy;
+
+    if (seg.type === 'line') {
+      return {
+        ...seg,
+        start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
+        end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+      };
+    }
+    // For circular arcs under uniform scaling, scale center + start + end.
+    return {
+      ...seg,
+      start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
+      end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+      center: { ...seg.center, x: sxPt(seg.center.x), y: syPt(seg.center.y) },
+      clockwise: flipHandedness ? !seg.clockwise : seg.clockwise,
+    };
+  });
+}
+
+export function scaleSelectionToSize(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+  targetWidthMm?: number,
+  targetHeightMm?: number,
+  uniform = true,
+): IgmDocument {
+  const bounds = getSelectionBounds(doc, segmentIds);
+  if (bounds.empty) return doc;
+  const curW = bounds.max.x - bounds.min.x;
+  const curH = bounds.max.y - bounds.min.y;
+
+  let sx = 1;
+  let sy = 1;
+
+  if (targetWidthMm !== undefined && targetWidthMm > 0 && curW > EPS) {
+    sx = targetWidthMm / curW;
+    if (uniform && targetHeightMm === undefined) sy = sx;
+  }
+  if (targetHeightMm !== undefined && targetHeightMm > 0 && curH > EPS) {
+    sy = targetHeightMm / curH;
+    if (uniform && targetWidthMm === undefined) sx = sy;
+  }
+
+  return scaleSegments(doc, segmentIds, sx, sy, { x: bounds.min.x, y: bounds.min.y });
+}
+
+export function duplicateSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+  offsetX = 10,
+  offsetY = 10,
+): { doc: IgmDocument; newIds: string[] } {
+  if (segmentIds.size === 0) return { doc, newIds: [] };
+  const newIds: string[] = [];
+
+  const layers = doc.layers.map((layer) => {
+    const clones: IgmSegment[] = [];
+    for (const seg of layer.segments) {
+      if (!seg.id || !segmentIds.has(seg.id)) continue;
+      const id = createSegmentId('copy');
+      newIds.push(id);
+      if (seg.type === 'line') {
+        clones.push({
+          ...seg,
+          id,
+          sourceRef: { kind: 'cad', id },
+          start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
+          end: { ...seg.end, x: seg.end.x + offsetX, y: seg.end.y + offsetY },
+        });
+      } else {
+        clones.push({
+          ...seg,
+          id,
+          sourceRef: { kind: 'cad', id },
+          start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
+          end: { ...seg.end, x: seg.end.x + offsetX, y: seg.end.y + offsetY },
+          center: { ...seg.center, x: seg.center.x + offsetX, y: seg.center.y + offsetY },
+        });
+      }
+    }
+    return clones.length > 0 ? { ...layer, segments: [...layer.segments, ...clones] } : layer;
+  });
+
+  return { doc: rebuildDoc(doc, layers), newIds };
+}
+
+export interface MergeDocumentOptions {
+  /** Prefix added to imported layer names (e.g. "MitreBox" or filename). */
+  layerNamePrefix?: string;
+  /** Optional XY translation applied to incoming geometry. */
+  offset?: Point2D;
+}
+
+/**
+ * Appends all layers from `incoming` into `target` with fresh unique layer & segment IDs.
+ */
+export function mergeDocumentInto(
+  target: IgmDocument,
+  incoming: IgmDocument,
+  options?: MergeDocumentOptions,
+): { doc: IgmDocument; addedSegmentIds: string[]; addedLayerIds: string[] } {
+  const dx = options?.offset?.x ?? 0;
+  const dy = options?.offset?.y ?? 0;
+  const prefix = options?.layerNamePrefix?.trim();
+  const existingLayerIds = new Set(target.layers.map((l) => l.id));
+  const addedSegmentIds: string[] = [];
+  const addedLayerIds: string[] = [];
+
+  const newLayers: IgmLayer[] = incoming.layers
+    .filter((l) => l.segments.length > 0)
+    .map((layer) => {
+      let layerId = prefix ? `${prefix.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${layer.id}` : layer.id;
+      let suffix = 2;
+      while (existingLayerIds.has(layerId)) {
+        layerId = `${layer.id}-${suffix++}`;
+      }
+      existingLayerIds.add(layerId);
+      addedLayerIds.push(layerId);
+
+      const segments: IgmSegment[] = layer.segments.map((seg) => {
+        const id = createSegmentId('imp');
+        addedSegmentIds.push(id);
+        if (seg.type === 'line') {
+          return {
+            ...seg,
+            id,
+            layer: layerId,
+            start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy },
+            end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy },
+          };
+        }
+        return {
+          ...seg,
+          id,
+          layer: layerId,
+          start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy },
+          end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy },
+          center: { ...seg.center, x: seg.center.x + dx, y: seg.center.y + dy },
+        };
+      });
+
+      const baseName = layer.name || layer.id;
+      return {
+        ...layer,
+        id: layerId,
+        name: prefix ? `${prefix} · ${baseName}` : baseName,
+        segments,
+      };
+    });
+
+  const merged = ensureSegmentIds(rebuildDoc(target, [...target.layers, ...newLayers]));
+  return { doc: merged, addedSegmentIds, addedLayerIds };
+}

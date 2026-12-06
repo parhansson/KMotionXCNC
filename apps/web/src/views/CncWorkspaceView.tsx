@@ -5,8 +5,7 @@ import {
   type DockviewReadyEvent,
   type IDockviewPanelProps,
 } from 'dockview';
-import type { IgmStock, SourceRef } from '@kmxcnc/igm';
-import { formatStockGcodeComment } from '@kmxcnc/plugin-rs274';
+import type { SourceRef } from '@kmxcnc/igm';
 import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
 import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
 import {
@@ -33,10 +32,6 @@ import { JogPanel } from '../components/cnc/JogPanel';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
 import { GcodeEditorPanel } from '../components/cnc/GcodeEditorPanel';
 import { LogsPanel } from '../components/cnc/LogsPanel';
-import {
-  convertProgramBetweenDialects,
-  listConvertTargets,
-} from '../lib/dialect-converter';
 
 export interface CncWorkspaceViewProps {
   profileId: UiProfileId;
@@ -171,7 +166,7 @@ const ViewerDockPanel: React.FC<{
   theme: 'dark' | 'light';
   machineBounds: MachineBounds;
 }> = ({ profileId, theme, machineBounds }) => {
-  const { controller, pluginRegistry, igm, rawIgm, hasRadiusComp, compWarnings, activeTool } = useCncRuntime();
+  const { controller, igm, rawIgm, hasRadiusComp, compWarnings, activeTool } = useCncRuntime();
   const profile = UI_PROFILES[profileId];
   const [rotary, setRotary] = useState(profile.defaultRotary4thAxis);
   const [activeToolMesh, setActiveToolMesh] = useState<MeshGeometryData | null>(null);
@@ -230,31 +225,6 @@ const ViewerDockPanel: React.FC<{
       cancelled = true;
     };
   }, [controller, activeShapeFile]);
-
-  const handleApplyStockToProgram = (
-    stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>,
-  ) => {
-    const activeDialect =
-      gcode.dialect !== 'gcode' ? pluginRegistry.getDialect(gcode.dialect) : undefined;
-    const dialectUpdated = activeDialect?.applyStockToSource?.(gcode.text, stock);
-    if (dialectUpdated != null) {
-      controller.setGcodeText(dialectUpdated);
-      return;
-    }
-    const lines = gcode.text.split(/\r?\n/);
-
-    const commentLine = formatStockGcodeComment(stock, displayUnit);
-    const stockRe = /^\s*\(\s*STOCK\s*\/\s*(?:BLOCK|CYLINDER)\b.*\)\s*$/i;
-    const existingIdx = lines.findIndex((l) => stockRe.test(l));
-    if (existingIdx >= 0) {
-      lines[existingIdx] = commentLine;
-    } else if (lines[0]?.trim() === '%') {
-      lines.splice(1, 0, commentLine);
-    } else {
-      lines.unshift(commentLine);
-    }
-    controller.setGcodeText(lines.join('\n'));
-  };
 
   useEffect(() => {
     setRotary(profile.defaultRotary4thAxis);
@@ -318,6 +288,7 @@ const ViewerDockPanel: React.FC<{
 
   return (
     <Viewer3DPanel
+      mode="run"
       igm={igm}
       rawIgm={rawIgm}
       hasRadiusComp={hasRadiusComp}
@@ -339,7 +310,6 @@ const ViewerDockPanel: React.FC<{
       activeExecSource={activeExecSource}
       programDialect={gcode.dialect}
       displayUnit={displayUnit}
-      onApplyStockToProgram={handleApplyStockToProgram}
       onToggleRotary={() => setRotary((r) => !r)}
       onSelectSource={(src) => {
         if (src?.kind === 'gcode' || src?.kind === 'heidenhain' || src?.kind === 'dialect') {
@@ -364,32 +334,6 @@ const GcodeDockPanel: React.FC<{
     () => (gcode.dialect !== 'gcode' ? pluginRegistry.getDialect(gcode.dialect) ?? null : null),
     [gcode.dialect, pluginRegistry],
   );
-  const convertTargets = useMemo(
-    () => listConvertTargets(gcode.dialect, pluginRegistry),
-    [gcode.dialect, pluginRegistry],
-  );
-
-  const handleConvertToDialect = (targetDialectId: string) => {
-    try {
-      const res = convertProgramBetweenDialects({
-        source: gcode.text,
-        filename: gcode.filename || 'gcode/program.ngc',
-        fromDialect: gcode.dialect,
-        toDialect: targetDialectId,
-        pluginRegistry,
-      });
-      controller.setGcodeText(res.code, res.newFilename);
-      controller.store
-        .getState()
-        .appendLog('console', `Converted program to ${res.targetName}: ${res.newFilename}`);
-      for (const w of res.warnings) {
-        controller.store.getState().appendLog('error', `[Convert] ${w}`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      controller.store.getState().appendLog('error', `Dialect conversion failed: ${msg}`);
-    }
-  };
 
   return (
     <GcodeEditorPanel
@@ -398,8 +342,6 @@ const GcodeDockPanel: React.FC<{
       dirty={gcode.dirty}
       dialect={gcode.dialect}
       activeDialect={activeDialect}
-      convertTargets={convertTargets}
-      onConvertToDialect={handleConvertToDialect}
       compiledGcode={gcode.compiledGcode}
       transpileMode={gcode.transpileMode}
       transpileWarnings={gcode.transpileWarnings}

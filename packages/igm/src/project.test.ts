@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import {
+  cloneIgmDocument,
+  createEmptyDocument,
+  ensureSegmentIds,
+  parseIgmProject,
+  serializeIgmProject,
+} from './index';
+
+describe('IGM project serialization & segment IDs', () => {
+  it('assigns unique IDs to segments missing IDs and preserves existing ones', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'layer-1',
+      name: 'Outline',
+      visible: true,
+      segments: [
+        {
+          id: 'fixed-id',
+          type: 'line',
+          kind: 'geometry',
+          start: { x: 0, y: 0, z: 0 },
+          end: { x: 50, y: 0, z: 0 },
+          layer: 'layer-1',
+        },
+        {
+          type: 'line',
+          kind: 'geometry',
+          start: { x: 50, y: 0, z: 0 },
+          end: { x: 50, y: 30, z: 0 },
+          layer: 'layer-1',
+        },
+      ],
+    });
+
+    const normalized = ensureSegmentIds(doc);
+    const segs = normalized.layers[0]!.segments;
+    expect(segs[0]!.id).toBe('fixed-id');
+    expect(segs[1]!.id).toBeTruthy();
+    expect(segs[1]!.id).not.toBe('fixed-id');
+    expect(normalized.bounds.empty).toBe(false);
+    expect(normalized.bounds.max.x).toBe(50);
+    expect(normalized.bounds.max.y).toBe(30);
+  });
+
+  it('round-trips IgmProjectFile with CAM settings', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'cuts',
+      name: 'Cuts',
+      visible: true,
+      segments: [
+        {
+          type: 'arc',
+          kind: 'geometry',
+          start: { x: 10, y: 0, z: 0 },
+          end: { x: 0, y: 10, z: 0 },
+          center: { x: 0, y: 0 },
+          clockwise: false,
+          plane: 'G17',
+          layer: 'cuts',
+        },
+      ],
+    });
+
+    const json = serializeIgmProject({
+      name: 'bracket-v2',
+      document: doc,
+      cam: {
+        selectedPostId: 'mill',
+        postParamsById: { mill: { feedRate: 600, cutZ: -3 } },
+        optimize: { translateToOrigin: false, joinAdjacent: true, shortestPath: true },
+      },
+    });
+
+    const loaded = parseIgmProject(json);
+    expect(loaded.format).toBe('kmxcnc-igm-project');
+    expect(loaded.name).toBe('bracket-v2');
+    expect(loaded.document.layers).toHaveLength(1);
+    expect(loaded.document.layers[0]!.segments[0]!.id).toBeTruthy();
+    expect(loaded.cam?.selectedPostId).toBe('mill');
+    expect(loaded.cam?.postParamsById?.mill?.feedRate).toBe(600);
+  });
+
+  it('accepts a bare IgmDocument JSON as fallback', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'base',
+      name: 'Base',
+      visible: true,
+      segments: [
+        {
+          type: 'line',
+          kind: 'geometry',
+          start: { x: 0, y: 0, z: 0 },
+          end: { x: 10, y: 0, z: 0 },
+          layer: 'base',
+        },
+      ],
+    });
+
+    const loaded = parseIgmProject(JSON.stringify(doc), 'raw-model');
+    expect(loaded.name).toBe('raw-model');
+    expect(loaded.document.layers[0]!.segments[0]!.id).toBeTruthy();
+  });
+
+  it('deep-clones IgmDocument for isolated undo snapshots', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'l1',
+      name: 'L1',
+      visible: true,
+      segments: [
+        {
+          id: 's1',
+          type: 'line',
+          kind: 'geometry',
+          start: { x: 1, y: 2, z: 0 },
+          end: { x: 3, y: 4, z: 0 },
+          layer: 'l1',
+        },
+      ],
+    });
+    const copy = cloneIgmDocument(doc);
+    copy.layers[0]!.segments[0]!.end.x = 999;
+    expect(doc.layers[0]!.segments[0]!.end.x).toBe(3);
+  });
+});
