@@ -183,4 +183,30 @@ describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
       lines84to101Segs.some((s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 99),
     ).toBe(true);
   });
+
+  it('keeps mismatched-radius arc endpoints on the compensated side and emits a warning', () => {
+    const gcode = [
+      'G21 G90 G17',
+      'G0 X20 Y-10 Z-16',
+      'G42 G1 X20 Y-52 F300',
+      'G3 X38 Y-52 I6 J0 F100',
+      'G1 X38 Y-15',
+      'G40',
+    ].join('\n');
+
+    const raw = parseGcodeToIgm(gcode);
+    const res = applyRadiusCompensation(raw, { defaultToolDiameterMm: 5 });
+    expect(res.compensated).toBe(true);
+    expect(res.warnings.some((w) => w.includes('Arc start radius') && w.includes('Line 4'))).toBe(
+      true,
+    );
+
+    const compArc = res.document.layers[0]!.segments.find((s) => s.type === 'arc');
+    expect(compArc).toBeDefined();
+    if (compArc && compArc.type === 'arc') {
+      // Start stays outward at X = 20 - 2.5 = 17.5, end stays outward at X = 38 + 2.5 = 40.5
+      expect(compArc.start.x).toBeCloseTo(17.5, 4);
+      expect(compArc.end.x).toBeCloseTo(40.5, 4);
+    }
+  });
 });

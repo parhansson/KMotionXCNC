@@ -1,15 +1,17 @@
 import {
   AmbientLight,
-  AxesHelper,
   Box3,
   BoxGeometry,
   BufferGeometry,
+  CanvasTexture,
   Color,
   ConeGeometry,
   CylinderGeometry,
   DirectionalLight,
+  DoubleSide,
   EdgesGeometry,
   Float32BufferAttribute,
+  FrontSide,
   GridHelper,
   Group,
   LineBasicMaterial,
@@ -23,6 +25,9 @@ import {
   Scene,
   Sphere,
   SphereGeometry,
+  Sprite,
+  SpriteMaterial,
+  SRGBColorSpace,
   Uint32BufferAttribute,
   Vector2,
   Vector3,
@@ -39,6 +44,8 @@ import {
   type RenderSceneData,
   type ToolpathRenderer,
   type Vec3,
+  type ViewerCoordinateSystem,
+  type ViewerDatumInfo,
   type ViewerTheme,
 } from './types';
 
@@ -111,6 +118,11 @@ function disposeGroupResources(group: Group): void {
     group.remove(child);
     if (child instanceof Group) {
       disposeGroupResources(child);
+    } else if (child instanceof Sprite) {
+      if (child.material.map) {
+        child.material.map.dispose();
+      }
+      child.material.dispose();
     } else if (child instanceof Mesh || child instanceof LineSegments) {
       child.geometry.dispose();
       if (Array.isArray(child.material)) {
@@ -120,6 +132,144 @@ function disposeGroupResources(group: Group): void {
       }
     }
   }
+}
+
+function createTextBadgeSprite(
+  text: string,
+  color: string,
+  bgColor: string,
+  borderColor: string,
+  worldHeight: number,
+): Sprite {
+  const canvas = document.createElement('canvas');
+  const dpr = 2;
+  const fontPx = 28 * dpr;
+  const padX = 12 * dpr;
+  const padY = 6 * dpr;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return new Sprite(new SpriteMaterial({ color: 0xffffff }));
+  }
+
+  ctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+  const textW = Math.ceil(ctx.measureText(text).width);
+  const w = Math.max(textW + padX * 2, fontPx + padX);
+  const h = fontPx + padY * 2;
+  canvas.width = w;
+  canvas.height = h;
+
+  // Re-apply font after canvas resize
+  ctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const r = 10 * dpr;
+  ctx.beginPath();
+  ctx.moveTo(r, 2);
+  ctx.lineTo(w - r, 2);
+  ctx.quadraticCurveTo(w - 2, 2, w - 2, r);
+  ctx.lineTo(w - 2, h - r);
+  ctx.quadraticCurveTo(w - 2, h - 2, w - r, h - 2);
+  ctx.lineTo(r, h - 2);
+  ctx.quadraticCurveTo(2, h - 2, 2, h - r);
+  ctx.lineTo(2, r);
+  ctx.quadraticCurveTo(2, 2, r, 2);
+  ctx.closePath();
+
+  ctx.fillStyle = bgColor;
+  ctx.fill();
+  ctx.lineWidth = 2.5 * dpr;
+  ctx.strokeStyle = borderColor;
+  ctx.stroke();
+
+  ctx.fillStyle = color;
+  ctx.fillText(text, w / 2, h / 2 + dpr);
+
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.needsUpdate = true;
+
+  const mat = new SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new Sprite(mat);
+  const aspect = w / h;
+  sprite.scale.set(worldHeight * aspect, worldHeight, 1);
+  sprite.userData = { aspect };
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
+function createDatumTargetSprite(color: string, worldSize: number): Sprite {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return new Sprite(new SpriteMaterial({ color: 0xffffff }));
+  }
+
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = size * 0.34;
+
+  // Classic CNC datum target: alternating filled quadrants inside a circle + crosshairs
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 6;
+
+  // Crosshairs extending slightly outside the circle
+  ctx.beginPath();
+  ctx.moveTo(cx - r * 1.38, cy);
+  ctx.lineTo(cx + r * 1.38, cy);
+  ctx.moveTo(cx, cy - r * 1.38);
+  ctx.lineTo(cx, cy + r * 1.38);
+  ctx.stroke();
+
+  // Subtle dark halo behind circle for contrast
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.fill();
+
+  // Two opposing filled quadrants
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, r, -Math.PI / 2, 0);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, r, Math.PI / 2, Math.PI);
+  ctx.closePath();
+  ctx.fill();
+
+  // Outer ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.needsUpdate = true;
+
+  const mat = new SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new Sprite(mat);
+  sprite.scale.set(worldSize, worldSize, 1);
+  sprite.renderOrder = 19;
+  return sprite;
 }
 
 /**
@@ -135,12 +285,15 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private camera: PerspectiveCamera | null = null;
   private controls: OrbitControls | null = null;
 
+  private workRoot: Group | null = null;
+  private overlayRoot: Group | null = null;
   private toolpathGroup: Group | null = null;
   private highlightLine: LineSegments | null = null;
   private executedProgressLine: LineSegments | null = null;
   private boundsLine: LineSegments | null = null;
   private gridHelper: GridHelper | null = null;
-  private axesHelper: AxesHelper | null = null;
+  private axesGroup: Group | null = null;
+  private datumGroup: Group | null = null;
   private toolMarker: Group | null = null;
   private stockGroup: Group | null = null;
   private kinematicsLinksLine: LineSegments | null = null;
@@ -149,6 +302,18 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private antialias: boolean;
   private currentScene: RenderSceneData | null = null;
   private currentBounds: MachineBounds | null = null;
+  private currentCoordinateSystem: ViewerCoordinateSystem = {
+    xDir: 1,
+    yDir: 1,
+    zDir: 1,
+    primaryPlane: 'XY',
+  };
+  private currentDatumInfo: ViewerDatumInfo = {
+    workLabel: 'G54',
+    machineZeroInWork: { x: 0, y: 0, z: 0 },
+    visible: true,
+  };
+  private axesVisible = true;
   private currentToolPos: Vec3 = { x: 0, y: 0, z: 0 };
   private currentToolAxis: Vec3 = { x: 0, y: 0, z: 1 };
   private currentKinematicsLinks: Array<[Vec3, Vec3]> | null = null;
@@ -224,19 +389,33 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     fillLight.position.set(-160, 200, 120);
     scene.add(ambient, keyLight, fillLight);
 
-    // Axes helper at world origin
-    const axes = new AxesHelper(30);
-    scene.add(axes);
-    this.axesHelper = axes;
+    // Root group scaled by coordinate system axis directions (xDir, yDir, zDir)
+    const workRoot = new Group();
+    workRoot.name = 'work-root';
+    workRoot.scale.set(
+      this.currentCoordinateSystem.xDir,
+      this.currentCoordinateSystem.yDir,
+      this.currentCoordinateSystem.zDir,
+    );
+    scene.add(workRoot);
+    this.workRoot = workRoot;
+
+    // Unscaled overlay root for axis labels, arrowheads, and datum symbols
+    const overlayRoot = new Group();
+    overlayRoot.name = 'overlay-root';
+    overlayRoot.visible = this.axesVisible;
+    scene.add(overlayRoot);
+    this.overlayRoot = overlayRoot;
 
     // Toolpath group
     const toolpathGroup = new Group();
     toolpathGroup.name = 'toolpaths';
-    scene.add(toolpathGroup);
+    workRoot.add(toolpathGroup);
     this.toolpathGroup = toolpathGroup;
 
-    // Build grid, bounds, stock, tool marker, and any already-set scene data
+    // Build grid, bounds, labeled axes, datums, stock, tool marker, and any already-set scene data
     this.rebuildGridAndBounds();
+    this.rebuildAxesAndDatums();
     this.rebuildStock();
     this.rebuildToolMarker();
     this.rebuildKinematicsLinks();
@@ -289,18 +468,17 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.disposeStock();
     this.disposeBounds();
     this.disposeGrid();
+    this.disposeAxesAndDatums();
     this.disposeToolMarker();
     this.disposeKinematicsLinks();
 
-    if (this.axesHelper) {
-      this.axesHelper.geometry.dispose();
-      if (Array.isArray(this.axesHelper.material)) {
-        for (const mat of this.axesHelper.material) mat.dispose();
-      } else {
-        this.axesHelper.material.dispose();
-      }
-      this.scene?.remove(this.axesHelper);
-      this.axesHelper = null;
+    if (this.workRoot) {
+      this.scene?.remove(this.workRoot);
+      this.workRoot = null;
+    }
+    if (this.overlayRoot) {
+      this.scene?.remove(this.overlayRoot);
+      this.overlayRoot = null;
     }
 
     if (this.renderer) {
@@ -342,6 +520,61 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.currentBounds = bounds;
     if (this.mounted) {
       this.rebuildGridAndBounds();
+      this.rebuildAxesAndDatums();
+      this.requestRender();
+    }
+  }
+
+  setCoordinateSystem(cs: ViewerCoordinateSystem): void {
+    const prev = this.currentCoordinateSystem;
+    const changed =
+      prev.xDir !== cs.xDir ||
+      prev.yDir !== cs.yDir ||
+      prev.zDir !== cs.zDir ||
+      prev.primaryPlane !== cs.primaryPlane;
+    if (!changed) return;
+    this.currentCoordinateSystem = { ...cs };
+    if (this.mounted && this.workRoot) {
+      this.workRoot.scale.set(cs.xDir, cs.yDir, cs.zDir);
+      this.rebuildGridAndBounds();
+      this.rebuildAxesAndDatums();
+      this.rebuildStock();
+      this.rebuildToolMarker();
+      this.setCameraPreset(cs.primaryPlane === 'XZ' ? 'front' : 'iso');
+      this.requestRender();
+    }
+  }
+
+  setDatumInfo(datum: ViewerDatumInfo): void {
+    const prev = this.currentDatumInfo;
+    const samePos =
+      Math.abs(prev.machineZeroInWork.x - datum.machineZeroInWork.x) < 1e-4 &&
+      Math.abs(prev.machineZeroInWork.y - datum.machineZeroInWork.y) < 1e-4 &&
+      Math.abs(prev.machineZeroInWork.z - datum.machineZeroInWork.z) < 1e-4;
+    if (
+      samePos &&
+      prev.workLabel === datum.workLabel &&
+      (prev.visible ?? true) === (datum.visible ?? true)
+    ) {
+      return;
+    }
+    this.currentDatumInfo = {
+      workLabel: datum.workLabel,
+      machineZeroInWork: { ...datum.machineZeroInWork },
+      visible: datum.visible ?? true,
+    };
+    if (this.mounted) {
+      this.rebuildGridAndBounds();
+      this.rebuildAxesAndDatums();
+      this.requestRender();
+    }
+  }
+
+  setAxesVisible(visible: boolean): void {
+    if (this.axesVisible === visible) return;
+    this.axesVisible = visible;
+    if (this.overlayRoot) {
+      this.overlayRoot.visible = visible;
       this.requestRender();
     }
   }
@@ -419,6 +652,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     const palette = THEME_PALETTES[theme];
     this.scene.background = new Color(palette.background);
     this.rebuildGridAndBounds();
+    this.rebuildAxesAndDatums();
     this.rebuildStock();
     this.rebuildToolMarker();
     if (this.currentScene) {
@@ -437,16 +671,31 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     const dist = Math.max((radius / Math.sin(fovRad / 2)) * 1.15, 25);
 
     this.controls.target.copy(center);
+    const isLatheXZ = this.currentCoordinateSystem.primaryPlane === 'XZ';
 
     switch (preset) {
       case 'top':
-        // Tiny negative Y offset avoids gimbal lock with Z-up camera
-        this.camera.position.set(center.x, center.y - dist * 0.0005, center.z + dist);
+        if (isLatheXZ) {
+          // Lathe XZ plane view: look from -Y toward +Y with +X up
+          this.camera.up.set(1, 0, 0);
+          this.camera.position.set(center.x, center.y - dist, center.z);
+        } else {
+          this.camera.up.set(0, 0, 1);
+          // Tiny negative Y offset avoids gimbal lock with Z-up camera
+          this.camera.position.set(center.x, center.y - dist * 0.0005, center.z + dist);
+        }
         break;
       case 'front':
-        this.camera.position.set(center.x, center.y - dist, center.z);
+        if (isLatheXZ) {
+          this.camera.up.set(1, 0, 0);
+          this.camera.position.set(center.x, center.y - dist, center.z);
+        } else {
+          this.camera.up.set(0, 0, 1);
+          this.camera.position.set(center.x, center.y - dist, center.z);
+        }
         break;
       case 'iso': {
+        this.camera.up.set(0, 0, 1);
         const dir = new Vector3(0.65, -0.75, 0.65).normalize();
         this.camera.position.copy(center).addScaledVector(dir, dist);
         break;
@@ -495,7 +744,51 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   private renderFrame(): void {
     if (!this.mounted || !this.renderer || !this.scene || !this.camera) return;
+    this.updateOverlayScreenScale();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private updateOverlayScreenScale(): void {
+    if (!this.axesVisible || !this.camera || !this.renderer) return;
+    const viewportH = Math.max(this.renderer.domElement.clientHeight || 480, 1);
+    const fovRad = (this.camera.fov * Math.PI) / 180;
+    const tanHalfFov = Math.tan(fovRad / 2);
+
+    const worldPerPixelAt = (pos: Vector3): number => {
+      const dist = Math.max(this.camera!.position.distanceTo(pos), 0.1);
+      return (2 * dist * tanHalfFov) / viewportH;
+    };
+
+    // Keep the axes triad at a compact, constant ~48px arm length regardless of zoom
+    if (this.axesGroup) {
+      const originWpp = worldPerPixelAt(this.axesGroup.position);
+      const triadScale = originWpp * 48;
+      this.axesGroup.scale.setScalar(triadScale);
+    }
+
+    // Keep datum targets and badges at constant compact screen pixel sizes
+    if (this.datumGroup) {
+      for (const child of this.datumGroup.children) {
+        if (!(child instanceof Sprite)) continue;
+        const meta = child.userData as {
+          anchor?: Vector3;
+          offsetDir?: Vector3;
+          offsetPx?: number;
+          heightPx?: number;
+          aspect?: number;
+        };
+        if (!meta.anchor || !meta.heightPx) continue;
+        const wpp = worldPerPixelAt(meta.anchor);
+        const h = meta.heightPx * wpp;
+        const aspect = meta.aspect ?? 1;
+        child.scale.set(h * aspect, h, 1);
+        if (meta.offsetDir && meta.offsetPx) {
+          child.position.copy(meta.anchor).addScaledVector(meta.offsetDir, meta.offsetPx * wpp);
+        } else {
+          child.position.copy(meta.anchor);
+        }
+      }
+    }
   }
 
   private readonly handleControlsChange = (): void => {
@@ -504,18 +797,55 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   // --- Scene construction ---
 
+  private isLeftHanded(): boolean {
+    const { xDir, yDir, zDir } = this.currentCoordinateSystem;
+    return xDir * yDir * zDir < 0;
+  }
+
+  private toDisplayVec3(v: Vec3): Vector3 {
+    const { xDir, yDir, zDir } = this.currentCoordinateSystem;
+    return new Vector3(v.x * xDir, v.y * yDir, v.z * zDir);
+  }
+
   private computeFocusSphere(): { center: Vector3; radius: number } {
+    const { xDir, yDir, zDir } = this.currentCoordinateSystem;
+    const setWorkBox = (
+      box: Box3,
+      minX: number,
+      minY: number,
+      minZ: number,
+      maxX: number,
+      maxY: number,
+      maxZ: number,
+    ) => {
+      const x1 = minX * xDir;
+      const x2 = maxX * xDir;
+      const y1 = minY * yDir;
+      const y2 = maxY * yDir;
+      const z1 = minZ * zDir;
+      const z2 = maxZ * zDir;
+      box.min.set(Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2));
+      box.max.set(Math.max(x1, x2), Math.max(y1, y2), Math.max(z1, z2));
+    };
+
     const box = new Box3();
     if (this.currentScene && this.currentScene.totalSegments > 0) {
       const { min, max } = this.currentScene.bounds;
-      box.min.set(min.x, min.y, min.z);
-      box.max.set(max.x, max.y, max.z);
+      setWorkBox(box, min.x, min.y, min.z, max.x, max.y, max.z);
     } else if (this.stockGroup && this.stockGroup.children.length > 0) {
       box.setFromObject(this.stockGroup);
     } else if (this.currentBounds) {
       const b = this.currentBounds;
-      box.min.set(b.minX, b.minY, b.minZ);
-      box.max.set(b.maxX, b.maxY, b.maxZ);
+      const m0 = this.currentDatumInfo.machineZeroInWork;
+      setWorkBox(
+        box,
+        b.minX + m0.x,
+        b.minY + m0.y,
+        b.minZ + m0.z,
+        b.maxX + m0.x,
+        b.maxY + m0.y,
+        b.maxZ + m0.z,
+      );
     } else {
       box.min.set(-100, -100, 0);
       box.max.set(100, 100, 50);
@@ -530,26 +860,29 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   private rebuildGridAndBounds(): void {
-    if (!this.scene) return;
+    if (!this.workRoot) return;
     this.disposeGrid();
     this.disposeBounds();
 
     const palette = THEME_PALETTES[this.theme];
     const bounds = this.currentBounds;
+    const m0 = this.currentDatumInfo.machineZeroInWork;
+    const isLatheXZ = this.currentCoordinateSystem.primaryPlane === 'XZ';
 
     let gridSize = 400;
     let centerX = 0;
     let centerY = 0;
+    let centerZ = 0;
 
     if (bounds) {
       const sizeX = Math.max(bounds.maxX - bounds.minX, 1);
       const sizeY = Math.max(bounds.maxY - bounds.minY, 1);
       const sizeZ = Math.max(bounds.maxZ - bounds.minZ, 1);
-      centerX = (bounds.minX + bounds.maxX) / 2;
-      centerY = (bounds.minY + bounds.maxY) / 2;
-      const centerZ = (bounds.minZ + bounds.maxZ) / 2;
+      centerX = (bounds.minX + bounds.maxX) / 2 + m0.x;
+      centerY = (bounds.minY + bounds.maxY) / 2 + m0.y;
+      centerZ = (bounds.minZ + bounds.maxZ) / 2 + m0.z;
 
-      gridSize = Math.ceil(Math.max(sizeX, sizeY) / 50) * 50 + 100;
+      gridSize = Math.ceil(Math.max(sizeX, isLatheXZ ? sizeZ : sizeY) / 50) * 50 + 100;
 
       const boxGeom = new BoxGeometry(sizeX, sizeY, sizeZ);
       const edgesGeom = new EdgesGeometry(boxGeom);
@@ -562,21 +895,261 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       });
       const boundsLine = new LineSegments(edgesGeom, boundsMat);
       boundsLine.position.set(centerX, centerY, centerZ);
-      this.scene.add(boundsLine);
+      this.workRoot.add(boundsLine);
       this.boundsLine = boundsLine;
     }
 
     const divisions = Math.max(10, Math.min(80, Math.round(gridSize / 10)));
     const grid = new GridHelper(gridSize, divisions, palette.gridPrimary, palette.gridSecondary);
-    // Rotate XZ grid onto XY plane (Z-up)
-    grid.rotation.x = Math.PI / 2;
-    grid.position.set(centerX, centerY, 0);
-    this.scene.add(grid);
+    if (isLatheXZ) {
+      // GridHelper natively lies in XZ plane
+      grid.position.set(centerX, 0, centerZ);
+    } else {
+      // Rotate XZ grid onto XY plane (Z-up)
+      grid.rotation.x = Math.PI / 2;
+      grid.position.set(centerX, centerY, 0);
+    }
+    this.workRoot.add(grid);
     this.gridHelper = grid;
   }
 
+  private rebuildAxesAndDatums(): void {
+    if (!this.overlayRoot) return;
+    this.disposeAxesAndDatums();
+
+    const { xDir, yDir, zDir } = this.currentCoordinateSystem;
+    const isDark = this.theme === 'dark';
+    const bgBadge = isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(248, 250, 252, 0.92)';
+
+    // Build axes triad in normalized unit scale (scaled in renderFrame to constant ~48px on screen)
+    const posLen = 1.0;
+    const negLen = 0.42;
+    const coneLen = 0.18;
+    const coneRad = 0.055;
+    const labelH = 0.27;
+
+    const axesGroup = new Group();
+    axesGroup.name = 'labeled-axes';
+
+    const axisDefs: Array<{
+      name: 'X' | 'Y' | 'Z';
+      dir: Vector3;
+      hex: number;
+      css: string;
+      negCss: string;
+    }> = [
+      {
+        name: 'X',
+        dir: new Vector3(xDir, 0, 0),
+        hex: 0xef4444,
+        css: '#f87171',
+        negCss: '#fca5a5',
+      },
+      {
+        name: 'Y',
+        dir: new Vector3(0, yDir, 0),
+        hex: 0x22c55e,
+        css: '#4ade80',
+        negCss: '#86efac',
+      },
+      {
+        name: 'Z',
+        dir: new Vector3(0, 0, zDir),
+        hex: 0x3b82f6,
+        css: '#60a5fa',
+        negCss: '#93c5fd',
+      },
+    ];
+
+    const upY = new Vector3(0, 1, 0);
+
+    for (const ax of axisDefs) {
+      // Positive solid line from origin to posLen
+      const posEnd = ax.dir.clone().multiplyScalar(posLen);
+      const posGeom = new BufferGeometry();
+      posGeom.setAttribute(
+        'position',
+        new Float32BufferAttribute([0, 0, 0, posEnd.x, posEnd.y, posEnd.z], 3),
+      );
+      const posMat = new LineBasicMaterial({ color: ax.hex, depthTest: false });
+      const posLine = new LineSegments(posGeom, posMat);
+      posLine.renderOrder = 18;
+      axesGroup.add(posLine);
+
+      // Arrowhead cone at positive tip
+      const coneGeom = new ConeGeometry(coneRad, coneLen, 12);
+      const coneMat = new MeshStandardMaterial({
+        color: ax.hex,
+        roughness: 0.35,
+        metalness: 0.15,
+        depthTest: false,
+      });
+      const cone = new Mesh(coneGeom, coneMat);
+      cone.quaternion.setFromUnitVectors(upY, ax.dir);
+      cone.position.copy(ax.dir).multiplyScalar(posLen + coneLen * 0.45);
+      cone.renderOrder = 18;
+      axesGroup.add(cone);
+
+      // +X / +Y / +Z badge
+      const posLabel = createTextBadgeSprite(
+        `+${ax.name}`,
+        ax.css,
+        bgBadge,
+        ax.css,
+        labelH,
+      );
+      posLabel.position.copy(ax.dir).multiplyScalar(posLen + coneLen + labelH * 0.65);
+      axesGroup.add(posLabel);
+
+      // Negative dashed line from origin to -negLen
+      const negEnd = ax.dir.clone().multiplyScalar(-negLen);
+      const negGeom = new BufferGeometry();
+      negGeom.setAttribute(
+        'position',
+        new Float32BufferAttribute([0, 0, 0, negEnd.x, negEnd.y, negEnd.z], 3),
+      );
+      const negMat = new LineDashedMaterial({
+        color: ax.hex,
+        dashSize: 0.08,
+        gapSize: 0.06,
+        transparent: true,
+        opacity: 0.55,
+        depthTest: false,
+      });
+      const negLine = new LineSegments(negGeom, negMat);
+      negLine.computeLineDistances();
+      negLine.renderOrder = 17;
+      axesGroup.add(negLine);
+
+      // -X / -Y / -Z badge
+      const negLabel = createTextBadgeSprite(
+        `-${ax.name}`,
+        ax.negCss,
+        bgBadge,
+        'rgba(148, 163, 184, 0.45)',
+        labelH * 0.82,
+      );
+      negLabel.position.copy(ax.dir).multiplyScalar(-(negLen + labelH * 0.6));
+      axesGroup.add(negLabel);
+    }
+
+    this.overlayRoot.add(axesGroup);
+    this.axesGroup = axesGroup;
+
+    // Datum markers: Machine Zero (G53) and Active Work Coordinate System Zero (e.g. G54)
+    if (this.currentDatumInfo.visible !== false) {
+      const datumGroup = new Group();
+      datumGroup.name = 'datum-markers';
+
+      const m0Disp = this.toDisplayVec3(this.currentDatumInfo.machineZeroInWork);
+      const workDisp = new Vector3(0, 0, 0);
+      const sepDist = m0Disp.distanceTo(workDisp);
+      const isCoincident = sepDist < 0.5;
+      const workLabelText = this.currentDatumInfo.workLabel || 'G54';
+
+      const machineColor = isDark ? '#fbbf24' : '#d97706';
+      const workColor = isDark ? '#34d399' : '#059669';
+
+      const attachScreenMeta = (
+        sprite: Sprite,
+        anchor: Vector3,
+        heightPx: number,
+        offsetDir?: Vector3,
+        offsetPx?: number,
+      ) => {
+        const aspect = (sprite.userData?.aspect as number | undefined) ?? 1;
+        sprite.userData = { anchor: anchor.clone(), heightPx, aspect, offsetDir, offsetPx };
+        sprite.position.copy(anchor);
+      };
+
+      if (isCoincident) {
+        // Combined marker at origin so G53 and G54 labels never collide
+        const workTarget = createDatumTargetSprite(workColor, 1);
+        attachScreenMeta(workTarget, workDisp, 18);
+        datumGroup.add(workTarget);
+
+        const combinedBadge = createTextBadgeSprite(
+          `G53 / ${workLabelText}`,
+          workColor,
+          bgBadge,
+          machineColor,
+          1,
+        );
+        attachScreenMeta(
+          combinedBadge,
+          workDisp,
+          14,
+          new Vector3(-xDir, -yDir, zDir * 0.7).normalize(),
+          24,
+        );
+        datumGroup.add(combinedBadge);
+      } else {
+        // Dashed offset vector line connecting Machine Zero (G53) -> Work Zero (G54)
+        const linkGeom = new BufferGeometry();
+        linkGeom.setAttribute(
+          'position',
+          new Float32BufferAttribute(
+            [m0Disp.x, m0Disp.y, m0Disp.z, workDisp.x, workDisp.y, workDisp.z],
+            3,
+          ),
+        );
+        const linkMat = new LineDashedMaterial({
+          color: 0xf59e0b,
+          dashSize: Math.max(3, sepDist * 0.03),
+          gapSize: Math.max(2, sepDist * 0.02),
+          transparent: true,
+          opacity: 0.6,
+          depthTest: false,
+        });
+        const linkLine = new LineSegments(linkGeom, linkMat);
+        linkLine.computeLineDistances();
+        linkLine.renderOrder = 15;
+        datumGroup.add(linkLine);
+
+        // Machine Zero (G53) datum target (Amber)
+        const m0Target = createDatumTargetSprite(machineColor, 1);
+        attachScreenMeta(m0Target, m0Disp, 18);
+        datumGroup.add(m0Target);
+
+        const m0Badge = createTextBadgeSprite(
+          'G53 (M0)',
+          machineColor,
+          bgBadge,
+          machineColor,
+          1,
+        );
+        attachScreenMeta(m0Badge, m0Disp, 14, new Vector3(0, 0, zDir), 18);
+        datumGroup.add(m0Badge);
+
+        // Active Work Zero (G54..G59) datum target (Emerald)
+        const w0Target = createDatumTargetSprite(workColor, 1);
+        attachScreenMeta(w0Target, workDisp, 18);
+        datumGroup.add(w0Target);
+
+        const w0Badge = createTextBadgeSprite(
+          workLabelText,
+          workColor,
+          bgBadge,
+          workColor,
+          1,
+        );
+        attachScreenMeta(
+          w0Badge,
+          workDisp,
+          14,
+          new Vector3(-xDir, -yDir, zDir * 0.7).normalize(),
+          22,
+        );
+        datumGroup.add(w0Badge);
+      }
+
+      this.overlayRoot.add(datumGroup);
+      this.datumGroup = datumGroup;
+    }
+  }
+
   private rebuildStock(): void {
-    if (!this.scene) return;
+    if (!this.workRoot) return;
     this.disposeStock();
 
     const stock = this.currentStock;
@@ -584,6 +1157,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (!stock && !meshData) return;
 
     const palette = THEME_PALETTES[this.theme];
+    const meshSide = this.isLeftHanded() ? DoubleSide : FrontSide;
     const group = new Group();
     group.name = 'stock';
 
@@ -603,6 +1177,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         color: palette.stockSolid,
         metalness: 0.45,
         roughness: 0.42,
+        side: meshSide,
         polygonOffset: true,
         polygonOffsetFactor: 1,
         polygonOffsetUnits: 1,
@@ -649,6 +1224,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         opacity: 0.18,
         roughness: 0.5,
         metalness: 0.2,
+        side: meshSide,
         depthWrite: false,
       });
       const solidBox = new Mesh(boxGeom, boxMat);
@@ -680,6 +1256,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         opacity: 0.18,
         roughness: 0.5,
         metalness: 0.2,
+        side: meshSide,
         depthWrite: false,
       });
       const solidCyl = new Mesh(cylGeom, cylMat);
@@ -698,16 +1275,17 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     }
 
     if (group.children.length > 0) {
-      this.scene.add(group);
+      this.workRoot.add(group);
       this.stockGroup = group;
     }
   }
 
   private rebuildToolMarker(): void {
-    if (!this.scene) return;
+    if (!this.workRoot) return;
     this.disposeToolMarker();
 
     const palette = THEME_PALETTES[this.theme];
+    const meshSide = this.isLeftHanded() ? DoubleSide : FrontSide;
     const group = new Group();
     group.name = 'tool-marker';
 
@@ -723,6 +1301,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         color: palette.tool,
         roughness: 0.3,
         metalness: 0.5,
+        side: meshSide,
       });
       group.add(new Mesh(geom, mat));
     } else if (this.currentTool) {
@@ -734,11 +1313,13 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         color: palette.tool,
         roughness: 0.3,
         metalness: 0.45,
+        side: meshSide,
       });
       const shankMat = new MeshStandardMaterial({
         color: palette.toolShank,
         roughness: 0.35,
         metalness: 0.65,
+        side: meshSide,
       });
 
       switch (tool.type) {
@@ -847,6 +1428,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         color: palette.tool,
         roughness: 0.35,
         metalness: 0.3,
+        side: meshSide,
       });
       group.add(new Mesh(coneGeom, coneMat));
     }
@@ -867,7 +1449,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
     group.position.set(this.currentToolPos.x, this.currentToolPos.y, this.currentToolPos.z);
     this.applyToolOrientation(group);
-    this.scene.add(group);
+    this.workRoot.add(group);
     this.toolMarker = group;
   }
 
@@ -883,8 +1465,8 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   private disposeKinematicsLinks(): void {
-    if (this.kinematicsLinksLine && this.scene) {
-      this.scene.remove(this.kinematicsLinksLine);
+    if (this.kinematicsLinksLine && this.workRoot) {
+      this.workRoot.remove(this.kinematicsLinksLine);
       this.kinematicsLinksLine.geometry.dispose();
       if (Array.isArray(this.kinematicsLinksLine.material)) {
         for (const m of this.kinematicsLinksLine.material) m.dispose();
@@ -896,7 +1478,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   private rebuildKinematicsLinks(): void {
-    if (!this.scene) return;
+    if (!this.workRoot) return;
     this.disposeKinematicsLinks();
     const links = this.currentKinematicsLinks;
     if (!links || links.length === 0) return;
@@ -920,7 +1502,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     });
     const line = new LineSegments(geom, mat);
     line.renderOrder = 9;
-    this.scene.add(line);
+    this.workRoot.add(line);
     this.kinematicsLinksLine = line;
   }
 
@@ -949,7 +1531,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   private rebuildExecutedProgress(): void {
-    if (!this.scene) return;
+    if (!this.workRoot) return;
     this.disposeExecutedProgress();
 
     const completed = this.currentExecutedProgress;
@@ -991,7 +1573,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     });
     const line = new LineSegments(geom, mat);
     line.renderOrder = 8;
-    this.scene.add(line);
+    this.workRoot.add(line);
     this.executedProgressLine = line;
   }
 
@@ -1020,7 +1602,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   private rebuildHighlight(): void {
-    if (!this.scene) return;
+    if (!this.workRoot) return;
     this.disposeHighlight();
 
     const target = this.currentHighlight;
@@ -1057,7 +1639,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     });
     const line = new LineSegments(geom, mat);
     line.renderOrder = 10;
-    this.scene.add(line);
+    this.workRoot.add(line);
     this.highlightLine = line;
   }
 
@@ -1142,7 +1724,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   private disposeExecutedProgress(): void {
     if (!this.executedProgressLine) return;
-    this.scene?.remove(this.executedProgressLine);
+    this.workRoot?.remove(this.executedProgressLine);
     this.executedProgressLine.geometry.dispose();
     if (Array.isArray(this.executedProgressLine.material)) {
       for (const mat of this.executedProgressLine.material) mat.dispose();
@@ -1154,7 +1736,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   private disposeHighlight(): void {
     if (!this.highlightLine) return;
-    this.scene?.remove(this.highlightLine);
+    this.workRoot?.remove(this.highlightLine);
     this.highlightLine.geometry.dispose();
     if (Array.isArray(this.highlightLine.material)) {
       for (const mat of this.highlightLine.material) mat.dispose();
@@ -1166,14 +1748,14 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   private disposeStock(): void {
     if (!this.stockGroup) return;
-    this.scene?.remove(this.stockGroup);
+    this.workRoot?.remove(this.stockGroup);
     disposeGroupResources(this.stockGroup);
     this.stockGroup = null;
   }
 
   private disposeBounds(): void {
     if (!this.boundsLine) return;
-    this.scene?.remove(this.boundsLine);
+    this.workRoot?.remove(this.boundsLine);
     this.boundsLine.geometry.dispose();
     if (Array.isArray(this.boundsLine.material)) {
       for (const mat of this.boundsLine.material) mat.dispose();
@@ -1185,7 +1767,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   private disposeGrid(): void {
     if (!this.gridHelper) return;
-    this.scene?.remove(this.gridHelper);
+    this.workRoot?.remove(this.gridHelper);
     this.gridHelper.geometry.dispose();
     if (Array.isArray(this.gridHelper.material)) {
       for (const mat of this.gridHelper.material) mat.dispose();
@@ -1195,9 +1777,22 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.gridHelper = null;
   }
 
+  private disposeAxesAndDatums(): void {
+    if (this.axesGroup) {
+      this.overlayRoot?.remove(this.axesGroup);
+      disposeGroupResources(this.axesGroup);
+      this.axesGroup = null;
+    }
+    if (this.datumGroup) {
+      this.overlayRoot?.remove(this.datumGroup);
+      disposeGroupResources(this.datumGroup);
+      this.datumGroup = null;
+    }
+  }
+
   private disposeToolMarker(): void {
     if (!this.toolMarker) return;
-    this.scene?.remove(this.toolMarker);
+    this.workRoot?.remove(this.toolMarker);
     disposeGroupResources(this.toolMarker);
     this.toolMarker = null;
   }

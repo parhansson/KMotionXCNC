@@ -5,6 +5,7 @@ import {
   type IgmCycleSpec,
   type IgmDrillCycleSpec,
   type IgmExpr,
+  IgmModalTracker,
   type IgmOp,
   type IgmProgram,
   type IgmStock,
@@ -12,7 +13,9 @@ import {
   type PostCapabilities,
   type RadiusCompMode,
   type SourceRef,
+  getMCodeTiming,
   numExpr,
+  partitionMCodesByTiming,
 } from '@kmxcnc/igm';
 
 export const HEIDENHAIN_KLARTEXT_CAPABILITIES: PostCapabilities = {
@@ -132,6 +135,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
   let lastLinearStartY = 0;
   let lastTangent: { dx: number; dy: number } | null = null;
   let activeCompMode: RadiusCompMode = 'none';
+  let savedMainCompMode: RadiusCompMode | null = null;
   let activeFeedExpr: IgmExpr | undefined;
   let ccX: IgmExpr | undefined;
   let ccY: IgmExpr | undefined;
@@ -157,6 +161,13 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
 
   const pushOp = (op: IgmOp) => {
     activeOpList().push(op);
+  };
+
+  const setCompMode = (comp: RadiusCompMode | undefined, sourceRef: SourceRef) => {
+    if (comp !== undefined && comp !== activeCompMode) {
+      activeCompMode = comp;
+      pushOp({ type: 'radius_comp', mode: comp, sourceRef });
+    }
   };
 
   const evalStatic = (expr: HeidenhainExpr): number => evalIgmExpr(hhExprToIgmExpr(expr), staticQ);
@@ -226,6 +237,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
     comp: RadiusCompMode | undefined,
     feedExpr: IgmExpr | undefined,
     sourceRef: SourceRef,
+    mCodes?: number[],
   ) => {
     const t = lastTangent ?? { dx: 1, dy: 0 };
     const dx = ex - sx;
@@ -247,6 +259,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         axes,
         ...(feedExpr ? { feed: feedExpr } : {}),
         ...(comp !== undefined ? { comp } : {}),
+        ...(mCodes && mCodes.length > 0 ? { mCodes } : {}),
         sourceRef,
       });
       setLinearTangent(sx, sy, ex, ey);
@@ -267,6 +280,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       plane: 'G17',
       ...(feedExpr ? { feed: feedExpr } : {}),
       ...(comp !== undefined ? { comp } : {}),
+      ...(mCodes && mCodes.length > 0 ? { mCodes } : {}),
       sourceRef,
     });
     setArcEndTangent(cx, cy, ex, ey, clockwise);
@@ -805,9 +819,15 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         if (stmt.label === 0) {
           if (currentSub) {
             currentSub.endSourceRef = sourceRef;
+            if (savedMainCompMode !== null) {
+              activeCompMode = savedMainCompMode;
+              savedMainCompMode = null;
+            }
           }
           currentSub = null;
         } else if (!currentSub && hasSubroutineEnd(ast.statements, stmtIdx)) {
+          savedMainCompMode = activeCompMode;
+          activeCompMode = 'none';
           currentSub = { id: stmt.label, body: [], sourceRef };
           subroutines.push(currentSub);
         } else {
@@ -951,9 +971,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
 
       case 'polar_linear': {
         const comp = hhCompToIgm(stmt.comp);
-        if (comp !== undefined) {
-          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
-        }
+        setCompMode(comp, sourceRef);
         const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         pushOp({
           type: 'polar_linear',
@@ -980,9 +998,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
 
       case 'polar_arc': {
         const comp = hhCompToIgm(stmt.comp);
-        if (comp !== undefined) {
-          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
-        }
+        setCompMode(comp, sourceRef);
         const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         pushOp({
           type: 'polar_arc',
@@ -1006,10 +1022,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
 
       case 'linear': {
         const comp = hhCompToIgm(stmt.comp);
-        if (comp !== undefined) {
-          activeCompMode = comp;
-          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
-        }
+        setCompMode(comp, sourceRef);
         if (!stmt.fMax && stmt.feedRate) {
           activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         }
@@ -1097,10 +1110,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       case 'tangential_arc': {
         pendingCorner = null;
         const comp = hhCompToIgm(stmt.comp);
-        if (comp !== undefined) {
-          activeCompMode = comp;
-          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
-        }
+        setCompMode(comp, sourceRef);
         if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         const { prevX, prevY, nextX, nextY } = updateCurXY(
           stmt.x,
@@ -1111,6 +1121,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         const zSpec: IgmAxisExpr | undefined = stmt.z
           ? { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incremental.z) }
           : undefined;
+        const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         emitTangentialArcTo(
           prevX,
           prevY,
@@ -1120,6 +1131,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           comp,
           stmt.feedRate ? hhExprToIgmExpr(stmt.feedRate) : undefined,
           sourceRef,
+          nonCycleMCodes,
         );
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
           emitActiveCycle(sourceRef);
@@ -1130,10 +1142,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       case 'polar_tangential_arc': {
         pendingCorner = null;
         const comp = hhCompToIgm(stmt.comp);
-        if (comp !== undefined) {
-          activeCompMode = comp;
-          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
-        }
+        setCompMode(comp, sourceRef);
         if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         const sx = numX;
         const sy = numY;
@@ -1158,6 +1167,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         const zSpec: IgmAxisExpr | undefined = stmt.z
           ? { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incrementalZ) }
           : undefined;
+        const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         emitTangentialArcTo(
           sx,
           sy,
@@ -1167,6 +1177,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           comp,
           stmt.feedRate ? hhExprToIgmExpr(stmt.feedRate) : undefined,
           sourceRef,
+          nonCycleMCodes,
         );
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
           emitActiveCycle(sourceRef);
@@ -1177,6 +1188,8 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       case 'approach': {
         pendingCorner = null;
         const comp = hhCompToIgm(stmt.comp);
+        const prevCompMode = activeCompMode;
+        const compChanged = comp !== undefined && comp !== prevCompMode;
         if (comp !== undefined) activeCompMode = comp;
         if (!stmt.fMax && stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         const feedExpr = !stmt.fMax && stmt.feedRate ? hhExprToIgmExpr(stmt.feedRate) : undefined;
@@ -1211,7 +1224,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
             },
             sourceRef,
           });
-          if (comp !== undefined) {
+          if (compChanged) {
             pushOp({ type: 'radius_comp', mode: comp, sourceRef });
           }
           pushOp({
@@ -1247,11 +1260,11 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
               },
               sourceRef,
             });
-            if (comp !== undefined) {
+            if (compChanged) {
               pushOp({ type: 'radius_comp', mode: comp, sourceRef });
             }
           } else {
-            if (comp !== undefined) {
+            if (compChanged) {
               pushOp({ type: 'radius_comp', mode: comp, sourceRef });
             }
             pushOp({
@@ -1308,8 +1321,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           const len = stmt.len ? Math.abs(evalStatic(stmt.len)) : 5;
           const ex = stmt.mode === 'LT' ? numX + u.dx * len : numX + nx * len;
           const ey = stmt.mode === 'LT' ? numY + u.dy * len : numY + ny * len;
-          activeCompMode = 'none';
-          pushOp({ type: 'radius_comp', mode: 'none', sourceRef });
+          setCompMode('none', sourceRef);
           pushOp({
             type: stmt.fMax ? 'rapid' : 'linear',
             axes: {
@@ -1351,8 +1363,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
             ...(feedExpr ? { feed: feedExpr } : {}),
             sourceRef,
           });
-          activeCompMode = 'none';
-          pushOp({ type: 'radius_comp', mode: 'none', sourceRef });
+          setCompMode('none', sourceRef);
 
           if (stmt.mode === 'LCT' && (stmt.x || stmt.y)) {
             const tx = stmt.x
@@ -1395,10 +1406,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       case 'arc': {
         pendingCorner = null;
         const comp = hhCompToIgm(stmt.comp);
-        if (comp !== undefined) {
-          activeCompMode = comp;
-          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
-        }
+        setCompMode(comp, sourceRef);
         if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
         for (const ax of ['x', 'y', 'z'] as const) {
@@ -1417,6 +1425,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           stmt.incremental.y,
         );
         setArcEndTangent(numCcX, numCcY, nextX, nextY, stmt.dr === '-');
+        const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         pushOp({
           type: 'arc',
           axes,
@@ -1429,6 +1438,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           plane: 'G17',
           ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
           ...(comp !== undefined ? { comp } : {}),
+          ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
           sourceRef,
         });
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
@@ -1440,10 +1450,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       case 'arc_radius': {
         pendingCorner = null;
         const comp = hhCompToIgm(stmt.comp);
-        if (comp !== undefined) {
-          activeCompMode = comp;
-          pushOp({ type: 'radius_comp', mode: comp, sourceRef });
-        }
+        setCompMode(comp, sourceRef);
         if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
         for (const ax of ['x', 'y', 'z'] as const) {
@@ -1475,6 +1482,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           const cy = (prevY + nextY) / 2 + (sign * chordDx * h) / chordLen;
           setArcEndTangent(cx, cy, nextX, nextY, stmt.dr === '-');
         }
+        const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
         pushOp({
           type: 'arc',
           axes,
@@ -1484,6 +1492,7 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
           plane: 'G17',
           ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
           ...(comp !== undefined ? { comp } : {}),
+          ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
           sourceRef,
         });
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
@@ -1508,7 +1517,12 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         } else if (stmt.code === 9) {
           pushOp({ type: 'coolant', mode: 'off', sourceRef });
         } else {
-          pushOp({ type: 'm_code', code: stmt.code, sourceRef });
+          pushOp({
+            type: 'm_code',
+            code: stmt.code,
+            timing: getMCodeTiming(stmt.code, 'heidenhain'),
+            sourceRef,
+          });
         }
         break;
 
@@ -1650,6 +1664,7 @@ export function emitHeidenhainFromProgram(
     );
   }
 
+  const modal = new IgmModalTracker({ units: program.units });
   let activeComp: RadiusComp = 'R0';
   let currentDistMode: 'absolute' | 'incremental' = 'absolute';
   let curX = 0;
@@ -1657,6 +1672,27 @@ export function emitHeidenhainFromProgram(
   let curZ = 0;
   let mainEnded = false;
   const staticParams: Record<string, number> = {};
+
+  const formatFeedWord = (feed: IgmExpr | undefined): string | null => {
+    if (!feed) return null;
+    const feedStr = formatHhUnsigned(feed, uFmt);
+    return modal.trackFeed(feedStr) ? `F${feedStr}` : null;
+  };
+
+  const appendMotionMCodes = (
+    parts: Array<string | null>,
+    mCodes: readonly number[] | undefined,
+    isSub: boolean,
+  ) => {
+    if (!mCodes || mCodes.length === 0) return;
+    const { before, during, after } = partitionMCodesByTiming(mCodes, 'heidenhain');
+    for (const m of [...before, ...during, ...after]) {
+      if (!isSub && (m === 2 || m === 30)) mainEnded = true;
+      if (modal.shouldEmitMCode(m)) {
+        parts.push(`M${m}`);
+      }
+    }
+  };
 
   const emitParamAssign = (target: number | string, expr: IgmExpr, srcLine?: number) => {
     const q = `Q${target}`;
@@ -1710,31 +1746,49 @@ export function emitHeidenhainFromProgram(
       switch (op.type) {
         case 'distance_mode':
           currentDistMode = op.mode;
+          modal.commitDistanceMode(op.mode);
           break;
         case 'radius_comp':
           activeComp = igmCompToHh(op.mode);
+          modal.commitRadiusComp(op.mode);
           break;
         case 'tool_change': {
           const parts: Array<string | null> = ['TOOL CALL', String(op.tool), 'Z'];
-          if (op.spindleSpeed) parts.push(`S${formatHhUnsigned(op.spindleSpeed, uFmt)}`);
-          if (op.feed) parts.push(`F${formatHhUnsigned(op.feed, uFmt)}`);
+          if (op.spindleSpeed) {
+            const sStr = formatHhUnsigned(op.spindleSpeed, uFmt);
+            parts.push(`S${sStr}`);
+            modal.commitSpindleSpeed(sStr);
+          }
+          if (op.feed) {
+            const fStr = formatHhUnsigned(op.feed, uFmt);
+            parts.push(`F${fStr}`);
+            modal.commitFeed(fStr);
+          }
+          modal.commitTool(op.tool);
           writer.writeBlock(parts, srcLine);
           break;
         }
-        case 'spindle':
-          if (op.state === 'off') {
-            writer.writeLine('M5', srcLine);
-          } else {
-            writer.writeLine(op.state === 'cw' ? 'M3' : 'M4', srcLine);
+        case 'spindle': {
+          const speedStr = op.speed ? formatHhUnsigned(op.speed, uFmt) : undefined;
+          if (modal.trackSpindle(op.state, speedStr)) {
+            if (op.state === 'off') {
+              writer.writeLine('M5', srcLine);
+            } else {
+              writer.writeLine(op.state === 'cw' ? 'M3' : 'M4', srcLine);
+            }
           }
           break;
+        }
         case 'param_assign':
           emitParamAssign(op.target, op.expr, srcLine);
           staticParams[String(op.target)] = evalIgmExpr(op.expr, staticParams);
           break;
         case 'rapid':
         case 'linear': {
-          if (op.comp !== undefined) activeComp = igmCompToHh(op.comp);
+          if (op.comp !== undefined) {
+            activeComp = igmCompToHh(op.comp);
+            modal.commitRadiusComp(op.comp);
+          }
           const parts: Array<string | null> = ['L'];
           for (const ax of AXIS_ORDER) {
             const spec = op.axes[ax];
@@ -1750,20 +1804,18 @@ export function emitHeidenhainFromProgram(
           parts.push(activeComp);
           if (op.type === 'rapid') {
             parts.push('FMAX');
-          } else if (op.feed) {
-            parts.push(`F${formatHhUnsigned(op.feed, uFmt)}`);
+          } else {
+            parts.push(formatFeedWord(op.feed));
           }
-          if (op.mCodes) {
-            for (const m of op.mCodes) {
-              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
-              parts.push(`M${m}`);
-            }
-          }
+          appendMotionMCodes(parts, op.mCodes, isSub);
           writer.writeBlock(parts, srcLine);
           break;
         }
         case 'arc': {
-          if (op.comp !== undefined) activeComp = igmCompToHh(op.comp);
+          if (op.comp !== undefined) {
+            activeComp = igmCompToHh(op.comp);
+            modal.commitRadiusComp(op.comp);
+          }
           const dr = op.clockwise ? 'DR-' : 'DR+';
           if (op.centerMode === 'radius' && op.radius) {
             const parts: Array<string | null> = ['CR'];
@@ -1774,7 +1826,8 @@ export function emitHeidenhainFromProgram(
               parts.push(`${isInc ? 'I' : ''}${ax.toUpperCase()}${formatHhAtom(spec.value, sFmt)}`);
             }
             parts.push(`R${formatHhAtom(op.radius, sFmt)}`, dr, activeComp);
-            if (op.feed) parts.push(`F${formatHhUnsigned(op.feed, uFmt)}`);
+            parts.push(formatFeedWord(op.feed));
+            appendMotionMCodes(parts, op.mCodes, isSub);
             writer.writeBlock(parts, srcLine);
           } else {
             let cx = curX;
@@ -1796,7 +1849,8 @@ export function emitHeidenhainFromProgram(
               parts.push(`${isInc ? 'I' : ''}${ax.toUpperCase()}${formatHhAtom(spec.value, sFmt)}`);
             }
             parts.push(dr, activeComp);
-            if (op.feed) parts.push(`F${formatHhUnsigned(op.feed, uFmt)}`);
+            parts.push(formatFeedWord(op.feed));
+            appendMotionMCodes(parts, op.mCodes, isSub);
             writer.writeBlock(parts, srcLine);
           }
 
@@ -2100,7 +2154,7 @@ export function emitHeidenhainFromProgram(
           if (!isSub && (op.code === 2 || op.code === 30)) {
             mainEnded = true;
             writer.writeLine(`M${op.code}`, srcLine);
-          } else {
+          } else if (modal.shouldEmitMCode(op.code)) {
             writer.writeLine(`M${op.code}`, srcLine);
           }
           break;
@@ -2121,7 +2175,10 @@ export function emitHeidenhainFromProgram(
           break;
         }
         case 'polar_linear': {
-          if (op.comp !== undefined) activeComp = igmCompToHh(op.comp);
+          if (op.comp !== undefined) {
+            activeComp = igmCompToHh(op.comp);
+            modal.commitRadiusComp(op.comp);
+          }
           const parts: Array<string | null> = ['LP'];
           if (op.radius) {
             parts.push(`${op.radius.incremental ? 'I' : ''}PR${formatHhAtom(op.radius.value, sFmt)}`);
@@ -2136,20 +2193,18 @@ export function emitHeidenhainFromProgram(
           parts.push(activeComp);
           if (op.rapid) {
             parts.push('FMAX');
-          } else if (op.feed) {
-            parts.push(`F${formatHhUnsigned(op.feed, uFmt)}`);
+          } else {
+            parts.push(formatFeedWord(op.feed));
           }
-          if (op.mCodes) {
-            for (const m of op.mCodes) {
-              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
-              parts.push(`M${m}`);
-            }
-          }
+          appendMotionMCodes(parts, op.mCodes, isSub);
           writer.writeBlock(parts, srcLine);
           break;
         }
         case 'polar_arc': {
-          if (op.comp !== undefined) activeComp = igmCompToHh(op.comp);
+          if (op.comp !== undefined) {
+            activeComp = igmCompToHh(op.comp);
+            modal.commitRadiusComp(op.comp);
+          }
           const parts: Array<string | null> = ['CP'];
           if (op.angle) {
             parts.push(`${op.angle.incremental ? 'I' : ''}PA${formatHhAtom(op.angle.value, sFmt)}`);
@@ -2159,15 +2214,8 @@ export function emitHeidenhainFromProgram(
             parts.push(`${zInc ? 'I' : ''}Z${formatHhAtom(op.z.value, sFmt)}`);
           }
           parts.push(op.clockwise ? 'DR-' : 'DR+', activeComp);
-          if (op.feed) {
-            parts.push(`F${formatHhUnsigned(op.feed, uFmt)}`);
-          }
-          if (op.mCodes) {
-            for (const m of op.mCodes) {
-              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
-              parts.push(`M${m}`);
-            }
-          }
+          parts.push(formatFeedWord(op.feed));
+          appendMotionMCodes(parts, op.mCodes, isSub);
           writer.writeBlock(parts, srcLine);
           break;
         }
@@ -2236,12 +2284,14 @@ export function emitHeidenhainFromProgram(
           break;
         }
         case 'coolant': {
-          if (op.mode === 'flood') {
-            writer.writeLine('M8', srcLine);
-          } else if (op.mode === 'mist') {
-            writer.writeLine('M7', srcLine);
-          } else {
-            writer.writeLine('M9', srcLine);
+          if (modal.trackCoolant(op.mode)) {
+            if (op.mode === 'flood') {
+              writer.writeLine('M8', srcLine);
+            } else if (op.mode === 'mist') {
+              writer.writeLine('M7', srcLine);
+            } else {
+              writer.writeLine('M9', srcLine);
+            }
           }
           break;
         }
@@ -2259,6 +2309,7 @@ export function emitHeidenhainFromProgram(
   }
 
   for (const sub of program.subroutines) {
+    modal.resetForSubroutine();
     const lblStr = typeof sub.id === 'number' ? String(sub.id) : `"${sub.id}"`;
     writer.writeLine(`LBL ${lblStr}`, getSourceLine(sub.sourceRef));
     emitOpList(sub.body, true);

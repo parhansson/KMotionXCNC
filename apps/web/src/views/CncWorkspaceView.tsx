@@ -14,6 +14,7 @@ import {
   getKinematicsLinkSegments,
   getKinematicsModel,
   getKinematicsToolPose,
+  resolveCoordinateSystem,
   type FixtureName,
 } from '@kmxcnc/cnc-core';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
@@ -138,7 +139,12 @@ const JogDockPanel: React.FC<{ profileId: UiProfileId; touchMode?: boolean }> = 
   const { controller, keyboardEnabled, setKeyboardEnabled } = useCncRuntime();
   const profile = UI_PROFILES[profileId];
   const machineState = useCncStore((s) => s.machineState);
+  const machineConfig = useCncStore((s) => s.machineConfig);
   const canJog = canExecute(machineState, 'jog');
+  const coordinateSystem = useMemo(
+    () => resolveCoordinateSystem(machineConfig?.coordinateSystem),
+    [machineConfig?.coordinateSystem],
+  );
 
   const handleStartJog = (axis: AxisKey, dir: 1 | -1, fast: boolean) => {
     const speed = (fast ? 6000 : 2000) * dir;
@@ -154,6 +160,7 @@ const JogDockPanel: React.FC<{ profileId: UiProfileId; touchMode?: boolean }> = 
       onStartContinuousJog={handleStartJog}
       onStopContinuousJog={(axis) => void controller.stopJog(axis)}
       onStepJog={(axis, deltaMm) => void controller.stepJog(axis, deltaMm)}
+      coordinateSystem={coordinateSystem}
       touchMode={touchMode}
     />
   );
@@ -168,12 +175,41 @@ const ViewerDockPanel: React.FC<{
   const profile = UI_PROFILES[profileId];
   const [rotary, setRotary] = useState(profile.defaultRotary4thAxis);
   const [activeToolMesh, setActiveToolMesh] = useState<MeshGeometryData | null>(null);
-  const workPos = useCncStore((s) => s.dro.workPos);
+  const dro = useCncStore((s) => s.dro);
+  const workPos = dro.workPos;
+  const machinePos = dro.machinePos;
+  const machineConfig = useCncStore((s) => s.machineConfig);
   const displayUnit = useCncStore((s) => s.displayUnit);
   const kinematics = useCncStore((s) => s.kinematics);
   const gcode = useCncStore((s) => s.gcode);
   const machineState = useCncStore((s) => s.machineState);
   const isRunning = machineState === 'running' || machineState === 'simulating';
+
+  const coordinateSystem = useMemo(
+    () => resolveCoordinateSystem(machineConfig?.coordinateSystem),
+    [machineConfig?.coordinateSystem],
+  );
+
+  const datumInfo = useMemo(
+    () => ({
+      workLabel: dro.fixture || 'G54',
+      machineZeroInWork: {
+        x: workPos.X - machinePos.X,
+        y: workPos.Y - machinePos.Y,
+        z: workPos.Z - machinePos.Z,
+      },
+      visible: true,
+    }),
+    [
+      dro.fixture,
+      workPos.X,
+      workPos.Y,
+      workPos.Z,
+      machinePos.X,
+      machinePos.Y,
+      machinePos.Z,
+    ],
+  );
 
   // Auto-load 3D tool mesh from data/ToolImages/<shapeFile> for the active tool
   const activeShapeFile = activeTool?.shapeFile?.trim() ?? '';
@@ -287,6 +323,8 @@ const ViewerDockPanel: React.FC<{
       hasRadiusComp={hasRadiusComp}
       compWarnings={compWarnings}
       machineBounds={machineBounds}
+      coordinateSystem={coordinateSystem}
+      datumInfo={datumInfo}
       toolPosition={toolPose.tip}
       toolAxis={toolPose.axis}
       kinematics={kinematics}

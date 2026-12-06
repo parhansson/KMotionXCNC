@@ -999,4 +999,147 @@ describe('@kmxcnc/cam-engine IgmProgram (structured IR, evaluator, lowering, RS2
     // Only the single G1 X5 Y5 move should exist (G52/G92 must not emit extra motion ops)
     expect(datumProg.main.filter((op) => op.type === 'rapid' || op.type === 'linear')).toHaveLength(1);
   });
+
+  it('suppresses redundant modal words (G42/G41/G40, G21/G17/G90, F, M3/M8) and resets modals at subroutine boundaries', () => {
+    const prog: IgmProgram = {
+      version: 1,
+      name: 'MODAL_DEDUP_TEST',
+      units: 'mm',
+      main: [
+        { type: 'units', unit: 'mm' },
+        { type: 'plane', plane: 'G17' },
+        { type: 'distance_mode', mode: 'absolute' },
+        { type: 'tool_change', tool: 1, spindleSpeed: numExpr(2500), feed: numExpr(300) },
+        { type: 'spindle', state: 'cw', speed: numExpr(2500) },
+        { type: 'coolant', mode: 'flood' },
+        { type: 'coolant', mode: 'flood' },
+        { type: 'radius_comp', mode: 'right' },
+        {
+          type: 'linear',
+          axes: { x: { value: numExpr(10), incremental: false } },
+          feed: numExpr(300),
+          mCodes: [3, 8],
+        },
+        { type: 'radius_comp', mode: 'right' },
+        {
+          type: 'linear',
+          axes: { x: { value: numExpr(20), incremental: false } },
+          feed: numExpr(300),
+          mCodes: [3],
+        },
+        { type: 'radius_comp', mode: 'left' },
+        { type: 'radius_comp', mode: 'left' },
+        {
+          type: 'linear',
+          axes: { y: { value: numExpr(15), incremental: false } },
+          feed: numExpr(450),
+        },
+        { type: 'radius_comp', mode: 'none' },
+        { type: 'radius_comp', mode: 'none' },
+        { type: 'sub_call', target: 200 },
+        { type: 'm_code', code: 30 },
+      ],
+      subroutines: [
+        {
+          id: 200,
+          body: [
+            { type: 'radius_comp', mode: 'right' },
+            {
+              type: 'linear',
+              axes: { x: { value: numExpr(5), incremental: false } },
+              feed: numExpr(450),
+              mCodes: [3],
+            },
+            { type: 'radius_comp', mode: 'none' },
+          ],
+        },
+      ],
+    };
+
+    const emitted = emitRs274FromProgram(prog);
+    expect(emitted.warnings).toHaveLength(0);
+
+    const [mainPart, subPart] = emitted.code.split('O200');
+    expect(mainPart).toBeDefined();
+    expect(subPart).toBeDefined();
+
+    // Header emits G21, G90, G17 once; redundant ops in main are suppressed
+    expect(mainPart!.match(/\bG21\b/g)).toHaveLength(1);
+    expect(mainPart!.match(/\bG17\b/g)).toHaveLength(1);
+    expect(mainPart!.match(/\bG90\b/g)).toHaveLength(1);
+
+    // G42, G41, G40 each emitted once in main (no redundant repeats)
+    expect(mainPart!.match(/\bG42\b/g)).toHaveLength(1);
+    expect(mainPart!.match(/\bG41\b/g)).toHaveLength(1);
+    expect(mainPart!.match(/\bG40\b/g)).toHaveLength(1);
+
+    // M3 emitted only once (from tool_change S2500 M3), not repeated on spindle/linear ops
+    expect(mainPart!.match(/\bM3\b/g)).toHaveLength(1);
+    // M8 emitted only once
+    expect(mainPart!.match(/\bM8\b/g)).toHaveLength(1);
+    // F300 emitted once (from tool_change), not repeated on linear moves; F450 emitted once on change
+    expect(mainPart!.match(/\bF300\b/g)).toHaveLength(1);
+    expect(mainPart!.match(/\bF450\b/g)).toHaveLength(1);
+
+    // Subroutine resets volatile modals so O200 is self-contained (re-emits G42, M3, F450, G40)
+    expect(subPart!.match(/\bG42\b/g)).toHaveLength(1);
+    expect(subPart!.match(/\bM3\b/g)).toHaveLength(1);
+    expect(subPart!.match(/\bF450\b/g)).toHaveLength(1);
+    expect(subPart!.match(/\bG40\b/g)).toHaveLength(1);
+  });
+
+  it('preserves arc.mCodes in parseGcodeToProgram and orders before/during/after M-codes in RS274 output', () => {
+    const gcode = [
+      'G21 G90 G17',
+      'G0 X10 Y0 Z5',
+      'G1 Z-2 F150 M3',
+      'G2 X0 Y10 I-10 J0 F200 M8 M62',
+      'G3 X-10 Y0 I0 J-10 F200 M3 M5',
+      'G0 Z50 M9 M30',
+    ].join('\n');
+
+    const prog = parseGcodeToProgram(gcode);
+    const arcs = prog.main.filter((op) => op.type === 'arc');
+    expect(arcs).toHaveLength(2);
+    expect(arcs[0]!.type === 'arc' && arcs[0]!.mCodes).toEqual([8, 62]);
+    expect(arcs[1]!.type === 'arc' && arcs[1]!.mCodes).toEqual([3, 5]);
+
+    const rapids = prog.main.filter((op) => op.type === 'rapid');
+    expect(rapids).toHaveLength(2);
+    expect(rapids[1]!.type === 'rapid' && rapids[1]!.mCodes).toEqual([9, 30]);
+
+    const emitted = emitRs274FromProgram(prog);
+    expect(emitted.warnings).toHaveLength(0);
+
+    const lines = emitted.code.split('\n').map((l) => l.trim()).filter(Boolean);
+
+    // M3 ('before') appears before the G1 plunge, and is NOT repeated before G3 (already CW)
+    const idxM3 = lines.indexOf('M3');
+    const idxPlunge = lines.findIndex((l) => l.startsWith('G1 Z-2'));
+    expect(idxM3).toBeGreaterThan(-1);
+    expect(idxPlunge).toBeGreaterThan(idxM3);
+    expect(emitted.code.match(/\bM3\b/g)).toHaveLength(1);
+
+    // M8 ('before') appears before G2 arc; M62 ('during') stays on the G2 arc block
+    const idxM8 = lines.indexOf('M8');
+    const idxG2 = lines.findIndex((l) => l.startsWith('G2 X0 Y10'));
+    expect(idxM8).toBeGreaterThan(idxPlunge);
+    expect(idxG2).toBeGreaterThan(idxM8);
+    expect(lines[idxG2]).toContain('M62');
+
+    // M5 ('after') appears after G3 arc; redundant F200 on G3 is suppressed
+    const idxG3 = lines.findIndex((l) => l.startsWith('G3 X-10 Y0'));
+    const idxM5 = lines.indexOf('M5');
+    expect(idxG3).toBeGreaterThan(idxG2);
+    expect(lines[idxG3]).not.toContain('F200');
+    expect(idxM5).toBeGreaterThan(idxG3);
+
+    // Retract G0 Z50 executes before M9 and M30 ('after')
+    const idxRetract = lines.findIndex((l) => l === 'G0 Z50');
+    const idxEnd = lines.findIndex((l) => l.includes('M30'));
+    expect(idxRetract).toBeGreaterThan(idxM5);
+    expect(idxEnd).toBeGreaterThan(idxRetract);
+    expect(lines[idxEnd]).toContain('M9');
+    expect(lines[idxEnd]).toContain('M30');
+  });
 });

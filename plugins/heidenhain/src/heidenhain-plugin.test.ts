@@ -613,4 +613,59 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(reparsed.qParams[1]).toBeCloseTo(15, 6);
     expect(reparsed.qParams[3]).toBeCloseTo(9, 6);
   });
+
+  it('deduplicates modal radius_comp/M3/F and preserves arc mCodes and M30 ordering on a kylskap.h-style program', () => {
+    const src = [
+      '0 BEGIN PGM KYLSKAP MM',
+      '1 TOOL CALL 1 Z S2500',
+      '2 L X+0 Y+0 Z+10 R0 FMAX M3',
+      '3 L Z-2 R0 F100',
+      '4 L X+10 Y+0 RR F100',
+      '5 L X+40 Y+0 RR F100',
+      '6 CC X+40 Y+10',
+      '7 C X+50 Y+10 DR+ RR F100 M3',
+      '8 L X+50 Y+30 RR F100',
+      '9 L X+0 Y+30 R0 F100',
+      '10 L Z+50 R0 FMAX M30',
+      '11 END PGM KYLSKAP MM',
+    ].join('\n');
+
+    const prog = heidenhainAstToProgram(parseHeidenhainToAst(src));
+
+    // Only one radius_comp:'right' on entering RR, and one radius_comp:'none' on returning to R0
+    const compOps = prog.main.filter((op) => op.type === 'radius_comp');
+    expect(compOps.map((op) => (op.type === 'radius_comp' ? op.mode : ''))).toEqual([
+      'right',
+      'none',
+    ]);
+
+    // Non-cycle mCodes preserved on C arc op
+    const arcOp = prog.main.find((op) => op.type === 'arc');
+    expect(arcOp).toBeDefined();
+    if (arcOp && arcOp.type === 'arc') {
+      expect(arcOp.mCodes).toEqual([3]);
+    }
+
+    // Re-emitting Klartext suppresses redundant F100 and redundant M3 on the arc, keeps M30 on retract
+    const emittedHh = emitHeidenhainFromProgram(prog);
+    expect(emittedHh.warnings).toHaveLength(0);
+    const hhM3Matches = emittedHh.code.match(/\bM3\b/g) ?? [];
+    expect(hhM3Matches).toHaveLength(1);
+    const hhF100Matches = emittedHh.code.match(/\bF100\b/g) ?? [];
+    expect(hhF100Matches).toHaveLength(1);
+    expect(emittedHh.code).toContain('L Z+50 R0 FMAX M30');
+
+    // Compiling to RS274: G42 emitted only once, M3 not spammed on arc, M30 stays after G0 Z50
+    const compiled = heidenhainDialect.compileToRs274(src, 'structured');
+    expect(compiled.usedMode).toBe('structured');
+    const g42Matches = compiled.gcode.match(/\bG42\b/g) ?? [];
+    expect(g42Matches).toHaveLength(1);
+    const m3Matches = compiled.gcode.match(/\bM3\b/g) ?? [];
+    expect(m3Matches).toHaveLength(1);
+
+    const g0Z50Idx = compiled.gcode.indexOf('G0 Z50');
+    const m30Idx = compiled.gcode.indexOf('M30');
+    expect(g0Z50Idx).toBeGreaterThan(-1);
+    expect(m30Idx).toBeGreaterThan(g0Z50Idx);
+  });
 });

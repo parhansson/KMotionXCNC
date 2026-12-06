@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { canExecute } from '@kmxcnc/cnc-core';
+import { canExecute, computeMachineBoundsMm, resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { CB_MESSAGEBOX, CB_USER, CB_USER_M_CODE } from '@kmxcnc/kmx-protocol';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
 import { CncProvider, useCncRuntime, useCncStore } from './context/CncContext';
@@ -87,13 +87,11 @@ const AppShell: React.FC = () => {
     window.location.hash = `#/${view}`;
   };
 
-  // Machine work envelope in mm for 3D viewer
-  const machineBounds = useMemo<MachineBounds>(() => {
-    const dimX = machineConfig ? machineConfig.dimX * 25.4 : 300;
-    const dimY = machineConfig ? machineConfig.dimY * 25.4 : 210;
-    const dimZ = machineConfig ? machineConfig.dimZ * 25.4 : 60;
-    return { minX: 0, maxX: dimX, minY: 0, maxY: dimY, minZ: -dimZ, maxZ: 20 };
-  }, [machineConfig]);
+  // Machine work envelope in mm (in Machine G53 coordinates) for 3D viewer
+  const machineBounds = useMemo<MachineBounds>(
+    () => computeMachineBoundsMm(machineConfig),
+    [machineConfig],
+  );
 
   // Map CncCore ControlMessage -> CallbackModal item
   const modalCallback = useMemo<PendingCallbackItem | null>(() => {
@@ -163,6 +161,7 @@ const AppShell: React.FC = () => {
       dimX: machineConfig?.dimX ?? 300 / 25.4,
       dimY: machineConfig?.dimY ?? 210 / 25.4,
       dimZ: machineConfig?.dimZ ?? 60 / 25.4,
+      coordinateSystem: resolveCoordinateSystem(machineConfig?.coordinateSystem),
       axes: axesMap,
       tplanner: {
         breakangle: machineConfig?.tplanner.breakangle ?? 30,
@@ -357,6 +356,7 @@ const AppShell: React.FC = () => {
                   dimX: next.dimX,
                   dimY: next.dimY,
                   dimZ: next.dimZ,
+                  coordinateSystem: next.coordinateSystem,
                   axes: updatedAxes,
                   tplanner: { ...machineConfig.tplanner, ...next.tplanner },
                   actions: next.actions.map(toSavedAction),

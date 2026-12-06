@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Axis3d,
   Box,
   Compass,
   Cuboid,
@@ -32,6 +33,8 @@ import {
   type StockSimWorkerClient,
   type ToolpathRenderer,
   type Vec3,
+  type ViewerCoordinateSystem,
+  type ViewerDatumInfo,
 } from '@kmxcnc/viewer-3d';
 
 type SimQuality = 'fast' | 'high' | 'ultra';
@@ -43,6 +46,8 @@ export interface Viewer3DPanelProps {
   hasRadiusComp?: boolean;
   compWarnings?: string[];
   machineBounds: MachineBounds;
+  coordinateSystem?: ViewerCoordinateSystem;
+  datumInfo?: ViewerDatumInfo;
   toolPosition: Vec3;
   toolAxis?: Vec3 | null;
   kinematics?: StockSimKinematicsOptions | null;
@@ -89,6 +94,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   hasRadiusComp = false,
   compWarnings = [],
   machineBounds,
+  coordinateSystem,
+  datumInfo,
   toolPosition,
   toolAxis = null,
   kinematics = null,
@@ -124,6 +131,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [rendererEpoch, setRendererEpoch] = useState(0);
 
   // Stock cut simulation & reference 3D model state
+  const [showAxes, setShowAxes] = useState(true);
   const [compViewMode, setCompViewMode] = useState<CompViewMode>('both');
   const [cutSimEnabled, setCutSimEnabled] = useState(false);
   const [simEngineId, setSimEngineId] = useState<StockSimEngineId>('auto');
@@ -368,6 +376,36 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setMachineBounds(machineBounds);
   }, [machineBounds, rendererEpoch]);
 
+  // Coordinate system orientation sync
+  useEffect(() => {
+    if (!coordinateSystem) return;
+    rendererRef.current?.setCoordinateSystem?.(coordinateSystem);
+  }, [
+    coordinateSystem?.xDir,
+    coordinateSystem?.yDir,
+    coordinateSystem?.zDir,
+    coordinateSystem?.primaryPlane,
+    rendererEpoch,
+  ]);
+
+  // Axes & datum visibility toggle
+  useEffect(() => {
+    rendererRef.current?.setAxesVisible?.(showAxes);
+  }, [showAxes, rendererEpoch]);
+
+  // Datum markers (G53 Machine Zero + active Work Coordinate System Zero)
+  useEffect(() => {
+    if (!datumInfo) return;
+    rendererRef.current?.setDatumInfo?.(datumInfo);
+  }, [
+    datumInfo?.workLabel,
+    datumInfo?.machineZeroInWork.x,
+    datumInfo?.machineZeroInWork.y,
+    datumInfo?.machineZeroInWork.z,
+    datumInfo?.visible,
+    rendererEpoch,
+  ]);
+
   // Select which IGM document to render in 3D based on radius compensation view mode
   const displayIgm = useMemo<IgmDocument | null>(() => {
     if (!igm) return null;
@@ -391,7 +429,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     const renderer = rendererRef.current;
     if (!renderer || !displayIgm) return;
     const sceneData = tessellateIgm(displayIgm, {
-      arcToleranceMm: 0.25,
+      arcToleranceMm: 0.015,
       rotaryAxisA: rotary4thAxis
         ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
         : { enabled: false, radiusMm: rotaryRadiusMm },
@@ -622,6 +660,21 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         </div>
 
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          {/* Axes & Datum Overlay Toggle */}
+          <button
+            type="button"
+            onClick={() => setShowAxes((v) => !v)}
+            title="Toggle coordinate axes (+X/+Y/+Z) and datum markers (G53 / G54)"
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition ${
+              showAxes
+                ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                : 'border-[var(--border-default)] bg-[var(--bg-panel)]/90 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Axis3d className="h-3.5 w-3.5" />
+            Axes
+          </button>
+
           {/* Cutter Radius Comp View Toggle (Both / Comp / Original) */}
           {hasRadiusComp && (
             <div
@@ -1152,6 +1205,21 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             <span className="h-2 w-2 rounded-full bg-emerald-400" /> Tool
             {activeTool ? ` T${activeTool.number} Ø${activeTool.diameter.toFixed(1)}` : ''}
           </span>
+          {datumInfo && datumInfo.visible !== false && (
+            <span
+              className="hidden items-center gap-1.5 border-l border-[var(--border-subtle)] pl-2.5 font-mono-tabular text-[10px] md:inline-flex"
+              title="Datum origins: Machine Zero (G53) and Active Work Coordinate System Zero"
+            >
+              <span className="inline-flex items-center gap-1 text-amber-400">
+                <span className="h-2 w-2 rounded-full border border-amber-400 bg-amber-400/50" />
+                G53
+              </span>
+              <span className="inline-flex items-center gap-1 text-emerald-400">
+                <span className="h-2 w-2 rounded-full border border-emerald-400 bg-emerald-400/50" />
+                {datumInfo.workLabel}
+              </span>
+            </span>
+          )}
           <span className="hidden items-center gap-1 text-[var(--text-muted)] sm:inline-flex">
             <Layers className="h-3 w-3" /> {segmentCount.toLocaleString()} segs
           </span>

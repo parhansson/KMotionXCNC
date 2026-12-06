@@ -2,11 +2,13 @@ import {
   type AxisName,
   type IgmCycleSpec,
   type IgmExpr,
+  IgmModalTracker,
   type IgmOp,
   type IgmProgram,
   type PostCapabilities,
   type RadiusCompMode,
   documentToFlatProgram,
+  partitionMCodesByTiming,
 } from '@kmxcnc/igm';
 
 export const RS274_KMOTIONX_CAPABILITIES: PostCapabilities = {
@@ -474,21 +476,60 @@ function emitLoweredRs274(
     writer.writeLine(`${regCurZ} = 0`);
   }
 
-  let currentDistMode: 'absolute' | 'incremental' = 'absolute';
-  let activeComp: RadiusCompMode = 'none';
-  let activeRetractMode: 'initial' | 'r_plane' | undefined;
+  const modals = new IgmModalTracker({
+    units: program.units,
+    distanceMode: 'absolute',
+    plane: 'G17',
+    radiusComp: 'none',
+  });
   let curX = 0;
   let curY = 0;
   let curZ = 0;
   let mainEnded = false;
   const staticParams: Record<string, number> = {};
 
+  const getDistMode = (): 'absolute' | 'incremental' =>
+    modals.getState().distanceMode ?? 'absolute';
+
   const emitCompIfChanged = (comp: RadiusCompMode | undefined, srcLine?: number) => {
-    if (comp === undefined || comp === activeComp) return;
+    if (comp === undefined) return;
+    if (!modals.trackRadiusComp(comp)) return;
     if (comp === 'left') writer.writeLine('G41', srcLine);
     else if (comp === 'right') writer.writeLine('G42', srcLine);
     else writer.writeLine('G40', srcLine);
-    activeComp = comp;
+  };
+
+  const partitionAndFilterMCodes = (
+    mCodes: readonly number[] | undefined,
+    isSub: boolean,
+  ): { before: number[]; during: number[]; after: number[] } => {
+    if (!mCodes || mCodes.length === 0) {
+      return { before: [], during: [], after: [] };
+    }
+    const partitioned = partitionMCodesByTiming(mCodes, 'rs274');
+    const filterCodes = (codes: number[]): number[] => {
+      const out: number[] = [];
+      for (const m of codes) {
+        if (!isSub && (m === 2 || m === 30)) mainEnded = true;
+        if (modals.shouldEmitMCode(m)) {
+          out.push(m);
+        }
+      }
+      return out;
+    };
+    return {
+      before: filterCodes(partitioned.before),
+      during: filterCodes(partitioned.during),
+      after: filterCodes(partitioned.after),
+    };
+  };
+
+  const emitMCodesLine = (codes: readonly number[], srcLine?: number) => {
+    if (codes.length === 0) return;
+    writer.writeBlock(
+      codes.map((m) => `M${m}`),
+      srcLine,
+    );
   };
 
   const emitOpList = (ops: IgmOp[], isSub: boolean) => {
@@ -497,26 +538,36 @@ function emitLoweredRs274(
 
       switch (op.type) {
         case 'units':
-          writer.writeLine(op.unit === 'in' ? 'G20' : 'G21', srcLine);
+          if (modals.trackUnits(op.unit)) {
+            writer.writeLine(op.unit === 'in' ? 'G20' : 'G21', srcLine);
+          }
           break;
         case 'plane':
-          writer.writeLine(op.plane, srcLine);
+          if (modals.trackPlane(op.plane)) {
+            writer.writeLine(op.plane, srcLine);
+          }
           break;
         case 'distance_mode':
-          if (op.mode !== currentDistMode) {
+          if (modals.trackDistanceMode(op.mode)) {
             writer.writeLine(op.mode === 'incremental' ? 'G91' : 'G90', srcLine);
-            currentDistMode = op.mode;
           }
           break;
         case 'radius_comp':
-          if (op.mode === 'left') {
-            writer.writeBlock(['G41', op.toolOffset !== undefined ? `D${op.toolOffset}` : null], srcLine);
-          } else if (op.mode === 'right') {
-            writer.writeBlock(['G42', op.toolOffset !== undefined ? `D${op.toolOffset}` : null], srcLine);
-          } else {
-            writer.writeLine('G40', srcLine);
+          if (modals.trackRadiusComp(op.mode, op.toolOffset)) {
+            if (op.mode === 'left') {
+              writer.writeBlock(
+                ['G41', op.toolOffset !== undefined ? `D${op.toolOffset}` : null],
+                srcLine,
+              );
+            } else if (op.mode === 'right') {
+              writer.writeBlock(
+                ['G42', op.toolOffset !== undefined ? `D${op.toolOffset}` : null],
+                srcLine,
+              );
+            } else {
+              writer.writeLine('G40', srcLine);
+            }
           }
-          activeComp = op.mode;
           break;
         case 'tool_change':
           if (typeof op.tool === 'number') {
@@ -524,22 +575,32 @@ function emitLoweredRs274(
           } else {
             writer.writeLine(`(TOOL: ${op.tool.replace(/[()]/g, ' ')})`, srcLine);
           }
+          modals.commitTool(op.tool);
           if (op.spindleSpeed) {
-            writer.writeLine(`S${formatWordVal(op.spindleSpeed, fmt, zeroParam)} M3`, srcLine);
+            const speedStr = formatWordVal(op.spindleSpeed, fmt, zeroParam);
+            writer.writeLine(`S${speedStr} M3`, srcLine);
+            modals.commitSpindle('cw', speedStr);
           }
           if (op.feed) {
-            writer.writeLine(`F${formatWordVal(op.feed, fmt, zeroParam)}`, srcLine);
+            const feedStr = formatWordVal(op.feed, fmt, zeroParam);
+            writer.writeLine(`F${feedStr}`, srcLine);
+            modals.commitFeed(feedStr);
           }
           break;
         case 'spindle':
           if (op.state === 'off') {
-            writer.writeLine('M5', srcLine);
+            if (modals.trackSpindle('off')) {
+              writer.writeLine('M5', srcLine);
+            }
           } else {
-            const m = op.state === 'cw' ? 'M3' : 'M4';
-            writer.writeBlock(
-              [op.speed ? `S${formatWordVal(op.speed, fmt, zeroParam)}` : null, m],
-              srcLine,
-            );
+            const speedStr = op.speed ? formatWordVal(op.speed, fmt, zeroParam) : undefined;
+            const needSpindleM = modals.getState().spindle !== op.state;
+            const needSpeed = speedStr !== undefined && modals.shouldEmitSpindleSpeed(speedStr);
+            if (needSpindleM || needSpeed) {
+              const m = needSpindleM ? (op.state === 'cw' ? 'M3' : 'M4') : null;
+              writer.writeBlock([needSpeed ? `S${speedStr}` : null, m], srcLine);
+              modals.commitSpindle(op.state, speedStr);
+            }
           }
           break;
         case 'param_assign': {
@@ -550,48 +611,54 @@ function emitLoweredRs274(
         }
         case 'rapid':
         case 'linear': {
+          emitCompIfChanged(op.comp, srcLine);
+          const mPart = partitionAndFilterMCodes(op.mCodes, isSub);
+          emitMCodesLine(mPart.before, srcLine);
+
           const entries = AXIS_ORDER.map((ax) => ({ ax, spec: op.axes[ax] })).filter(
             (e) => e.spec !== undefined,
           );
           const wantsInc = entries.some((e) => e.spec?.incremental === true);
           const wantsAbs = entries.some((e) => e.spec?.incremental === false);
+          const curDistMode = getDistMode();
           let switchedMode = false;
-          if (wantsInc && currentDistMode !== 'incremental') {
+          if (wantsInc && curDistMode !== 'incremental') {
             writer.writeLine('G91', srcLine);
-            currentDistMode = 'incremental';
+            modals.commitDistanceMode('incremental');
             switchedMode = true;
-          } else if (wantsAbs && !wantsInc && currentDistMode !== 'absolute') {
+          } else if (wantsAbs && !wantsInc && curDistMode !== 'absolute') {
             writer.writeLine('G90', srcLine);
-            currentDistMode = 'absolute';
+            modals.commitDistanceMode('absolute');
             switchedMode = true;
           }
 
+          const moveDistMode = getDistMode();
           const parts: Array<string | null> = [op.type === 'rapid' ? 'G0' : 'G1'];
           for (const { ax, spec } of entries) {
             if (!spec) continue;
             parts.push(`${ax.toUpperCase()}${formatWordVal(spec.value, fmt, zeroParam)}`);
             const numVal = evalIgmExpr(spec.value, staticParams);
-            const isInc = spec.incremental ?? currentDistMode === 'incremental';
+            const isInc = spec.incremental ?? moveDistMode === 'incremental';
             if (ax === 'x') curX = isInc ? curX + numVal : numVal;
             if (ax === 'y') curY = isInc ? curY + numVal : numVal;
             if (ax === 'z') curZ = isInc ? curZ + numVal : numVal;
           }
           if (op.type === 'linear' && op.feed) {
-            parts.push(`F${formatWordVal(op.feed, fmt, zeroParam)}`);
-          }
-          if (op.mCodes) {
-            for (const m of op.mCodes) {
-              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
-              parts.push(`M${m}`);
+            const feedStr = formatWordVal(op.feed, fmt, zeroParam);
+            if (modals.trackFeed(feedStr)) {
+              parts.push(`F${feedStr}`);
             }
+          }
+          for (const m of mPart.during) {
+            parts.push(`M${m}`);
           }
           writer.writeBlock(parts, srcLine);
 
-          const moveDistMode = currentDistMode;
-          if (switchedMode && currentDistMode === 'incremental') {
+          if (switchedMode && moveDistMode === 'incremental') {
             writer.writeLine('G90', srcLine);
-            currentDistMode = 'absolute';
+            modals.commitDistanceMode('absolute');
           }
+          emitMCodesLine(mPart.after, srcLine);
           if (usesPolar && (op.axes.x || op.axes.y || op.axes.z)) {
             if (op.axes.x) {
               const xv = formatExprRs274(op.axes.x.value, fmt, zeroParam);
@@ -622,6 +689,10 @@ function emitLoweredRs274(
           break;
         }
         case 'arc': {
+          emitCompIfChanged(op.comp, srcLine);
+          const mPart = partitionAndFilterMCodes(op.mCodes, isSub);
+          emitMCodesLine(mPart.before, srcLine);
+
           const cmd = op.clockwise ? 'G2' : 'G3';
           const parts: Array<string | null> = [cmd];
           for (const ax of ['x', 'y', 'z'] as const) {
@@ -648,14 +719,24 @@ function emitLoweredRs274(
             if (op.center.y) parts.push(`J${formatWordVal(op.center.y, fmt, zeroParam)}`);
             if (op.center.z) parts.push(`K${formatWordVal(op.center.z, fmt, zeroParam)}`);
           }
-          if (op.feed) parts.push(`F${formatWordVal(op.feed, fmt, zeroParam)}`);
+          if (op.feed) {
+            const feedStr = formatWordVal(op.feed, fmt, zeroParam);
+            if (modals.trackFeed(feedStr)) {
+              parts.push(`F${feedStr}`);
+            }
+          }
+          for (const m of mPart.during) {
+            parts.push(`M${m}`);
+          }
           writer.writeBlock(parts, srcLine);
+          emitMCodesLine(mPart.after, srcLine);
 
+          const arcDistMode = getDistMode();
           for (const ax of ['x', 'y', 'z'] as const) {
             const spec = op.axes[ax];
             if (!spec) continue;
             const numVal = evalIgmExpr(spec.value, staticParams);
-            const isInc = spec.incremental ?? currentDistMode === 'incremental';
+            const isInc = spec.incremental ?? arcDistMode === 'incremental';
             if (ax === 'x') curX = isInc ? curX + numVal : numVal;
             if (ax === 'y') curY = isInc ? curY + numVal : numVal;
             if (ax === 'z') curZ = isInc ? curZ + numVal : numVal;
@@ -673,9 +754,8 @@ function emitLoweredRs274(
             break;
           }
           const parts: Array<string | null> = [];
-          if (c.retractMode && c.retractMode !== activeRetractMode) {
+          if (c.retractMode && modals.trackRetractMode(c.retractMode)) {
             parts.push(c.retractMode === 'r_plane' ? 'G99' : 'G98');
-            activeRetractMode = c.retractMode;
           }
           if (c.kind === 'peck_drill') {
             parts.push(c.chipBreakOnly ? 'G73' : 'G83');
@@ -709,7 +789,9 @@ function emitLoweredRs274(
           } else if (c.kind === 'bore' && c.dwellSec) {
             parts.push(`P${formatWordVal(c.dwellSec, fmt, zeroParam)}`);
           }
-          parts.push(`F${formatWordVal(c.feed, fmt, zeroParam)}`);
+          const cycleFeedStr = formatWordVal(c.feed, fmt, zeroParam);
+          parts.push(`F${cycleFeedStr}`);
+          modals.commitFeed(cycleFeedStr);
           writer.writeBlock(parts, srcLine);
           writer.writeLine('G80', srcLine);
           break;
@@ -723,11 +805,14 @@ function emitLoweredRs274(
             }
           }
           writer.writeBlock(parts, srcLine);
+          modals.resetForSubroutine();
           break;
         }
         case 'm_code':
           if (!isSub && (op.code === 2 || op.code === 30)) mainEnded = true;
-          writer.writeLine(`M${op.code}`, srcLine);
+          if (modals.shouldEmitMCode(op.code)) {
+            writer.writeLine(`M${op.code}`, srcLine);
+          }
           break;
         case 'comment':
           writer.writeLine(`(${op.text.replace(/[()]/g, ' ').trim()})`, srcLine);
@@ -736,13 +821,15 @@ function emitLoweredRs274(
           writer.writeLine(op.system, srcLine);
           break;
         case 'tool_length_comp':
-          if (op.active) {
-            writer.writeBlock(
-              ['G43', op.offsetIndex !== undefined ? `H${op.offsetIndex}` : null],
-              srcLine,
-            );
-          } else {
-            writer.writeLine('G49', srcLine);
+          if (modals.trackToolLengthComp(op.active, op.offsetIndex)) {
+            if (op.active) {
+              writer.writeBlock(
+                ['G43', op.offsetIndex !== undefined ? `H${op.offsetIndex}` : null],
+                srcLine,
+              );
+            } else {
+              writer.writeLine('G49', srcLine);
+            }
           }
           break;
         case 'home': {
@@ -753,14 +840,15 @@ function emitLoweredRs274(
             : [];
           const wantsInc = entries.some((e) => e.spec?.incremental === true);
           const wantsAbs = entries.some((e) => e.spec?.incremental === false);
+          const curDistMode = getDistMode();
           let switchedMode = false;
-          if (wantsInc && currentDistMode !== 'incremental') {
+          if (wantsInc && curDistMode !== 'incremental') {
             writer.writeLine('G91', srcLine);
-            currentDistMode = 'incremental';
+            modals.commitDistanceMode('incremental');
             switchedMode = true;
-          } else if (wantsAbs && !wantsInc && currentDistMode !== 'absolute') {
+          } else if (wantsAbs && !wantsInc && curDistMode !== 'absolute') {
             writer.writeLine('G90', srcLine);
-            currentDistMode = 'absolute';
+            modals.commitDistanceMode('absolute');
             switchedMode = true;
           }
           const parts: Array<string | null> = [`G${op.reference}`];
@@ -769,9 +857,9 @@ function emitLoweredRs274(
             parts.push(`${ax.toUpperCase()}${formatWordVal(spec.value, fmt, zeroParam)}`);
           }
           writer.writeBlock(parts, srcLine);
-          if (switchedMode && currentDistMode === 'incremental') {
+          if (switchedMode && getDistMode() === 'incremental') {
             writer.writeLine('G90', srcLine);
-            currentDistMode = 'absolute';
+            modals.commitDistanceMode('absolute');
           }
           break;
         }
@@ -779,22 +867,25 @@ function emitLoweredRs274(
           writer.writeLine(`G4 P${formatWordVal(op.seconds, fmt, zeroParam)}`, srcLine);
           break;
         case 'coolant':
-          if (op.mode === 'mist') writer.writeLine('M7', srcLine);
-          else if (op.mode === 'flood') writer.writeLine('M8', srcLine);
-          else writer.writeLine('M9', srcLine);
+          if (modals.trackCoolant(op.mode)) {
+            if (op.mode === 'mist') writer.writeLine('M7', srcLine);
+            else if (op.mode === 'flood') writer.writeLine('M8', srcLine);
+            else writer.writeLine('M9', srcLine);
+          }
           break;
         case 'pole': {
           if (usesPolar) {
+            const poleDistMode = getDistMode();
             if (op.x) {
               const xv = formatExprRs274(op.x.value, fmt, zeroParam);
-              const xInc = op.x.incremental ?? currentDistMode === 'incremental';
+              const xInc = op.x.incremental ?? poleDistMode === 'incremental';
               writer.writeLine(xInc ? `${regPoleX} = [${regCurX} + ${xv}]` : `${regPoleX} = ${xv}`, srcLine);
             } else {
               writer.writeLine(`${regPoleX} = ${regCurX}`, srcLine);
             }
             if (op.y) {
               const yv = formatExprRs274(op.y.value, fmt, zeroParam);
-              const yInc = op.y.incremental ?? currentDistMode === 'incremental';
+              const yInc = op.y.incremental ?? poleDistMode === 'incremental';
               writer.writeLine(yInc ? `${regPoleY} = [${regCurY} + ${yv}]` : `${regPoleY} = ${yv}`, srcLine);
             } else {
               writer.writeLine(`${regPoleY} = ${regCurY}`, srcLine);
@@ -812,6 +903,9 @@ function emitLoweredRs274(
         }
         case 'polar_linear': {
           emitCompIfChanged(op.comp, srcLine);
+          const mPart = partitionAndFilterMCodes(op.mCodes, isSub);
+          emitMCodesLine(mPart.before, srcLine);
+
           if (op.radius) {
             const rv = formatExprRs274(op.radius.value, fmt, zeroParam);
             writer.writeLine(
@@ -830,7 +924,7 @@ function emitLoweredRs274(
           writer.writeLine(`${regCurY} = [${regPoleY} + [${regPolarR} * SIN[${regPolarA}]]]`, srcLine);
           if (op.z) {
             const zv = formatExprRs274(op.z.value, fmt, zeroParam);
-            const zInc = op.z.incremental ?? currentDistMode === 'incremental';
+            const zInc = op.z.incremental ?? getDistMode() === 'incremental';
             writer.writeLine(zInc ? `${regCurZ} = [${regCurZ} + ${zv}]` : `${regCurZ} = ${zv}`, srcLine);
           }
           const parts: Array<string | null> = [op.rapid ? 'G0' : 'G1', `X${regCurX}`, `Y${regCurY}`];
@@ -838,19 +932,23 @@ function emitLoweredRs274(
             parts.push(`Z${regCurZ}`);
           }
           if (!op.rapid && op.feed) {
-            parts.push(`F${formatWordVal(op.feed, fmt, zeroParam)}`);
-          }
-          if (op.mCodes) {
-            for (const m of op.mCodes) {
-              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
-              parts.push(`M${m}`);
+            const feedStr = formatWordVal(op.feed, fmt, zeroParam);
+            if (modals.trackFeed(feedStr)) {
+              parts.push(`F${feedStr}`);
             }
           }
+          for (const m of mPart.during) {
+            parts.push(`M${m}`);
+          }
           writer.writeBlock(parts, srcLine);
+          emitMCodesLine(mPart.after, srcLine);
           break;
         }
         case 'polar_arc': {
           emitCompIfChanged(op.comp, srcLine);
+          const mPart = partitionAndFilterMCodes(op.mCodes, isSub);
+          emitMCodesLine(mPart.before, srcLine);
+
           const cmd = op.clockwise ? 'G2' : 'G3';
           if (op.angle) {
             const av = formatExprRs274(op.angle.value, fmt, zeroParam);
@@ -868,7 +966,7 @@ function emitLoweredRs274(
           writer.writeLine(`${regPolarA} = ${regTargetA}`, srcLine);
           if (op.z) {
             const zv = formatExprRs274(op.z.value, fmt, zeroParam);
-            const zInc = op.z.incremental ?? currentDistMode === 'incremental';
+            const zInc = op.z.incremental ?? getDistMode() === 'incremental';
             writer.writeLine(zInc ? `${regCurZ} = [${regCurZ} + ${zv}]` : `${regCurZ} = ${zv}`, srcLine);
           }
           const parts: Array<string | null> = [cmd, `X${regCurX}`, `Y${regCurY}`];
@@ -877,15 +975,16 @@ function emitLoweredRs274(
           }
           parts.push(`I${regArcI}`, `J${regArcJ}`);
           if (op.feed) {
-            parts.push(`F${formatWordVal(op.feed, fmt, zeroParam)}`);
-          }
-          if (op.mCodes) {
-            for (const m of op.mCodes) {
-              if (!isSub && (m === 2 || m === 30)) mainEnded = true;
-              parts.push(`M${m}`);
+            const feedStr = formatWordVal(op.feed, fmt, zeroParam);
+            if (modals.trackFeed(feedStr)) {
+              parts.push(`F${feedStr}`);
             }
           }
+          for (const m of mPart.during) {
+            parts.push(`M${m}`);
+          }
           writer.writeBlock(parts, srcLine);
+          emitMCodesLine(mPart.after, srcLine);
           break;
         }
         case 'transform':
@@ -916,6 +1015,7 @@ function emitLoweredRs274(
 
   if (program.subroutines.length > 0) {
     for (const sub of program.subroutines) {
+      modals.resetForSubroutine();
       writer.writeLine('');
       writer.writeLine(`O${sub.id}`, getSourceLine(sub.sourceRef));
       emitOpList(sub.body, true);

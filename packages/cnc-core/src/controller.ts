@@ -19,7 +19,7 @@ import {
   type KmxTransport,
 } from '@kmxcnc/kmx-protocol';
 import { canExecute, deriveMachineState, getCommandBlockReason, type CncCommand } from './fsm';
-import { parseMachineConfig, type MachineConfig } from './schemas';
+import { parseMachineConfig, resolveCoordinateSystem, type MachineConfig } from './schemas';
 import {
   createCncStore,
   fixtureIndexToName,
@@ -991,8 +991,8 @@ export function createKeyboardAdapter(
       return;
     }
 
-    const mapping = KEY_TO_JOG[event.key];
-    if (!mapping) return;
+    const baseMapping = KEY_TO_JOG[event.key];
+    if (!baseMapping) return;
     if (event.repeat || heldKeys.has(event.key)) {
       event.preventDefault();
       return;
@@ -1000,9 +1000,31 @@ export function createKeyboardAdapter(
 
     if (!controller.canExecute('jog')) return;
     event.preventDefault();
-    heldKeys.set(event.key, mapping.axis);
-    const speed = (event.shiftKey ? fastSpeed : slowSpeed) * mapping.dir;
-    void controller.startJog(mapping.axis, speed);
+
+    const cs = resolveCoordinateSystem(controller.store.getState().machineConfig?.coordinateSystem);
+    let axis: AxisName = baseMapping.axis;
+    let dir: 1 | -1 = baseMapping.dir;
+
+    if (cs.primaryPlane === 'XZ') {
+      if (baseMapping.axis === 'X') {
+        axis = 'Z';
+        dir = (baseMapping.dir * cs.zDir) as 1 | -1;
+      } else if (baseMapping.axis === 'Y') {
+        axis = 'X';
+        dir = (baseMapping.dir * cs.xDir) as 1 | -1;
+      } else if (baseMapping.axis === 'Z') {
+        axis = 'Y';
+        dir = (baseMapping.dir * cs.yDir) as 1 | -1;
+      }
+    } else {
+      if (baseMapping.axis === 'X') dir = (baseMapping.dir * cs.xDir) as 1 | -1;
+      else if (baseMapping.axis === 'Y') dir = (baseMapping.dir * cs.yDir) as 1 | -1;
+      else if (baseMapping.axis === 'Z') dir = (baseMapping.dir * cs.zDir) as 1 | -1;
+    }
+
+    heldKeys.set(event.key, axis);
+    const speed = (event.shiftKey ? fastSpeed : slowSpeed) * dir;
+    void controller.startJog(axis, speed);
   };
 
   const onKeyUp = (event: KeyboardEvent) => {

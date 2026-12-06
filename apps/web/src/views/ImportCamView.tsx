@@ -38,8 +38,9 @@ import {
   LaserPostAssistant,
   loadLaserMaterials,
 } from '../components/cam/LaserPostAssistant';
+import { resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
-import { useCncRuntime } from '../context/CncContext';
+import { useCncRuntime, useCncStore } from '../context/CncContext';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
 
 const SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="120mm" height="80mm">
@@ -155,6 +156,11 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   onSendMdi,
 }) => {
   const { controller, pluginRegistry } = useCncRuntime();
+  const rawCoordinateSystem = useCncStore((s) => s.machineConfig?.coordinateSystem);
+  const coordinateSystem = useMemo(
+    () => resolveCoordinateSystem(rawCoordinateSystem),
+    [rawCoordinateSystem],
+  );
   const postProcessors = useMemo(() => collectPostProcessors(pluginRegistry), [pluginRegistry]);
   const [sourceName, setSourceName] = useState('sample-bracket.svg');
   const [sourceFormat, setSourceFormat] = useState<'svg' | 'dxf' | 'gcode' | 'pdf' | 'dialect'>('svg');
@@ -1157,6 +1163,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           <Viewer3DPanel
             igm={previewIgm}
             machineBounds={machineBounds}
+            coordinateSystem={coordinateSystem}
             toolPosition={{ x: 0, y: 0, z: 0 }}
             highlight={null}
             theme={theme}

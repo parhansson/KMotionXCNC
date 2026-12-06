@@ -106,10 +106,183 @@ export const MachineActionSchema = z
     icon: z.string().optional(),
     color: z.string().optional(),
     tooltip: z.string().optional(),
+    /** Execution timing relative to motion in the same block */
+    timing: z.enum(['before', 'during', 'after']).optional(),
   })
   .passthrough();
 
 export type MachineActionConfig = z.infer<typeof MachineActionSchema>;
+
+export const CoordinateSystemPresetSchema = z.enum([
+  'mill-xy',
+  'laser-top-left',
+  'lathe-xz',
+  'custom',
+]);
+
+export type CoordinateSystemPreset = z.infer<typeof CoordinateSystemPresetSchema>;
+
+export const AxisDirectionSchema = z.union([z.literal(1), z.literal(-1)]);
+export type AxisDirection = z.infer<typeof AxisDirectionSchema>;
+
+export const OriginCornerSchema = z.enum([
+  'front-left',
+  'rear-left',
+  'rear-right',
+  'front-right',
+  'center',
+]);
+export type OriginCorner = z.infer<typeof OriginCornerSchema>;
+
+export const CoordinateSystemSchema = z
+  .object({
+    preset: CoordinateSystemPresetSchema.default('mill-xy'),
+    /** +1 = +X moves right (operator view), -1 = +X moves left */
+    xDir: AxisDirectionSchema.default(1),
+    /** +1 = +Y moves away from operator (back), -1 = +Y moves toward operator (front) */
+    yDir: AxisDirectionSchema.default(1),
+    /** +1 = +Z moves up, -1 = +Z moves down */
+    zDir: AxisDirectionSchema.default(1),
+    /** Primary working plane: XY for mills/routers/lasers, XZ for lathes */
+    primaryPlane: z.enum(['XY', 'XZ']).default('XY'),
+    /** Where Machine Zero (G53 0,0) sits relative to the XY work table */
+    originCorner: OriginCornerSchema.default('front-left'),
+    /** Where Machine Z=0 sits relative to Z travel ('top' => Z goes negative downward) */
+    zOrigin: z.enum(['top', 'bottom']).default('top'),
+  })
+  .passthrough();
+
+export type CoordinateSystemConfig = z.infer<typeof CoordinateSystemSchema>;
+
+export const COORDINATE_SYSTEM_PRESETS: Record<
+  Exclude<CoordinateSystemPreset, 'custom'>,
+  CoordinateSystemConfig
+> = {
+  'mill-xy': {
+    preset: 'mill-xy',
+    xDir: 1,
+    yDir: 1,
+    zDir: 1,
+    primaryPlane: 'XY',
+    originCorner: 'front-left',
+    zOrigin: 'top',
+  },
+  'laser-top-left': {
+    preset: 'laser-top-left',
+    xDir: 1,
+    yDir: -1,
+    zDir: 1,
+    primaryPlane: 'XY',
+    originCorner: 'rear-left',
+    zOrigin: 'bottom',
+  },
+  'lathe-xz': {
+    preset: 'lathe-xz',
+    xDir: 1,
+    yDir: 1,
+    zDir: 1,
+    primaryPlane: 'XZ',
+    originCorner: 'front-left',
+    zOrigin: 'bottom',
+  },
+};
+
+export function resolveCoordinateSystem(
+  cs?: Partial<CoordinateSystemConfig> | null,
+): CoordinateSystemConfig {
+  const base =
+    cs?.preset && cs.preset !== 'custom'
+      ? COORDINATE_SYSTEM_PRESETS[cs.preset]
+      : COORDINATE_SYSTEM_PRESETS['mill-xy'];
+  return {
+    preset: cs?.preset ?? base.preset,
+    xDir: cs?.xDir ?? base.xDir,
+    yDir: cs?.yDir ?? base.yDir,
+    zDir: cs?.zDir ?? base.zDir,
+    primaryPlane: cs?.primaryPlane ?? base.primaryPlane,
+    originCorner: cs?.originCorner ?? base.originCorner,
+    zOrigin: cs?.zOrigin ?? base.zOrigin,
+  };
+}
+
+export interface MachineEnvelopeBoundsMm {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/**
+ * Computes the physical machine work envelope in mm (in Machine G53 coordinates)
+ * from soft limits when configured, or from dimX/dimY/dimZ + coordinateSystem.
+ */
+export function computeMachineBoundsMm(
+  machineConfig?: Pick<MachineConfig, 'dimX' | 'dimY' | 'dimZ' | 'axes' | 'coordinateSystem'> | null,
+): MachineEnvelopeBoundsMm {
+  const dimX = machineConfig ? machineConfig.dimX * 25.4 : 300;
+  const dimY = machineConfig ? machineConfig.dimY * 25.4 : 210;
+  const dimZ = machineConfig ? machineConfig.dimZ * 25.4 : 60;
+  const cs = resolveCoordinateSystem(machineConfig?.coordinateSystem);
+
+  const findSoftRange = (name: 'X' | 'Y' | 'Z'): [number, number] | null => {
+    const ax = machineConfig?.axes.find((a) => a.name === name);
+    if (
+      ax?.softLimitNeg !== undefined &&
+      ax?.softLimitPos !== undefined &&
+      Math.abs(ax.softLimitNeg) < 1e6 &&
+      Math.abs(ax.softLimitPos) < 1e6 &&
+      ax.softLimitPos > ax.softLimitNeg
+    ) {
+      return [ax.softLimitNeg * 25.4, ax.softLimitPos * 25.4];
+    }
+    return null;
+  };
+
+  let minX: number;
+  let maxX: number;
+  const softX = findSoftRange('X');
+  if (softX) {
+    [minX, maxX] = softX;
+  } else if (cs.originCorner === 'center') {
+    minX = -dimX / 2;
+    maxX = dimX / 2;
+  } else {
+    const originOnLeft = cs.originCorner === 'front-left' || cs.originCorner === 'rear-left';
+    const goesPositive = originOnLeft ? cs.xDir === 1 : cs.xDir === -1;
+    minX = goesPositive ? 0 : -dimX;
+    maxX = goesPositive ? dimX : 0;
+  }
+
+  let minY: number;
+  let maxY: number;
+  const softY = findSoftRange('Y');
+  if (softY) {
+    [minY, maxY] = softY;
+  } else if (cs.originCorner === 'center') {
+    minY = -dimY / 2;
+    maxY = dimY / 2;
+  } else {
+    const originOnFront = cs.originCorner === 'front-left' || cs.originCorner === 'front-right';
+    const goesPositive = originOnFront ? cs.yDir === 1 : cs.yDir === -1;
+    minY = goesPositive ? 0 : -dimY;
+    maxY = goesPositive ? dimY : 0;
+  }
+
+  let minZ: number;
+  let maxZ: number;
+  const softZ = findSoftRange('Z');
+  if (softZ) {
+    [minZ, maxZ] = softZ;
+  } else {
+    const goesPositive = cs.zOrigin === 'bottom' ? cs.zDir === 1 : cs.zDir === -1;
+    minZ = goesPositive ? 0 : -dimZ;
+    maxZ = goesPositive ? dimZ : 0;
+  }
+
+  return { minX, maxX, minY, maxY, minZ, maxZ };
+}
 
 export const MachineConfigSchema = z
   .object({
@@ -125,6 +298,8 @@ export const MachineConfigSchema = z
     specialActions: z.array(MachineActionSchema).default([]),
     extendedActions: z.array(MachineActionSchema).default([]),
     userActions: z.array(MachineActionSchema).default([]),
+    /** Machine coordinate system orientation & home origin */
+    coordinateSystem: CoordinateSystemSchema.optional(),
     /** Extensible KMXCNC fields */
     uiProfile: z.string().optional(),
     enabledPlugins: z.array(z.string()).optional(),

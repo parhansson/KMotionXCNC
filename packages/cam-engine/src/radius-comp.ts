@@ -190,31 +190,42 @@ function buildOffsetEntry(
   const usx = rsx / R;
   const usy = rsy / R;
   const Rend = Math.hypot(rex, rey);
+  const effectiveRend = Rend > EPS ? Rend : R;
   const uex = Rend > EPS ? rex / Rend : usx;
   const uey = Rend > EPS ? rey / Rend : usy;
+
+  const lineInfo =
+    seg.sourceRef && 'line' in seg.sourceRef ? `Line ${seg.sourceRef.line}: ` : '';
+
+  if (Rend > EPS && Math.abs(R - Rend) > 0.05) {
+    warnings.push(
+      `${lineInfo}Arc start radius (${R.toFixed(2)} mm) differs from end radius (${Rend.toFixed(2)} mm) — check arc center (CC / I,J).`,
+    );
+  }
 
   // CCW arc: left (+1) is inward (-r), right (-1) is outward (+r)
   // CW arc:  left (+1) is outward (+r), right (-1) is inward (-r)
   const radialSign = (seg.clockwise ? 1 : -1) * side;
-  let rOff = R + radialSign * r;
-  if (rOff < 0.05) {
-    const lineInfo =
-      seg.sourceRef && 'line' in seg.sourceRef ? `Line ${seg.sourceRef.line}: ` : '';
+  let rOffStart = R + radialSign * r;
+  let rOffEnd = effectiveRend + radialSign * r;
+  if (rOffStart < 0.05 || rOffEnd < 0.05) {
+    const minR = Math.min(R, effectiveRend);
     warnings.push(
-      `${lineInfo}Cutter radius (${r.toFixed(2)} mm) exceeds inner arc radius (${R.toFixed(2)} mm) — clamped to prevent gouge.`,
+      `${lineInfo}Cutter radius (${r.toFixed(2)} mm) exceeds inner arc radius (${minR.toFixed(2)} mm) — clamped to prevent gouge.`,
     );
-    rOff = 0.05;
+    rOffStart = Math.max(0.05, rOffStart);
+    rOffEnd = Math.max(0.05, rOffEnd);
   }
 
   const offStart: Vec8 = {
     ...cloneVec8(seg.start),
-    x: cx + usx * rOff,
-    y: cy + usy * rOff,
+    x: cx + usx * rOffStart,
+    y: cy + usy * rOffStart,
   };
   const offEnd: Vec8 = {
     ...cloneVec8(seg.end),
-    x: cx + uex * rOff,
-    y: cy + uey * rOff,
+    x: cx + uex * rOffEnd,
+    y: cy + uey * rOffEnd,
   };
 
   // Tangent unit vectors along the arc at start and end

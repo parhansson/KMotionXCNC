@@ -14,6 +14,8 @@ export {
   type TessellateOptions,
   type ToolpathRenderer,
   type Vec3,
+  type ViewerCoordinateSystem,
+  type ViewerDatumInfo,
   type ViewerTheme,
 } from './types';
 

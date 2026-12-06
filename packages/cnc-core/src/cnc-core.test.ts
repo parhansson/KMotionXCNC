@@ -9,7 +9,9 @@ import {
 } from '@kmxcnc/kmx-protocol';
 import {
   CncController,
+  COORDINATE_SYSTEM_PRESETS,
   canExecute,
+  computeMachineBoundsMm,
   controllerAxesToMm,
   createKeyboardAdapter,
   deriveMachineState,
@@ -22,6 +24,7 @@ import {
   parseMachineConfig,
   parseToolTable,
   parseUiLayout,
+  resolveCoordinateSystem,
   serializeToolTable,
   type MachineState,
 } from './index';
@@ -549,6 +552,132 @@ describe('Program dialect detection & Heidenhain shadow .h.ngc execution', () =>
     expect(controller.store.getState().gcode.dialect).toBe('heidenhain');
     expect(controller.store.getState().gcode.text).toBe(klartext);
 
+    controller.dispose();
+  });
+});
+
+describe('coordinateSystem & computeMachineBoundsMm', () => {
+  it('resolves presets and computes bounds for mill, laser top-left, rear-right, and soft limits', () => {
+    const mill = resolveCoordinateSystem();
+    expect(mill).toEqual(COORDINATE_SYSTEM_PRESETS['mill-xy']);
+
+    // Standard mill: front-left, Z top -> X[0, 300], Y[0, 210], Z[-60, 0]
+    const millBounds = computeMachineBoundsMm({
+      dimX: 300 / 25.4,
+      dimY: 210 / 25.4,
+      dimZ: 60 / 25.4,
+      axes: [{ name: 'X' }, { name: 'Y' }, { name: 'Z' }],
+      coordinateSystem: COORDINATE_SYSTEM_PRESETS['mill-xy'],
+    });
+    expect(millBounds.minX).toBeCloseTo(0, 4);
+    expect(millBounds.maxX).toBeCloseTo(300, 4);
+    expect(millBounds.minY).toBeCloseTo(0, 4);
+    expect(millBounds.maxY).toBeCloseTo(210, 4);
+    expect(millBounds.minZ).toBeCloseTo(-60, 4);
+    expect(millBounds.maxZ).toBeCloseTo(0, 4);
+
+    // Laser top-left (rear-left origin, yDir=-1, zOrigin=bottom) -> X[0, 300], Y[0, 210], Z[0, 60]
+    const laserBounds = computeMachineBoundsMm({
+      dimX: 300 / 25.4,
+      dimY: 210 / 25.4,
+      dimZ: 60 / 25.4,
+      axes: [{ name: 'X' }, { name: 'Y' }, { name: 'Z' }],
+      coordinateSystem: COORDINATE_SYSTEM_PRESETS['laser-top-left'],
+    });
+    expect(laserBounds.minY).toBeCloseTo(0, 4);
+    expect(laserBounds.maxY).toBeCloseTo(210, 4);
+    expect(laserBounds.minZ).toBeCloseTo(0, 4);
+    expect(laserBounds.maxZ).toBeCloseTo(60, 4);
+
+    // Rear-right origin with standard +X/+Y -> X[-300, 0], Y[-210, 0]
+    const rearRightBounds = computeMachineBoundsMm({
+      dimX: 300 / 25.4,
+      dimY: 210 / 25.4,
+      dimZ: 60 / 25.4,
+      axes: [{ name: 'X' }, { name: 'Y' }, { name: 'Z' }],
+      coordinateSystem: {
+        preset: 'custom',
+        xDir: 1,
+        yDir: 1,
+        zDir: 1,
+        primaryPlane: 'XY',
+        originCorner: 'rear-right',
+        zOrigin: 'top',
+      },
+    });
+    expect(rearRightBounds.minX).toBeCloseTo(-300, 4);
+    expect(rearRightBounds.maxX).toBeCloseTo(0, 4);
+    expect(rearRightBounds.minY).toBeCloseTo(-210, 4);
+    expect(rearRightBounds.maxY).toBeCloseTo(0, 4);
+
+    // Explicit soft limits override envelope derivation
+    const softLimitBounds = computeMachineBoundsMm({
+      dimX: 10,
+      dimY: 10,
+      dimZ: 5,
+      axes: [
+        { name: 'X', softLimitNeg: -2, softLimitPos: 8 },
+        { name: 'Y', softLimitNeg: 0, softLimitPos: 12 },
+        { name: 'Z' },
+      ],
+    });
+    expect(softLimitBounds.minX).toBeCloseTo(-50.8, 4);
+    expect(softLimitBounds.maxX).toBeCloseTo(203.2, 4);
+    expect(softLimitBounds.maxY).toBeCloseTo(304.8, 4);
+  });
+
+  it('keyboard adapter respects inverted Y direction in laser-top-left coordinate system', async () => {
+    const transport = new MockTransport({ tickIntervalMs: 0 });
+    const storage = new MockFileStorage();
+    const controller = new CncController({ transport, storage });
+    await controller.connect();
+
+    controller.store.getState().setMachineConfig({
+      ...parseMachineConfig({
+        name: 'Laser',
+        dimX: 12,
+        dimY: 8,
+        dimZ: 2,
+        defaultUnit: 'mm',
+        axes: [{ name: 'X' }, { name: 'Y' }, { name: 'Z' }],
+        tplanner: {},
+        coordinateSystem: COORDINATE_SYSTEM_PRESETS['laser-top-left'],
+      }),
+    });
+
+    const listeners = new Map<string, Set<EventListener>>();
+    const mockTarget = {
+      addEventListener(type: string, fn: EventListener) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+
+    const jogSpy = vi.spyOn(transport, 'jog');
+    const detach = createKeyboardAdapter(controller, {
+      target: mockTarget as unknown as Window,
+      slowSpeed: 1000,
+    });
+
+    const emit = (type: string, event: Record<string, unknown>) => {
+      for (const fn of listeners.get(type) ?? []) {
+        fn(event as unknown as Event);
+      }
+    };
+
+    // With laser-top-left (yDir = -1), ArrowUp moves toward rear (Y-)
+    emit('keydown', { key: 'ArrowUp', code: 'ArrowUp', shiftKey: false, repeat: false, target: null, preventDefault: () => {} });
+    await Promise.resolve();
+    expect(jogSpy).toHaveBeenCalledWith(1, -1000);
+
+    emit('keyup', { key: 'ArrowUp', code: 'ArrowUp', target: null });
+    await Promise.resolve();
+    expect(jogSpy).toHaveBeenLastCalledWith(1, 0);
+
+    detach();
     controller.dispose();
   });
 });

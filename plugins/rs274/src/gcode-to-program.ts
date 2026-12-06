@@ -11,6 +11,7 @@ import {
   type IgmSubroutine,
   type RadiusCompMode,
   type SourceRef,
+  getMCodeTiming,
   numExpr,
 } from '@kmxcnc/igm';
 
@@ -668,30 +669,53 @@ export function parseGcodeToProgram(
       });
     }
 
-    // Spindle control
-    if (mCodes.includes(3)) {
-      pushOp({ type: 'spindle', state: 'cw', ...(sWord ? { speed: sWord } : {}), sourceRef });
-    } else if (mCodes.includes(4)) {
-      pushOp({ type: 'spindle', state: 'ccw', ...(sWord ? { speed: sWord } : {}), sourceRef });
-    } else if (mCodes.includes(5)) {
-      pushOp({ type: 'spindle', state: 'off', sourceRef });
-    }
+    const hasMotionAxes = Object.keys(axisWords).length > 0;
+    const hasCycleGCode = gCodes.some((g) => g === 73 || (g >= 81 && g <= 89));
+    const isCycleBlock = !consumedAxes && Boolean(activeCycleKind) && (hasCycleGCode || hasMotionAxes);
+    const hasArcParams = Object.keys(centerWords).length > 0 || rWord !== undefined;
+    const isRegularMotionBlock = !consumedAxes && !isCycleBlock && (hasMotionAxes || hasArcParams);
 
-    // Coolant control
-    if (mCodes.includes(7)) {
-      pushOp({ type: 'coolant', mode: 'mist', sourceRef });
-    }
-    if (mCodes.includes(8)) {
-      pushOp({ type: 'coolant', mode: 'flood', sourceRef });
-    }
-    if (mCodes.includes(9)) {
-      pushOp({ type: 'coolant', mode: 'off', sourceRef });
+    // On a regular motion block, preserve block M-codes on the motion op (rapid/linear/arc) so
+    // before/during/after timing is respected (except M6/M98/M99, and M3/M4 when paired with S<speed>).
+    let motionMCodes: number[] | undefined;
+    if (isRegularMotionBlock) {
+      if (sWord && mCodes.includes(3)) {
+        pushOp({ type: 'spindle', state: 'cw', speed: sWord, sourceRef });
+      } else if (sWord && mCodes.includes(4)) {
+        pushOp({ type: 'spindle', state: 'ccw', speed: sWord, sourceRef });
+      }
+      const attached = mCodes.filter((m) => {
+        if (m === 6 || m === 98 || m === 99) return false;
+        if (sWord && (m === 3 || m === 4)) return false;
+        return true;
+      });
+      if (attached.length > 0) {
+        motionMCodes = attached;
+      }
+    } else {
+      // Spindle control
+      if (mCodes.includes(3)) {
+        pushOp({ type: 'spindle', state: 'cw', ...(sWord ? { speed: sWord } : {}), sourceRef });
+      } else if (mCodes.includes(4)) {
+        pushOp({ type: 'spindle', state: 'ccw', ...(sWord ? { speed: sWord } : {}), sourceRef });
+      } else if (mCodes.includes(5)) {
+        pushOp({ type: 'spindle', state: 'off', sourceRef });
+      }
+
+      // Coolant control
+      if (mCodes.includes(7)) {
+        pushOp({ type: 'coolant', mode: 'mist', sourceRef });
+      }
+      if (mCodes.includes(8)) {
+        pushOp({ type: 'coolant', mode: 'flood', sourceRef });
+      }
+      if (mCodes.includes(9)) {
+        pushOp({ type: 'coolant', mode: 'off', sourceRef });
+      }
     }
 
     // Canned drilling/tapping/boring cycle execution
-    const hasMotionAxes = Object.keys(axisWords).length > 0;
-    const hasCycleGCode = gCodes.some((g) => g === 73 || (g >= 81 && g <= 89));
-    if (!consumedAxes && activeCycleKind && (hasCycleGCode || hasMotionAxes)) {
+    if (isCycleBlock && activeCycleKind) {
       if (axisWords.z) cycleZ = axisWords.z;
       if (rWord) cycleR = rWord;
       if (qWord) cycleQ = qWord;
@@ -774,8 +798,7 @@ export function parseGcodeToProgram(
     }
 
     // Regular motion (G0 / G1 / G2 / G3)
-    const hasArcParams = Object.keys(centerWords).length > 0 || rWord !== undefined;
-    if (!consumedAxes && (hasMotionAxes || hasArcParams)) {
+    if (isRegularMotionBlock) {
       const isInc = distanceMode === 'incremental';
       if (motionMode === 'G2' || motionMode === 'G3') {
         const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
@@ -793,6 +816,7 @@ export function parseGcodeToProgram(
           plane: activePlane,
           ...(fWord ? { feed: fWord } : {}),
           ...(blockComp !== undefined ? { comp: blockComp } : {}),
+          ...(motionMCodes ? { mCodes: motionMCodes } : {}),
           sourceRef,
         });
       } else {
@@ -805,27 +829,30 @@ export function parseGcodeToProgram(
           axes,
           ...(motionMode === 'G1' && fWord ? { feed: fWord } : {}),
           ...(blockComp !== undefined ? { comp: blockComp } : {}),
+          ...(motionMCodes ? { mCodes: motionMCodes } : {}),
           sourceRef,
         });
       }
     }
 
-    // Pass through standalone M-codes (M0, M1, M2, M30, M100..)
-    for (const m of mCodes) {
-      if (
-        m === 3 ||
-        m === 4 ||
-        m === 5 ||
-        m === 6 ||
-        m === 7 ||
-        m === 8 ||
-        m === 9 ||
-        m === 98 ||
-        m === 99
-      ) {
-        continue;
+    // Pass through standalone M-codes (M0, M1, M2, M30, M100..) when not attached to a motion op
+    if (!isRegularMotionBlock) {
+      for (const m of mCodes) {
+        if (
+          m === 3 ||
+          m === 4 ||
+          m === 5 ||
+          m === 6 ||
+          m === 7 ||
+          m === 8 ||
+          m === 9 ||
+          m === 98 ||
+          m === 99
+        ) {
+          continue;
+        }
+        pushOp({ type: 'm_code', code: m, timing: getMCodeTiming(m, 'rs274'), sourceRef });
       }
-      pushOp({ type: 'm_code', code: m, sourceRef });
     }
   }
 

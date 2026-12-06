@@ -489,7 +489,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     // Subroutine lines after blank separator line
     expect(structured.lineMap[findLine(sLines, 'O10')]).toBe(7);
     expect(structured.lineMap[findLine(sLines, 'G1 X10 F500')]).toBe(8);
-    expect(structured.lineMap[findLine(sLines, 'G1 Y5 F500')]).toBe(9);
+    expect(structured.lineMap[findLine(sLines, 'G1 Y5')]).toBe(9);
     expect(structured.lineMap[findLine(sLines, 'M99')]).toBe(10);
 
     // 2. Flattened mode

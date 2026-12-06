@@ -29,10 +29,14 @@ import {
   type MainStatusLike,
 } from '@kmxcnc/plugin-kflop';
 import {
+  COORDINATE_SYSTEM_PRESETS,
   inchesToMm,
   mmToInches,
+  type CoordinateSystemConfig,
+  type CoordinateSystemPreset,
   type KinematicsConfig,
   type LengthUnit,
+  type OriginCorner,
 } from '@kmxcnc/cnc-core';
 import { CodeMirrorEditor } from '../components/editor/CodeMirrorEditor';
 import { ToolTableTab } from '../components/settings/ToolTableTab';
@@ -96,6 +100,7 @@ export interface MachineConfigEditable {
   dimX: number;
   dimY: number;
   dimZ: number;
+  coordinateSystem: CoordinateSystemConfig;
   axes: Record<string, MachineAxisSettings>;
   tplanner: {
     breakangle: number;
@@ -514,6 +519,156 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
               />
             </label>
           ))}
+        </div>
+
+        {/* Coordinate System & Axis Directions */}
+        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-4 text-xs">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                Coordinate System &amp; Axis Directions (3D View &amp; Jog)
+              </h3>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                Defines how +X / +Y / +Z are oriented from the operator&apos;s viewpoint and where
+                Machine Zero (G53) sits. Does not alter G-code coordinates.
+              </p>
+            </div>
+            <label className="flex items-center gap-2">
+              <span className="font-semibold text-[var(--text-secondary)]">Preset</span>
+              <select
+                value={draft.coordinateSystem.preset}
+                onChange={(e) => {
+                  const preset = e.target.value as CoordinateSystemPreset;
+                  setDraft((d) => ({
+                    ...d,
+                    coordinateSystem:
+                      preset === 'custom'
+                        ? { ...d.coordinateSystem, preset: 'custom' }
+                        : { ...COORDINATE_SYSTEM_PRESETS[preset] },
+                  }));
+                }}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)]"
+              >
+                <option value="mill-xy">Standard Mill / Router (XY, Z-Up)</option>
+                <option value="laser-top-left">Laser Cutter (Rear-Left Origin, Y+ Front)</option>
+                <option value="lathe-xz">Lathe (XZ Plane)</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-red-400">+X Direction</span>
+              <select
+                value={draft.coordinateSystem.xDir}
+                onChange={(e) => {
+                  const xDir = Number(e.target.value) === -1 ? -1 : 1;
+                  setDraft((d) => ({
+                    ...d,
+                    coordinateSystem: { ...d.coordinateSystem, preset: 'custom', xDir },
+                  }));
+                }}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs"
+              >
+                <option value={1}>Right (+X →)</option>
+                <option value={-1}>Left (← +X)</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-emerald-400">+Y Direction</span>
+              <select
+                value={draft.coordinateSystem.yDir}
+                onChange={(e) => {
+                  const yDir = Number(e.target.value) === -1 ? -1 : 1;
+                  setDraft((d) => ({
+                    ...d,
+                    coordinateSystem: { ...d.coordinateSystem, preset: 'custom', yDir },
+                  }));
+                }}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs"
+              >
+                <option value={1}>Back / Away (+Y ↑)</option>
+                <option value={-1}>Front / Toward (+Y ↓)</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-sky-400">+Z Direction</span>
+              <select
+                value={draft.coordinateSystem.zDir}
+                onChange={(e) => {
+                  const zDir = Number(e.target.value) === -1 ? -1 : 1;
+                  setDraft((d) => ({
+                    ...d,
+                    coordinateSystem: { ...d.coordinateSystem, preset: 'custom', zDir },
+                  }));
+                }}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs"
+              >
+                <option value={1}>Up (+Z ↑)</option>
+                <option value={-1}>Down (+Z ↓)</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-[var(--text-secondary)]">Primary Plane</span>
+              <select
+                value={draft.coordinateSystem.primaryPlane}
+                onChange={(e) => {
+                  const primaryPlane = e.target.value === 'XZ' ? 'XZ' : 'XY';
+                  setDraft((d) => ({
+                    ...d,
+                    coordinateSystem: { ...d.coordinateSystem, preset: 'custom', primaryPlane },
+                  }));
+                }}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs"
+              >
+                <option value="XY">XY (Mill / Laser)</option>
+                <option value="XZ">XZ (Lathe)</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-[var(--text-secondary)]">G53 XY Origin</span>
+              <select
+                value={draft.coordinateSystem.originCorner}
+                onChange={(e) => {
+                  const originCorner = e.target.value as OriginCorner;
+                  setDraft((d) => ({
+                    ...d,
+                    coordinateSystem: { ...d.coordinateSystem, preset: 'custom', originCorner },
+                  }));
+                }}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs"
+              >
+                <option value="front-left">Front-Left</option>
+                <option value="rear-left">Rear-Left</option>
+                <option value="rear-right">Rear-Right</option>
+                <option value="front-right">Front-Right</option>
+                <option value="center">Center</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-[var(--text-secondary)]">G53 Z=0</span>
+              <select
+                value={draft.coordinateSystem.zOrigin}
+                onChange={(e) => {
+                  const zOrigin = e.target.value === 'bottom' ? 'bottom' : 'top';
+                  setDraft((d) => ({
+                    ...d,
+                    coordinateSystem: { ...d.coordinateSystem, preset: 'custom', zOrigin },
+                  }));
+                }}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1.5 text-xs"
+              >
+                <option value="top">Top of Travel</option>
+                <option value="bottom">Bottom / Table</option>
+              </select>
+            </label>
+          </div>
         </div>
 
         {/* 8-Axis MOTION_PARAMS or Actuator-Space Limits Table */}

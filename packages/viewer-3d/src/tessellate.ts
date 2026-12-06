@@ -15,7 +15,7 @@ import type {
   Vec3,
 } from './types';
 
-const DEFAULT_ARC_TOLERANCE_MM = 0.25;
+const DEFAULT_ARC_TOLERANCE_MM = 0.015;
 const MAX_ARC_STEPS = 4096;
 const DEG_TO_RAD = Math.PI / 180;
 const MOVE_KINDS: readonly MoveKind[] = ['rapid', 'cut', 'geometry'];
@@ -53,7 +53,7 @@ function computeChordSteps(radius: number, sweepRad: number, toleranceMm: number
   const absSweep = Math.abs(sweepRad);
   if (absSweep < 1e-9) return 1;
   const tol = Math.max(toleranceMm, 1e-3);
-  let maxStepAngle = Math.PI / 4;
+  let maxStepAngle = Math.PI / 36; // 5° max step => >= 72 segments per full circle
   if (radius > tol) {
     const ratio = Math.max(-1, Math.min(1, 1 - tol / radius));
     const computed = 2 * Math.acos(ratio);

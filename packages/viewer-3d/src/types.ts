@@ -23,6 +23,26 @@ export interface MachineBounds {
   maxZ: number;
 }
 
+export interface ViewerCoordinateSystem {
+  /** +1 = +X right, -1 = +X left */
+  xDir: 1 | -1;
+  /** +1 = +Y back/away, -1 = +Y front/toward */
+  yDir: 1 | -1;
+  /** +1 = +Z up, -1 = +Z down */
+  zDir: 1 | -1;
+  /** Primary working plane: XY for mill/laser, XZ for lathe */
+  primaryPlane: 'XY' | 'XZ';
+}
+
+export interface ViewerDatumInfo {
+  /** Active work coordinate system label (e.g. "G54", "G55") */
+  workLabel: string;
+  /** Machine Zero (G53) position expressed in active Work coordinates (workPos - machinePos) */
+  machineZeroInWork: Vec3;
+  /** Whether to show datum markers (default: true) */
+  visible?: boolean;
+}
+
 export interface MeshGeometryData {
   positions: Float32Array;
   normals: Float32Array;
@@ -57,7 +77,7 @@ export interface RotaryAxisAOptions {
 }
 
 export interface TessellateOptions {
-  /** Maximum chord error in mm when tessellating arcs and rotary moves (default: 0.25) */
+  /** Maximum chord error in mm when tessellating arcs and rotary moves (default: 0.015) */
   arcToleranceMm?: number;
   /** Optional 4th-axis cylindrical projection around the X axis */
   rotaryAxisA?: RotaryAxisAOptions;
@@ -69,6 +89,9 @@ export interface ToolpathRenderer {
   resize(width: number, height: number): void;
   setScene(data: RenderSceneData): void;
   setMachineBounds(bounds: MachineBounds): void;
+  setCoordinateSystem?(cs: ViewerCoordinateSystem): void;
+  setDatumInfo?(datum: ViewerDatumInfo): void;
+  setAxesVisible?(visible: boolean): void;
   setToolPosition(pos: Vec3): void;
   setHighlight(source: SourceRef | null): void;
   setCameraPreset(preset: CameraPreset): void;

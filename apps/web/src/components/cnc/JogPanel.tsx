@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Keyboard, Move } from 'lucide-react';
+import type { CoordinateSystemConfig } from '@kmxcnc/cnc-core';
 import type { AxisKey } from '../../profiles/ui-profiles';
 
 const STEP_SIZES_MM = [0.01, 0.1, 1, 10] as const;
@@ -12,6 +13,7 @@ export interface JogPanelProps {
   onStartContinuousJog: (axis: AxisKey, direction: 1 | -1, fast: boolean) => void;
   onStopContinuousJog: (axis: AxisKey) => void;
   onStepJog: (axis: AxisKey, deltaMm: number) => void;
+  coordinateSystem?: Pick<CoordinateSystemConfig, 'xDir' | 'yDir' | 'zDir' | 'primaryPlane'>;
   touchMode?: boolean;
 }
 
@@ -23,15 +25,35 @@ export const JogPanel: React.FC<JogPanelProps> = ({
   onStartContinuousJog,
   onStopContinuousJog,
   onStepJog,
+  coordinateSystem,
   touchMode = false,
 }) => {
   const [jogMode, setJogMode] = useState<'continuous' | 'step'>('continuous');
   const [fast, setFast] = useState(false);
   const [stepSize, setStepSize] = useState<number>(1);
 
-  const hasY = axes.includes('Y');
-  const hasZ = axes.includes('Z');
+  const xDir: 1 | -1 = coordinateSystem?.xDir ?? 1;
+  const yDir: 1 | -1 = coordinateSystem?.yDir ?? 1;
+  const zDir: 1 | -1 = coordinateSystem?.zDir ?? 1;
+  const isLatheXZ = coordinateSystem?.primaryPlane === 'XZ';
+
+  // Primary cross axes: XY for mill/laser, XZ (Z horizontal, X vertical) for lathe
+  const horizAxis: AxisKey = isLatheXZ ? 'Z' : 'X';
+  const horizDir: 1 | -1 = isLatheXZ ? zDir : xDir;
+  const horizColor = isLatheXZ ? 'text-sky-400' : 'text-red-400';
+
+  const vertAxis: AxisKey = isLatheXZ ? 'X' : 'Y';
+  const vertDir: 1 | -1 = isLatheXZ ? xDir : yDir;
+  const vertColor = isLatheXZ ? 'text-red-400' : 'text-emerald-400';
+
+  const thirdAxis: AxisKey = isLatheXZ ? 'Y' : 'Z';
+  const thirdDir: 1 | -1 = isLatheXZ ? yDir : zDir;
+  const thirdColor = isLatheXZ ? 'text-emerald-400' : 'text-sky-400';
+
+  const hasVert = axes.includes(vertAxis);
+  const hasThird = axes.includes(thirdAxis);
   const extraAxes = axes.filter((a) => !['X', 'Y', 'Z'].includes(a));
+  const signLabel = (axis: AxisKey, dir: 1 | -1) => `${axis}${dir > 0 ? '+' : '-'}`;
 
   const bindJogHandlers = (axis: AxisKey, dir: 1 | -1) => {
     if (jogMode === 'step') {
@@ -138,21 +160,21 @@ export const JogPanel: React.FC<JogPanelProps> = ({
         </div>
       )}
 
-      {/* Main XY + Z Pad */}
+      {/* Main Primary-Plane Cross + Third Axis Column */}
       <div className="flex flex-1 items-center justify-center gap-4">
-        {/* XY Cross */}
+        {/* Primary Plane Cross */}
         <div className="grid grid-cols-3 gap-1.5">
           <div />
-          {hasY ? (
+          {hasVert ? (
             <button
               type="button"
               disabled={!canJog}
               style={btnSizeStyle}
               className="btn-workshop flex-col !p-1"
-              {...bindJogHandlers('Y', 1)}
+              {...bindJogHandlers(vertAxis, vertDir)}
             >
-              <ArrowUp className="h-4 w-4 text-emerald-400" />
-              <span className="text-[10px] font-bold">Y+</span>
+              <ArrowUp className={`h-4 w-4 ${vertColor}`} />
+              <span className="text-[10px] font-bold">{signLabel(vertAxis, vertDir)}</span>
             </button>
           ) : (
             <div />
@@ -164,10 +186,12 @@ export const JogPanel: React.FC<JogPanelProps> = ({
             disabled={!canJog}
             style={btnSizeStyle}
             className="btn-workshop flex-col !p-1"
-            {...bindJogHandlers('X', -1)}
+            {...bindJogHandlers(horizAxis, (-horizDir) as 1 | -1)}
           >
-            <ArrowLeft className="h-4 w-4 text-red-400" />
-            <span className="text-[10px] font-bold">X-</span>
+            <ArrowLeft className={`h-4 w-4 ${horizColor}`} />
+            <span className="text-[10px] font-bold">
+              {signLabel(horizAxis, (-horizDir) as 1 | -1)}
+            </span>
           </button>
 
           <div
@@ -182,23 +206,25 @@ export const JogPanel: React.FC<JogPanelProps> = ({
             disabled={!canJog}
             style={btnSizeStyle}
             className="btn-workshop flex-col !p-1"
-            {...bindJogHandlers('X', 1)}
+            {...bindJogHandlers(horizAxis, horizDir)}
           >
-            <ArrowRight className="h-4 w-4 text-red-400" />
-            <span className="text-[10px] font-bold">X+</span>
+            <ArrowRight className={`h-4 w-4 ${horizColor}`} />
+            <span className="text-[10px] font-bold">{signLabel(horizAxis, horizDir)}</span>
           </button>
 
           <div />
-          {hasY ? (
+          {hasVert ? (
             <button
               type="button"
               disabled={!canJog}
               style={btnSizeStyle}
               className="btn-workshop flex-col !p-1"
-              {...bindJogHandlers('Y', -1)}
+              {...bindJogHandlers(vertAxis, (-vertDir) as 1 | -1)}
             >
-              <ArrowDown className="h-4 w-4 text-emerald-400" />
-              <span className="text-[10px] font-bold">Y-</span>
+              <ArrowDown className={`h-4 w-4 ${vertColor}`} />
+              <span className="text-[10px] font-bold">
+                {signLabel(vertAxis, (-vertDir) as 1 | -1)}
+              </span>
             </button>
           ) : (
             <div />
@@ -206,28 +232,30 @@ export const JogPanel: React.FC<JogPanelProps> = ({
           <div />
         </div>
 
-        {/* Z Column */}
-        {hasZ && (
+        {/* Third Axis Column (Z for Mill/Laser, Y for Lathe if present) */}
+        {hasThird && (
           <div className="flex flex-col gap-2">
             <button
               type="button"
               disabled={!canJog}
               style={btnSizeStyle}
               className="btn-workshop flex-col !p-1"
-              {...bindJogHandlers('Z', 1)}
+              {...bindJogHandlers(thirdAxis, thirdDir)}
             >
-              <ArrowUp className="h-4 w-4 text-sky-400" />
-              <span className="text-[10px] font-bold">Z+</span>
+              <ArrowUp className={`h-4 w-4 ${thirdColor}`} />
+              <span className="text-[10px] font-bold">{signLabel(thirdAxis, thirdDir)}</span>
             </button>
             <button
               type="button"
               disabled={!canJog}
               style={btnSizeStyle}
               className="btn-workshop flex-col !p-1"
-              {...bindJogHandlers('Z', -1)}
+              {...bindJogHandlers(thirdAxis, (-thirdDir) as 1 | -1)}
             >
-              <ArrowDown className="h-4 w-4 text-sky-400" />
-              <span className="text-[10px] font-bold">Z-</span>
+              <ArrowDown className={`h-4 w-4 ${thirdColor}`} />
+              <span className="text-[10px] font-bold">
+                {signLabel(thirdAxis, (-thirdDir) as 1 | -1)}
+              </span>
             </button>
           </div>
         )}

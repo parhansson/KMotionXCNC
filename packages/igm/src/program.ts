@@ -1,3 +1,4 @@
+import type { MCodeTiming } from './modals';
 import type {
   ArcPlane,
   AxisName,
@@ -202,6 +203,7 @@ export type IgmOp =
       plane?: ArcPlane;
       feed?: IgmExpr;
       comp?: RadiusCompMode;
+      mCodes?: number[];
       sourceRef?: SourceRef;
     }
   | { type: 'units'; unit: 'mm' | 'in'; sourceRef?: SourceRef }
@@ -216,7 +218,7 @@ export type IgmOp =
     }
   | { type: 'spindle'; state: 'cw' | 'ccw' | 'off'; speed?: IgmExpr; sourceRef?: SourceRef }
   | { type: 'radius_comp'; mode: RadiusCompMode; toolOffset?: number; sourceRef?: SourceRef }
-  | { type: 'm_code'; code: number; params?: Record<string, IgmExpr>; sourceRef?: SourceRef }
+  | { type: 'm_code'; code: number; timing?: MCodeTiming; params?: Record<string, IgmExpr>; sourceRef?: SourceRef }
   | { type: 'comment'; text: string; sourceRef?: SourceRef }
   | { type: 'param_assign'; target: number | string; expr: IgmExpr; sourceRef?: SourceRef }
   | {
