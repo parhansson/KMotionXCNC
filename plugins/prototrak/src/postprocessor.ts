@@ -1,4 +1,4 @@
-import type { IgmDocument, RadiusCompMode } from '@kmxcnc/igm';
+import type { IgmDocument, IgmLayer, RadiusCompMode } from '@kmxcnc/igm';
 import {
   MM_PER_INCH,
   type PostParamField,
@@ -6,6 +6,7 @@ import {
   type PostProcessorResult,
   PostWriter,
   createFormat,
+  evalIgmExpr,
   linearizeArc,
   walkIgmDocument,
 } from '@kmxcnc/cam-engine';
@@ -147,9 +148,26 @@ export class PrototrakPostProcessor {
     let rapidZ = params.safeZ ?? 5;
     let activeComp: RadiusCompMode = 'none';
 
+    const nativeCycleLayers: IgmLayer[] = [];
+    const walkedLayers: IgmLayer[] = [];
+    for (const layer of doc.layers) {
+      if (
+        layer.visible &&
+        layer.semanticCycle &&
+        (layer.semanticCycle.kind === 'rect_pocket' ||
+          layer.semanticCycle.kind === 'circ_pocket')
+      ) {
+        nativeCycleLayers.push(layer);
+      } else {
+        walkedLayers.push(layer);
+      }
+    }
+    const geometryDoc: IgmDocument =
+      nativeCycleLayers.length > 0 ? { ...doc, layers: walkedLayers } : doc;
+
     const writer = new PostWriter();
 
-    walkIgmDocument(doc, params, {
+    walkIgmDocument(geometryDoc, params, {
       onOpen() {
         writer.writeLine(`PN${programName} ${unitCode};`);
         if (params.initCode) {
@@ -222,6 +240,77 @@ export class PrototrakPostProcessor {
       },
 
       onClose() {
+        // Emit native ProtoTRAK G105 (rect pocket) / G106 (circ pocket) events
+        for (const layer of nativeCycleLayers) {
+          const c = layer.semanticCycle!;
+          if (c.kind === 'rect_pocket') {
+            const cx = evalIgmExpr(c.centerX, {});
+            const cy = evalIgmExpr(c.centerY, {});
+            const lx = Math.abs(evalIgmExpr(c.lengthX, {}));
+            const wy = Math.abs(evalIgmExpr(c.widthY, {}));
+            const xb = cx - lx / 2;
+            const yb = cy - wy / 2;
+            const xe = cx + lx / 2;
+            const ye = cy + wy / 2;
+            const zr = evalIgmExpr(c.retractZ, {});
+            const surf = evalIgmExpr(c.surfaceZ, {});
+            const depthVal = evalIgmExpr(c.depth, {});
+            const ze = depthVal <= 0 ? surf + depthVal : surf - depthVal;
+            const zc = c.stepDown ? Math.abs(evalIgmExpr(c.stepDown, {})) : undefined;
+            const cr = c.cornerRadius ? Math.max(0, evalIgmExpr(c.cornerRadius, {})) : 0;
+            const fin = c.finishAllowance ? Math.max(0, evalIgmExpr(c.finishAllowance, {})) : 0;
+            const dir = c.clockwise ? 'D1' : 'D2';
+            const f = Math.abs(evalIgmExpr(c.feed, {})) || (params.feedRate ?? 600);
+            const fz = c.plungeFeed ? Math.abs(evalIgmExpr(c.plungeFeed, {})) : undefined;
+            const parts = [
+              `N${eventNum++}`,
+              'G105',
+              `XB${coordFmt.format(xb)}`,
+              `YB${coordFmt.format(yb)}`,
+              `XE${coordFmt.format(xe)}`,
+              `YE${coordFmt.format(ye)}`,
+              `ZR${coordFmt.format(zr)}`,
+              `ZE${coordFmt.format(ze)}`,
+              ...(zc ? [`ZC${coordFmt.format(zc)}`] : []),
+              ...(cr > 0 ? [`CR${coordFmt.format(cr)}`] : []),
+              ...(fin > 0 ? [`FC${coordFmt.format(fin)}`] : []),
+              dir,
+              `F${feedFmt.format(f)}`,
+              ...(fz ? [`FZ${feedFmt.format(fz)}`] : []),
+              `T${activeTool};`,
+            ];
+            writer.writeLine(parts.join(' '));
+          } else if (c.kind === 'circ_pocket') {
+            const cx = evalIgmExpr(c.centerX, {});
+            const cy = evalIgmExpr(c.centerY, {});
+            const r = Math.abs(evalIgmExpr(c.radius, {}));
+            const zr = evalIgmExpr(c.retractZ, {});
+            const surf = evalIgmExpr(c.surfaceZ, {});
+            const depthVal = evalIgmExpr(c.depth, {});
+            const ze = depthVal <= 0 ? surf + depthVal : surf - depthVal;
+            const zc = c.stepDown ? Math.abs(evalIgmExpr(c.stepDown, {})) : undefined;
+            const fin = c.finishAllowance ? Math.max(0, evalIgmExpr(c.finishAllowance, {})) : 0;
+            const dir = c.clockwise ? 'D1' : 'D2';
+            const f = Math.abs(evalIgmExpr(c.feed, {})) || (params.feedRate ?? 600);
+            const fz = c.plungeFeed ? Math.abs(evalIgmExpr(c.plungeFeed, {})) : undefined;
+            const parts = [
+              `N${eventNum++}`,
+              'G106',
+              `XC${coordFmt.format(cx)}`,
+              `YC${coordFmt.format(cy)}`,
+              `R${coordFmt.format(r)}`,
+              `ZR${coordFmt.format(zr)}`,
+              `ZE${coordFmt.format(ze)}`,
+              ...(zc ? [`ZC${coordFmt.format(zc)}`] : []),
+              ...(fin > 0 ? [`FC${coordFmt.format(fin)}`] : []),
+              dir,
+              `F${feedFmt.format(f)}`,
+              ...(fz ? [`FZ${feedFmt.format(fz)}`] : []),
+              `T${activeTool};`,
+            ];
+            writer.writeLine(parts.join(' '));
+          }
+        }
         if (params.endCode) {
           for (const line of params.endCode) {
             if (line.trim()) writer.writeLine(line.trim());

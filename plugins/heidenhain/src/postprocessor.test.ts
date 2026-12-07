@@ -7,6 +7,7 @@ import {
 } from '@kmxcnc/igm';
 import {
   PostProcessorRegistry,
+  generatePocketIgm,
   igmToGcode,
   runPostProcessor,
 } from '@kmxcnc/cam-engine';
@@ -78,6 +79,7 @@ describe('HeidenhainPostProcessor', () => {
 
     const fieldNames = HEIDENHAIN_POSTPROCESSOR_FIELDS.map((f) => f.name);
     expect(fieldNames).toEqual([
+      'controllerFlavour',
       'feedRate',
       'safeZ',
       'cutZ',
@@ -320,5 +322,73 @@ describe('HeidenhainPostProcessor', () => {
 
     const code = igmToGcode(doc, { feedRate: 400, cutZ: -1 }, 'heidenhain', registry);
     expect(code).toBe(res.code);
+  });
+
+  it('emits native pocket cycles per controller flavour (TNC 640 vs TNC 155 vs TNC 145)', () => {
+    const rectDoc = generatePocketIgm({
+      kind: 'rect_pocket',
+      centerX: 40,
+      centerY: 30,
+      lengthX: 30,
+      widthY: 20,
+      cornerRadius: 4,
+      toolDiameter: 6,
+      surfaceZ: 0,
+      depth: 6,
+      retractZ: 5,
+      stepDown: 2,
+      stepOverPct: 50,
+      feed: 400,
+      plungeFeed: 120,
+      clockwise: false,
+    });
+    const circDoc = generatePocketIgm({
+      kind: 'circ_pocket',
+      centerX: 80,
+      centerY: 30,
+      diameter: 24,
+      toolDiameter: 6,
+      surfaceZ: 0,
+      depth: 4,
+      retractZ: 5,
+      stepDown: 2,
+      stepOverPct: 50,
+      feed: 400,
+      plungeFeed: 120,
+      clockwise: false,
+    });
+    const combined = {
+      ...rectDoc,
+      layers: [...rectDoc.layers, ...circDoc.layers],
+    };
+
+    const pp = new HeidenhainPostProcessor();
+
+    // 1. TNC 640 / iTNC 530 -> CYCL DEF 251 & CYCL DEF 252
+    const tnc640 = pp.generateResult(combined, {
+      custom: { controllerFlavour: 'tnc640' },
+    });
+    expect(tnc640.code).toContain('CYCL DEF 251 RECTANGULAR POCKET');
+    expect(tnc640.code).toContain('CYCL DEF 252 CIRCULAR POCKET');
+    expect(parseHeidenhainToAst(tnc640.code).warnings).toHaveLength(0);
+
+    // 2. TNC 155 -> legacy CYCL DEF 4 & CYCL DEF 5
+    const tnc155 = pp.generateResult(combined, {
+      custom: { controllerFlavour: 'tnc155' },
+    });
+    expect(tnc155.code).toContain('CYCL DEF 4.0 POCKET MILLING');
+    expect(tnc155.code).toContain('CYCL DEF 5.0 CIRCULAR POCKET');
+    expect(tnc155.code).not.toContain('CYCL DEF 251');
+    expect(tnc155.code).not.toContain('CYCL DEF 252');
+    expect(parseHeidenhainToAst(tnc155.code).warnings).toHaveLength(0);
+
+    // 3. TNC 145 -> legacy CYCL DEF 4 for rect pocket, lowered L/CC/C for circular pocket
+    const tnc145 = pp.generateResult(combined, {
+      custom: { controllerFlavour: 'tnc145' },
+    });
+    expect(tnc145.code).toContain('CYCL DEF 4.0 POCKET MILLING');
+    expect(tnc145.code).not.toContain('CYCL DEF 5.0');
+    expect(tnc145.code).toContain('CC X+80 Y+30');
+    expect(parseHeidenhainToAst(tnc145.code).warnings).toHaveLength(0);
   });
 });

@@ -77,6 +77,7 @@ import {
 import { CadCanvas2D } from '../components/cad/CadCanvas2D';
 import { CadInspectorPanel } from '../components/cad/CadInspectorPanel';
 import { CadGeneratorsPanel } from '../components/cad/CadGeneratorsPanel';
+import { CadPocketPanel } from '../components/cad/CadPocketPanel';
 import { resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
@@ -195,7 +196,7 @@ const DXF_UNIT_OPTIONS: Array<{ label: string; value: DxfUnitOverride }> = [
   { label: 'Pixels (96 DPI / px) — ×0.2646', value: 'px96' },
 ];
 
-type SidebarTab = 'design' | 'generators' | 'cam';
+type SidebarTab = 'design' | 'pocket' | 'generators' | 'cam';
 type ViewportMode = '2d' | '3d';
 
 export const ImportCamView: React.FC<ImportCamViewProps> = ({
@@ -732,7 +733,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           </div>
 
           {/* Sidebar Section Switcher */}
-          <div className="grid grid-cols-3 gap-1 rounded-md bg-[var(--bg-surface)] p-1">
+          <div className="grid grid-cols-4 gap-1 rounded-md bg-[var(--bg-surface)] p-1">
             <button
               type="button"
               onClick={() => setSidebarTab('design')}
@@ -743,7 +744,19 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               }`}
             >
               <PenTool className="h-3 w-3" />
-              Design
+              CAD
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarTab('pocket')}
+              className={`flex items-center justify-center gap-1 rounded py-1 text-[11px] font-bold transition ${
+                sidebarTab === 'pocket'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--accent-primary)] shadow-sm'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Box className="h-3 w-3" />
+              Pocket
             </button>
             <button
               type="button"
@@ -758,7 +771,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               }`}
             >
               <Sparkles className="h-3 w-3" />
-              Generators
+              Gen
             </button>
             <button
               type="button"
@@ -770,7 +783,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               }`}
             >
               <SlidersHorizontal className="h-3 w-3" />
-              CAM &amp; Post
+              Post
             </button>
           </div>
 
@@ -1111,7 +1124,23 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           </>
         )}
 
-        {/* TAB 2: PARAMETRIC GENERATORS (inserted directly into IGM) */}
+        {/* TAB 2: PARAMETRIC POCKETS (Level 1 2.5D Pocketing) */}
+        {sidebarTab === 'pocket' && (
+          <CadPocketPanel
+            onInsertPocket={(pocketDoc, label) => {
+              const { doc: merged, addedSegmentIds, addedLayerIds } = mergeDocumentInto(
+                workingIgm,
+                pocketDoc,
+              );
+              commitDoc({ ...merged, executable: true });
+              setSelectedIds(new Set(addedSegmentIds));
+              if (addedLayerIds[0]) setActiveLayerId(addedLayerIds[0]);
+              flashNotice(`Inserted ${label} (${addedSegmentIds.length} segments)`);
+            }}
+          />
+        )}
+
+        {/* TAB 3: PARAMETRIC GENERATORS (inserted directly into IGM) */}
         {sidebarTab === 'generators' && (
           <CadGeneratorsPanel
             onInsertDocument={(genDoc, label, offset) => {

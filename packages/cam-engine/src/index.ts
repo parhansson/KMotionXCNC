@@ -4,3 +4,4 @@ export * from './optimizer';
 export * from './post-sdk';
 export * from './postprocessor';
 export * from './job-schema';
+export * from './pocket';

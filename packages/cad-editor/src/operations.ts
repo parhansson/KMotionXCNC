@@ -369,27 +369,64 @@ export function moveSegments(
   dz = 0,
 ): IgmDocument {
   if (segmentIds.size === 0 || (dx === 0 && dy === 0 && dz === 0)) return doc;
-  return mapSegments(doc, (seg) => {
-    if (!seg.id || !segmentIds.has(seg.id)) return seg;
-    if (seg.type === 'line') {
+  const layers = doc.layers.map((layer) => {
+    let movedCount = 0;
+    const segments = layer.segments.map((seg) => {
+      if (!seg.id || !segmentIds.has(seg.id)) return seg;
+      movedCount++;
+      if (seg.type === 'line') {
+        return {
+          ...seg,
+          start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
+          end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
+        };
+      }
       return {
         ...seg,
         start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
         end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
+        center: {
+          ...seg.center,
+          x: seg.center.x + dx,
+          y: seg.center.y + dy,
+          ...(seg.center.z !== undefined ? { z: seg.center.z + dz } : {}),
+        },
       };
+    });
+
+    if (movedCount === 0) return layer;
+    let nextCycle = layer.semanticCycle;
+    if (nextCycle) {
+      if (
+        movedCount === layer.segments.length &&
+        (nextCycle.kind === 'rect_pocket' ||
+          nextCycle.kind === 'circ_pocket' ||
+          nextCycle.kind === 'slot')
+      ) {
+        nextCycle = {
+          ...nextCycle,
+          centerX:
+            nextCycle.centerX.type === 'number'
+              ? { type: 'number', value: nextCycle.centerX.value + dx }
+              : nextCycle.centerX,
+          centerY:
+            nextCycle.centerY.type === 'number'
+              ? { type: 'number', value: nextCycle.centerY.value + dy }
+              : nextCycle.centerY,
+        };
+      } else {
+        // Partial move breaks semantic cycle correspondence
+        nextCycle = undefined;
+      }
     }
+    const { semanticCycle: _old, ...rest } = layer;
     return {
-      ...seg,
-      start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
-      end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
-      center: {
-        ...seg.center,
-        x: seg.center.x + dx,
-        y: seg.center.y + dy,
-        ...(seg.center.z !== undefined ? { z: seg.center.z + dz } : {}),
-      },
+      ...rest,
+      ...(nextCycle ? { semanticCycle: nextCycle } : {}),
+      segments,
     };
   });
+  return rebuildDoc(doc, layers);
 }
 
 function rotatePoint(p: Point2D, pivot: Point2D, cos: number, sin: number): Point2D {
@@ -602,8 +639,29 @@ export function mergeDocumentInto(
       });
 
       const baseName = layer.name || layer.id;
+      let nextCycle = layer.semanticCycle;
+      if (
+        nextCycle &&
+        (dx !== 0 || dy !== 0) &&
+        (nextCycle.kind === 'rect_pocket' ||
+          nextCycle.kind === 'circ_pocket' ||
+          nextCycle.kind === 'slot')
+      ) {
+        nextCycle = {
+          ...nextCycle,
+          centerX:
+            nextCycle.centerX.type === 'number'
+              ? { type: 'number', value: nextCycle.centerX.value + dx }
+              : nextCycle.centerX,
+          centerY:
+            nextCycle.centerY.type === 'number'
+              ? { type: 'number', value: nextCycle.centerY.value + dy }
+              : nextCycle.centerY,
+        };
+      }
       return {
         ...layer,
+        ...(nextCycle ? { semanticCycle: nextCycle } : {}),
         id: layerId,
         name: prefix ? `${prefix} · ${baseName}` : baseName,
         segments,

@@ -67,6 +67,9 @@ export function ensureSegmentIds(doc: IgmDocument): IgmDocument {
 export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
   const layers: IgmLayer[] = doc.layers.map((layer) => ({
     ...layer,
+    ...(layer.semanticCycle
+      ? { semanticCycle: JSON.parse(JSON.stringify(layer.semanticCycle)) }
+      : {}),
     segments: layer.segments.map((seg): IgmSegment => {
       if (seg.type === 'line') {
         return {
@@ -134,8 +137,18 @@ function validateIgmDocument(raw: unknown): IgmDocument {
     const name = typeof l.name === 'string' ? l.name : id;
     const visible = typeof l.visible === 'boolean' ? l.visible : true;
     const color = typeof l.color === 'string' ? l.color : undefined;
+    const semanticCycle = isRecord(l.semanticCycle)
+      ? (l.semanticCycle as IgmLayer['semanticCycle'])
+      : undefined;
     const segments = l.segments as IgmSegment[];
-    return { id, name, visible, ...(color ? { color } : {}), segments };
+    return {
+      id,
+      name,
+      visible,
+      ...(color ? { color } : {}),
+      ...(semanticCycle ? { semanticCycle } : {}),
+      segments,
+    };
   });
 
   const doc: IgmDocument = {

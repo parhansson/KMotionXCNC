@@ -1,3 +1,5 @@
+import type { IgmCycleSpec } from './program';
+
 export type AxisName = 'x' | 'y' | 'z' | 'a' | 'b' | 'c' | 'u' | 'v';
 
 export const AXES: readonly AxisName[] = ['x', 'y', 'z', 'a', 'b', 'c', 'u', 'v'] as const;
@@ -127,6 +129,12 @@ export interface IgmLayer {
   visible: boolean;
   color?: string;
   segments: IgmSegment[];
+  /**
+   * Optional semantic machining cycle (e.g. `rect_pocket`, `circ_pocket`, `slot`)
+   * preserved alongside the evaluated segments so dialect postprocessors (Heidenhain,
+   * ProtoTRAK) can emit native cycles when supported by the target controller flavour.
+   */
+  semanticCycle?: IgmCycleSpec;
 }
 
 export interface Bounds8 {

@@ -1,4 +1,4 @@
-import type { IgmDocument } from '@kmxcnc/igm';
+import type { IgmDocument, IgmLayer, IgmProgram } from '@kmxcnc/igm';
 import {
   MM_PER_INCH,
   type PostParamField,
@@ -10,8 +10,26 @@ import {
   linearizeArc,
   walkIgmDocument,
 } from '@kmxcnc/cam-engine';
+import {
+  emitHeidenhainFromProgram,
+  getHeidenhainCapabilities,
+  resolveHeidenhainFlavour,
+} from './program-bridge';
 
 export const HEIDENHAIN_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
+  {
+    name: 'controllerFlavour',
+    label: 'Controller Flavour',
+    type: 'select',
+    defaultValue: 'tnc640',
+    options: [
+      { value: 'tnc640', label: 'TNC 640 / iTNC 530 (CYCL DEF 200+)' },
+      { value: 'tnc155', label: 'TNC 155 (CYCL DEF 1–5)' },
+      { value: 'tnc145', label: 'TNC 145 (CYCL DEF 1, 4)' },
+    ],
+    description: 'Selects which native CYCL DEF cycles are emitted vs lowered to L/C moves.',
+    order: 0,
+  },
   {
     name: 'feedRate',
     label: 'Feed Rate',
@@ -155,6 +173,26 @@ export class HeidenhainPostProcessor {
         ? params.spindleSpeed
         : undefined;
 
+    const flavour = resolveHeidenhainFlavour(params);
+    const caps = getHeidenhainCapabilities(flavour);
+
+    // Partition layers that carry a semantic cycle supported natively by this controller flavour
+    const nativeCycleLayers: IgmLayer[] = [];
+    const walkedLayers: IgmLayer[] = [];
+    for (const layer of doc.layers) {
+      if (
+        layer.visible &&
+        layer.semanticCycle &&
+        caps.cycles.includes(layer.semanticCycle.kind)
+      ) {
+        nativeCycleLayers.push(layer);
+      } else {
+        walkedLayers.push(layer);
+      }
+    }
+    const geometryDoc: IgmDocument =
+      nativeCycleLayers.length > 0 ? { ...doc, layers: walkedLayers } : doc;
+
     const writer = new PostWriter({
       formatLine: (line, lineNumber) => `${lineNumber - 1} ${line}`,
     });
@@ -174,7 +212,7 @@ export class HeidenhainPostProcessor {
       }
     };
 
-    walkIgmDocument(doc, params, {
+    walkIgmDocument(geometryDoc, params, {
       onOpen(ctx) {
         writer.writeLine(`BEGIN PGM ${programName} ${unitKeyword}`);
 
@@ -200,7 +238,8 @@ export class HeidenhainPostProcessor {
           }
         }
 
-        if (ctx.totalSegments > 0 && (paramToolNumber !== undefined || spindleSpeed !== undefined)) {
+        const hasWork = ctx.totalSegments > 0 || nativeCycleLayers.length > 0;
+        if (hasWork && (paramToolNumber !== undefined || spindleSpeed !== undefined)) {
           emitToolCall(paramToolNumber ?? 0);
         }
       },
@@ -329,6 +368,31 @@ export class HeidenhainPostProcessor {
       },
 
       onClose() {
+        // Emit native CYCL DEF blocks for any pocket/slot layers supported by this flavour
+        if (nativeCycleLayers.length > 0) {
+          const cycleProg: IgmProgram = {
+            version: 1,
+            units: unit,
+            sourceDialect: 'cad-pocket',
+            name: programName,
+            main: nativeCycleLayers.map((l) => ({
+              type: 'cycle' as const,
+              cycle: l.semanticCycle!,
+            })),
+            subroutines: [],
+          };
+          const emitted = emitHeidenhainFromProgram(cycleProg, {
+            ...params,
+            custom: { ...params.custom, controllerFlavour: flavour },
+          });
+          for (const rawLine of emitted.code.split('\n')) {
+            const stripped = rawLine.replace(/^\d+\s+/, '');
+            if (!stripped || stripped.startsWith('BEGIN PGM') || stripped.startsWith('END PGM')) {
+              continue;
+            }
+            writer.writeLine(stripped);
+          }
+        }
         if (params.endCode && params.endCode.length > 0) {
           for (const line of params.endCode) {
             if (line.trim()) writer.writeLine(line.trim());

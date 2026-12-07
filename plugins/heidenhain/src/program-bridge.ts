@@ -23,6 +23,8 @@ import {
   type ContourElement2D,
 } from './corner-fillet';
 
+export type HeidenhainControllerFlavour = 'tnc640' | 'tnc155' | 'tnc145';
+
 export const HEIDENHAIN_KLARTEXT_CAPABILITIES: PostCapabilities = {
   subroutines: true,
   namedSubroutines: true,
@@ -44,6 +46,36 @@ export const HEIDENHAIN_KLARTEXT_CAPABILITIES: PostCapabilities = {
     'circ_pocket',
   ],
 };
+
+export const HEIDENHAIN_TNC155_CAPABILITIES: PostCapabilities = {
+  ...HEIDENHAIN_KLARTEXT_CAPABILITIES,
+  namedSubroutines: false,
+  cycles: ['drill', 'peck_drill', 'rect_pocket', 'circ_pocket', 'slot'],
+};
+
+export const HEIDENHAIN_TNC145_CAPABILITIES: PostCapabilities = {
+  ...HEIDENHAIN_KLARTEXT_CAPABILITIES,
+  namedSubroutines: false,
+  cycles: ['drill', 'peck_drill', 'rect_pocket'],
+};
+
+export function getHeidenhainCapabilities(
+  flavour: HeidenhainControllerFlavour = 'tnc640',
+): PostCapabilities {
+  if (flavour === 'tnc145') return HEIDENHAIN_TNC145_CAPABILITIES;
+  if (flavour === 'tnc155') return HEIDENHAIN_TNC155_CAPABILITIES;
+  return HEIDENHAIN_KLARTEXT_CAPABILITIES;
+}
+
+export function resolveHeidenhainFlavour(
+  params?: PostProcessorParams,
+): HeidenhainControllerFlavour {
+  const raw =
+    params?.custom?.controllerFlavour ??
+    (params as Record<string, unknown> | undefined)?.controllerFlavour;
+  if (raw === 'tnc145' || raw === 'tnc155' || raw === 'tnc640') return raw;
+  return 'tnc640';
+}
 import {
   PostWriter,
   type PostProcessorParams,
@@ -1744,7 +1776,11 @@ export function emitHeidenhainFromProgram(
   const sFmt = (v: number) => signedFmtObj.format(v);
   const uFmt = (v: number) => unsignedFmtObj.format(v);
 
-  const lowered = lowerIgmProgram(inputProgram, HEIDENHAIN_KLARTEXT_CAPABILITIES);
+  const flavour = resolveHeidenhainFlavour(params);
+  const isLegacyTnc = flavour === 'tnc145' || flavour === 'tnc155';
+  const targetCaps = getHeidenhainCapabilities(flavour);
+
+  const lowered = lowerIgmProgram(inputProgram, targetCaps);
   const program = lowered.program;
   const unitKeyword = program.units === 'in' ? 'INCH' : 'MM';
   const progName = sanitizeProgramName(program.name);
@@ -2059,22 +2095,38 @@ export function emitHeidenhainFromProgram(
               curX = cx;
               curY = cy;
             }
-            writer.writeLine('CYCL DEF 251 RECTANGULAR POCKET ~', srcLine);
-            writer.writeLine(`  Q218=${uFmt(lengthX)} ;FIRST SIDE LENGTH ~`, srcLine);
-            writer.writeLine(`  Q219=${uFmt(widthY)} ;SECOND SIDE LENGTH ~`, srcLine);
-            writer.writeLine(`  Q220=${uFmt(cornerRadius)} ;CORNER RADIUS ~`, srcLine);
-            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
-            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
-            writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
-            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
-            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
-            writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
-            writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
-            writer.writeLine('CYCL CALL', srcLine);
+            if (isLegacyTnc) {
+              const dr = c.clockwise ? 'DR-' : 'DR+';
+              writer.writeLine('CYCL DEF 4.0 POCKET MILLING', srcLine);
+              writer.writeLine(`CYCL DEF 4.1 SET UP ${sFmt(-clearance)}`, srcLine);
+              writer.writeLine(`CYCL DEF 4.2 DEPTH ${sFmt(signedDepth)}`, srcLine);
+              writer.writeLine(
+                `CYCL DEF 4.3 PLNGNG ${sFmt(-stepDown)} F${uFmt(plungeFeedVal)}`,
+                srcLine,
+              );
+              writer.writeLine(`CYCL DEF 4.4 X ${uFmt(lengthX)}`, srcLine);
+              writer.writeLine(`CYCL DEF 4.5 Y ${uFmt(widthY)}`, srcLine);
+              writer.writeLine(`CYCL DEF 4.6 F${uFmt(feedVal)} ${dr}`, srcLine);
+              writer.writeLine('CYCL CALL', srcLine);
+            } else {
+              writer.writeLine('CYCL DEF 251 RECTANGULAR POCKET ~', srcLine);
+              writer.writeLine(`  Q218=${uFmt(lengthX)} ;FIRST SIDE LENGTH ~`, srcLine);
+              writer.writeLine(`  Q219=${uFmt(widthY)} ;SECOND SIDE LENGTH ~`, srcLine);
+              writer.writeLine(`  Q220=${uFmt(cornerRadius)} ;CORNER RADIUS ~`, srcLine);
+              writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+              writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+              writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
+              writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+              writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
+              writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+              writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
+              writer.writeLine('CYCL CALL', srcLine);
+            }
           } else if (c.kind === 'circ_pocket') {
             const cx = evalIgmExpr(c.centerX, staticParams);
             const cy = evalIgmExpr(c.centerY, staticParams);
-            const dia = Math.abs(evalIgmExpr(c.radius, staticParams)) * 2;
+            const radius = Math.abs(evalIgmExpr(c.radius, staticParams));
+            const dia = radius * 2;
             const surfVal = evalIgmExpr(c.surfaceZ, staticParams);
             const retractVal = evalIgmExpr(c.retractZ, staticParams);
             const clearance = Math.max(0.5, retractVal - surfVal);
@@ -2093,16 +2145,30 @@ export function emitHeidenhainFromProgram(
               curX = cx;
               curY = cy;
             }
-            writer.writeLine('CYCL DEF 252 CIRCULAR POCKET ~', srcLine);
-            writer.writeLine(`  Q223=${uFmt(dia)} ;CIRCLE DIAMETER ~`, srcLine);
-            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
-            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
-            writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
-            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
-            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
-            writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
-            writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
-            writer.writeLine('CYCL CALL', srcLine);
+            if (isLegacyTnc) {
+              const dr = c.clockwise ? 'DR-' : 'DR+';
+              writer.writeLine('CYCL DEF 5.0 CIRCULAR POCKET', srcLine);
+              writer.writeLine(`CYCL DEF 5.1 SET UP ${sFmt(-clearance)}`, srcLine);
+              writer.writeLine(`CYCL DEF 5.2 DEPTH ${sFmt(signedDepth)}`, srcLine);
+              writer.writeLine(
+                `CYCL DEF 5.3 PLNGNG ${sFmt(-stepDown)} F${uFmt(plungeFeedVal)}`,
+                srcLine,
+              );
+              writer.writeLine(`CYCL DEF 5.4 RADIUS ${uFmt(radius)}`, srcLine);
+              writer.writeLine(`CYCL DEF 5.5 F${uFmt(feedVal)} ${dr}`, srcLine);
+              writer.writeLine('CYCL CALL', srcLine);
+            } else {
+              writer.writeLine('CYCL DEF 252 CIRCULAR POCKET ~', srcLine);
+              writer.writeLine(`  Q223=${uFmt(dia)} ;CIRCLE DIAMETER ~`, srcLine);
+              writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+              writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+              writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
+              writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+              writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
+              writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+              writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
+              writer.writeLine('CYCL CALL', srcLine);
+            }
           } else if (c.kind === 'tap') {
             const surfVal = evalIgmExpr(c.surfaceZ, staticParams);
             const retractVal = evalIgmExpr(c.retractZ, staticParams);
@@ -2200,18 +2266,32 @@ export function emitHeidenhainFromProgram(
               curX = cx;
               curY = cy;
             }
-            writer.writeLine('CYCL DEF 253 SLOT MILLING ~', srcLine);
-            writer.writeLine(`  Q218=${uFmt(length)} ;SLOT LENGTH ~`, srcLine);
-            writer.writeLine(`  Q219=${uFmt(width)} ;SLOT WIDTH ~`, srcLine);
-            writer.writeLine(`  Q224=${sFmt(angle)} ;ANGLE OF ROTATION ~`, srcLine);
-            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
-            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
-            writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
-            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
-            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
-            writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
-            writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
-            writer.writeLine('CYCL CALL', srcLine);
+            if (isLegacyTnc) {
+              writer.writeLine('CYCL DEF 3.0 SLOT MILLING', srcLine);
+              writer.writeLine(`CYCL DEF 3.1 SET UP ${sFmt(-clearance)}`, srcLine);
+              writer.writeLine(`CYCL DEF 3.2 DEPTH ${sFmt(signedDepth)}`, srcLine);
+              writer.writeLine(
+                `CYCL DEF 3.3 PLNGNG ${sFmt(-stepDown)} F${uFmt(plungeFeedVal)}`,
+                srcLine,
+              );
+              writer.writeLine(`CYCL DEF 3.4 X ${uFmt(length)}`, srcLine);
+              writer.writeLine(`CYCL DEF 3.5 Y ${uFmt(width)}`, srcLine);
+              writer.writeLine(`CYCL DEF 3.6 F${uFmt(feedVal)}`, srcLine);
+              writer.writeLine('CYCL CALL', srcLine);
+            } else {
+              writer.writeLine('CYCL DEF 253 SLOT MILLING ~', srcLine);
+              writer.writeLine(`  Q218=${uFmt(length)} ;SLOT LENGTH ~`, srcLine);
+              writer.writeLine(`  Q219=${uFmt(width)} ;SLOT WIDTH ~`, srcLine);
+              writer.writeLine(`  Q224=${sFmt(angle)} ;ANGLE OF ROTATION ~`, srcLine);
+              writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+              writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+              writer.writeLine(`  Q202=${uFmt(stepDown)} ;PLUNGING DEPTH ~`, srcLine);
+              writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+              writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE ~`, srcLine);
+              writer.writeLine(`  Q206=${uFmt(plungeFeedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+              writer.writeLine(`  Q207=${uFmt(feedVal)} ;FEED RATE FOR MILLING`, srcLine);
+              writer.writeLine('CYCL CALL', srcLine);
+            }
           } else if (c.kind === 'hole_grid') {
             emitDrillCyclDef(c.drill);
             const sx = evalIgmExpr(c.startX, staticParams);

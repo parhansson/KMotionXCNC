@@ -289,10 +289,13 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
 
   const needsScaleOrRotate = sx !== 1 || sy !== 1 || sz !== 1 || rad !== 0;
   if (needsScaleOrRotate) {
-    layers = layers.map((l) => ({
-      ...l,
-      segments: l.segments.map((s) => transformSegment(s, sx, sy, sz, cosR, sinR, 0, 0, 0)),
-    }));
+    layers = layers.map((l) => {
+      const { semanticCycle: _drop, ...rest } = l;
+      return {
+        ...rest,
+        segments: l.segments.map((s) => transformSegment(s, sx, sy, sz, cosR, sinR, 0, 0, 0)),
+      };
+    });
   }
 
   // 3. Translate to origin + explicit offset
@@ -316,10 +319,40 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
   }
 
   if (dx !== 0 || dy !== 0 || dz !== 0) {
-    layers = layers.map((l) => ({
-      ...l,
-      segments: l.segments.map((s) => transformSegment(s, 1, 1, 1, 1, 0, dx, dy, dz)),
-    }));
+    layers = layers.map((l) => {
+      let nextCycle = l.semanticCycle;
+      if (
+        nextCycle &&
+        (nextCycle.kind === 'rect_pocket' ||
+          nextCycle.kind === 'circ_pocket' ||
+          nextCycle.kind === 'slot')
+      ) {
+        nextCycle = {
+          ...nextCycle,
+          centerX:
+            nextCycle.centerX.type === 'number'
+              ? { type: 'number', value: nextCycle.centerX.value + dx }
+              : nextCycle.centerX,
+          centerY:
+            nextCycle.centerY.type === 'number'
+              ? { type: 'number', value: nextCycle.centerY.value + dy }
+              : nextCycle.centerY,
+          surfaceZ:
+            nextCycle.surfaceZ.type === 'number'
+              ? { type: 'number', value: nextCycle.surfaceZ.value + dz }
+              : nextCycle.surfaceZ,
+          retractZ:
+            nextCycle.retractZ.type === 'number'
+              ? { type: 'number', value: nextCycle.retractZ.value + dz }
+              : nextCycle.retractZ,
+        };
+      }
+      return {
+        ...l,
+        ...(nextCycle ? { semanticCycle: nextCycle } : {}),
+        segments: l.segments.map((s) => transformSegment(s, 1, 1, 1, 1, 0, dx, dy, dz)),
+      };
+    });
   }
 
   // 4. Remove singularities (zero-length segments)

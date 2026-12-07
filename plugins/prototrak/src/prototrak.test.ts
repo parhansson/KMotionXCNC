@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type IgmProgram, numExpr } from '@kmxcnc/igm';
+import { generatePocketIgm } from '@kmxcnc/cam-engine';
 import { PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { emitRs274FromProgram, parseGcodeToProgram } from '@kmxcnc/plugin-rs274';
 import {
@@ -717,5 +718,50 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
       (op) => op.type === 'cycle' && op.cycle.kind === 'peck_drill',
     );
     expect(drills).toHaveLength(6);
+  });
+
+  it('emits native G105/G106 pocket events in PrototrakPostProcessor from IGM semanticCycle layers', () => {
+    const rectDoc = generatePocketIgm({
+      kind: 'rect_pocket',
+      centerX: 40,
+      centerY: 30,
+      lengthX: 30,
+      widthY: 20,
+      cornerRadius: 4,
+      toolDiameter: 6,
+      surfaceZ: 0,
+      depth: 6,
+      retractZ: 5,
+      stepDown: 2,
+      stepOverPct: 50,
+      feed: 400,
+      plungeFeed: 120,
+      clockwise: false,
+    });
+    const circDoc = generatePocketIgm({
+      kind: 'circ_pocket',
+      centerX: 80,
+      centerY: 30,
+      diameter: 24,
+      toolDiameter: 6,
+      surfaceZ: 0,
+      depth: 4,
+      retractZ: 5,
+      stepDown: 2,
+      stepOverPct: 50,
+      feed: 400,
+      plungeFeed: 120,
+      clockwise: false,
+    });
+    const combined = {
+      ...rectDoc,
+      layers: [...rectDoc.layers, ...circDoc.layers],
+    };
+
+    const pp = new PrototrakPostProcessor();
+    const res = pp.generateResult(combined, { custom: { toolNumber: 2 } });
+    expect(res.code).toContain('G105 XB25.000 YB20.000 XE55.000 YE40.000 ZR5.000 ZE-6.000 ZC2.000 CR4.000 D2 F400 FZ120 T2;');
+    expect(res.code).toContain('G106 XC80.000 YC30.000 R12.000 ZR5.000 ZE-4.000 ZC2.000 D2 F400 FZ120 T2;');
+    expect(parsePrototrakToAst(res.code).warnings).toEqual([]);
   });
 });
