@@ -401,15 +401,7 @@ describe('MillPostProcessor & runPostProcessor', () => {
     expect(mill.dialect).toBe('rs274');
     expect(mill.fileExtension).toBe('.ngc');
     const names = mill.paramsSchema.map((f) => f.name);
-    expect(names).toEqual([
-      'feedRate',
-      'safeZ',
-      'cutZ',
-      'passCount',
-      'spindleSpeed',
-      'supportArcs',
-      'unit',
-    ]);
+    expect(names).toEqual(['supportArcs', 'unit']);
   });
 
   it('emits lineMap and T<n> M6 tool changes in executable mode', () => {

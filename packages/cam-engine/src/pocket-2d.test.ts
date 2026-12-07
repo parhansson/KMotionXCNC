@@ -1,0 +1,238 @@
+import { describe, expect, it } from 'vitest';
+import { createEmptyDocument, type IgmSegment } from '@kmxcnc/igm';
+import {
+  applyLayerCamOperations,
+  extractClosedLoops,
+  generateContourPocket,
+} from './pocket-2d';
+
+function makeRectSegments(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  layer = 'pocket',
+): IgmSegment[] {
+  return [
+    { type: 'line', kind: 'geometry', start: { x: x0, y: y0, z: 0 }, end: { x: x1, y: y0, z: 0 }, layer },
+    { type: 'line', kind: 'geometry', start: { x: x1, y: y0, z: 0 }, end: { x: x1, y: y1, z: 0 }, layer },
+    { type: 'line', kind: 'geometry', start: { x: x1, y: y1, z: 0 }, end: { x: x0, y: y1, z: 0 }, layer },
+    { type: 'line', kind: 'geometry', start: { x: x0, y: y1, z: 0 }, end: { x: x0, y: y0, z: 0 }, layer },
+  ];
+}
+
+function makeCircleSegment(cx: number, cy: number, r: number, layer = 'pocket'): IgmSegment {
+  return {
+    type: 'arc',
+    kind: 'geometry',
+    start: { x: cx + r, y: cy, z: 0 },
+    end: { x: cx + r, y: cy, z: 0 },
+    center: { x: cx, y: cy },
+    clockwise: false,
+    plane: 'G17',
+    layer,
+  };
+}
+
+describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
+  it('chains unordered line & arc segments into closed loops and reports open contours', () => {
+    const rect = makeRectSegments(0, 0, 40, 30);
+    const circle = makeCircleSegment(20, 15, 6);
+    const openSeg: IgmSegment = {
+      type: 'line',
+      kind: 'geometry',
+      start: { x: 100, y: 0, z: 0 },
+      end: { x: 120, y: 10, z: 0 },
+      layer: 'pocket',
+    };
+    const { loops, openCount } = extractClosedLoops([rect[2]!, rect[0]!, circle, rect[3]!, openSeg, rect[1]!]);
+    expect(loops).toHaveLength(2);
+    expect(openCount).toBe(1);
+  });
+
+  it('clears a rectangular pocket with a circular island without gouging the island or walls', () => {
+    // 60x40 outer pocket with an Ø16 circular island at center (30, 20)
+    const segs = [...makeRectSegments(0, 0, 60, 40), makeCircleSegment(30, 20, 8)];
+    const toolD = 6;
+    const toolR = toolD / 2;
+
+    const res = generateContourPocket(segs, {
+      toolDiameter: toolD,
+      strategy: 'offset',
+      depth: 4,
+      stepDown: 2,
+      stepOverPct: 50,
+      finishAllowance: 0.5,
+      entry: 'ramp',
+      feed: 400,
+      plungeFeed: 120,
+    });
+
+    expect(res.warnings).toHaveLength(0);
+    expect(res.loopCount).toBe(1);
+    expect(res.islandCount).toBe(1);
+
+    const cutSegs = res.segments.filter((s) => s.kind === 'cut');
+    expect(cutSegs.length).toBeGreaterThan(20);
+
+    // Every XY cut point must stay strictly inside [3, 57] x [3, 37] and outside island R = 8 + 3 = 11 mm
+    for (const s of cutSegs) {
+      for (const pt of [s.start, s.end]) {
+        expect(pt.x).toBeGreaterThanOrEqual(toolR - 0.05);
+        expect(pt.x).toBeLessThanOrEqual(60 - toolR + 0.05);
+        expect(pt.y).toBeGreaterThanOrEqual(toolR - 0.05);
+        expect(pt.y).toBeLessThanOrEqual(40 - toolR + 0.05);
+        const distIsland = Math.hypot(pt.x - 30, pt.y - 20);
+        expect(distIsland).toBeGreaterThanOrEqual(8 + toolR - 0.08);
+      }
+    }
+
+    // Reaches full depth -4 mm
+    const minZ = Math.min(...cutSegs.map((s) => Math.min(s.start.z, s.end.z)));
+    expect(minZ).toBeCloseTo(-4, 3);
+  });
+
+  it('supports zig-zag raster clearing around islands and warns when tool is too large', () => {
+    const segs = [...makeRectSegments(0, 0, 50, 30), makeCircleSegment(25, 15, 5)];
+    const zz = generateContourPocket(segs, {
+      toolDiameter: 4,
+      strategy: 'zigzag',
+      depth: 2,
+      stepDown: 2,
+      stepOverPct: 50,
+      feed: 500,
+      plungeFeed: 150,
+    });
+    expect(zz.warnings).toHaveLength(0);
+    expect(zz.segments.filter((s) => s.kind === 'cut').length).toBeGreaterThan(15);
+
+    const tooBig = generateContourPocket(makeRectSegments(0, 0, 5, 5), {
+      toolDiameter: 8,
+      depth: 2,
+    });
+    expect(tooBig.segments).toHaveLength(0);
+    expect(tooBig.warnings.some((w) => w.includes('too large'))).toBe(true);
+  });
+
+  it('applies per-layer CAM operations (pocket, contour, ignore) cleanly', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      { id: 'outline', name: 'Outline', visible: true, segments: makeRectSegments(0, 0, 100, 80, 'outline') },
+      { id: 'cavity', name: 'Cavity', visible: true, segments: makeRectSegments(20, 20, 60, 50, 'cavity') },
+      { id: 'notes', name: 'Notes', visible: true, segments: makeRectSegments(0, 0, 5, 5, 'notes') },
+    );
+
+    const { document: out, warnings } = applyLayerCamOperations(doc, {
+      outline: { kind: 'contour' },
+      cavity: { kind: 'pocket', pocket: { toolDiameter: 6, depth: 3, stepDown: 1.5 } },
+      notes: { kind: 'ignore' },
+    });
+
+    expect(warnings).toHaveLength(0);
+    expect(out.executable).toBe(true);
+    expect(out.layers.map((l) => l.id)).toEqual(['outline', 'cavity']);
+    expect(out.layers[1]!.segments.some((s) => s.kind === 'cut' && s.end.z === -3)).toBe(true);
+    // Simple axis-aligned rectangle pocket is automatically tagged with rect_pocket semanticCycle
+    expect(out.layers[1]!.semanticCycle?.kind).toBe('rect_pocket');
+  });
+
+  it('auto-detects semanticCycle for sharp/rounded rectangles and circles, but not pockets with islands', () => {
+    const doc = createEmptyDocument(false);
+    // Rounded rectangle 100x60 with cornerRadius 6 centered at (60, 40)
+    const roundedRect: IgmSegment[] = [
+      { type: 'line', kind: 'geometry', start: { x: 16, y: 70, z: 0 }, end: { x: 104, y: 70, z: 0 }, layer: 'rrect' },
+      { type: 'arc', kind: 'geometry', start: { x: 104, y: 70, z: 0 }, end: { x: 110, y: 64, z: 0 }, center: { x: 104, y: 64 }, clockwise: true, plane: 'G17', layer: 'rrect' },
+      { type: 'line', kind: 'geometry', start: { x: 110, y: 64, z: 0 }, end: { x: 110, y: 16, z: 0 }, layer: 'rrect' },
+      { type: 'arc', kind: 'geometry', start: { x: 110, y: 16, z: 0 }, end: { x: 104, y: 10, z: 0 }, center: { x: 104, y: 16 }, clockwise: true, plane: 'G17', layer: 'rrect' },
+      { type: 'line', kind: 'geometry', start: { x: 104, y: 10, z: 0 }, end: { x: 16, y: 10, z: 0 }, layer: 'rrect' },
+      { type: 'arc', kind: 'geometry', start: { x: 16, y: 10, z: 0 }, end: { x: 10, y: 16, z: 0 }, center: { x: 16, y: 16 }, clockwise: true, plane: 'G17', layer: 'rrect' },
+      { type: 'line', kind: 'geometry', start: { x: 10, y: 16, z: 0 }, end: { x: 10, y: 64, z: 0 }, layer: 'rrect' },
+      { type: 'arc', kind: 'geometry', start: { x: 10, y: 64, z: 0 }, end: { x: 16, y: 70, z: 0 }, center: { x: 16, y: 64 }, clockwise: true, plane: 'G17', layer: 'rrect' },
+    ];
+    doc.layers.push(
+      { id: 'rrect', name: 'Rounded', visible: true, segments: roundedRect },
+      { id: 'circ', name: 'Circle', visible: true, segments: [makeCircleSegment(60, 40, 16, 'circ')] },
+      {
+        id: 'island',
+        name: 'With Island',
+        visible: true,
+        segments: [...makeRectSegments(0, 0, 60, 40, 'island'), makeCircleSegment(30, 20, 6, 'island')],
+      },
+    );
+
+    const { document: out } = applyLayerCamOperations(doc, {
+      rrect: { kind: 'pocket', pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
+      circ: { kind: 'pocket', pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
+      island: { kind: 'pocket', pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
+    });
+
+    const rrectLayer = out.layers.find((l) => l.id === 'rrect')!;
+    expect(rrectLayer.semanticCycle?.kind).toBe('rect_pocket');
+    if (rrectLayer.semanticCycle?.kind === 'rect_pocket') {
+      expect(rrectLayer.semanticCycle.lengthX).toEqual({ type: 'number', value: 100 });
+      expect(rrectLayer.semanticCycle.widthY).toEqual({ type: 'number', value: 60 });
+      expect(rrectLayer.semanticCycle.cornerRadius).toEqual({ type: 'number', value: 6 });
+    }
+
+    const circLayer = out.layers.find((l) => l.id === 'circ')!;
+    expect(circLayer.semanticCycle?.kind).toBe('circ_pocket');
+    if (circLayer.semanticCycle?.kind === 'circ_pocket') {
+      expect(circLayer.semanticCycle.radius).toEqual({ type: 'number', value: 16 });
+    }
+
+    const islandLayer = out.layers.find((l) => l.id === 'island')!;
+    expect(islandLayer.semanticCycle).toBeUndefined();
+  });
+
+  it('supports contour radius compensation in both CAM offset mode and Controller mode', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      { id: 'outer', name: 'Outer', visible: true, segments: makeRectSegments(0, 0, 40, 20, 'outer') },
+      { id: 'hole', name: 'Hole', visible: true, segments: [makeCircleSegment(20, 10, 6, 'hole')] },
+    );
+
+    // 1. In CAM (Offset) with Ø4 mm tool: outer grows by +2 mm to [-2..42] x [-2..22], hole shrinks by -2 mm to R=4
+    const camRes = applyLayerCamOperations(doc, {
+      outer: {
+        kind: 'contour',
+        contour: { cutSide: 'outside', compMode: 'cam', toolDiameter: 4, clockwise: false },
+      },
+      hole: {
+        kind: 'contour',
+        contour: { cutSide: 'inside', compMode: 'cam', toolDiameter: 4, clockwise: false },
+      },
+    });
+    expect(camRes.warnings).toHaveLength(0);
+    const outerSegs = camRes.document.layers.find((l) => l.id === 'outer')!.segments;
+    const xs = outerSegs.flatMap((s) => [s.start.x, s.end.x]);
+    const ys = outerSegs.flatMap((s) => [s.start.y, s.end.y]);
+    expect(Math.min(...xs)).toBeCloseTo(-2, 1);
+    expect(Math.max(...xs)).toBeCloseTo(42, 1);
+    expect(Math.min(...ys)).toBeCloseTo(-2, 1);
+    expect(Math.max(...ys)).toBeCloseTo(22, 1);
+    expect(outerSegs.every((s) => s.comp === 'none')).toBe(true);
+
+    const holeArc = camRes.document.layers.find((l) => l.id === 'hole')!.segments[0]!;
+    expect(holeArc.type).toBe('arc');
+    if (holeArc.type === 'arc') {
+      const r = Math.hypot(holeArc.start.x - holeArc.center.x, holeArc.start.y - holeArc.center.y);
+      expect(r).toBeCloseTo(4, 3);
+      expect(holeArc.clockwise).toBe(false); // inside + climb -> CCW
+    }
+
+    // 2. Controller mode: preserves original contour and sets comp='left' (climb) / 'right' (conventional)
+    const ctrlRes = applyLayerCamOperations(doc, {
+      outer: {
+        kind: 'contour',
+        contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 2, clockwise: false },
+      },
+      hole: {
+        kind: 'contour',
+        contour: { cutSide: 'inside', compMode: 'controller', toolNumber: 2, clockwise: true },
+      },
+    });
+    expect(ctrlRes.warnings).toHaveLength(0);
+    expect(ctrlRes.document.layers.find((l) => l.id === 'outer')!.segments.every((s) => s.comp === 'left')).toBe(true);
+    expect(ctrlRes.document.layers.find((l) => l.id === 'hole')!.segments.every((s) => s.comp === 'right')).toBe(true);
+  });
+});

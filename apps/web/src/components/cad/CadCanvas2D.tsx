@@ -23,6 +23,7 @@ import {
   createCircleSegment,
   createLineSegment,
   createRectSegments,
+  findConnectedContourIds,
   findSnapPoint,
   getSegmentMetrics,
   hitTestDocument,
@@ -33,12 +34,17 @@ import {
   type SnapOptions,
   type SnapResult,
 } from '@kmxcnc/cad-editor';
+import { extractClosedLoops } from '@kmxcnc/cam-engine';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
 
 export interface CadCanvas2DProps {
+  /** Whether the parent view is currently visible; disables global keyboard shortcuts when false. */
+  isActive?: boolean;
   doc: IgmDocument;
   activeLayerId: string;
   selectedIds: ReadonlySet<string>;
+  /** Optional per-layer CAM operation kinds for visual pocket fill & ignore styling. */
+  layerOpKinds?: Record<string, 'contour' | 'pocket' | 'ignore'>;
   theme: 'dark' | 'light';
   machineBounds?: MachineBounds;
   canUndo: boolean;
@@ -112,9 +118,11 @@ function drawBadge(
 }
 
 export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
+  isActive = true,
   doc,
   activeLayerId,
   selectedIds,
+  layerOpKinds,
   theme,
   machineBounds,
   canUndo,
@@ -161,13 +169,25 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     return map;
   }, [doc.layers]);
 
+  // Precompute closed loops for any visible pocket layers (for translucent evenodd shading)
+  const pocketLayerLoops = useMemo(() => {
+    const map = new Map<string, Array<Array<{ x: number; y: number }>>>();
+    if (!layerOpKinds) return map;
+    for (const layer of doc.layers) {
+      if (!layer.visible || layerOpKinds[layer.id] !== 'pocket') continue;
+      const { loops } = extractClosedLoops(layer.segments, 0.05, 0.1);
+      if (loops.length > 0) map.set(layer.id, loops);
+    }
+    return map;
+  }, [doc.layers, layerOpKinds]);
+
   // Resize observer
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
-      if (!rect) return;
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
       setSize({
         width: Math.max(100, Math.floor(rect.width)),
         height: Math.max(100, Math.floor(rect.height)),
@@ -234,6 +254,10 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
 
   // Keyboard shortcuts & direct numeric length entry
   useEffect(() => {
+    if (!isActive) {
+      setShiftDown(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShiftDown(true);
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -327,6 +351,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [
+    isActive,
     tool,
     draftPoints,
     typedLength,
@@ -539,6 +564,25 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     }
   };
 
+  const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (tool !== 'select') return;
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const rawWorld = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+    const tol = Math.max(0.5, 8 / camera.zoom);
+    const hit = hitTestDocument(doc, rawWorld, tol);
+    if (!hit) return;
+    const connected = findConnectedContourIds(doc, hit.segmentId);
+    if (connected.length > 0) {
+      if (e.shiftKey) {
+        const next = new Set(selectedIds);
+        for (const id of connected) next.add(id);
+        onSelectIds(next);
+      } else {
+        onSelectIds(new Set(connected));
+      }
+    }
+  };
+
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     const rect = canvasRef.current!.getBoundingClientRect();
@@ -676,11 +720,33 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       ctx.restore();
     };
 
+    // 1.5. Translucent evenodd pocket shading for layers set to 2.5D Pocket
+    for (const [layerId, loops] of pocketLayerLoops.entries()) {
+      const baseColor = layerColorMap.get(layerId) ?? '#38bdf8';
+      ctx.save();
+      ctx.fillStyle = baseColor;
+      ctx.globalAlpha = isDark ? 0.16 : 0.14;
+      ctx.beginPath();
+      for (const loop of loops) {
+        if (loop.length < 3) continue;
+        const p0 = worldToScreen(loop[0]!);
+        ctx.moveTo(p0.x, p0.y);
+        for (let k = 1; k < loop.length; k++) {
+          const pk = worldToScreen(loop[k]!);
+          ctx.lineTo(pk.x, pk.y);
+        }
+        ctx.closePath();
+      }
+      ctx.fill('evenodd');
+      ctx.restore();
+    }
+
     // 2. Render all visible IGM segments
     const selectedSegs: IgmSegment[] = [];
     for (const layer of doc.layers) {
       if (!layer.visible) continue;
       const baseColor = layerColorMap.get(layer.id) ?? '#38bdf8';
+      const isIgnoredLayer = layerOpKinds?.[layer.id] === 'ignore';
       for (const seg of layer.segments) {
         const isSel = Boolean(seg.id && selectedIds.has(seg.id));
         const isHov = Boolean(seg.id && hoveredId === seg.id);
@@ -691,13 +757,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           ? '#f59e0b'
           : isHov
             ? '#22d3ee'
-            : isRapid
+            : isRapid || isIgnoredLayer
               ? isDark
                 ? 'rgba(148,163,184,0.35)'
                 : 'rgba(100,116,139,0.4)'
               : baseColor;
-        const width = isSel ? 2.5 : isHov ? 2.2 : isRapid ? 1 : 1.5;
-        drawSegment(seg, color, width, isSel ? dragDelta : null, isRapid);
+        const width = isSel ? 2.5 : isHov ? 2.2 : isRapid || isIgnoredLayer ? 1 : 1.5;
+        drawSegment(seg, color, width, isSel ? dragDelta : null, isRapid || isIgnoredLayer);
       }
     }
 
@@ -943,6 +1009,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     gridStepMm,
     machineBounds,
     layerColorMap,
+    layerOpKinds,
+    pocketLayerLoops,
     selectedIds,
     hoveredId,
     dragDelta,
@@ -973,7 +1041,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
                 ? 'Click point A → point B to measure'
                 : tool === 'pan'
                   ? 'Drag to pan, scroll to zoom'
-                  : 'Click or drag box to select · Drag selection to move · Del to delete';
+                  : 'Click to select · Double-click for closed contour · Drag to move · Del to delete';
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]">
@@ -1094,6 +1162,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onDoubleClick={handleDoubleClick}
           onWheel={handleWheel}
           className={`h-full w-full block ${
             tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : tool === 'select' ? 'cursor-default' : 'cursor-crosshair'

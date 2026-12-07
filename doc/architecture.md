@@ -42,8 +42,9 @@ flowchart TD
         PRE["Pre-flight & Analys\n(8-axliga soft limits, banlängd, körtid)"]
     end
 
-    subgraph CAM["3. Import & CAM-motor"]
+    subgraph CAM["3. CAD & CAM-motor"]
         IMP["CAD-importörer\n(SVG, DXF, PDF → IGM)"]
+        CAD["2D CAD-editor\n(Rita, Snappa, Mått, Undo/Redo, .igm.json)"]
         ENG["CAM-motor\n(Optimering, 2D-radiekomp, Program-evaluator, Post-SDK)"]
     end
 
@@ -69,6 +70,7 @@ flowchart TD
     FSM -->|Aktivt program| DIAL
     DIAL <-->|IgmProgram / IGM| ENG
     IMP --> IGM
+    CAD <--> IGM
     ENG --> IGM
     IGM --> PRE
     PRE --> FSM
@@ -169,14 +171,20 @@ Ovanpå platt IGM finns en dialektoberoende strukturerad IR för program med **s
 
 ---
 
-## 6. Formatimport, CAM-pipeline & Dialekter
+## 6. CAD-redigering, Formatimport, CAM-pipeline & Dialekter
 
-1. **CAD-importörer (`CAD → IGM`)**: Helt plattformsoberoende (inga DOM-beroenden) importörer för 2D-vektorformat (SVG inkl. nativa cirkelbågar, DXF, direkt PDF-opkodstolkning inkl. valfritt vektoriserat textlager) som producerar `IgmDocument`.
-2. **CAM-bearbetning (`IGM → IGM`)**:
-   - **2D-radiekompensation**: Beräknar verktygscentrumbana (`G41`/`G42` resp. `RL`/`RR`) utifrån aktiv verktygsdiameter, med ytterhörns-bågrullning, innerhörnsskärning, gouge-varningar och bevarad originalkontur för visuell jämförelse.
+För fördjupad specifikation av den redigerbara 2D CAD/CAM-arbetsbänken, projektformatet `.igm.json` och ansvarsgränsen mot CNC Control, se [specs/cad-cam.md](./specs/cad-cam.md).
+
+1. **CAD-importörer (`CAD → IGM`)**: Helt plattformsoberoende (utan UI- eller plattformsberoenden) importörer för 2D-vektorformat (SVG inkl. nativa cirkelbågar, DXF, direkt PDF-opkodstolkning inkl. valfritt vektoriserat textlager) som producerar `IgmDocument`.
+2. **2D CAD-editor (`IGM → IGM`)**: Ramverksoberoende redigeringskärna (linjer, polylinjer, 3-punktsbågar, cirklar, rektanglar, Osnap/grid-snapping, parametrisk längd-/radie-/vinkelredigering, lager, sammanslagning av importer och parametriska generatorer samt Undo/Redo och lokala `.igm.json`-projekt).
+3. **CAM-bearbetning (`IGM → IGM`) — strikt separerad från postprocessorn**:
+   - **Gemensamma CAM-jobbdefaults & per-lager bearbetning**: Dialektoberoende jobbparametrar (säker Z, skärdjup, antal pass, matning, dykmatning, spindelvarvtal och banoptimering) bevaras när man byter måldialekt. Varje lager tilldelas en bearbetningsoperation (kontur med valfritt eget djup/pass/skärsida, 2.5D-fickfräsning eller referens/ignorera) tillsammans med återanvändbara material- och verktygspresets.
+   - **2D-konturoffset & kontroller-radiekompensation**: Konturer kan skäras på linjen, invändigt eller utvändigt — antingen som inbakad CAM-offset (verktygscentrumbana) eller via styrsystemets egen radiekompensation (`G41`/`G42`, `RL`/`RR`, `TC1`/`TC2`) med automatisk riktning efter med-/motfräsning.
+   - **2.5D-fickfräsning**: Både parametriska fickor och fria 2.5D-konturfickor med automatisk ö-detektion, konturparallell offset eller zig-zag-rensning och ramp-/dykinmatning. Enkla ö-fria rektanglar och cirklar känns igen automatiskt för nativa dialektcykler (och äldre styrsystem utan hörnradieparameter använder automatiskt hybrid grovrensning + rundade finskär).
+   - **2D-radiekompensation vid simulering**: Beräknar verktygscentrumbana (`G41`/`G42` resp. `RL`/`RR`) utifrån aktiv verktygsdiameter, med ytterhörns-bågrullning, innerhörnsskärning, gouge-varningar och bevarad originalkontur för visuell jämförelse.
    - **Geometrioptimering**: Lagerfiltrering, skalning, rotation, flytt till origo, singularitetsborttagning, sammanslagning av angränsande segment och shortest-path-sortering.
-3. **Unified PostProcessor-SDK (`IGM / IgmProgram → Programkod`)**: Delade byggblock för talformatering, modala variabler, modala grupper och dokumentvandring så att alla postprocessorer (fräs, laser, Klartext m.fl.) följer samma struktur och undviker duplicerad kod.
-4. **Dialektkontrakt & Skuggexekvering**:
+4. **Unified PostProcessor-SDK (`IGM / IgmProgram → Programkod`)**: Postprocessorer äger enbart måldialektens utdataformat (enhet `mm`/`in`, nativa bågar, styrsystemsvariant, verktygsanrop och cykelemission) och delar byggblock för talformatering, modala variabler, modala grupper och dokumentvandring (inklusive stöd för blandade dokument med både 3D-verktygsbanor och 2D-konturlager).
+5. **Dialektkontrakt & Skuggexekvering**:
    - Varje dialektplugin tillhandahåller identifiering (filändelser), egna kapabiliteter, parser (`källa → IgmDocument` / `IgmProgram`), emitter (`IgmProgram → källa`), samt vid behov kompilering till maskinens nativa måldialekt (RS274).
    - För icke-nativa dialekter sparas källfilen alltid oförändrad, medan en kompilerad **skuggfil** laddas upp inför maskinkörning. En **`lineMap` (`kompileradRad ↔ källrad`)** översätter kontrollerns aktiva exekveringsrad tillbaka till exakt rad i källprogrammet.
 
@@ -205,9 +213,10 @@ Arkitekturen modellerar kontrollerns fulla kapacitet så att inga konstgjorda be
 
 ---
 
-## 9. Konfigurerbart gränssnitt & Driftmodeller
+## 9. Konfigurerbart gränssnitt, Arbetsytestillstånd & Driftmodeller
 
 - **UI-profiler**: Presentationslagret är utformat för att anpassas efter maskintyp och operatör (t.ex. 3-axlig fräs, 4-axlig rundfräs, 8-axlig maskin, svarv med diameterläge, kompakt laser eller pekskärm med stora jog-knappar) samt utbyggbart med deklarativa panel-layouter och anpassade operatörskontroller.
+- **Arbetsytestillstånd & Lokal sessionslagring**: Klienten skiljer på delade maskinresurser (som ägs av backend via `ResourceStorage`) och **lokalt arbetsytestillstånd** (pågående CAD/CAM-session, osparade IGM-utkast, aktivt vy- och redigeringstillstånd). Växling mellan huvudvyer bevarar aktivt arbetsytestillstånd utan att nollställa pågående arbete, och ett lokalt klientlagringskontrakt möjliggör automatisk mellanlagring och återställning av IGM-projekt över omstarter utan att backend behöver känna till klientens temporära arbetsutkast.
 - **Lokal drift vs. Fjärrklient på LAN**: Samma applikation stöder både lokal drift direkt mot maskindatorn och fjärranslutning över lokalt nätverk (med konfigurerbar backendadress, TLS/autentisering, strikt cache-isolering och rörelsesäkerhet — se [specs/pwa-lan-deployment.md](./specs/pwa-lan-deployment.md)).
 
 ---

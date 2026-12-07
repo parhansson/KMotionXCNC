@@ -2097,17 +2097,223 @@ export function emitHeidenhainFromProgram(
             }
             if (isLegacyTnc) {
               const dr = c.clockwise ? 'DR-' : 'DR+';
-              writer.writeLine('CYCL DEF 4.0 POCKET MILLING', srcLine);
-              writer.writeLine(`CYCL DEF 4.1 SET UP ${sFmt(-clearance)}`, srcLine);
-              writer.writeLine(`CYCL DEF 4.2 DEPTH ${sFmt(signedDepth)}`, srcLine);
-              writer.writeLine(
-                `CYCL DEF 4.3 PLNGNG ${sFmt(-stepDown)} F${uFmt(plungeFeedVal)}`,
-                srcLine,
-              );
-              writer.writeLine(`CYCL DEF 4.4 X ${uFmt(lengthX)}`, srcLine);
-              writer.writeLine(`CYCL DEF 4.5 Y ${uFmt(widthY)}`, srcLine);
-              writer.writeLine(`CYCL DEF 4.6 F${uFmt(feedVal)} ${dr}`, srcLine);
-              writer.writeLine('CYCL CALL', srcLine);
+              const toolDia = c.toolDiameter
+                ? Math.max(0, Math.abs(evalIgmExpr(c.toolDiameter, staticParams)))
+                : 0;
+              const toolR = toolDia / 2;
+              const needsRoundedFinish = cornerRadius > toolR + 0.05;
+
+              if (!needsRoundedFinish) {
+                writer.writeLine('CYCL DEF 4.0 POCKET MILLING', srcLine);
+                writer.writeLine(`CYCL DEF 4.1 SET UP ${sFmt(-clearance)}`, srcLine);
+                writer.writeLine(`CYCL DEF 4.2 DEPTH ${sFmt(signedDepth)}`, srcLine);
+                writer.writeLine(
+                  `CYCL DEF 4.3 PLNGNG ${sFmt(-stepDown)} F${uFmt(plungeFeedVal)}`,
+                  srcLine,
+                );
+                writer.writeLine(`CYCL DEF 4.4 X ${uFmt(lengthX)}`, srcLine);
+                writer.writeLine(`CYCL DEF 4.5 Y ${uFmt(widthY)}`, srcLine);
+                writer.writeLine(`CYCL DEF 4.6 F${uFmt(feedVal)} ${dr}`, srcLine);
+                writer.writeLine('CYCL CALL', srcLine);
+              } else {
+                // Legacy TNC 155/145 CYCL DEF 4 has no corner-radius parameter:
+                // 1) Rough out the largest inscribed 90-degree rectangle with CYCL DEF 4
+                // 2) Finish the rounded walls with compact L + CC/C contour passes
+                const effR = cornerRadius - toolR;
+                const inset = (1 - Math.SQRT1_2) * effR + 0.05;
+                const innerX = lengthX - 2 * inset;
+                const innerY = widthY - 2 * inset;
+                const canRoughWithCycle = innerX > toolDia + 0.2 && innerY > toolDia + 0.2;
+
+                if (canRoughWithCycle) {
+                  writer.writeLine('CYCL DEF 4.0 POCKET MILLING', srcLine);
+                  writer.writeLine(`CYCL DEF 4.1 SET UP ${sFmt(-clearance)}`, srcLine);
+                  writer.writeLine(`CYCL DEF 4.2 DEPTH ${sFmt(signedDepth)}`, srcLine);
+                  writer.writeLine(
+                    `CYCL DEF 4.3 PLNGNG ${sFmt(-stepDown)} F${uFmt(plungeFeedVal)}`,
+                    srcLine,
+                  );
+                  writer.writeLine(`CYCL DEF 4.4 X ${uFmt(innerX)}`, srcLine);
+                  writer.writeLine(`CYCL DEF 4.5 Y ${uFmt(innerY)}`, srcLine);
+                  writer.writeLine(`CYCL DEF 4.6 F${uFmt(feedVal)} ${dr}`, srcLine);
+                  writer.writeLine('CYCL CALL', srcLine);
+                }
+
+                const stepOverVal = c.stepOver
+                  ? Math.max(0.1, Math.abs(evalIgmExpr(c.stepOver, staticParams)))
+                  : Math.max(0.5, toolDia > 0 ? toolDia * 0.5 : 2);
+                const finishAllow = c.finishAllowance
+                  ? Math.max(0, evalIgmExpr(c.finishAllowance, staticParams))
+                  : 0;
+                const hx = Math.max(0, lengthX / 2 - toolR - finishAllow);
+                const hy = Math.max(0, widthY / 2 - toolR - finishAllow);
+                const rc = Math.max(0, cornerRadius - toolR - finishAllow);
+                const radialSpan = canRoughWithCycle ? inset : Math.min(hx, hy);
+                const radialSteps = Math.max(1, Math.ceil(radialSpan / stepOverVal));
+
+                const absDepth = Math.abs(signedDepth);
+                const zStep = Math.max(0.05, stepDown);
+                const zLevels: number[] = [];
+                for (let d = zStep; d < absDepth - 1e-6; d += zStep) {
+                  zLevels.push(surfVal - d);
+                }
+                zLevels.push(surfVal - absDepth);
+
+                const emitRoundedContour = (px: number, py: number, pr: number) => {
+                  writer.writeBlock(
+                    ['L', `X${sFmt(cx)}`, `Y${sFmt(cy - py)}`, 'R0', `F${uFmt(feedVal)}`],
+                    srcLine,
+                  );
+                  if (!c.clockwise) {
+                    // Climb (CCW / DR+)
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx + px - pr)}`, `Y${sFmt(cy - py)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                    if (pr > 1e-4) {
+                      writer.writeBlock(
+                        ['CC', `X${sFmt(cx + px - pr)}`, `Y${sFmt(cy - py + pr)}`],
+                        srcLine,
+                      );
+                      writer.writeBlock(
+                        ['C', `X${sFmt(cx + px)}`, `Y${sFmt(cy - py + pr)}`, 'DR+', 'R0', `F${uFmt(feedVal)}`],
+                        srcLine,
+                      );
+                    }
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx + px)}`, `Y${sFmt(cy + py - pr)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                    if (pr > 1e-4) {
+                      writer.writeBlock(
+                        ['CC', `X${sFmt(cx + px - pr)}`, `Y${sFmt(cy + py - pr)}`],
+                        srcLine,
+                      );
+                      writer.writeBlock(
+                        ['C', `X${sFmt(cx + px - pr)}`, `Y${sFmt(cy + py)}`, 'DR+', 'R0', `F${uFmt(feedVal)}`],
+                        srcLine,
+                      );
+                    }
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx - px + pr)}`, `Y${sFmt(cy + py)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                    if (pr > 1e-4) {
+                      writer.writeBlock(
+                        ['CC', `X${sFmt(cx - px + pr)}`, `Y${sFmt(cy + py - pr)}`],
+                        srcLine,
+                      );
+                      writer.writeBlock(
+                        ['C', `X${sFmt(cx - px)}`, `Y${sFmt(cy + py - pr)}`, 'DR+', 'R0', `F${uFmt(feedVal)}`],
+                        srcLine,
+                      );
+                    }
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx - px)}`, `Y${sFmt(cy - py + pr)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                    if (pr > 1e-4) {
+                      writer.writeBlock(
+                        ['CC', `X${sFmt(cx - px + pr)}`, `Y${sFmt(cy - py + pr)}`],
+                        srcLine,
+                      );
+                      writer.writeBlock(
+                        ['C', `X${sFmt(cx - px + pr)}`, `Y${sFmt(cy - py)}`, 'DR+', 'R0', `F${uFmt(feedVal)}`],
+                        srcLine,
+                      );
+                    }
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx)}`, `Y${sFmt(cy - py)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                  } else {
+                    // Conventional (CW / DR-)
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx - px + pr)}`, `Y${sFmt(cy - py)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                    if (pr > 1e-4) {
+                      writer.writeBlock(
+                        ['CC', `X${sFmt(cx - px + pr)}`, `Y${sFmt(cy - py + pr)}`],
+                        srcLine,
+                      );
+                      writer.writeBlock(
+                        ['C', `X${sFmt(cx - px)}`, `Y${sFmt(cy - py + pr)}`, 'DR-', 'R0', `F${uFmt(feedVal)}`],
+                        srcLine,
+                      );
+                    }
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx - px)}`, `Y${sFmt(cy + py - pr)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                    if (pr > 1e-4) {
+                      writer.writeBlock(
+                        ['CC', `X${sFmt(cx - px + pr)}`, `Y${sFmt(cy + py - pr)}`],
+                        srcLine,
+                      );
+                      writer.writeBlock(
+                        ['C', `X${sFmt(cx - px + pr)}`, `Y${sFmt(cy + py)}`, 'DR-', 'R0', `F${uFmt(feedVal)}`],
+                        srcLine,
+                      );
+                    }
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx + px - pr)}`, `Y${sFmt(cy + py)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                    if (pr > 1e-4) {
+                      writer.writeBlock(
+                        ['CC', `X${sFmt(cx + px - pr)}`, `Y${sFmt(cy + py - pr)}`],
+                        srcLine,
+                      );
+                      writer.writeBlock(
+                        ['C', `X${sFmt(cx + px)}`, `Y${sFmt(cy + py - pr)}`, 'DR-', 'R0', `F${uFmt(feedVal)}`],
+                        srcLine,
+                      );
+                    }
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx + px)}`, `Y${sFmt(cy - py + pr)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                    if (pr > 1e-4) {
+                      writer.writeBlock(
+                        ['CC', `X${sFmt(cx + px - pr)}`, `Y${sFmt(cy - py + pr)}`],
+                        srcLine,
+                      );
+                      writer.writeBlock(
+                        ['C', `X${sFmt(cx + px - pr)}`, `Y${sFmt(cy - py)}`, 'DR-', 'R0', `F${uFmt(feedVal)}`],
+                        srcLine,
+                      );
+                    }
+                    writer.writeBlock(
+                      ['L', `X${sFmt(cx)}`, `Y${sFmt(cy - py)}`, 'R0', `F${uFmt(feedVal)}`],
+                      srcLine,
+                    );
+                  }
+                };
+
+                for (const passZ of zLevels) {
+                  // Plunge safely inside the already-roughed center
+                  writer.writeBlock(['L', `X${sFmt(cx)}`, `Y${sFmt(cy)}`, 'R0', 'FMAX'], srcLine);
+                  writer.writeBlock(
+                    ['L', `Z${sFmt(passZ)}`, 'R0', `F${uFmt(plungeFeedVal)}`],
+                    srcLine,
+                  );
+                  for (let stepIdx = radialSteps - 1; stepIdx >= 0; stepIdx--) {
+                    const rem = (stepIdx * radialSpan) / radialSteps;
+                    const px = Math.max(0.05, hx - rem);
+                    const py = Math.max(0.05, hy - rem);
+                    const pr = Math.min(Math.min(px, py), Math.max(0, rc - rem));
+                    emitRoundedContour(px, py, pr);
+                  }
+                  writer.writeBlock(
+                    ['L', `X${sFmt(cx)}`, `Y${sFmt(cy)}`, 'R0', `F${uFmt(feedVal)}`],
+                    srcLine,
+                  );
+                }
+                writer.writeBlock(['L', `Z${sFmt(retractVal)}`, 'R0', 'FMAX'], srcLine);
+                curX = cx;
+                curY = cy;
+              }
             } else {
               writer.writeLine('CYCL DEF 251 RECTANGULAR POCKET ~', srcLine);
               writer.writeLine(`  Q218=${uFmt(lengthX)} ;FIRST SIDE LENGTH ~`, srcLine);

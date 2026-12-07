@@ -28,66 +28,17 @@ export const HEIDENHAIN_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
       { value: 'tnc145', label: 'TNC 145 (CYCL DEF 1, 4)' },
     ],
     description: 'Selects which native CYCL DEF cycles are emitted vs lowered to L/C moves.',
-    order: 0,
-  },
-  {
-    name: 'feedRate',
-    label: 'Feed Rate',
-    type: 'number',
-    defaultValue: 600,
-    unit: 'mm/min',
-    min: 1,
-    step: 50,
     order: 1,
   },
   {
-    name: 'safeZ',
-    label: 'Safe Z',
-    type: 'number',
-    defaultValue: 5,
-    unit: 'mm',
-    step: 0.5,
-    order: 2,
-  },
-  {
-    name: 'cutZ',
-    label: 'Cut Z',
-    type: 'number',
-    defaultValue: -1,
-    unit: 'mm',
-    step: 0.5,
-    order: 3,
-  },
-  {
-    name: 'passCount',
-    label: 'Passes',
-    type: 'number',
-    defaultValue: 1,
-    min: 1,
-    max: 100,
-    step: 1,
-    order: 4,
-  },
-  {
-    name: 'spindleSpeed',
-    label: 'Spindle Speed',
-    type: 'number',
-    defaultValue: 0,
-    unit: 'RPM',
-    min: 0,
-    step: 500,
-    description: 'Set > 0 to emit S<rpm> in TOOL CALL.',
-    order: 5,
-  },
-  {
     name: 'toolNumber',
-    label: 'Tool Number',
+    label: 'Default Tool Number',
     type: 'number',
     defaultValue: 0,
     min: 0,
     step: 1,
     description: 'Set > 0 to emit initial TOOL CALL <n> Z.',
-    order: 6,
+    order: 2,
   },
   {
     name: 'unit',
@@ -98,7 +49,7 @@ export const HEIDENHAIN_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
       { value: 'mm', label: 'Millimeters (MM)' },
       { value: 'in', label: 'Inches (INCH)' },
     ],
-    order: 7,
+    order: 3,
   },
 ] as const;
 
@@ -245,7 +196,10 @@ export class HeidenhainPostProcessor {
       },
 
       onToolChange(event, ctx) {
-        if (ctx.preserveExecutable && event.toolNumber !== lastEmittedTool) {
+        if (
+          event.toolNumber !== lastEmittedTool &&
+          (ctx.preserveExecutable || event.toolNumber > 0)
+        ) {
           emitToolCall(event.toolNumber, event.sourceLine);
         }
       },
@@ -288,6 +242,14 @@ export class HeidenhainPostProcessor {
 
       onLinear(event, ctx) {
         const f = event.feedRate ?? ctx.feedRate;
+        const compCode =
+          event.syntheticKind === 'plunge'
+            ? 'R0'
+            : event.segment?.comp === 'left'
+              ? 'RL'
+              : event.segment?.comp === 'right'
+                ? 'RR'
+                : 'R0';
         if (ctx.preserveExecutable) {
           const parts: (string | false)[] = [
             'L',
@@ -297,7 +259,7 @@ export class HeidenhainPostProcessor {
             event.to.a !== undefined && `A${rotFmt.format(event.to.a)}`,
             event.to.b !== undefined && `B${rotFmt.format(event.to.b)}`,
             event.to.c !== undefined && `C${rotFmt.format(event.to.c)}`,
-            'R0',
+            compCode,
             feedModal.format(f),
           ];
           writer.writeBlock(parts, event.sourceLine);
@@ -312,7 +274,7 @@ export class HeidenhainPostProcessor {
               'L',
               `X${coordFmt.format(event.to.x)}`,
               `Y${coordFmt.format(event.to.y)}`,
-              'R0',
+              compCode,
               feedModal.format(f, true),
             ],
             event.sourceLine,
@@ -322,6 +284,12 @@ export class HeidenhainPostProcessor {
 
       onCircular(event, ctx) {
         const f = event.feedRate ?? ctx.feedRate;
+        const compCode =
+          event.segment.comp === 'left'
+            ? 'RL'
+            : event.segment.comp === 'right'
+              ? 'RR'
+              : 'R0';
         if (event.plane !== 'G17') {
           writer.warn(
             `Non-G17 arc (${event.plane}) linearized to L blocks for Heidenhain Klartext`,
@@ -334,7 +302,7 @@ export class HeidenhainPostProcessor {
                 `X${coordFmt.format(p.x)}`,
                 `Y${coordFmt.format(p.y)}`,
                 `Z${coordFmt.format(p.z)}`,
-                'R0',
+                compCode,
                 feedModal.format(f, !ctx.preserveExecutable),
               ],
               event.sourceLine,
@@ -361,7 +329,7 @@ export class HeidenhainPostProcessor {
           `Y${coordFmt.format(event.to.y)}`,
           isHelical && `Z${coordFmt.format(event.to.z)}`,
           dr,
-          'R0',
+          compCode,
           feedModal.format(f, !ctx.preserveExecutable),
         ];
         writer.writeBlock(parts, event.sourceLine);
@@ -370,15 +338,23 @@ export class HeidenhainPostProcessor {
       onClose() {
         // Emit native CYCL DEF blocks for any pocket/slot layers supported by this flavour
         if (nativeCycleLayers.length > 0) {
+          const mainOps: IgmProgram['main'] = [];
+          for (const l of nativeCycleLayers) {
+            const layerTool = l.segments.find(
+              (s) => s.toolNumber !== undefined && s.toolNumber > 0,
+            )?.toolNumber;
+            if (layerTool !== undefined && layerTool !== lastEmittedTool) {
+              mainOps.push({ type: 'tool_change', tool: layerTool });
+              lastEmittedTool = layerTool;
+            }
+            mainOps.push({ type: 'cycle', cycle: l.semanticCycle! });
+          }
           const cycleProg: IgmProgram = {
             version: 1,
             units: unit,
             sourceDialect: 'cad-pocket',
             name: programName,
-            main: nativeCycleLayers.map((l) => ({
-              type: 'cycle' as const,
-              cycle: l.semanticCycle!,
-            })),
+            main: mainOps,
             subroutines: [],
           };
           const emitted = emitHeidenhainFromProgram(cycleProg, {

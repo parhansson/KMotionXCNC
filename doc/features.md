@@ -3,7 +3,7 @@
 This document specifies the functional capabilities of **KMotionXCNC** — **what** the system can do across its core and plugins, independent of GUI layout or code structure. Each domain clearly distinguishes between **Implemented** capabilities and **Planned / Undone** work.
 
 - For the language- and platform-agnostic system architecture, see [architecture.md](./architecture.md).
-- For how this specific web implementation realizes these features, see [tech-stack.md](./tech-stack.md).
+- For how the reference implementation realizes these features, see [tech-stack.md](./tech-stack.md).
 - Detailed specifications for major subsystems live under [`doc/specs/`](./specs/).
 
 ---
@@ -60,7 +60,7 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
   - Evaluates to IGM with bidirectional `lineMap`, transpiles to RS274 (`Structured` / `Flattened`), and converts to/from any registered dialect via `IgmProgram`. *(Note: native binary `.MX3` pendant files are proprietary; ASCII `.CAM`/event field details should be verified against an official SWI CAD/CAM Interface Manual or sample machine file.)*
 - **N-to-N Dialect Conversion via `IgmProgram`** (see [specs/igm-program.md](./specs/igm-program.md)):
   - Capability-based partial lowering converts programs between any registered dialects (e.g. RS274 ↔ Heidenhain Klartext ↔ ProtoTRAK MX3), preserving subroutines, parameters, and drilling cycles where supported by the target dialect.
-  - Core modal state tracking (`IgmModalTracker`) and canonical M-code execution timing (`before` / `during` / `after` via `STANDARD_MCODE_SPECS`) eliminate redundant modal outputs (`G40–G42`, `G20/G21`, `G17–G19`, `G90/G91`, `F`, `M3–M5`, `M7–M9`) and preserve block M-code ordering across RS274 and Heidenhain transpilation.
+  - Core modal state tracking and canonical M-code execution timing (`before` / `during` / `after`) eliminate redundant modal outputs (`G40–G42`, `G20/G21`, `G17–G19`, `G90/G91`, `F`, `M3–M5`, `M7–M9`) and preserve block M-code ordering across RS274 and Heidenhain transpilation.
 
 ### Planned / Undone
 - **Expanded `IgmProgram` IR**: Native IR representation for pocket milling, bolt-hole patterns, polar moves, conditionals (`IF`/`GOTO`/`WHILE`), and coordinate transforms (rotation, mirroring, scaling, datum shift) so legacy special-case transpilation can be fully retired.
@@ -68,26 +68,47 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
 
 ---
 
-## 3. CAD Import, CAM Pipeline & Post-Processing
+## 3. 2D CAD Editor, Import, CAM Pipeline & Post-Processing
+
+*(Full workbench specification: [specs/cad-cam.md](./specs/cad-cam.md))*
 
 ### Implemented
-- **DOM-Free CAD Importers → IGM**:
+- **Interactive 2D CAD Editing on IGM**:
+  - Editable document-centric IGM model with Undo/Redo history, layer management (create, toggle visibility, set active draw layer, move selection between layers, delete), and replace-or-append file imports.
+  - Drawing tools: **Select** (click, double-click connected contour loop, marquee box, drag-to-move), **Line**, **Polyline**, **3-Point Arc**, **Circle**, **Rectangle**, **Measure (Ruler)**, and **Pan/Zoom**.
+  - **Object & Grid Snapping** (endpoint, center, midpoint, configurable mm grid, ortho lock) plus **direct numeric length/radius entry** while drawing.
+  - **Geometry Inspection & Live Dimensions**: on-canvas length/radius labels and exact editing of line length (start/center/end anchor), angle, endpoints, arc radius/diameter/center/direction, and multi-selection move, rotate, duplicate, scale-to-exact width/height, and one-click promotion of a selected contour to a new 2.5D Pocket layer.
+  - **Integrated Parametric Generators**: Mitre Box, Text Path, Jigsaw Puzzle, Pattern, and Cipher Wheel insert directly into the active IGM model as editable 2D layers.
+  - **CAM Job Defaults, Per-Layer Machining & Mill Cutting Presets**:
+    - Dialect-independent **CAM Job Defaults** (`Safe Z`, `Cut Z`, `Passes`, `Feed`, `Plunge Feed`, `Spindle Speed`, and toolpath optimization) shared across the project so switching postprocessors never loses machining setup.
+    - Configure each layer directly in the CAD workspace as **Contour** (optional per-layer `Cut Z`, `Passes`, tool override, feed rate, climb/conventional direction, **Cut Side** `On Center` / `Inside` / `Outside`, and **Compensation Mode** either **In CAM** geometry offset or **Controller** `G41`/`G42`, `RL`/`RR`, `TC1`/`TC2`), **2.5D Pocket**, or **Ignore (Reference)**, with distinct 2D visual previews for pocket fills and reference layers.
+    - Built-in and user-savable **Mill Cutting Presets** (material, tool diameter, spindle speed, feed rate, plunge feed, step-down, step-over, milling direction, and finish allowance) for fast, repeatable setup across layers.
+    - Mixed jobs combining 3D pocket toolpath layers and 2D contour layers in the same document automatically preserve pocket Z steps while lowering 2D contours with safe retracts, rapid approaches, plunges, and per-layer tool changes.
+  - **2.5D Pocketing** (see [specs/pocketing.md](./specs/pocketing.md)):
+    - **Parametric pockets**: Rectangular Pocket, Circular Pocket, and Slot with tool-table preset integration, tool-fit validation, and preserved cycle semantics so RS274 emits evaluated 3D multi-pass moves while Heidenhain (`TNC 640`, `TNC 155`, `TNC 145` flavours) and ProtoTRAK (`G105`/`G106`) automatically emit native pocket cycles on export.
+    - **Free-form contour pockets**: Per-layer 2.5D pocket clearing on arbitrary closed CAD/imported contours with automatic island detection, contour-parallel offset or zig-zag clearing, finishing allowance, and plunge or linear ramp entry. Island-free rectangles (sharp or rounded) and circles are automatically recognized for native cycle emission; on legacy Heidenhain (`TNC 155`/`TNC 145`) where `CYCL DEF 4` lacks a corner-radius parameter, rounded rectangles automatically use a compact hybrid of inscribed `CYCL DEF 4` roughing followed by rounded contour finish passes.
+  - **Local Project Save/Load (`.igm.json`) & Persistent Workspace Autosave**: Save and reopen the complete IGM geometry together with CAM job defaults, per-layer machining operations, and postprocessor settings. Switching between top-level views preserves live workspace state (IGM edits, undo/redo history, 2D canvas camera, active sub-tabs, and import sources), and active CAD/CAM projects are automatically persisted to local client storage and restored across restarts.
+- **Platform-Independent CAD Importers → IGM**:
   - **SVG**: Paths, lines, rectangles (including rounded corners), circles, ellipses, polylines, polygons, `<g>` layers, transforms, and `mm`/`in`/DPI scaling, emitting native circular arcs where possible.
   - **DXF**: `LINE`, `LWPOLYLINE`/`POLYLINE` (with bulge), `CIRCLE`, `ARC`, `SPLINE`, `ELLIPSE`, and DXF layers.
-  - **PDF**: Direct vector extraction from PDF graphics opcodes (no DOM/SVG), color-based stroke/fill layers, adaptive Bézier flattening, clipping-path discard, page selection, rotation (`0°/90°/180°/270°`), and an optional separate **PDF Text** layer vectorized via embedded/user `.ttf`/`.otf` fonts or a built-in single-line stroke fallback.
+  - **PDF**: Direct vector extraction from PDF graphics opcodes (no intermediate rasterization or SVG conversion), color-based stroke/fill layers, adaptive Bézier flattening, clipping-path discard, page selection, rotation (`0°/90°/180°/270°`), and an optional separate **PDF Text** layer vectorized via embedded/user `.ttf`/`.otf` fonts or a built-in single-line stroke fallback.
 - **IGM Optimization & 2D Cutter Radius Compensation**:
   - Per-layer visibility, scaling, rotation, translate-to-origin, singularity removal, adjacent-segment joining, and nearest-neighbor shortest-path sorting.
-  - 2D cutter radius compensation (`G41`/`G42`/`G40` and `RL`/`RR`/`R0`) using active tool diameter from the tool table, with outside rolling arcs, inside corner intersections, lead-in/lead-out, inner-arc gouge and mismatched-arc-radius warnings, and preserved original contour for visual comparison.
-- **Unified Post-Processing**:
-  - **Mill / Router (RS274)**: Safe Z, cut depth, multipass, and structured `IgmProgram` output.
+  - 2D cutter radius compensation (`G41`/`G42`/`G40` and `RL`/`RR`/`R0`) using active tool diameter from the tool table, with outside rolling arcs, inside line/arc corner intersections, lead-in/lead-out, inner-arc gouge and mismatched-arc-radius warnings, and preserved original contour for visual comparison.
+- **Unified Post-Processing & Export**:
+  - Postprocessors stay focused strictly on dialect/machine output format (`mm`/`in`, native arcs vs. linearization, controller flavour, default tool call), receiving machining setup from the CAM job:
+  - **Mill / Router (RS274)**: `G0`–`G3`, `G41`/`G42`/`G40`, `T<n> M6`, and structured `IgmProgram` output.
   - **Laser PPI**: `M100 P... Q...`, `M3`/`M5`, multipass, material presets, and **per-layer overrides** (material, power/PPI, feed, passes).
-  - **Heidenhain Klartext**: Native `.h` output (`BEGIN/END PGM`, `BLK FORM`, `TOOL CALL`, `L`/`CC`/`C`, `LBL`/`CALL LBL REP`).
-  - **ProtoTRAK MX3**: ASCII `.mx3`/`.cam` output (`PN... G20/G21;`, `G100`–`G103`, `TC0–TC2`, `T<n>`, `M02;`, `%`).
-- **Job Project Schema**: Validated schema for lightweight `*.kmxjob.json` project files.
+  - **Heidenhain Klartext**: Native `.h` output (`BEGIN/END PGM`, `BLK FORM`, `TOOL CALL`, `L`/`CC`/`C` with `RL`/`RR`/`R0`, `LBL`/`CALL LBL REP`) with selectable **Controller Flavour** (`TNC 640 / iTNC 530` `CYCL DEF 200+`, `TNC 155` `CYCL DEF 1–5` + hybrid rounded-pocket finishing, `TNC 145` `CYCL DEF 1, 4` with automatic lowering of unsupported cycles).
+  - **ProtoTRAK MX3**: ASCII `.mx3`/`.cam` output (`PN... G20/G21;`, `G100`–`G103`, native `G105`/`G106` pockets with corner radius `CR`, `TC0–TC2`, `T<n>`, `M02;`, `%`).
+  - Explicit **Export to File** (local save with postprocessor extension) alongside **Send to CNC Control**.
+- **Separated Machine Control vs. CAD & CAM Roles**:
+  - Machine execution view stays focused on safe operation and live toolpath tracking, while CAD editing, stock definition, cut simulation, and post-processing live in the CAD & CAM workspace.
 
 ### Planned / Undone
-- **Interactive 2D Vector Editing**: Dragging, rotating, and deleting individual imported objects before CAM generation.
-- **Job File Save/Load Workflow**: Saving and reopening `*.kmxjob.json` project files directly from the CAM workflow.
+- **Advanced 2D CAD Operations**: Trim/Extend, Fillet/Chamfer, Mirror, intersection snapping, and vertex dragging.
+- **Additional 2.5D CAM Operations**: Helical ramp entry, drill point cycles, and holding tabs.
+- **Backend Project Storage**: Optional controller-side `.igm.json` project storage over LAN so CAD projects can be shared across machines.
 
 ---
 
@@ -109,8 +130,8 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
   - **`voxel-sdf-3d`**: Sparse 3D Signed Distance Field with Dual Contouring for crisp edges, undercuts, and 3/4/5-axis kinematics.
 
 ### Planned / Undone
-- **STEP (`.stp`/`.step`) CAD Import**: Lazy-loaded WASM STEP/IGES importer.
-- **Hardware-Accelerated & Collision-Aware Cut Sim**: WebGPU compute/rendering, WASM CPU acceleration, custom 3D tool profiles in the voxel engine, and tool-holder/spindle collision detection.
+- **STEP (`.stp`/`.step`) CAD Import**: On-demand STEP/IGES 3D CAD importer.
+- **Hardware-Accelerated & Collision-Aware Cut Sim**: GPU-accelerated compute/rendering, native/compiled CPU acceleration, custom 3D tool profiles in the voxel engine, and tool-holder/spindle collision detection.
 
 ---
 
@@ -142,10 +163,10 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
 - **Semantic Machine Resource API (`apiVersion: 2`)**: Decouples client from backend disk layout for machine settings, tools, kinematics, tool images, CNC programs, and C programs (with legacy fallback).
 - **Local & Remote Deployment Foundation** (see [specs/pwa-lan-deployment.md](./specs/pwa-lan-deployment.md)):
   - Automatic same-origin backend detection with simulator fallback and configurable connection target (`Simulator`, `Local Same-Origin`, `Custom LAN URL` + optional Bearer token).
-  - Safety-gated PWA updates (never reloads while running; strict cache exclusion for all machine APIs and files; zero background sync).
-  - Configurable backend CORS allowlist and atomic local installer that never modifies machine data.
+  - Safety-gated client updates (never reloads or restarts while running; strict cache exclusion for all machine APIs and files; zero background sync).
+  - Configurable backend origin allowlist and atomic local installer that never modifies machine data.
 
 ### Planned / Undone
 - **Declarative Per-Machine UI Layouts & Custom Controls**: Backend-stored `ui-layout.json` with user-defined buttons, inputs, and status indicators bound to persist variables or digital I/O bits.
-- **Production LAN Security & Pairing**: TLS-proxy/CA setup guide, pairing & session authentication (with CSRF/DNS-rebinding protection), Private Network Access browser verification, and Content Security Policy (CSP).
-- **Node.js / CLI Transport**: Headless transport adapter for scripting and automated workflows.
+- **Production LAN Security & Pairing**: TLS-proxy/CA setup guide, pairing & session authentication (with CSRF/DNS-rebinding protection), LAN client access verification, and strict client execution sandboxing.
+- **Headless / CLI Transport**: Headless transport adapter for scripting and automated workflows.

@@ -1,0 +1,1031 @@
+import {
+  Clipper,
+  EndType,
+  FillRule,
+  JoinType,
+  type PathD,
+  type PathsD,
+} from 'clipper2-ts';
+import {
+  computeBounds,
+  ensureSegmentIds,
+  getArcGeometry,
+  type ArcSegment,
+  type IgmCycleSpec,
+  type IgmDocument,
+  type IgmLayer,
+  type IgmSegment,
+  type LineSegment,
+  type RadiusCompMode,
+} from '@kmxcnc/igm';
+import { pocketSpecToCycle } from './pocket';
+
+export type Pocket2DStrategy = 'offset' | 'zigzag';
+export type Pocket2DEntry = 'plunge' | 'ramp';
+
+export interface ContourPocketOptions {
+  /** Tool diameter in mm. */
+  toolDiameter: number;
+  /** Optional tool number from tool table. */
+  toolNumber?: number;
+  /** Clearing strategy: contour-parallel offset or zig-zag raster (default: 'offset'). */
+  strategy?: Pocket2DStrategy;
+  /** Top surface Z in mm (default: 0). */
+  surfaceZ?: number;
+  /** Total cut depth below surfaceZ in mm (positive value, e.g. 6 cuts down to -6). */
+  depth: number;
+  /** Safe retract Z in mm (default: 5). */
+  retractZ?: number;
+  /** Max Z depth per pass in mm (default: depth). */
+  stepDown?: number;
+  /** Radial step-over percentage of tool diameter (10..95, default: 50). */
+  stepOverPct?: number;
+  /** Optional wall finishing allowance in mm (default: 0). */
+  finishAllowance?: number;
+  /** Entry strategy: 'plunge' or 'ramp' (default: 'plunge'). */
+  entry?: Pocket2DEntry;
+  /** false = climb / CCW outer walls (default), true = conventional / CW. */
+  clockwise?: boolean;
+  /** XY cutting feed rate in mm/min (default: 400). */
+  feed?: number;
+  /** Z plunge / ramp feed rate in mm/min (default: 120). */
+  plungeFeed?: number;
+  /** Endpoint tolerance in mm when chaining segments into closed loops (default: 0.05). */
+  closeToleranceMm?: number;
+  /** Maximum chord error in mm when sampling arcs into polygons (default: 0.025). */
+  arcToleranceMm?: number;
+}
+
+export interface ContourPocketResult {
+  segments: IgmSegment[];
+  warnings: string[];
+  loopCount: number;
+  islandCount: number;
+}
+
+const CLIPPER_PRECISION = 3; // 0.001 mm (1 micron)
+const EPS = 1e-6;
+
+interface Pt2 {
+  x: number;
+  y: number;
+}
+
+function toClipperPath(pts: readonly Pt2[]): PathD {
+  return pts.map((p) => ({ x: p.x, y: p.y }));
+}
+
+function fromClipperPath(path: PathD): Pt2[] {
+  return path.map((p) => ({ x: p.x, y: p.y }));
+}
+
+function sampleSegmentPoints(seg: IgmSegment, arcTolMm: number): Pt2[] {
+  if (seg.type === 'line') {
+    return [
+      { x: seg.start.x, y: seg.start.y },
+      { x: seg.end.x, y: seg.end.y },
+    ];
+  }
+  const { cu, cv, radius, startAngle, sweep } = getArcGeometry(seg);
+  if (radius < EPS) {
+    return [{ x: seg.start.x, y: seg.start.y }];
+  }
+  const cosArg = Math.max(-1, Math.min(1, 1 - arcTolMm / radius));
+  const maxStep = Math.max(0.02, Math.min(Math.PI / 12, 2 * Math.acos(cosArg)));
+  const steps = Math.max(4, Math.ceil(Math.abs(sweep) / maxStep));
+  const pts: Pt2[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const a = startAngle + (sweep * i) / steps;
+    pts.push({
+      x: cu + radius * Math.cos(a),
+      y: cv + radius * Math.sin(a),
+    });
+  }
+  return pts;
+}
+
+/**
+ * Chains unordered 2D IGM segments into closed polygon loops (with tolerance).
+ */
+export function extractClosedLoops(
+  segments: readonly IgmSegment[],
+  closeTolMm = 0.05,
+  arcTolMm = 0.025,
+): { loops: Pt2[][]; openCount: number } {
+  const polylines: Pt2[][] = [];
+  for (const seg of segments) {
+    if (seg.kind === 'rapid') continue;
+    const pts = sampleSegmentPoints(seg, arcTolMm);
+    if (pts.length >= 2) {
+      polylines.push(pts);
+    }
+  }
+
+  const used = new Array<boolean>(polylines.length).fill(false);
+  const loops: Pt2[][] = [];
+  let openCount = 0;
+
+  const dist = (a: Pt2, b: Pt2) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  for (let i = 0; i < polylines.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    const chain = [...polylines[i]!];
+
+    // Check if single segment is already a closed loop (e.g. full circle arc)
+    if (chain.length >= 4 && dist(chain[0]!, chain[chain.length - 1]!) <= closeTolMm) {
+      chain.pop();
+      loops.push(chain);
+      continue;
+    }
+
+    let grew = true;
+    while (grew) {
+      grew = false;
+      const head = chain[0]!;
+      const tail = chain[chain.length - 1]!;
+      if (chain.length >= 3 && dist(head, tail) <= closeTolMm) {
+        break;
+      }
+
+      let bestIdx = -1;
+      let bestDist = closeTolMm;
+      let bestAttach: 'tail-fwd' | 'tail-rev' | 'head-fwd' | 'head-rev' = 'tail-fwd';
+
+      for (let j = 0; j < polylines.length; j++) {
+        if (used[j]) continue;
+        const cand = polylines[j]!;
+        const cStart = cand[0]!;
+        const cEnd = cand[cand.length - 1]!;
+
+        const dTF = dist(tail, cStart);
+        if (dTF <= bestDist) {
+          bestDist = dTF;
+          bestIdx = j;
+          bestAttach = 'tail-fwd';
+        }
+        const dTR = dist(tail, cEnd);
+        if (dTR <= bestDist) {
+          bestDist = dTR;
+          bestIdx = j;
+          bestAttach = 'tail-rev';
+        }
+        const dHF = dist(head, cEnd);
+        if (dHF <= bestDist) {
+          bestDist = dHF;
+          bestIdx = j;
+          bestAttach = 'head-fwd';
+        }
+        const dHR = dist(head, cStart);
+        if (dHR <= bestDist) {
+          bestDist = dHR;
+          bestIdx = j;
+          bestAttach = 'head-rev';
+        }
+      }
+
+      if (bestIdx >= 0) {
+        used[bestIdx] = true;
+        const cand = polylines[bestIdx]!;
+        if (bestAttach === 'tail-fwd') {
+          chain.push(...cand.slice(1));
+        } else if (bestAttach === 'tail-rev') {
+          chain.push(...[...cand].reverse().slice(1));
+        } else if (bestAttach === 'head-fwd') {
+          chain.unshift(...cand.slice(0, -1));
+        } else {
+          chain.unshift(...[...cand].reverse().slice(0, -1));
+        }
+        grew = true;
+      }
+    }
+
+    if (chain.length >= 3 && dist(chain[0]!, chain[chain.length - 1]!) <= closeTolMm) {
+      chain.pop();
+      if (chain.length >= 3) {
+        loops.push(chain);
+      }
+    } else {
+      openCount++;
+    }
+  }
+
+  return { loops, openCount };
+}
+
+function inflateRegion(region: PathsD, deltaMm: number): PathsD {
+  if (region.length === 0) return [];
+  const res = Clipper.inflatePathsD(
+    region,
+    deltaMm,
+    JoinType.Round,
+    EndType.Polygon,
+    2,
+    CLIPPER_PRECISION,
+  );
+  // Simplify tiny micro-edges (< 0.005 mm) so G-code stays clean and compact
+  return Clipper.simplifyPathsD(res, 0.005, true);
+}
+
+/**
+ * Generates horizontal zig-zag scanline spans clipped strictly inside `region` (respecting all islands).
+ */
+function buildZigZagSpans(region: PathsD, stepOverMm: number): Array<[Pt2, Pt2]> {
+  const polys = region.map(fromClipperPath).filter((p) => p.length >= 3);
+  if (polys.length === 0) return [];
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const poly of polys) {
+    for (const p of poly) {
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+
+  const spans: Array<[Pt2, Pt2]> = [];
+  let rowIdx = 0;
+
+  for (let y = minY + stepOverMm * 0.5; y < maxY - 1e-4; y += stepOverMm) {
+    const xs: number[] = [];
+    for (const poly of polys) {
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i]!;
+        const b = poly[(i + 1) % poly.length]!;
+        if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y)) {
+          const t = (y - a.y) / (b.y - a.y);
+          xs.push(a.x + t * (b.x - a.x));
+        }
+      }
+    }
+    xs.sort((a, b) => a - b);
+    const rowSpans: Array<[Pt2, Pt2]> = [];
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const x1 = xs[k]!;
+      const x2 = xs[k + 1]!;
+      if (x2 - x1 > 0.02) {
+        rowSpans.push([
+          { x: x1, y },
+          { x: x2, y },
+        ]);
+      }
+    }
+    if (rowIdx % 2 === 1) {
+      rowSpans.reverse();
+      for (const [p1, p2] of rowSpans) {
+        spans.push([p2, p1]);
+      }
+    } else {
+      spans.push(...rowSpans);
+    }
+    rowIdx++;
+  }
+
+  return spans;
+}
+
+function makeLine(
+  from: { x: number; y: number; z: number },
+  to: { x: number; y: number; z: number },
+  kind: 'rapid' | 'cut',
+  layerId: string,
+  feedRate?: number,
+  toolNumber?: number,
+): LineSegment {
+  return {
+    type: 'line',
+    kind,
+    start: { x: from.x, y: from.y, z: from.z },
+    end: { x: to.x, y: to.y, z: to.z },
+    layer: layerId,
+    ...(kind === 'cut' && feedRate !== undefined ? { feedRate } : {}),
+    ...(toolNumber !== undefined ? { toolNumber } : {}),
+  };
+}
+
+/**
+ * Generates 2.5D pocket clearing toolpath segments for arbitrary closed IGM contours
+ * (supporting arbitrary concavity, split regions, and multiple nested islands).
+ */
+export function generateContourPocket(
+  inputSegments: readonly IgmSegment[],
+  options: ContourPocketOptions,
+  layerId = 'pocket-2d',
+): ContourPocketResult {
+  const warnings: string[] = [];
+  const toolD = Math.max(0.1, options.toolDiameter);
+  const toolR = toolD / 2;
+  const strategy = options.strategy ?? 'offset';
+  const surfaceZ = options.surfaceZ ?? 0;
+  const totalDepth = Math.abs(options.depth);
+  const retractZ = options.retractZ ?? Math.max(surfaceZ + 5, 5);
+  const stepDown = Math.max(0.05, options.stepDown ?? totalDepth);
+  const stepOverPct = Math.max(5, Math.min(95, options.stepOverPct ?? 50));
+  const stepOverMm = Math.max(0.05, (toolD * stepOverPct) / 100);
+  const finishAllowance = Math.max(0, options.finishAllowance ?? 0);
+  const entry = options.entry ?? 'plunge';
+  const clockwise = options.clockwise ?? false;
+  const feed = Math.max(1, options.feed ?? 400);
+  const plungeFeed = Math.max(1, options.plungeFeed ?? 120);
+  const toolNumber = options.toolNumber;
+
+  const { loops, openCount } = extractClosedLoops(
+    inputSegments,
+    options.closeToleranceMm ?? 0.05,
+    options.arcToleranceMm ?? 0.025,
+  );
+  if (openCount > 0) {
+    warnings.push(
+      `Skipped ${openCount} open contour(s) — 2.5D pocketing requires closed loops.`,
+    );
+  }
+  if (loops.length === 0) {
+    warnings.push('No closed contours found for 2.5D pocketing.');
+    return { segments: [], warnings, loopCount: 0, islandCount: 0 };
+  }
+
+  // Normalize all loops with EvenOdd union: positive area = outer pocket, negative area = island!
+  const rawPaths: PathsD = loops.map(toClipperPath);
+  const normalized = Clipper.unionD(rawPaths, [], FillRule.EvenOdd, CLIPPER_PRECISION);
+
+  let loopCount = 0;
+  let islandCount = 0;
+  for (const p of normalized) {
+    if (Clipper.areaD(p) >= 0) loopCount++;
+    else islandCount++;
+  }
+
+  // Compute tool-center boundary for finish wall and roughing area
+  const finishRegion = inflateRegion(normalized, -toolR);
+  if (finishRegion.length === 0) {
+    warnings.push(
+      `Tool diameter (${toolD.toFixed(2)} mm) is too large to fit inside the selected pocket contour.`,
+    );
+    return { segments: [], warnings, loopCount, islandCount };
+  }
+
+  const roughRegion =
+    finishAllowance > 1e-4 ? inflateRegion(normalized, -(toolR + finishAllowance)) : finishRegion;
+
+  // Build 2D clearing paths (either concentric offset rings or zig-zag spans + wall pass)
+  const closedRingLoops: Pt2[][] = [];
+  let zigZagSpans: Array<[Pt2, Pt2]> = [];
+
+  if (strategy === 'offset') {
+    const levels: PathsD[] = [];
+    let current = roughRegion;
+    let guard = 0;
+    while (current.length > 0 && guard < 200) {
+      levels.push(current);
+      current = inflateRegion(current, -stepOverMm);
+      guard++;
+    }
+    // Cut inside-out (deepest inner rings first, expanding toward wall)
+    levels.reverse();
+    for (const lvl of levels) {
+      for (const p of lvl) {
+        const pts = fromClipperPath(p);
+        if (pts.length >= 3) {
+          const isPositive = Clipper.areaD(p) >= 0;
+          // Outer rings: CCW for climb (!clockwise), CW for conventional (clockwise)
+          // Island rings naturally have opposite winding, which keeps climb/conventional consistent!
+          const shouldReverse = clockwise ? isPositive : !isPositive;
+          closedRingLoops.push(shouldReverse ? [...pts].reverse() : pts);
+        }
+      }
+    }
+  } else {
+    zigZagSpans = buildZigZagSpans(roughRegion, stepOverMm);
+    // Add perimeter cleanup pass around roughRegion if no separate finish pass
+    if (finishAllowance <= 1e-4) {
+      for (const p of roughRegion) {
+        const pts = fromClipperPath(p);
+        if (pts.length >= 3) {
+          const isPositive = Clipper.areaD(p) >= 0;
+          const shouldReverse = clockwise ? isPositive : !isPositive;
+          closedRingLoops.push(shouldReverse ? [...pts].reverse() : pts);
+        }
+      }
+    }
+  }
+
+  // Optional wall finishing pass
+  const finishLoops: Pt2[][] = [];
+  if (finishAllowance > 1e-4) {
+    for (const p of finishRegion) {
+      const pts = fromClipperPath(p);
+      if (pts.length >= 3) {
+        const isPositive = Clipper.areaD(p) >= 0;
+        const shouldReverse = clockwise ? isPositive : !isPositive;
+        finishLoops.push(shouldReverse ? [...pts].reverse() : pts);
+      }
+    }
+  }
+
+  // Compute Z depth passes
+  const passCount = Math.max(1, Math.ceil(totalDepth / stepDown - 1e-9));
+  const passZs: number[] = [];
+  for (let i = 1; i <= passCount; i++) {
+    passZs.push(surfaceZ - Math.min(totalDepth, i * stepDown));
+  }
+
+  const out: IgmSegment[] = [];
+  let curPos = { x: 0, y: 0, z: retractZ };
+  let hasStarted = false;
+
+  const rapidToXY = (x: number, y: number) => {
+    if (hasStarted && Math.abs(curPos.z - retractZ) > EPS) {
+      out.push(makeLine(curPos, { x: curPos.x, y: curPos.y, z: retractZ }, 'rapid', layerId, undefined, toolNumber));
+      curPos = { x: curPos.x, y: curPos.y, z: retractZ };
+    }
+    if (hasStarted && Math.hypot(x - curPos.x, y - curPos.y) > EPS) {
+      out.push(makeLine(curPos, { x, y, z: retractZ }, 'rapid', layerId, undefined, toolNumber));
+    }
+    curPos = { x, y, z: retractZ };
+    hasStarted = true;
+  };
+
+  const emitClosedLoopAtZ = (pts: Pt2[], z: number, prevZ: number) => {
+    const p0 = pts[0]!;
+    rapidToXY(p0.x, p0.y);
+
+    if (entry === 'ramp' && pts.length >= 2) {
+      const rampStartZ = Math.min(retractZ, prevZ + 0.5);
+      if (Math.abs(curPos.z - rampStartZ) > EPS) {
+        out.push(makeLine(curPos, { x: p0.x, y: p0.y, z: rampStartZ }, 'rapid', layerId, undefined, toolNumber));
+        curPos = { x: p0.x, y: p0.y, z: rampStartZ };
+      }
+      // Linear ramp along first edge down to target Z, then finish the full closed loop flat at Z
+      const p1 = pts[1]!;
+      out.push(makeLine(curPos, { x: p1.x, y: p1.y, z }, 'cut', layerId, plungeFeed, toolNumber));
+      curPos = { x: p1.x, y: p1.y, z };
+      for (let idx = 2; idx < pts.length; idx++) {
+        const pt = pts[idx]!;
+        out.push(makeLine(curPos, { x: pt.x, y: pt.y, z }, 'cut', layerId, feed, toolNumber));
+        curPos = { x: pt.x, y: pt.y, z };
+      }
+      out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, feed, toolNumber));
+      curPos = { x: p0.x, y: p0.y, z };
+      // Re-cut first edge flat at full Z to remove the ramp wedge
+      out.push(makeLine(curPos, { x: p1.x, y: p1.y, z }, 'cut', layerId, feed, toolNumber));
+      curPos = { x: p1.x, y: p1.y, z };
+    } else {
+      // Plunge directly to Z
+      out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, plungeFeed, toolNumber));
+      curPos = { x: p0.x, y: p0.y, z };
+      for (let idx = 1; idx < pts.length; idx++) {
+        const pt = pts[idx]!;
+        out.push(makeLine(curPos, { x: pt.x, y: pt.y, z }, 'cut', layerId, feed, toolNumber));
+        curPos = { x: pt.x, y: pt.y, z };
+      }
+      out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, feed, toolNumber));
+      curPos = { x: p0.x, y: p0.y, z };
+    }
+  };
+
+  let prevZ = surfaceZ;
+  for (const z of passZs) {
+    // 1. Zig-zag spans (if zigzag strategy)
+    for (const [a, b] of zigZagSpans) {
+      rapidToXY(a.x, a.y);
+      out.push(makeLine(curPos, { x: a.x, y: a.y, z }, 'cut', layerId, plungeFeed, toolNumber));
+      curPos = { x: a.x, y: a.y, z };
+      out.push(makeLine(curPos, { x: b.x, y: b.y, z }, 'cut', layerId, feed, toolNumber));
+      curPos = { x: b.x, y: b.y, z };
+    }
+
+    // 2. Concentric offset rings (or zigzag perimeter cleanup)
+    for (const loop of closedRingLoops) {
+      emitClosedLoopAtZ(loop, z, prevZ);
+    }
+
+    // 3. Finishing wall pass at this Z
+    for (const loop of finishLoops) {
+      emitClosedLoopAtZ(loop, z, prevZ);
+    }
+
+    prevZ = z;
+  }
+
+  // Final retract to safe Z
+  if (hasStarted && Math.abs(curPos.z - retractZ) > EPS) {
+    out.push(
+      makeLine(curPos, { x: curPos.x, y: curPos.y, z: retractZ }, 'rapid', layerId, undefined, toolNumber),
+    );
+  }
+
+  return { segments: out, warnings, loopCount, islandCount };
+}
+
+/**
+ * Applies per-layer 2.5D CAM operations (`pocket` / `ignore` / `contour`) to an IgmDocument,
+ * returning a new document where pocket layers are replaced with their 3D clearing toolpaths
+ * and contour layers receive any configured feed/tool overrides.
+ */
+export type ContourCutSide = 'on' | 'inside' | 'outside';
+export type ContourCompMode = 'cam' | 'controller';
+
+export interface LayerCamOperation {
+  kind: 'contour' | 'pocket' | 'ignore';
+  contour?: {
+    toolNumber?: number;
+    toolDiameter?: number;
+    feed?: number;
+    clockwise?: boolean;
+    /** Which side of the contour to cut: 'on' (center, default), 'inside', or 'outside'. */
+    cutSide?: ContourCutSide;
+    /** Compensation strategy when cutSide !== 'on': 'cam' (offset path) or 'controller' (G41/G42, RL/RR, TC1/TC2). */
+    compMode?: ContourCompMode;
+    /** Optional per-layer cut Z override (mm, e.g. -3). Inherits job default cutZ when omitted. */
+    cutZ?: number;
+    /** Optional per-layer pass count override. Inherits job default passCount when omitted. */
+    passCount?: number;
+  };
+  pocket?: ContourPocketOptions;
+}
+
+const SHAPE_DETECT_TOL = 1e-2;
+
+/**
+ * Attempts to recognize a simple axis-aligned rectangle (sharp or rounded) or full circle
+ * from a single-loop, island-free 2D contour layer so native CNC pocket cycles
+ * (Heidenhain CYCL DEF 4/5/251/252, ProtoTRAK G105/G106) can be emitted automatically.
+ */
+export function detectSemanticPocketCycle(
+  segments: readonly IgmSegment[],
+  opts: ContourPocketOptions,
+): IgmCycleSpec | undefined {
+  if (segments.length === 0) return undefined;
+
+  const toolD = Math.max(0.1, opts.toolDiameter);
+  const depth = Math.max(0.05, Math.abs(opts.depth));
+  const surfaceZ = opts.surfaceZ ?? 0;
+  const retractZ = opts.retractZ ?? 5;
+  const stepDown = Math.max(0.05, opts.stepDown ?? depth);
+  const stepOverPct = Math.min(95, Math.max(10, opts.stepOverPct ?? 50));
+  const feed = Math.max(1, opts.feed ?? 400);
+  const plungeFeed = Math.max(1, opts.plungeFeed ?? 120);
+  const clockwise = opts.clockwise ?? false;
+  const finish = Math.max(0, opts.finishAllowance ?? 0);
+
+  const base = {
+    toolDiameter: toolD,
+    ...(opts.toolNumber !== undefined ? { toolNumber: opts.toolNumber } : {}),
+    surfaceZ,
+    depth,
+    retractZ,
+    stepDown,
+    stepOverPct,
+    feed,
+    plungeFeed,
+    clockwise,
+    ...(finish > 0 ? { finishAllowance: finish } : {}),
+  };
+
+  // 1. Single full-circle arc -> circ_pocket
+  if (segments.length === 1 && segments[0]!.type === 'arc') {
+    const arc = segments[0]!;
+    if (arc.plane !== 'G17') return undefined;
+    const isFull = Math.hypot(arc.start.x - arc.end.x, arc.start.y - arc.end.y) <= SHAPE_DETECT_TOL;
+    if (!isFull) return undefined;
+    const r = Math.hypot(arc.start.x - arc.center.x, arc.start.y - arc.center.y);
+    const dia = r * 2;
+    if (dia < toolD + finish * 2 - SHAPE_DETECT_TOL) return undefined;
+    return pocketSpecToCycle({
+      ...base,
+      kind: 'circ_pocket',
+      centerX: arc.center.x,
+      centerY: arc.center.y,
+      diameter: dia,
+    });
+  }
+
+  // 2. Axis-aligned sharp rectangle (4 lines) or rounded rectangle (4 lines + 4 quarter arcs)
+  const lines: LineSegment[] = [];
+  const arcs: ArcSegment[] = [];
+  for (const s of segments) {
+    if (s.type === 'line') lines.push(s);
+    else if (s.type === 'arc') arcs.push(s);
+  }
+  if (lines.length !== 4 || (arcs.length !== 0 && arcs.length !== 4)) {
+    return undefined;
+  }
+
+  const horizontals: LineSegment[] = [];
+  const verticals: LineSegment[] = [];
+  for (const l of lines) {
+    const dx = Math.abs(l.end.x - l.start.x);
+    const dy = Math.abs(l.end.y - l.start.y);
+    if (dy <= SHAPE_DETECT_TOL && dx > SHAPE_DETECT_TOL) {
+      horizontals.push(l);
+    } else if (dx <= SHAPE_DETECT_TOL && dy > SHAPE_DETECT_TOL) {
+      verticals.push(l);
+    } else {
+      return undefined;
+    }
+  }
+  if (horizontals.length !== 2 || verticals.length !== 2) return undefined;
+
+  const xs = verticals.map((v) => (v.start.x + v.end.x) / 2);
+  const ys = horizontals.map((h) => (h.start.y + h.end.y) / 2);
+  const minX = Math.min(xs[0]!, xs[1]!);
+  const maxX = Math.max(xs[0]!, xs[1]!);
+  const minY = Math.min(ys[0]!, ys[1]!);
+  const maxY = Math.max(ys[0]!, ys[1]!);
+  const lengthX = maxX - minX;
+  const widthY = maxY - minY;
+  if (lengthX < toolD + finish * 2 - SHAPE_DETECT_TOL || widthY < toolD + finish * 2 - SHAPE_DETECT_TOL) {
+    return undefined;
+  }
+
+  let cornerRadius = 0;
+  if (arcs.length === 4) {
+    const radii: number[] = [];
+    for (const a of arcs) {
+      if (a.plane !== 'G17') return undefined;
+      const rStart = Math.hypot(a.start.x - a.center.x, a.start.y - a.center.y);
+      const rEnd = Math.hypot(a.end.x - a.center.x, a.end.y - a.center.y);
+      if (Math.abs(rStart - rEnd) > SHAPE_DETECT_TOL || rStart <= SHAPE_DETECT_TOL) {
+        return undefined;
+      }
+      radii.push(rStart);
+    }
+    cornerRadius = radii.reduce((acc, r) => acc + r, 0) / 4;
+    if (radii.some((r) => Math.abs(r - cornerRadius) > SHAPE_DETECT_TOL)) return undefined;
+    if (cornerRadius > Math.min(lengthX, widthY) / 2 + SHAPE_DETECT_TOL) return undefined;
+
+    const expectedCenters = [
+      { x: minX + cornerRadius, y: minY + cornerRadius },
+      { x: maxX - cornerRadius, y: minY + cornerRadius },
+      { x: maxX - cornerRadius, y: maxY - cornerRadius },
+      { x: minX + cornerRadius, y: maxY - cornerRadius },
+    ];
+    const used = new Set<number>();
+    for (const ec of expectedCenters) {
+      const idx = arcs.findIndex(
+        (a, i) => !used.has(i) && Math.hypot(a.center.x - ec.x, a.center.y - ec.y) <= SHAPE_DETECT_TOL,
+      );
+      if (idx < 0) return undefined;
+      used.add(idx);
+    }
+  }
+
+  // Verify line spans match the rectangle sides (inset by cornerRadius)
+  for (const h of horizontals) {
+    const x0 = Math.min(h.start.x, h.end.x);
+    const x1 = Math.max(h.start.x, h.end.x);
+    if (
+      Math.abs(x0 - (minX + cornerRadius)) > SHAPE_DETECT_TOL ||
+      Math.abs(x1 - (maxX - cornerRadius)) > SHAPE_DETECT_TOL
+    ) {
+      return undefined;
+    }
+  }
+  for (const v of verticals) {
+    const y0 = Math.min(v.start.y, v.end.y);
+    const y1 = Math.max(v.start.y, v.end.y);
+    if (
+      Math.abs(y0 - (minY + cornerRadius)) > SHAPE_DETECT_TOL ||
+      Math.abs(y1 - (maxY - cornerRadius)) > SHAPE_DETECT_TOL
+    ) {
+      return undefined;
+    }
+  }
+
+  return pocketSpecToCycle({
+    ...base,
+    kind: 'rect_pocket',
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2,
+    lengthX,
+    widthY,
+    cornerRadius,
+  });
+}
+
+function reverseSegment(seg: IgmSegment): IgmSegment {
+  if (seg.type === 'line') {
+    return { ...seg, start: { ...seg.end }, end: { ...seg.start } };
+  }
+  return {
+    ...seg,
+    start: { ...seg.end },
+    end: { ...seg.start },
+    clockwise: !seg.clockwise,
+  };
+}
+
+function isFullCircleArc(seg: IgmSegment): seg is ArcSegment {
+  if (seg.type !== 'arc' || seg.plane !== 'G17') return false;
+  return Math.hypot(seg.start.x - seg.end.x, seg.start.y - seg.end.y) <= 1e-3;
+}
+
+function signedPolygonArea(pts: readonly Pt2[]): number {
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]!;
+    const b = pts[(i + 1) % pts.length]!;
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area * 0.5;
+}
+
+/**
+ * Orients closed loops in a segment list (preserving exact lines & arcs) so each closed loop
+ * winds CCW (`wantCCW = true`) or CW (`wantCCW = false`). Open chains are preserved as-is.
+ */
+function orientContourSegments(segments: readonly IgmSegment[], wantCCW: boolean): IgmSegment[] {
+  const out: IgmSegment[] = [];
+  const used = new Array<boolean>(segments.length).fill(false);
+  const tol = 0.05;
+  const dist2 = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+    Math.hypot(a.x - b.x, a.y - b.y);
+
+  for (let i = 0; i < segments.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    const first = segments[i]!;
+
+    if (isFullCircleArc(first)) {
+      out.push({ ...first, clockwise: !wantCCW });
+      continue;
+    }
+
+    const chain: IgmSegment[] = [first];
+    let grew = true;
+    while (grew) {
+      grew = false;
+      const head = chain[0]!.start;
+      const tail = chain[chain.length - 1]!.end;
+      if (chain.length >= 2 && dist2(head, tail) <= tol) break;
+
+      for (let j = 0; j < segments.length; j++) {
+        if (used[j]) continue;
+        const cand = segments[j]!;
+        if (isFullCircleArc(cand)) continue;
+        if (dist2(tail, cand.start) <= tol) {
+          used[j] = true;
+          chain.push(cand);
+          grew = true;
+          break;
+        }
+        if (dist2(tail, cand.end) <= tol) {
+          used[j] = true;
+          chain.push(reverseSegment(cand));
+          grew = true;
+          break;
+        }
+      }
+    }
+
+    const closed =
+      chain.length >= 2 && dist2(chain[0]!.start, chain[chain.length - 1]!.end) <= tol;
+    if (closed) {
+      const sampled: Pt2[] = [];
+      for (const s of chain) {
+        const pts = sampleSegmentPoints(s, 0.25);
+        for (let k = 0; k < pts.length - 1; k++) sampled.push(pts[k]!);
+      }
+      const isCCW = signedPolygonArea(sampled) > 0;
+      if (isCCW !== wantCCW) {
+        for (let k = chain.length - 1; k >= 0; k--) {
+          out.push(reverseSegment(chain[k]!));
+        }
+      } else {
+        out.push(...chain);
+      }
+    } else {
+      out.push(...chain);
+    }
+  }
+  return out;
+}
+
+function applyContourLayerOp(
+  layer: IgmLayer,
+  contour: NonNullable<LayerCamOperation['contour']>,
+): { layer: IgmLayer; warnings: string[] } {
+  const warnings: string[] = [];
+  const feedOverride = contour.feed && contour.feed > 0 ? contour.feed : undefined;
+  const toolOverride = contour.toolNumber;
+  const cutSide: ContourCutSide = contour.cutSide ?? 'on';
+  const compMode: ContourCompMode = contour.compMode ?? 'cam';
+  const clockwise = Boolean(contour.clockwise);
+
+  const stampSegment = (s: IgmSegment, comp?: RadiusCompMode): IgmSegment => ({
+    ...s,
+    ...(feedOverride !== undefined ? { feedRate: feedOverride } : {}),
+    ...(toolOverride !== undefined ? { toolNumber: toolOverride } : {}),
+    ...(comp !== undefined ? { comp } : {}),
+  });
+
+  const layerDepthMeta: Partial<Pick<IgmLayer, 'cutZ' | 'passCount'>> = {
+    ...(contour.cutZ !== undefined ? { cutZ: contour.cutZ } : {}),
+    ...(contour.passCount !== undefined && contour.passCount >= 1
+      ? { passCount: Math.floor(contour.passCount) }
+      : {}),
+  };
+
+  if (cutSide === 'on') {
+    return {
+      layer: {
+        ...layer,
+        ...layerDepthMeta,
+        segments: layer.segments.map((s) => stampSegment(s, 'none')),
+      },
+      warnings,
+    };
+  }
+
+  // Climb (clockwise=false): inside->CCW, outside->CW; both place tool to LEFT of motion (G41/RL/TC1).
+  // Conventional (clockwise=true): inside->CW, outside->CCW; both place tool to RIGHT of motion (G42/RR/TC2).
+  const wantCCW = (cutSide === 'inside') !== clockwise;
+
+  if (compMode === 'controller') {
+    const comp: RadiusCompMode = clockwise ? 'right' : 'left';
+    const oriented = orientContourSegments(layer.segments, wantCCW);
+    return {
+      layer: {
+        ...layer,
+        ...layerDepthMeta,
+        segments: oriented.map((s) => stampSegment(s, comp)),
+      },
+      warnings,
+    };
+  }
+
+  // compMode === 'cam': offset closed contours by +/- toolDiameter / 2
+  const toolD = contour.toolDiameter ?? 0;
+  if (!Number.isFinite(toolD) || toolD <= 0) {
+    warnings.push(`[${layer.name || layer.id}] Tool diameter > 0 mm is required for CAM contour offset.`);
+    return {
+      layer: {
+        ...layer,
+        ...layerDepthMeta,
+        segments: layer.segments.map((s) => stampSegment(s, 'none')),
+      },
+      warnings,
+    };
+  }
+
+  const delta = cutSide === 'outside' ? toolD / 2 : -toolD / 2;
+  const outSegs: IgmSegment[] = [];
+  const nonCircleSegs: IgmSegment[] = [];
+
+  for (const seg of layer.segments) {
+    if (isFullCircleArc(seg)) {
+      const r = Math.hypot(seg.start.x - seg.center.x, seg.start.y - seg.center.y);
+      const newR = r + delta;
+      if (newR <= 0.01) {
+        warnings.push(
+          `[${layer.name || layer.id}] Tool Ø${toolD.toFixed(2)} mm does not fit inside Ø${(r * 2).toFixed(2)} mm circle.`,
+        );
+        continue;
+      }
+      const startX = seg.center.x + newR;
+      const startY = seg.center.y;
+      outSegs.push(
+        stampSegment(
+          {
+            ...seg,
+            start: { x: startX, y: startY, z: seg.start.z },
+            end: { x: startX, y: startY, z: seg.end.z },
+            clockwise: !wantCCW,
+          },
+          'none',
+        ),
+      );
+    } else {
+      nonCircleSegs.push(seg);
+    }
+  }
+
+  if (nonCircleSegs.length > 0) {
+    const { loops, openCount } = extractClosedLoops(nonCircleSegs);
+    if (openCount > 0) {
+      warnings.push(
+        `[${layer.name || layer.id}] ${openCount} open contour(s) cannot be offset in CAM; kept on center.`,
+      );
+    }
+    for (const loop of loops) {
+      const cPath = toClipperPath(loop);
+      const normPath = Clipper.areaD(cPath) < 0 ? [...cPath].reverse() : cPath;
+      const inflated = inflateRegion([normPath], delta);
+      if (inflated.length === 0) {
+        warnings.push(
+          `[${layer.name || layer.id}] Tool Ø${toolD.toFixed(2)} mm is too large for inside contour offset.`,
+        );
+        continue;
+      }
+      for (const p of inflated) {
+        const isCCW = Clipper.areaD(p) > 0;
+        const pts = fromClipperPath(isCCW === wantCCW ? p : [...p].reverse());
+        if (pts.length < 3) continue;
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i]!;
+          const b = pts[(i + 1) % pts.length]!;
+          outSegs.push(
+            stampSegment(
+              {
+                type: 'line',
+                kind: 'geometry',
+                start: { x: a.x, y: a.y, z: 0 },
+                end: { x: b.x, y: b.y, z: 0 },
+                layer: layer.id,
+              },
+              'none',
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    layer: {
+      ...layer,
+      ...layerDepthMeta,
+      segments: outSegs,
+    },
+    warnings,
+  };
+}
+
+export interface CamJobDefaults {
+  safeZ?: number;
+  cutZ?: number;
+  passCount?: number;
+  feedRate?: number;
+  plungeFeedRate?: number;
+  spindleSpeed?: number;
+}
+
+export function applyLayerCamOperations(
+  doc: IgmDocument,
+  layerOps: Record<string, LayerCamOperation | undefined>,
+  jobDefaults?: CamJobDefaults,
+): { document: IgmDocument; warnings: string[] } {
+  const warnings: string[] = [];
+  let anyPocket = false;
+  const outLayers: IgmLayer[] = [];
+
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    const op = layerOps[layer.id];
+    if (op?.kind === 'ignore') continue;
+
+    if (op?.kind === 'pocket' && op.pocket) {
+      const pocketOpts: ContourPocketOptions = {
+        ...op.pocket,
+        ...(op.pocket.retractZ === undefined && jobDefaults?.safeZ !== undefined
+          ? { retractZ: jobDefaults.safeZ }
+          : {}),
+      };
+      const res = generateContourPocket(layer.segments, pocketOpts, layer.id);
+      warnings.push(...res.warnings.map((w) => `[${layer.name || layer.id}] ${w}`));
+      if (res.segments.length > 0) {
+        anyPocket = true;
+        const detectedCycle =
+          res.islandCount === 0 && res.loopCount === 1
+            ? detectSemanticPocketCycle(layer.segments, pocketOpts)
+            : undefined;
+        const { semanticCycle: _drop, ...rest } = layer;
+        outLayers.push({
+          ...rest,
+          ...(detectedCycle ? { semanticCycle: detectedCycle } : {}),
+          segments: res.segments,
+        });
+      }
+      continue;
+    }
+
+    if (
+      op?.kind === 'contour' &&
+      op.contour &&
+      (op.contour.feed ||
+        op.contour.toolNumber ||
+        op.contour.cutZ !== undefined ||
+        op.contour.passCount !== undefined ||
+        (op.contour.cutSide && op.contour.cutSide !== 'on'))
+    ) {
+      const res = applyContourLayerOp(layer, op.contour);
+      warnings.push(...res.warnings);
+      outLayers.push(res.layer);
+      continue;
+    }
+
+    outLayers.push(layer);
+  }
+
+  const nextDoc: IgmDocument = {
+    ...doc,
+    executable: doc.executable || anyPocket,
+    layers: outLayers,
+    bounds: computeBounds(outLayers),
+  };
+
+  return {
+    document: ensureSegmentIds(nextDoc),
+    warnings,
+  };
+}

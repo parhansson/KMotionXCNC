@@ -36,6 +36,9 @@ const AppShell: React.FC = () => {
   const { controller, pluginRegistry, connectionSettings, applyConnection } = useCncRuntime();
 
   const [activeView, setActiveView] = useState<AppViewId>(readHashView);
+  const [mountedViews, setMountedViews] = useState<Set<AppViewId>>(
+    () => new Set([readHashView()]),
+  );
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('kmxcnc:theme');
     return saved === 'light' ? 'light' : 'dark';
@@ -74,6 +77,16 @@ const AppShell: React.FC = () => {
     document.documentElement.setAttribute('data-density', density);
     localStorage.setItem('kmxcnc:ui-profile', profileId);
   }, [profileId]);
+
+  // Ensure every visited view stays mounted (lazy-mount + keep-alive)
+  useEffect(() => {
+    setMountedViews((prev) => {
+      if (prev.has(activeView)) return prev;
+      const next = new Set(prev);
+      next.add(activeView);
+      return next;
+    });
+  }, [activeView]);
 
   // Hash-based navigation (works on any static host without SPA fallback)
   useEffect(() => {
@@ -267,98 +280,114 @@ const AppShell: React.FC = () => {
       <PwaUpdateBanner machineState={machineState} />
 
       <main className="min-h-0 flex-1 overflow-hidden">
-        {activeView === 'cnc' && (
-          <CncWorkspaceView
-            profileId={profileId}
-            theme={theme}
-            resetLayoutNonce={resetLayoutNonce}
-            machineBounds={machineBounds}
-            onOpenFileDialog={(mode) => setFileDialog({ open: true, mode })}
-          />
-        )}
-
-        {activeView === 'cam' && (
-          <Suspense fallback={<ViewFallback />}>
-            <ImportCamView
+        {mountedViews.has('cnc') && (
+          <div
+            className={activeView === 'cnc' ? 'h-full w-full' : 'hidden'}
+            aria-hidden={activeView !== 'cnc'}
+          >
+            <CncWorkspaceView
+              profileId={profileId}
               theme={theme}
+              resetLayoutNonce={resetLayoutNonce}
               machineBounds={machineBounds}
-              onSendGcodeToController={handleLoadGeneratedGcode}
-              canSendMdi={canExecute(machineState, 'mdi')}
-              onSendMdi={(cmd) => void controller.sendMdi(cmd)}
+              onOpenFileDialog={(mode) => setFileDialog({ open: true, mode })}
             />
-          </Suspense>
+          </div>
         )}
 
-        {activeView === 'kflop' && (
-          <Suspense fallback={<ViewFallback />}>
-            <KflopConfigView
-              theme={theme}
-              mainStatus={mainStatus}
-              machineConfig={editableMachineConfig}
-              toolTable={toolTable}
-              kinematics={kinematics}
-              storage={controller.getStorage()}
-              canSaveMachineConfig={canExecute(machineState, 'saveMachineJson')}
-              onSaveKinematics={async (nextKin) => {
-                await controller.saveKinematics(nextKin);
-                controller.store
-                  .getState()
-                  .appendLog('console', `Updated kinematics: ${nextKin.type}`);
-              }}
-              onReloadKinematics={async () => {
-                const reloaded = await controller.loadKinematics();
-                controller.store
-                  .getState()
-                  .appendLog('console', `Loaded kinematics: ${reloaded.type}`);
-              }}
-              onSaveToolTable={async (nextTools) => {
-                await controller.saveToolTable(nextTools);
-                controller.store
-                  .getState()
-                  .appendLog('console', `Saved ${nextTools.length} tools to data/Default.tbl`);
-              }}
-              onReloadToolTable={async () => {
-                const reloaded = await controller.loadToolTable();
-                controller.store
-                  .getState()
-                  .appendLog('console', `Reloaded ${reloaded.length} tools from data/Default.tbl`);
-              }}
-              onSaveMachineConfig={async (next) => {
-                if (!machineConfig) return;
-                const updatedAxes = machineConfig.axes.map((ax) => {
-                  const edited = next.axes[ax.name];
-                  return edited ? { ...ax, ...edited } : ax;
-                });
-                const toSavedAction = (a: MachineConfigEditable['userActions'][number]) => ({
-                  name: a.name,
-                  action: a.action,
-                  ...(a.dParam0 !== undefined ? { dParam0: a.dParam0 } : {}),
-                  ...(a.dParam1 !== undefined ? { dParam1: a.dParam1 } : {}),
-                  ...(a.dParam2 !== undefined ? { dParam2: a.dParam2 } : {}),
-                  ...(a.dParam3 !== undefined ? { dParam3: a.dParam3 } : {}),
-                  ...(a.dParam4 !== undefined ? { dParam4: a.dParam4 } : {}),
-                  ...(a.file ? { file: a.file } : {}),
-                });
-                await controller.saveMachineConfig({
-                  ...machineConfig,
-                  name: next.name,
-                  defaultUnit: next.defaultUnit,
-                  dimX: next.dimX,
-                  dimY: next.dimY,
-                  dimZ: next.dimZ,
-                  coordinateSystem: next.coordinateSystem,
-                  axes: updatedAxes,
-                  tplanner: { ...machineConfig.tplanner, ...next.tplanner },
-                  actions: next.actions.map(toSavedAction),
-                  specialActions: next.specialActions.map(toSavedAction),
-                  userActions: next.userActions.map(toSavedAction),
-                  extendedActions: next.extendedActions.map(toSavedAction),
-                });
-                controller.setDisplayUnit(next.defaultUnit);
-              }}
-              onLogMessage={(msg) => controller.store.getState().appendLog('console', msg)}
-            />
-          </Suspense>
+        {mountedViews.has('cam') && (
+          <div
+            className={activeView === 'cam' ? 'h-full w-full' : 'hidden'}
+            aria-hidden={activeView !== 'cam'}
+          >
+            <Suspense fallback={<ViewFallback />}>
+              <ImportCamView
+                isActive={activeView === 'cam'}
+                theme={theme}
+                machineBounds={machineBounds}
+                onSendGcodeToController={handleLoadGeneratedGcode}
+                canSendMdi={canExecute(machineState, 'mdi')}
+                onSendMdi={(cmd) => void controller.sendMdi(cmd)}
+              />
+            </Suspense>
+          </div>
+        )}
+
+        {mountedViews.has('kflop') && (
+          <div
+            className={activeView === 'kflop' ? 'h-full w-full' : 'hidden'}
+            aria-hidden={activeView !== 'kflop'}
+          >
+            <Suspense fallback={<ViewFallback />}>
+              <KflopConfigView
+                theme={theme}
+                mainStatus={mainStatus}
+                machineConfig={editableMachineConfig}
+                toolTable={toolTable}
+                kinematics={kinematics}
+                storage={controller.getStorage()}
+                canSaveMachineConfig={canExecute(machineState, 'saveMachineJson')}
+                onSaveKinematics={async (nextKin) => {
+                  await controller.saveKinematics(nextKin);
+                  controller.store
+                    .getState()
+                    .appendLog('console', `Updated kinematics: ${nextKin.type}`);
+                }}
+                onReloadKinematics={async () => {
+                  const reloaded = await controller.loadKinematics();
+                  controller.store
+                    .getState()
+                    .appendLog('console', `Loaded kinematics: ${reloaded.type}`);
+                }}
+                onSaveToolTable={async (nextTools) => {
+                  await controller.saveToolTable(nextTools);
+                  controller.store
+                    .getState()
+                    .appendLog('console', `Saved ${nextTools.length} tools to data/Default.tbl`);
+                }}
+                onReloadToolTable={async () => {
+                  const reloaded = await controller.loadToolTable();
+                  controller.store
+                    .getState()
+                    .appendLog('console', `Reloaded ${reloaded.length} tools from data/Default.tbl`);
+                }}
+                onSaveMachineConfig={async (next) => {
+                  if (!machineConfig) return;
+                  const updatedAxes = machineConfig.axes.map((ax) => {
+                    const edited = next.axes[ax.name];
+                    return edited ? { ...ax, ...edited } : ax;
+                  });
+                  const toSavedAction = (a: MachineConfigEditable['userActions'][number]) => ({
+                    name: a.name,
+                    action: a.action,
+                    ...(a.dParam0 !== undefined ? { dParam0: a.dParam0 } : {}),
+                    ...(a.dParam1 !== undefined ? { dParam1: a.dParam1 } : {}),
+                    ...(a.dParam2 !== undefined ? { dParam2: a.dParam2 } : {}),
+                    ...(a.dParam3 !== undefined ? { dParam3: a.dParam3 } : {}),
+                    ...(a.dParam4 !== undefined ? { dParam4: a.dParam4 } : {}),
+                    ...(a.file ? { file: a.file } : {}),
+                  });
+                  await controller.saveMachineConfig({
+                    ...machineConfig,
+                    name: next.name,
+                    defaultUnit: next.defaultUnit,
+                    dimX: next.dimX,
+                    dimY: next.dimY,
+                    dimZ: next.dimZ,
+                    coordinateSystem: next.coordinateSystem,
+                    axes: updatedAxes,
+                    tplanner: { ...machineConfig.tplanner, ...next.tplanner },
+                    actions: next.actions.map(toSavedAction),
+                    specialActions: next.specialActions.map(toSavedAction),
+                    userActions: next.userActions.map(toSavedAction),
+                    extendedActions: next.extendedActions.map(toSavedAction),
+                  });
+                  controller.setDisplayUnit(next.defaultUnit);
+                }}
+                onLogMessage={(msg) => controller.store.getState().appendLog('console', msg)}
+              />
+            </Suspense>
+          </div>
         )}
       </main>
 

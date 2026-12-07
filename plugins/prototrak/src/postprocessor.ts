@@ -13,52 +13,14 @@ import {
 
 export const PROTOTRAK_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   {
-    name: 'feedRate',
-    label: 'Feed Rate',
-    type: 'number',
-    defaultValue: 600,
-    unit: 'mm/min',
-    min: 1,
-    step: 50,
-    order: 1,
-  },
-  {
-    name: 'safeZ',
-    label: 'Safe Z (ZR)',
-    type: 'number',
-    defaultValue: 5,
-    unit: 'mm',
-    step: 0.5,
-    order: 2,
-  },
-  {
-    name: 'cutZ',
-    label: 'Cut Z (ZE)',
-    type: 'number',
-    defaultValue: -1,
-    unit: 'mm',
-    step: 0.5,
-    order: 3,
-  },
-  {
-    name: 'passCount',
-    label: 'Passes',
-    type: 'number',
-    defaultValue: 1,
-    min: 1,
-    max: 100,
-    step: 1,
-    order: 4,
-  },
-  {
     name: 'toolNumber',
-    label: 'Tool Number',
+    label: 'Default Tool Number',
     type: 'number',
     defaultValue: 1,
     min: 1,
     step: 1,
     description: 'Default tool number (T<n>) emitted on ProtoTRAK MX3 events.',
-    order: 5,
+    order: 1,
   },
   {
     name: 'unit',
@@ -69,7 +31,7 @@ export const PROTOTRAK_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
       { value: 'mm', label: 'Millimeters (G21)' },
       { value: 'in', label: 'Inches (G20)' },
     ],
-    order: 6,
+    order: 2,
   },
 ] as const;
 

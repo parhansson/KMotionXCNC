@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Box,
   Copy,
   FlipHorizontal2,
   Move,
@@ -33,6 +34,7 @@ export interface CadInspectorPanelProps {
   onScaleSelectionToSize: (widthMm?: number, heightMm?: number, uniform?: boolean) => void;
   onDuplicateSelection: () => void;
   onMoveToLayer: (targetLayerId: string) => void;
+  onCreatePocketLayerFromSelection?: () => void;
   onDeleteSelection: () => void;
 }
 
@@ -54,6 +56,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onScaleSelectionToSize,
   onDuplicateSelection,
   onMoveToLayer,
+  onCreatePocketLayerFromSelection,
   onDeleteSelection,
 }) => {
   const singleId = selectedIds.size === 1 ? Array.from(selectedIds)[0]! : null;
@@ -551,6 +554,16 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
               ))}
             </select>
           </label>
+        )}
+        {onCreatePocketLayerFromSelection && (
+          <button
+            type="button"
+            onClick={onCreatePocketLayerFromSelection}
+            className="btn-workshop w-full !min-h-7 !border-cyan-500/40 !bg-cyan-500/10 !text-[11px] !text-cyan-300 hover:!bg-cyan-500/20"
+          >
+            <Box className="h-3.5 w-3.5" />
+            Move Selection to New 2.5D Pocket Layer
+          </button>
         )}
       </div>
     </section>

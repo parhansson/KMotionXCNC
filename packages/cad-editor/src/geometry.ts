@@ -171,6 +171,52 @@ export function hitTestMarquee(
   return ids;
 }
 
+/**
+ * Finds all segment IDs on the same layer that are transitively connected by endpoints
+ * to `seedSegmentId` (e.g. double-clicking one edge of a rectangle or closed DXF contour).
+ */
+export function findConnectedContourIds(
+  doc: IgmDocument,
+  seedSegmentId: string,
+  toleranceMm = 0.05,
+): string[] {
+  let targetLayer = null;
+  let seedSeg: IgmSegment | null = null;
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    const found = layer.segments.find((s) => s.id === seedSegmentId);
+    if (found) {
+      targetLayer = layer;
+      seedSeg = found;
+      break;
+    }
+  }
+  if (!targetLayer || !seedSeg || !seedSeg.id) return [];
+
+  const visited = new Set<string>([seedSeg.id]);
+  const queue: IgmSegment[] = [seedSeg];
+  const near = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+    Math.hypot(a.x - b.x, a.y - b.y) <= toleranceMm;
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const cand of targetLayer.segments) {
+      if (!cand.id || visited.has(cand.id)) continue;
+      if (
+        near(cur.start, cand.start) ||
+        near(cur.start, cand.end) ||
+        near(cur.end, cand.start) ||
+        near(cur.end, cand.end)
+      ) {
+        visited.add(cand.id);
+        queue.push(cand);
+      }
+    }
+  }
+
+  return Array.from(visited);
+}
+
 // --- Primitive constructors ---
 
 export function createLineSegment(

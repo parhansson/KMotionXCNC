@@ -7,6 +7,7 @@ import {
 } from '@kmxcnc/igm';
 import {
   PostProcessorRegistry,
+  applyLayerCamOperations,
   generatePocketIgm,
   igmToGcode,
   runPostProcessor,
@@ -78,16 +79,7 @@ describe('HeidenhainPostProcessor', () => {
     expect(pp.paramsSchema).toBe(HEIDENHAIN_POSTPROCESSOR_FIELDS);
 
     const fieldNames = HEIDENHAIN_POSTPROCESSOR_FIELDS.map((f) => f.name);
-    expect(fieldNames).toEqual([
-      'controllerFlavour',
-      'feedRate',
-      'safeZ',
-      'cutZ',
-      'passCount',
-      'spindleSpeed',
-      'toolNumber',
-      'unit',
-    ]);
+    expect(fieldNames).toEqual(['controllerFlavour', 'toolNumber', 'unit']);
   });
 
   it('posts CAD/SVG geometry IGM with multipass, safeZ, cutZ, lines & arcs and round-trips through parser+evaluator', () => {
@@ -390,5 +382,167 @@ describe('HeidenhainPostProcessor', () => {
     expect(tnc145.code).not.toContain('CYCL DEF 5.0');
     expect(tnc145.code).toContain('CC X+80 Y+30');
     expect(parseHeidenhainToAst(tnc145.code).warnings).toHaveLength(0);
+  });
+
+  it('emits TOOL CALL on 2D CAD contour layers when toolNumber > 0', () => {
+    const doc = createEmptyDocument(false, { programName: 'CONTOUR_TOOL' });
+    doc.layers.push({
+      id: 'layer-1',
+      name: 'Contour',
+      visible: true,
+      segments: [
+        {
+          type: 'line',
+          kind: 'cut',
+          start: { x: 0, y: 0, z: 0 },
+          end: { x: 25, y: 0, z: 0 },
+          toolNumber: 3,
+          feedRate: 500,
+          layer: 'layer-1',
+        },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const pp = new HeidenhainPostProcessor();
+    const code = pp.generate(doc, { feedRate: 600, cutZ: -2, safeZ: 5 });
+    expect(code).toContain('TOOL CALL 3 Z');
+    expect(code).toContain('F500');
+  });
+
+  it('auto-emits CYCL DEF 4/5 (TNC 155) and CYCL DEF 251/252 (TNC 640) for Level 2 rectangle and circle pockets', () => {
+    const doc = createEmptyDocument(false, { programName: 'AUTO_CYCL' });
+    doc.layers.push(
+      {
+        id: 'pocket-rect',
+        name: 'Pocket Rect',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 30, y: 85, z: 0 }, end: { x: 120, y: 85, z: 0 }, layer: 'pocket-rect' },
+          { type: 'line', kind: 'geometry', start: { x: 120, y: 85, z: 0 }, end: { x: 120, y: 115, z: 0 }, layer: 'pocket-rect' },
+          { type: 'line', kind: 'geometry', start: { x: 120, y: 115, z: 0 }, end: { x: 30, y: 115, z: 0 }, layer: 'pocket-rect' },
+          { type: 'line', kind: 'geometry', start: { x: 30, y: 115, z: 0 }, end: { x: 30, y: 85, z: 0 }, layer: 'pocket-rect' },
+        ],
+      },
+      {
+        id: 'pocket-circ',
+        name: 'Pocket Circ',
+        visible: true,
+        segments: [
+          {
+            type: 'arc',
+            kind: 'geometry',
+            start: { x: 76, y: 40, z: 0 },
+            end: { x: 76, y: 40, z: 0 },
+            center: { x: 60, y: 40 },
+            clockwise: false,
+            plane: 'G17',
+            layer: 'pocket-circ',
+          },
+        ],
+      },
+    );
+    doc.bounds = computeBounds(doc);
+
+    const { document: processed } = applyLayerCamOperations(doc, {
+      'pocket-rect': {
+        kind: 'pocket',
+        pocket: { toolDiameter: 10, toolNumber: 1, depth: 4, stepDown: 2, feed: 600, plungeFeed: 120 },
+      },
+      'pocket-circ': {
+        kind: 'pocket',
+        pocket: { toolDiameter: 6, toolNumber: 2, depth: 4, stepDown: 2, feed: 500, plungeFeed: 100 },
+      },
+    });
+
+    const pp = new HeidenhainPostProcessor();
+    const tnc155 = pp.generateResult(processed, { custom: { controllerFlavour: 'tnc155' } });
+    expect(tnc155.code).toContain('TOOL CALL 1 Z');
+    expect(tnc155.code).toContain('CYCL DEF 4.0 POCKET MILLING');
+    expect(tnc155.code).toContain('TOOL CALL 2 Z');
+    expect(tnc155.code).toContain('CYCL DEF 5.0 CIRCULAR POCKET');
+    expect(parseHeidenhainToAst(tnc155.code).warnings).toHaveLength(0);
+
+    const tnc640 = pp.generateResult(processed, { custom: { controllerFlavour: 'tnc640' } });
+    expect(tnc640.code).toContain('CYCL DEF 251 RECTANGULAR POCKET');
+    expect(tnc640.code).toContain('CYCL DEF 252 CIRCULAR POCKET');
+    expect(parseHeidenhainToAst(tnc640.code).warnings).toHaveLength(0);
+  });
+
+  it('uses hybrid inscribed CYCL DEF 4 + rounded L/CC/C finish passes on TNC 155 for rounded rectangular pockets', () => {
+    const doc = generatePocketIgm({
+      kind: 'rect_pocket',
+      centerX: 60,
+      centerY: 40,
+      lengthX: 100,
+      widthY: 60,
+      cornerRadius: 6,
+      toolDiameter: 2,
+      toolNumber: 1,
+      surfaceZ: 0,
+      depth: 4,
+      retractZ: 5,
+      stepDown: 2,
+      stepOverPct: 50,
+      feed: 600,
+      plungeFeed: 120,
+      clockwise: false,
+    });
+
+    const pp = new HeidenhainPostProcessor();
+    const tnc155 = pp.generateResult(doc, { custom: { controllerFlavour: 'tnc155' } });
+
+    // Roughing uses inscribed CYCL DEF 4 (< 100 x 60 so corners are not gouged)
+    expect(tnc155.code).toContain('CYCL DEF 4.0 POCKET MILLING');
+    expect(tnc155.code).not.toContain('CYCL DEF 4.4 X 100');
+    expect(tnc155.code).not.toContain('CYCL DEF 4.5 Y 60');
+
+    // Followed by rounded corner finish arcs (tool-center corner radius = 6 - 1 = 5 mm)
+    expect(tnc155.code).toContain('CC X+104 Y+16');
+    expect(tnc155.code).toContain('C X+109 Y+16 DR+');
+    expect(parseHeidenhainToAst(tnc155.code).warnings).toHaveLength(0);
+
+    // Verify evaluated round-trip arcs have exact radius 5 mm at Z=-4
+    const rt = evaluateHeidenhainToIgm(parseHeidenhainToAst(tnc155.code));
+    const finishArcs = rt.document.layers
+      .flatMap((l) => l.segments)
+      .filter((s) => s.type === 'arc' && Math.abs(s.start.z - -4) < 1e-3);
+    expect(finishArcs.length).toBeGreaterThanOrEqual(4);
+    for (const a of finishArcs.slice(-4)) {
+      if (a.type === 'arc') {
+        const r = Math.hypot(a.start.x - a.center.x, a.start.y - a.center.y);
+        expect(r).toBeCloseTo(5, 2);
+      }
+    }
+  });
+
+  it('emits RL / RR on contour cuts when controller radius compensation is enabled', () => {
+    const doc = createEmptyDocument(false, { programName: 'COMP_TEST' });
+    doc.layers.push({
+      id: 'outer',
+      name: 'Outer',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 30, y: 0, z: 0 }, layer: 'outer' },
+        { type: 'line', kind: 'geometry', start: { x: 30, y: 0, z: 0 }, end: { x: 30, y: 20, z: 0 }, layer: 'outer' },
+        { type: 'line', kind: 'geometry', start: { x: 30, y: 20, z: 0 }, end: { x: 0, y: 20, z: 0 }, layer: 'outer' },
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 20, z: 0 }, end: { x: 0, y: 0, z: 0 }, layer: 'outer' },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const { document: processed } = applyLayerCamOperations(doc, {
+      outer: {
+        kind: 'contour',
+        contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 1, clockwise: false },
+      },
+    });
+
+    const pp = new HeidenhainPostProcessor();
+    const code = pp.generate(processed, { feedRate: 500, cutZ: -2, safeZ: 5 });
+    expect(code).toContain('TOOL CALL 1 Z');
+    expect(code).toContain(' RL F500');
+    expect(code).toContain('R0 FMAX');
+    expect(parseHeidenhainToAst(code).warnings).toHaveLength(0);
   });
 });

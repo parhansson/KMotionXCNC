@@ -129,6 +129,10 @@ export interface IgmLayer {
   visible: boolean;
   color?: string;
   segments: IgmSegment[];
+  /** Optional per-layer target cut Z (mm) overriding job/post default cutZ for 2D contour layers. */
+  cutZ?: number;
+  /** Optional per-layer pass count overriding job/post default passCount for 2D contour layers. */
+  passCount?: number;
   /**
    * Optional semantic machining cycle (e.g. `rect_pocket`, `circ_pocket`, `slot`)
    * preserved alongside the evaluated segments so dialect postprocessors (Heidenhain,

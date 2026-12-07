@@ -8,10 +8,51 @@ import {
 
 export const IGM_PROJECT_FORMAT = 'kmxcnc-igm-project' as const;
 
+export interface IgmProjectLayerOp {
+  kind: 'contour' | 'pocket' | 'ignore';
+  /** Optional overrides when `kind === 'contour'` (inherits CAM job defaults when omitted). */
+  contour?: {
+    toolNumber?: number;
+    toolDiameter?: number;
+    feed?: number;
+    clockwise?: boolean;
+    cutSide?: 'on' | 'inside' | 'outside';
+    compMode?: 'cam' | 'controller';
+    cutZ?: number;
+    passCount?: number;
+  };
+  pocket?: {
+    toolDiameter: number;
+    toolNumber?: number;
+    strategy?: 'offset' | 'zigzag';
+    surfaceZ?: number;
+    depth: number;
+    retractZ?: number;
+    stepDown?: number;
+    stepOverPct?: number;
+    finishAllowance?: number;
+    entry?: 'plunge' | 'ramp';
+    clockwise?: boolean;
+    feed?: number;
+    plungeFeed?: number;
+  };
+}
+
+export interface IgmProjectJobDefaults {
+  safeZ?: number;
+  cutZ?: number;
+  passCount?: number;
+  feedRate?: number;
+  plungeFeedRate?: number;
+  spindleSpeed?: number;
+}
+
 export interface IgmProjectCamSettings {
   selectedPostId?: string;
+  jobDefaults?: IgmProjectJobDefaults;
   postParamsById?: Record<string, Record<string, number | string | boolean>>;
   layerPresetIds?: Record<string, string>;
+  layerOps?: Record<string, IgmProjectLayerOp>;
   optimize?: {
     scale?: number;
     translateToOrigin?: boolean;

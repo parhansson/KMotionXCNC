@@ -32,6 +32,8 @@ npm run dev
 - [Feature Specification](doc/features.md) — implemented vs. planned capabilities
 - [Tech Stack](doc/tech-stack.md) — web implementation choices, alternatives, and package map
 - Detailed specs (`doc/specs/`):
+  - [CAD & CAM Workbench](doc/specs/cad-cam.md)
+  - [2.5D Pocketing (Planned)](doc/specs/pocketing.md)
   - [IgmProgram & Dialect Design](doc/specs/igm-program.md)
   - [3D Voxel & 4/5-Axis Cut Simulation](doc/specs/voxel-cut-sim.md)
   - [PWA & LAN Deployment Plan](doc/specs/pwa-lan-deployment.md)

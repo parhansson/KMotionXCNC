@@ -1,4 +1,4 @@
-import type { IgmDocument, IgmProgram } from '@kmxcnc/igm';
+import type { IgmDocument, IgmProgram, RadiusCompMode } from '@kmxcnc/igm';
 import {
   MM_PER_INCH,
   type PostDialect,
@@ -17,61 +17,12 @@ import { emitRs274FromProgram } from './rs274-emitter';
 
 export const MILL_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   {
-    name: 'feedRate',
-    label: 'Feed Rate',
-    type: 'number',
-    defaultValue: 600,
-    unit: 'mm/min',
-    min: 1,
-    step: 50,
-    order: 1,
-  },
-  {
-    name: 'safeZ',
-    label: 'Safe Z',
-    type: 'number',
-    defaultValue: 5,
-    unit: 'mm',
-    step: 0.5,
-    order: 2,
-  },
-  {
-    name: 'cutZ',
-    label: 'Cut Z',
-    type: 'number',
-    defaultValue: -1,
-    unit: 'mm',
-    step: 0.5,
-    order: 3,
-  },
-  {
-    name: 'passCount',
-    label: 'Passes',
-    type: 'number',
-    defaultValue: 1,
-    min: 1,
-    max: 100,
-    step: 1,
-    order: 4,
-  },
-  {
-    name: 'spindleSpeed',
-    label: 'Spindle Speed',
-    type: 'number',
-    defaultValue: 0,
-    unit: 'RPM',
-    min: 0,
-    step: 500,
-    description: 'Set > 0 to emit S<rpm> M3 at start and M5 at end.',
-    order: 5,
-  },
-  {
     name: 'supportArcs',
     label: 'Native Arcs (G2/G3)',
     type: 'boolean',
     defaultValue: true,
     description: 'Emit G2/G3 arc blocks; disable to linearize arcs into G1 segments.',
-    order: 6,
+    order: 1,
   },
   {
     name: 'unit',
@@ -82,7 +33,7 @@ export const MILL_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
       { value: 'mm', label: 'Millimeters (G21)' },
       { value: 'in', label: 'Inches (G20)' },
     ],
-    order: 7,
+    order: 2,
   },
 ] as const;
 
@@ -111,6 +62,24 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
     const planeModal = createModalGroup({ initial: 'G17' });
 
     const writer = new PostWriter();
+    let lastEmittedTool: number | undefined;
+    let activeComp: RadiusCompMode = 'none';
+
+    const syncComp = (
+      target: RadiusCompMode,
+      toolNum?: number,
+      sourceLine?: number,
+    ): void => {
+      if (target === activeComp) return;
+      if (target === 'none') {
+        writer.writeBlock(['G40'], sourceLine);
+      } else {
+        const gCode = target === 'left' ? 'G41' : 'G42';
+        const dWord = toolNum !== undefined && toolNum > 0 ? `D${intFmt.format(toolNum)}` : false;
+        writer.writeBlock([gCode, dWord], sourceLine);
+      }
+      activeComp = target;
+    };
 
     walkIgmDocument(doc, params, {
       onOpen(ctx) {
@@ -134,12 +103,19 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
       },
 
       onToolChange(event, ctx) {
-        if (ctx.preserveExecutable) {
+        if (
+          event.toolNumber !== lastEmittedTool &&
+          (ctx.preserveExecutable || event.toolNumber > 0)
+        ) {
           writer.writeBlock([`T${intFmt.format(event.toolNumber)}`, 'M6'], event.sourceLine);
+          lastEmittedTool = event.toolNumber;
         }
       },
 
       onRapid(event, ctx) {
+        if (activeComp !== 'none') {
+          syncComp('none', undefined, event.sourceLine);
+        }
         if (ctx.preserveExecutable) {
           const parts: (string | false)[] = [
             'G0',
@@ -168,6 +144,13 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
 
       onLinear(event, ctx) {
         const f = event.feedRate ?? ctx.feedRate;
+        if (event.syntheticKind !== 'plunge') {
+          syncComp(
+            event.segment?.comp ?? 'none',
+            event.segment?.toolNumber ?? lastEmittedTool,
+            event.sourceLine,
+          );
+        }
         if (ctx.preserveExecutable) {
           const parts: (string | false)[] = [
             'G1',
@@ -202,6 +185,11 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
 
       onCircular(event, ctx) {
         const f = event.feedRate ?? ctx.feedRate;
+        syncComp(
+          event.segment.comp ?? 'none',
+          event.segment.toolNumber ?? lastEmittedTool,
+          event.sourceLine,
+        );
         const cmd = event.clockwise ? 'G2' : 'G3';
         const iOff = event.center.x - event.from.x;
         const jOff = event.center.y - event.from.y;
@@ -245,6 +233,9 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
       },
 
       onClose(ctx) {
+        if (activeComp !== 'none') {
+          syncComp('none');
+        }
         if (
           ctx.totalSegments > 0 &&
           params.spindleSpeed !== undefined &&

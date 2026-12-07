@@ -40,6 +40,7 @@ Detta dokument beskriver **hur den här webbimplementationen av KMotionXCNC** re
 | Område | Valt i denna app | Vettiga alternativ | Varför vi valt detta |
 | :--- | :--- | :--- | :--- |
 | **State Store** | **`zustand/vanilla`** | Egen `Store<T>`, Redux Toolkit, MobX | Ca 1 kB, noll React-beroende (fungerar i Node, Workers och valfritt UI-lager) och enkelt att prenumerera på enskilda slices. |
+| **Vy-persistens & Lokal arbetsytelagring** | **Keep-alive vyer** + **IndexedDB** (`cam-workspace-storage.ts`) + `localStorage` | `localStorage` enbart, OPFS | Huvudvyerna lazy-mountas och hålls vid liv (`hidden`) vid flikbyte (med `isActive`-vakt för globala kortkommandon). Pågående CAD/CAM-projekt (`.igm.json` + UI-läge) autosparas asynkront i **IndexedDB** (klarar stora DXF/PDF/IGM-modeller utan `localStorage`:s ~5 MB-gräns eller blockering av UI-tråden), medan små preferenser (tema, profil, Dockview-layout, presets) ligger i `localStorage`. |
 | **Tillståndsmaskin** | **Egen ren TS-FSM** | XState | För 8 operativa CNC-tillstånd är en explicit övergångstabell + `canExecute()` enklare, snabbare och mer transparent än ett stort FSM-ramverk. |
 | **Validering** | **Zod** | Valibot, TypeBox | Mogen runtime-validering och typsäkerhet för `machine.json` och `*.kmxjob.json`. *Valibot* är ett lättare alternativ om bundle-storleken behöver krympas ytterligare. |
 | **Enhetskonvertering** | **`decimal.js-light`** | `big.js`, ren IEEE-754 | Används enbart vid I/O- och UI-gränsen (`mm ↔ in`) för att undvika flyttalsartefakter som `99.99999999999999`. |
@@ -57,6 +58,8 @@ Detta dokument beskriver **hur den här webbimplementationen av KMotionXCNC** re
 
 | Område | Valt i denna app | Vettiga alternativ | Varför vi valt detta |
 | :--- | :--- | :--- | :--- |
+| **2D CAD-viewport** | **HTML5 Canvas 2D** + **`@kmxcnc/cad-editor`** | SVG DOM, Three.js ortografisk | Skarpare måttlinjer, noll DOM-overhead vid tusentals segment, exakt pixel-skalad Osnap och helt frikopplad TS-kärna (`@kmxcnc/cad-editor`) för geometri, snapping och Undo/Redo. |
+| **2.5D Polygon-offset (Pocketing)** | **`clipper2-ts`** | `clipper2-wasm`, `martinez-polygon-clipping` | Ren TypeScript med noll sub-beroenden/WASM-laddning och robust mikrometerprecision för 2.5D kontur-offset, ö-detektion och zig-zag-klippning i `@kmxcnc/cam-engine`. |
 | **SVG-import** | **`svg-path-parser` + egen DOM-fri XML-parser** | Webbläsarens `DOMParser` | Helt DOM-fri så den fungerar i Web Workers och Node/Vitest; emitterar nativa `ArcSegment` för cirklar och cirkulära bågar. |
 | **DXF-import** | **`dxf-parser`** (lazy) | `dxf` | Ren JS/TS, fungerar i Worker/Node utan native-beroenden. |
 | **PDF-import** | **`pdfjs-dist` v4** (direkt opkoder i worker, lazy) | PDF → SVG-konvertering | `page.getOperatorList()` ger direkt vektorgeometri i `mm` utan DOM/SVG-omväg, med färglager och valfritt textlager via lazy **`opentype.js`**. |
@@ -74,9 +77,10 @@ KMotionXCNC/
 ├── packages/
 │   ├── kmx-protocol/        # Transport & lagringskontrakt: status.worker.ts, WebSocketTransport, HttpFileStorage (apiVersion 2), MockTransport/Simulator
 │   ├── cnc-core/            # CNC-kärna: CncController, FSM (fsm.ts), zustand/vanilla store, 13 kinematikklasser, enhetskonvertering
-│   ├── igm/                 # Gemensam modell: IgmDocument, IgmProgram (program.ts), SourceRef, IgmStock, IgmTool, pre-flight
+│   ├── igm/                 # Gemensam modell: IgmDocument, IgmProgram (program.ts), .igm.json projekt (project.ts), SourceRef, IgmStock, IgmTool, pre-flight
+│   ├── cad-editor/          # Ramverksoberoende 2D CAD-motor (deps: @kmxcnc/igm): geometri, Osnap/grid, längd-/radieredigering, transformer, lager, Undo/Redo
 │   ├── cad-importers/       # DOM-fria CAD-importörer: SVG (nativa bågar), DXF, PDF (opkoder + pdf.worker.ts) → IGM
-│   ├── cam-engine/          # Ren CAM-motor (deps: @kmxcnc/igm, zod): Post-SDK, program-evaluator/lowering, 2D-radiekomp, optimizer, job-schema
+│   ├── cam-engine/          # Ren CAM-motor (deps: @kmxcnc/igm, clipper2-ts, zod): Post-SDK, program-evaluator/lowering, 2D-radiekomp, Nivå 1 & 2 pocketing, mill-presets, optimizer, job-schema
 │   ├── viewer-3d/           # Visualisering & Cut Sim: tessellate.worker.ts, ToolpathRendererRegistry (Three.js), StockSimEngineRegistry (2.5D/4-axlig/Voxel SDF)
 │   └── plugin-sdk/          # Plugin-kontrakt: KmxPlugin, PluginDialect, PluginPostProcessor, PluginGenerator, PluginRegistry
 ├── plugins/
@@ -94,6 +98,8 @@ KMotionXCNC/
     ├── features.md          # Funktionsspecifikation (klart vs. planerat)
     ├── tech-stack.md        # Detta dokument (webbimplementationens stack & paketkarta)
     └── specs/               # Detaljspecifikationer för signifikanta delsystem
+        ├── cad-cam.md
+        ├── pocketing.md
         ├── igm-program.md
         ├── voxel-cut-sim.md
         └── pwa-lan-deployment.md

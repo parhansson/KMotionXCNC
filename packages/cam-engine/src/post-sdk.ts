@@ -73,6 +73,11 @@ export interface PostProcessorParams {
   supportArcs?: boolean;
   /** Optional spindle speed (emits S<value> M3). */
   spindleSpeed?: number;
+  /**
+   * Explicitly preserve 3D Z levels on executable layers (e.g. 2.5D pockets or imported G-code)
+   * while still allowing `safeZ`/`cutZ`/`passCount` to apply to any un-lowered 2D geometry layers.
+   */
+  preserveExecutableZ?: boolean;
   /** Arbitrary plugin-specific parameters (e.g., laser power/PPI). */
   custom?: Record<string, unknown>;
 }
@@ -475,8 +480,10 @@ export function isPreserveExecutable(
   doc: IgmDocument,
   params: PostProcessorParams = {},
 ): boolean {
+  if (!doc.executable) return false;
+  if (params.preserveExecutableZ === true) return true;
+  if (params.preserveExecutableZ === false) return false;
   return (
-    doc.executable &&
     params.cutZ === undefined &&
     params.materialThickness === undefined &&
     (params.passCount === undefined || params.passCount <= 1)
@@ -645,58 +652,206 @@ export function walkIgmDocument(
     }
   };
 
+  const walkGeometryLayerPass = (
+    layer: IgmLayer,
+    passZ: number,
+    state: { curX: number; curY: number; isDown: boolean },
+  ): void => {
+    for (const seg of layer.segments) {
+      const sourceLine = getSourceLine(seg.sourceRef);
+      maybeEmitToolChange(seg, sourceLine);
+
+      const connected =
+        state.isDown &&
+        Math.hypot(seg.start.x - state.curX, seg.start.y - state.curY) <= connectedTolerance;
+
+      if (!connected) {
+        if (state.isDown && emitZPlunge) {
+          hooks.onRapid?.(
+            {
+              from: { x: state.curX, y: state.curY, z: passZ },
+              to: { x: state.curX, y: state.curY, z: safeZ },
+              layer,
+              synthetic: true,
+              syntheticKind: 'retract',
+            },
+            ctx,
+          );
+        }
+        const approachFrom: Vec8 = {
+          x: Number.isNaN(state.curX) ? 0 : state.curX,
+          y: Number.isNaN(state.curY) ? 0 : state.curY,
+          z: emitZPlunge ? safeZ : passZ,
+        };
+        const approachTo: Vec8 = {
+          x: seg.start.x,
+          y: seg.start.y,
+          z: emitZPlunge ? safeZ : passZ,
+        };
+        hooks.onRapid?.(
+          {
+            from: approachFrom,
+            to: approachTo,
+            segment: seg,
+            layer,
+            sourceLine,
+            synthetic: true,
+            syntheticKind: 'approach',
+          },
+          ctx,
+        );
+        if (emitZPlunge) {
+          hooks.onLinear?.(
+            {
+              from: { x: seg.start.x, y: seg.start.y, z: safeZ },
+              to: { x: seg.start.x, y: seg.start.y, z: passZ },
+              feedRate: plungeFeedRate,
+              segment: seg,
+              layer,
+              sourceLine,
+              synthetic: true,
+              syntheticKind: 'plunge',
+            },
+            ctx,
+          );
+        }
+        state.isDown = true;
+      }
+
+      const segFeed = seg.feedRate ?? feedRate;
+      const fromPt: Vec8 = { x: seg.start.x, y: seg.start.y, z: passZ };
+      const toPt: Vec8 = { x: seg.end.x, y: seg.end.y, z: passZ };
+
+      if (seg.type === 'line') {
+        hooks.onLinear?.(
+          {
+            from: fromPt,
+            to: toPt,
+            feedRate: segFeed,
+            segment: seg,
+            layer,
+            sourceLine,
+            synthetic: false,
+          },
+          ctx,
+        );
+      } else if (!supportArcs || !hooks.onCircular) {
+        const pts = linearizeArc(seg, arcStepsPerQuadrant);
+        let prev: Vec8 = fromPt;
+        for (const p of pts) {
+          const next: Vec8 = { x: p.x, y: p.y, z: passZ };
+          hooks.onLinear?.(
+            {
+              from: prev,
+              to: next,
+              feedRate: segFeed,
+              segment: seg,
+              layer,
+              sourceLine,
+              synthetic: false,
+            },
+            ctx,
+          );
+          prev = next;
+        }
+      } else {
+        hooks.onCircular(
+          {
+            segment: seg,
+            from: fromPt,
+            to: toPt,
+            center: { x: seg.center.x, y: seg.center.y, z: passZ },
+            clockwise: seg.clockwise,
+            plane: seg.plane,
+            feedRate: segFeed,
+            layer,
+            sourceLine,
+          },
+          ctx,
+        );
+      }
+
+      state.curX = seg.end.x;
+      state.curY = seg.end.y;
+    }
+  };
+
+  const resolveLayerPassDepths = (layer: IgmLayer): number[] => {
+    if (layer.cutZ === undefined && layer.passCount === undefined) {
+      return computePassDepths(params);
+    }
+    return computePassDepths({
+      ...params,
+      ...(layer.cutZ !== undefined ? { cutZ: layer.cutZ, materialThickness: undefined } : {}),
+      ...(layer.passCount !== undefined ? { passCount: layer.passCount } : {}),
+    });
+  };
+
   if (preserveExecutable) {
     const passEvent: WalkPassEvent = { passIndex: 0, passCount: 1, passZ: 0 };
     hooks.onPassStart?.(passEvent, ctx);
+
+    let lastPos: { x: number; y: number; z: number } | null = null;
 
     for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
       const layer = visibleLayers[layerIndex]!;
       const layerEvent: WalkLayerEvent = { layer, layerIndex, passIndex: 0, passZ: 0 };
       hooks.onLayerStart?.(layerEvent, ctx);
 
-      for (const seg of layer.segments) {
-        const sourceLine = getSourceLine(seg.sourceRef);
-        maybeEmitToolChange(seg, sourceLine);
+      const isGeometryOnlyLayer =
+        layer.segments.length > 0 && layer.segments.every((s) => s.kind === 'geometry');
 
-        if (seg.type === 'line') {
-          if (seg.kind === 'rapid') {
+      if (isGeometryOnlyLayer) {
+        if (emitZPlunge && lastPos && lastPos.z < safeZ - 1e-6) {
+          hooks.onRapid?.(
+            {
+              from: { x: lastPos.x, y: lastPos.y, z: lastPos.z },
+              to: { x: lastPos.x, y: lastPos.y, z: safeZ },
+              layer,
+              synthetic: true,
+              syntheticKind: 'retract',
+            },
+            ctx,
+          );
+          lastPos = { x: lastPos.x, y: lastPos.y, z: safeZ };
+        }
+
+        const layerPassDepths = resolveLayerPassDepths(layer);
+        for (const passZ of layerPassDepths) {
+          const state = {
+            curX: lastPos ? lastPos.x : Number.NaN,
+            curY: lastPos ? lastPos.y : Number.NaN,
+            isDown: false,
+          };
+          walkGeometryLayerPass(layer, passZ, state);
+          if (state.isDown && emitZPlunge) {
             hooks.onRapid?.(
               {
-                from: seg.start,
-                to: seg.end,
-                segment: seg,
+                from: { x: state.curX, y: state.curY, z: passZ },
+                to: { x: state.curX, y: state.curY, z: safeZ },
                 layer,
-                sourceLine,
-                synthetic: false,
+                synthetic: true,
+                syntheticKind: 'final-retract',
               },
               ctx,
             );
-          } else {
-            hooks.onLinear?.(
-              {
-                from: seg.start,
-                to: seg.end,
-                feedRate: seg.feedRate ?? feedRate,
-                segment: seg,
-                layer,
-                sourceLine,
-                synthetic: false,
-              },
-              ctx,
-            );
+            state.isDown = false;
           }
-        } else {
-          const segFeed = seg.feedRate ?? feedRate;
-          if (!supportArcs || !hooks.onCircular) {
-            const pts = linearizeArc(seg, arcStepsPerQuadrant);
-            let prev: Vec8 = seg.start;
-            for (const p of pts) {
-              const next: Vec8 = { x: p.x, y: p.y, z: p.z };
-              hooks.onLinear?.(
+          if (!Number.isNaN(state.curX) && !Number.isNaN(state.curY)) {
+            lastPos = { x: state.curX, y: state.curY, z: emitZPlunge ? safeZ : passZ };
+          }
+        }
+      } else {
+        for (const seg of layer.segments) {
+          const sourceLine = getSourceLine(seg.sourceRef);
+          maybeEmitToolChange(seg, sourceLine);
+
+          if (seg.type === 'line') {
+            if (seg.kind === 'rapid') {
+              hooks.onRapid?.(
                 {
-                  from: prev,
-                  to: next,
-                  feedRate: segFeed,
+                  from: seg.start,
+                  to: seg.end,
                   segment: seg,
                   layer,
                   sourceLine,
@@ -704,24 +859,59 @@ export function walkIgmDocument(
                 },
                 ctx,
               );
-              prev = next;
+            } else {
+              hooks.onLinear?.(
+                {
+                  from: seg.start,
+                  to: seg.end,
+                  feedRate: seg.feedRate ?? feedRate,
+                  segment: seg,
+                  layer,
+                  sourceLine,
+                  synthetic: false,
+                },
+                ctx,
+              );
             }
           } else {
-            hooks.onCircular(
-              {
-                segment: seg,
-                from: seg.start,
-                to: seg.end,
-                center: seg.center,
-                clockwise: seg.clockwise,
-                plane: seg.plane,
-                feedRate: segFeed,
-                layer,
-                sourceLine,
-              },
-              ctx,
-            );
+            const segFeed = seg.feedRate ?? feedRate;
+            if (!supportArcs || !hooks.onCircular) {
+              const pts = linearizeArc(seg, arcStepsPerQuadrant);
+              let prev: Vec8 = seg.start;
+              for (const p of pts) {
+                const next: Vec8 = { x: p.x, y: p.y, z: p.z };
+                hooks.onLinear?.(
+                  {
+                    from: prev,
+                    to: next,
+                    feedRate: segFeed,
+                    segment: seg,
+                    layer,
+                    sourceLine,
+                    synthetic: false,
+                  },
+                  ctx,
+                );
+                prev = next;
+              }
+            } else {
+              hooks.onCircular(
+                {
+                  segment: seg,
+                  from: seg.start,
+                  to: seg.end,
+                  center: seg.center,
+                  clockwise: seg.clockwise,
+                  plane: seg.plane,
+                  feedRate: segFeed,
+                  layer,
+                  sourceLine,
+                },
+                ctx,
+              );
+            }
           }
+          lastPos = { x: seg.end.x, y: seg.end.y, z: seg.end.z };
         }
       }
 
@@ -743,158 +933,78 @@ export function walkIgmDocument(
       );
     }
 
-    for (let passIndex = 0; passIndex < passDepths.length; passIndex++) {
-      const passZ = passDepths[passIndex]!;
-      const passEvent: WalkPassEvent = {
-        passIndex,
-        passCount: passDepths.length,
-        passZ,
-      };
-      hooks.onPassStart?.(passEvent, ctx);
+    const hasPerLayerDepths = visibleLayers.some(
+      (l) => l.cutZ !== undefined || l.passCount !== undefined,
+    );
 
-      let curX = Number.NaN;
-      let curY = Number.NaN;
-      let isDown = false;
-
+    if (hasPerLayerDepths) {
       for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
         const layer = visibleLayers[layerIndex]!;
-        const layerEvent: WalkLayerEvent = { layer, layerIndex, passIndex, passZ };
-        hooks.onLayerStart?.(layerEvent, ctx);
-
-        for (const seg of layer.segments) {
-          const sourceLine = getSourceLine(seg.sourceRef);
-          maybeEmitToolChange(seg, sourceLine);
-
-          const connected =
-            isDown &&
-            Math.hypot(seg.start.x - curX, seg.start.y - curY) <= connectedTolerance;
-
-          if (!connected) {
-            if (isDown && emitZPlunge) {
-              hooks.onRapid?.(
-                {
-                  from: { x: curX, y: curY, z: passZ },
-                  to: { x: curX, y: curY, z: safeZ },
-                  layer,
-                  synthetic: true,
-                  syntheticKind: 'retract',
-                },
-                ctx,
-              );
-            }
-            const approachFrom: Vec8 = {
-              x: Number.isNaN(curX) ? 0 : curX,
-              y: Number.isNaN(curY) ? 0 : curY,
-              z: emitZPlunge ? safeZ : passZ,
-            };
-            const approachTo: Vec8 = {
-              x: seg.start.x,
-              y: seg.start.y,
-              z: emitZPlunge ? safeZ : passZ,
-            };
+        const layerPassDepths = resolveLayerPassDepths(layer);
+        for (let passIndex = 0; passIndex < layerPassDepths.length; passIndex++) {
+          const passZ = layerPassDepths[passIndex]!;
+          const passEvent: WalkPassEvent = {
+            passIndex,
+            passCount: layerPassDepths.length,
+            passZ,
+          };
+          hooks.onPassStart?.(passEvent, ctx);
+          const layerEvent: WalkLayerEvent = { layer, layerIndex, passIndex, passZ };
+          hooks.onLayerStart?.(layerEvent, ctx);
+          const state = { curX: Number.NaN, curY: Number.NaN, isDown: false };
+          walkGeometryLayerPass(layer, passZ, state);
+          hooks.onLayerEnd?.(layerEvent, ctx);
+          if (state.isDown && emitZPlunge) {
             hooks.onRapid?.(
               {
-                from: approachFrom,
-                to: approachTo,
-                segment: seg,
+                from: { x: state.curX, y: state.curY, z: passZ },
+                to: { x: state.curX, y: state.curY, z: safeZ },
                 layer,
-                sourceLine,
                 synthetic: true,
-                syntheticKind: 'approach',
-              },
-              ctx,
-            );
-            if (emitZPlunge) {
-              hooks.onLinear?.(
-                {
-                  from: { x: seg.start.x, y: seg.start.y, z: safeZ },
-                  to: { x: seg.start.x, y: seg.start.y, z: passZ },
-                  feedRate: plungeFeedRate,
-                  segment: seg,
-                  layer,
-                  sourceLine,
-                  synthetic: true,
-                  syntheticKind: 'plunge',
-                },
-                ctx,
-              );
-            }
-            isDown = true;
-          }
-
-          const segFeed = seg.feedRate ?? feedRate;
-          const fromPt: Vec8 = { x: seg.start.x, y: seg.start.y, z: passZ };
-          const toPt: Vec8 = { x: seg.end.x, y: seg.end.y, z: passZ };
-
-          if (seg.type === 'line') {
-            hooks.onLinear?.(
-              {
-                from: fromPt,
-                to: toPt,
-                feedRate: segFeed,
-                segment: seg,
-                layer,
-                sourceLine,
-                synthetic: false,
-              },
-              ctx,
-            );
-          } else if (!supportArcs || !hooks.onCircular) {
-            const pts = linearizeArc(seg, arcStepsPerQuadrant);
-            let prev: Vec8 = fromPt;
-            for (const p of pts) {
-              const next: Vec8 = { x: p.x, y: p.y, z: passZ };
-              hooks.onLinear?.(
-                {
-                  from: prev,
-                  to: next,
-                  feedRate: segFeed,
-                  segment: seg,
-                  layer,
-                  sourceLine,
-                  synthetic: false,
-                },
-                ctx,
-              );
-              prev = next;
-            }
-          } else {
-            hooks.onCircular(
-              {
-                segment: seg,
-                from: fromPt,
-                to: toPt,
-                center: { x: seg.center.x, y: seg.center.y, z: passZ },
-                clockwise: seg.clockwise,
-                plane: seg.plane,
-                feedRate: segFeed,
-                layer,
-                sourceLine,
+                syntheticKind: 'final-retract',
               },
               ctx,
             );
           }
+          hooks.onPassEnd?.(passEvent, ctx);
+        }
+      }
+    } else {
+      for (let passIndex = 0; passIndex < passDepths.length; passIndex++) {
+        const passZ = passDepths[passIndex]!;
+        const passEvent: WalkPassEvent = {
+          passIndex,
+          passCount: passDepths.length,
+          passZ,
+        };
+        hooks.onPassStart?.(passEvent, ctx);
 
-          curX = seg.end.x;
-          curY = seg.end.y;
+        const state = { curX: Number.NaN, curY: Number.NaN, isDown: false };
+
+        for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
+          const layer = visibleLayers[layerIndex]!;
+          const layerEvent: WalkLayerEvent = { layer, layerIndex, passIndex, passZ };
+          hooks.onLayerStart?.(layerEvent, ctx);
+
+          walkGeometryLayerPass(layer, passZ, state);
+
+          hooks.onLayerEnd?.(layerEvent, ctx);
         }
 
-        hooks.onLayerEnd?.(layerEvent, ctx);
-      }
+        if (state.isDown && emitZPlunge) {
+          hooks.onRapid?.(
+            {
+              from: { x: state.curX, y: state.curY, z: passZ },
+              to: { x: state.curX, y: state.curY, z: safeZ },
+              synthetic: true,
+              syntheticKind: 'final-retract',
+            },
+            ctx,
+          );
+        }
 
-      if (isDown && emitZPlunge) {
-        hooks.onRapid?.(
-          {
-            from: { x: curX, y: curY, z: passZ },
-            to: { x: curX, y: curY, z: safeZ },
-            synthetic: true,
-            syntheticKind: 'final-retract',
-          },
-          ctx,
-        );
+        hooks.onPassEnd?.(passEvent, ctx);
       }
-
-      hooks.onPassEnd?.(passEvent, ctx);
     }
   }
 
