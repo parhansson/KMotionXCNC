@@ -575,6 +575,68 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(arcs4).toHaveLength(1);
   });
 
+  it('handles TNC 155 bare R/F/M placeholders, CALL LBL REP 5 / 5, IROT+60, and RND with CC in between', () => {
+    const src = [
+      '0 BEGIN PGM 99 MM',
+      '1 TOOL DEF 1 L+0.000 R+3.000',
+      '2 TOOL CALL 1 Z S 4.000',
+      '3 L X+30.000 Y+0.000 Z+5.000 R0 F9999 M',
+      '4 LBL 1',
+      '5 L X+30.000 Y+0.000 R0 F M08',
+      '6 L Z-6.000 R F200 M',
+      '7 L X+40.298 Y-15.000 RL F M',
+      '8 CC x+0.000 Y+0.000',
+      '9 C X+41.821 Y-10.000 DR+ R F M',
+      '10 RND R2.500',
+      '11 L X+48.224 R F M',
+      '12 CC X+0.000 Y+0.000',
+      '13 C X+48.224 Y+10.000 DR+ R F M',
+      '14 L X+41.821 R F M',
+      '15 RND R2.500',
+      '16 CC x+0.000 Y+0.000',
+      '17 C X+40.298 Y+15.000 DR+ R F M',
+      '18 L Z+2.000 R F9999 M',
+      '19 L X+30.000 Y+0.000 R0 F M',
+      '20 CYCL DEF 10.0 VRIDNING',
+      '21 CYCL DEF 10.1 IROT+60.000',
+      '22 LBL 0',
+      '23 CALL LBL 1 REP 5 / 5',
+      '24 L Z+5.000 R F2000 M05',
+      '25 L Z+100.000 R0 F9999 M',
+      '26 END PGM 99 MM',
+    ].join('\n');
+
+    const ast = parseHeidenhainToAst(src);
+    expect(ast.warnings).toHaveLength(0);
+
+    // Line 5 (`R0 F M08`) must NOT eat M08 as feed rate
+    const line5 = ast.statements.find((s) => s.type === 'linear' && s.line === 6);
+    expect(line5?.type).toBe('linear');
+    if (line5?.type === 'linear') {
+      expect(line5.mCodes).toContain(8);
+      expect(line5.feedRate).toBeUndefined();
+    }
+
+    // Line 23 (`CALL LBL 1 REP 5 / 5`) must parse repeat = 5 (not 5 / 5 = 1)
+    const callLbl = ast.statements.find((s) => s.type === 'call_label');
+    expect(callLbl?.type).toBe('call_label');
+    if (callLbl?.type === 'call_label') {
+      expect(callLbl.repeat).toEqual({ type: 'number', value: 5 });
+    }
+
+    const res = parseHeidenhainToIgm(src);
+    expect(res.warnings).toHaveLength(0);
+    const segs = res.document.layers.flatMap((l) => l.segments);
+    const arcs = segs.filter((s) => s.type === 'arc');
+    // Each of the 6 rotated passes has 3 main arcs + 2 RND fillet arcs = 5 arcs => 30 arcs total
+    expect(arcs).toHaveLength(30);
+    // 6-fold symmetric around origin (0,0) with outer radius ~49.25 mm
+    expect(res.document.bounds.min.x).toBeLessThan(-45);
+    expect(res.document.bounds.max.x).toBeGreaterThan(45);
+    expect(res.document.bounds.min.y).toBeLessThan(-45);
+    expect(res.document.bounds.max.y).toBeGreaterThan(45);
+  });
+
   it('parses, converts, evaluates, and round-trips CYCL DEF 207 (tap), 201 (bore), 253 (slot), 221 (hole_grid), 9 (dwell), 11 (scale), and M7/M8/M9 coolant', () => {
     expect(HEIDENHAIN_KLARTEXT_CAPABILITIES.cycles).toEqual(
       expect.arrayContaining(['tap', 'bore', 'slot', 'hole_grid']),

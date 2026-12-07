@@ -209,4 +209,49 @@ describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
       expect(compArc.end.x).toBeCloseTo(40.5, 4);
     }
   });
+
+  it('trims inside Line->Arc and Arc->Line corners to exact offset circle intersection without bridges', () => {
+    // Matches lines 11-14 of TNC 155 program:
+    // Horizontal line to (48.224, -10) -> CCW arc around (0,0) to (48.224, +10) -> horizontal line back to (41.821, +10)
+    // With RL (G41) and R=3mm (D=6mm): offset lines are Y=-7 and Y=+7, offset circle R = hypot(48.224, 10) - 3 = 46.250 mm
+    const gcode = [
+      'G21 G90 G17',
+      'G0 X41.821 Y-10 Z-6',
+      'G41 G1 X48.224 Y-10 F200',
+      'G3 X48.224 Y10 I-48.224 J10',
+      'G1 X41.821 Y10',
+      'G40',
+    ].join('\n');
+
+    const raw = parseGcodeToIgm(gcode);
+    const res = applyRadiusCompensation(raw, { defaultToolDiameterMm: 6 });
+    expect(res.compensated).toBe(true);
+    expect(res.warnings).toHaveLength(0);
+
+    const cutSegs = res.document.layers[0]!.segments.filter((s) => s.kind === 'cut');
+    // Lead-in connector + line 1 + arc + line 2 + lead-out connector = 5 segments (NO corner bridges!)
+    expect(cutSegs).toHaveLength(5);
+
+    const line1 = cutSegs[1]!;
+    const arc = cutSegs[2]!;
+    const line2 = cutSegs[3]!;
+    expect(line1.type).toBe('line');
+    expect(arc.type).toBe('arc');
+    expect(line2.type).toBe('line');
+
+    const rOff = Math.hypot(48.224, 10) - 3;
+    const expectedX = Math.sqrt(rOff * rOff - 7 * 7); // ~45.717
+
+    // Line 1 ends at exact intersection with offset circle
+    expect(line1.end.x).toBeCloseTo(expectedX, 3);
+    expect(line1.end.y).toBeCloseTo(-7, 3);
+    // Arc starts & ends at exact intersections (no gap, no bridge)
+    expect(arc.start.x).toBeCloseTo(expectedX, 3);
+    expect(arc.start.y).toBeCloseTo(-7, 3);
+    expect(arc.end.x).toBeCloseTo(expectedX, 3);
+    expect(arc.end.y).toBeCloseTo(7, 3);
+    // Line 2 starts at exact intersection with offset circle
+    expect(line2.start.x).toBeCloseTo(expectedX, 3);
+    expect(line2.start.y).toBeCloseTo(7, 3);
+  });
 });

@@ -85,6 +85,96 @@ function intersectLines2D(
   };
 }
 
+function intersectLineCircle2D(
+  a0: Vec2,
+  a1: Vec2,
+  center: Vec2,
+  radius: number,
+): Vec2[] {
+  const dx = a1.x - a0.x;
+  const dy = a1.y - a0.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-9 || radius < 1e-9) return [];
+  const ux = dx / len;
+  const uy = dy / len;
+  const fx = a0.x - center.x;
+  const fy = a0.y - center.y;
+  const b = fx * ux + fy * uy;
+  const c = fx * fx + fy * fy - radius * radius;
+  let disc = b * b - c;
+  if (disc < -1e-6) return [];
+  if (disc < 0) disc = 0;
+  const s = Math.sqrt(disc);
+  const t1 = -b - s;
+  const t2 = -b + s;
+  if (Math.abs(t2 - t1) < 1e-9) {
+    return [{ x: a0.x + t1 * ux, y: a0.y + t1 * uy }];
+  }
+  return [
+    { x: a0.x + t1 * ux, y: a0.y + t1 * uy },
+    { x: a0.x + t2 * ux, y: a0.y + t2 * uy },
+  ];
+}
+
+function intersectCircles2D(
+  c1: Vec2,
+  r1: number,
+  c2: Vec2,
+  r2: number,
+): Vec2[] {
+  if (r1 < 1e-9 || r2 < 1e-9) return [];
+  const dx = c2.x - c1.x;
+  const dy = c2.y - c1.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 1e-9 || d > r1 + r2 + 1e-6 || d < Math.abs(r1 - r2) - 1e-6) return [];
+  const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, r1 * r1 - a * a));
+  const mx = c1.x + (a * dx) / d;
+  const my = c1.y + (a * dy) / d;
+  const rx = (-dy * h) / d;
+  const ry = (dx * h) / d;
+  if (h < 1e-9) return [{ x: mx, y: my }];
+  return [
+    { x: mx + rx, y: my + ry },
+    { x: mx - rx, y: my - ry },
+  ];
+}
+
+const TWO_PI = Math.PI * 2;
+function mod2Pi(a: number): number {
+  let out = a % TWO_PI;
+  if (out < 0) out += TWO_PI;
+  return out;
+}
+
+/**
+ * Returns the angular progress of `pt` along `arc` (0 at start, `sweep` at end),
+ * or `null` if the arc is degenerate.
+ */
+function arcAngularProgress(
+  arc: ArcSegment,
+  start: Vec2,
+  end: Vec2,
+  pt: Vec2,
+): { delta: number; sweep: number } | null {
+  const cx = arc.center.x;
+  const cy = arc.center.y;
+  const r = Math.hypot(start.x - cx, start.y - cy);
+  if (r < 1e-9) return null;
+  const aStart = Math.atan2(start.y - cy, start.x - cx);
+  const aEnd = Math.atan2(end.y - cy, end.x - cx);
+  const aPt = Math.atan2(pt.y - cy, pt.x - cx);
+  const isFull = Math.hypot(end.x - start.x, end.y - start.y) < 1e-6;
+  if (arc.clockwise) {
+    const sweep = isFull ? TWO_PI : mod2Pi(aStart - aEnd);
+    const delta = mod2Pi(aStart - aPt);
+    return { delta, sweep };
+  }
+  const sweep = isFull ? TWO_PI : mod2Pi(aEnd - aStart);
+  const delta = mod2Pi(aPt - aStart);
+  return { delta, sweep };
+}
+
 function buildOffsetEntry(
   seg: IgmSegment,
   comp: 'left' | 'right',
@@ -581,6 +671,115 @@ export function applyRadiusCompensation(
                   break;
                 }
               }
+            }
+          }
+
+          if (
+            side * cross > 1e-4 &&
+            dot > -0.98 &&
+            (curr.offset.type === 'arc' || next.offset.type === 'arc')
+          ) {
+            // Inside corner involving at least one G17 arc (Line->Arc, Arc->Line, or Arc->Arc):
+            // intersect the untrimmed offset primitives and trim both to the exact intersection.
+            const cornerPt = curr.original.end;
+            let candidates: Vec2[] = [];
+
+            if (curr.offset.type === 'line' && next.offset.type === 'arc' && next.offset.plane === 'G17') {
+              const rNext = Math.hypot(
+                next.rawStart.x - next.offset.center.x,
+                next.rawStart.y - next.offset.center.y,
+              );
+              candidates = intersectLineCircle2D(
+                curr.rawStart,
+                curr.rawEnd,
+                next.offset.center,
+                rNext,
+              );
+            } else if (curr.offset.type === 'arc' && curr.offset.plane === 'G17' && next.offset.type === 'line') {
+              const rCurr = Math.hypot(
+                curr.rawStart.x - curr.offset.center.x,
+                curr.rawStart.y - curr.offset.center.y,
+              );
+              candidates = intersectLineCircle2D(
+                next.rawStart,
+                next.rawEnd,
+                curr.offset.center,
+                rCurr,
+              );
+            } else if (
+              curr.offset.type === 'arc' &&
+              next.offset.type === 'arc' &&
+              curr.offset.plane === 'G17' &&
+              next.offset.plane === 'G17'
+            ) {
+              const rCurr = Math.hypot(
+                curr.rawStart.x - curr.offset.center.x,
+                curr.rawStart.y - curr.offset.center.y,
+              );
+              const rNext = Math.hypot(
+                next.rawStart.x - next.offset.center.x,
+                next.rawStart.y - next.offset.center.y,
+              );
+              candidates = intersectCircles2D(
+                curr.offset.center,
+                rCurr,
+                next.offset.center,
+                rNext,
+              );
+            }
+
+            let bestIx: Vec2 | null = null;
+            let bestDist = Infinity;
+            const maxCornerDist = Math.max(curr.radius, next.radius) * 4 + gap;
+
+            for (const cand of candidates) {
+              const distToCorner = Math.hypot(cand.x - cornerPt.x, cand.y - cornerPt.y);
+              if (distToCorner > maxCornerDist) continue;
+
+              // Validate against curr (must not invert curr past its current trimmed start)
+              if (curr.offset.type === 'line') {
+                const currLen =
+                  (cand.x - curr.offset.start.x) * curr.tStart.x +
+                  (cand.y - curr.offset.start.y) * curr.tStart.y;
+                const currRawLen = Math.hypot(
+                  curr.rawEnd.x - curr.rawStart.x,
+                  curr.rawEnd.y - curr.rawStart.y,
+                );
+                const currFromRaw =
+                  (cand.x - curr.rawStart.x) * curr.tStart.x +
+                  (cand.y - curr.rawStart.y) * curr.tStart.y;
+                if (currLen <= EPS || currFromRaw > currRawLen + 1e-2) continue;
+              } else {
+                const prog = arcAngularProgress(curr.offset, curr.offset.start, curr.rawEnd, cand);
+                if (!prog || prog.delta <= 1e-5 || prog.delta > prog.sweep + 1e-3) continue;
+              }
+
+              // Validate against next (must lie before next's end)
+              if (next.offset.type === 'line') {
+                const nextLen =
+                  (next.rawEnd.x - cand.x) * next.tStart.x +
+                  (next.rawEnd.y - cand.y) * next.tStart.y;
+                const nextFromRaw =
+                  (cand.x - next.rawStart.x) * next.tStart.x +
+                  (cand.y - next.rawStart.y) * next.tStart.y;
+                if (nextLen <= EPS || nextFromRaw < -1e-2) continue;
+              } else {
+                const prog = arcAngularProgress(next.offset, next.rawStart, next.rawEnd, cand);
+                if (!prog || prog.delta < -1e-3 || prog.delta >= prog.sweep - 1e-5) continue;
+              }
+
+              if (distToCorner < bestDist) {
+                bestDist = distToCorner;
+                bestIx = cand;
+              }
+            }
+
+            if (bestIx) {
+              curr.offset.end = { ...curr.offset.end, x: bestIx.x, y: bestIx.y };
+              next.offset.start = { ...next.offset.start, x: bestIx.x, y: bestIx.y };
+              stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
+              placed = true;
+              break;
             }
           }
 

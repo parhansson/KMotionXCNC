@@ -382,6 +382,10 @@ function parseMotionTailToken(
     tail.comp = upper;
     return 1;
   }
+  // Heidenhain TNC 155 dialog placeholder: bare `R` (no radius comp change)
+  if (upper === 'R') {
+    return 1;
+  }
   if (upper === 'FMAX') {
     tail.fMax = true;
     return 1;
@@ -390,19 +394,25 @@ function parseMotionTailToken(
     tail.fAuto = true;
     return 1;
   }
-  if (upper === 'F' && nextToken) {
-    const nextUpper = nextToken.toUpperCase();
-    if (nextUpper === 'MAX') {
-      tail.fMax = true;
-      return 2;
+  if (upper === 'F') {
+    if (nextToken) {
+      const nextUpper = nextToken.toUpperCase();
+      if (nextUpper === 'MAX') {
+        tail.fMax = true;
+        return 2;
+      }
+      if (nextUpper === 'AUTO') {
+        tail.fAuto = true;
+        return 2;
+      }
+      if (/^[+-]?(?:\d|\.\d|Q\d|\()/i.test(nextToken)) {
+        const expr = tryParseExpr(nextToken, line, warnings);
+        if (expr) tail.feedRate = expr;
+        return 2;
+      }
     }
-    if (nextUpper === 'AUTO') {
-      tail.fAuto = true;
-      return 2;
-    }
-    const expr = tryParseExpr(nextToken, line, warnings);
-    if (expr) tail.feedRate = expr;
-    return 2;
+    // Heidenhain TNC 155 dialog placeholder: bare `F` (keep modal feed rate)
+    return 1;
   }
   if (upper.startsWith('F') && token.length > 1) {
     const rest = token.slice(1);
@@ -422,9 +432,13 @@ function parseMotionTailToken(
     tail.mCodes.push(Number.parseInt(token.slice(1), 10));
     return 1;
   }
-  if (upper === 'M' && nextToken && /^\d+$/.test(nextToken)) {
-    tail.mCodes.push(Number.parseInt(nextToken, 10));
-    return 2;
+  if (upper === 'M') {
+    if (nextToken && /^\d+$/.test(nextToken)) {
+      tail.mCodes.push(Number.parseInt(nextToken, 10));
+      return 2;
+    }
+    // Heidenhain TNC 155 dialog placeholder: bare `M` (no M-code)
+    return 1;
   }
   return 0;
 }
@@ -1717,13 +1731,16 @@ export function parseHeidenhainToAst(source: string): HeidenhainProgram {
       continue;
     }
 
-    // CALL LBL <n> [REP <m>]
+    // CALL LBL <n> [REP <m> [/ <remaining>]]
     const callLblMatch = /^CALL\s+LBL\s+(\S+)(?:\s+REP(?:\s+(.+))?)?$/i.exec(body);
     if (callLblMatch) {
       const label = parseLabelRef(callLblMatch[1]!);
       let repeat: HeidenhainExpr | undefined;
       if (callLblMatch[2] !== undefined && callLblMatch[2].trim()) {
-        repeat = tryParseExpr(callLblMatch[2], lineNum, warnings);
+        const rawRep = callLblMatch[2].trim();
+        // TNC 155/355 prints `REP 5 / 5` or `REP 5/5` meaning `<total> / <remaining>`, not division
+        const tncRepMatch = /^([+-]?\d+|Q\d+)\s*\/\s*([+-]?\d+|Q\d+)$/i.exec(rawRep);
+        repeat = tryParseExpr(tncRepMatch ? tncRepMatch[1]! : rawRep, lineNum, warnings);
       }
       const node: CallLabelNode = {
         type: 'call_label',
