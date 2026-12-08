@@ -344,7 +344,7 @@ export const UiLayoutSchema = z
     visibleAxes: z.array(AxisNameSchema).optional(),
     diameterMode: z.boolean().optional(),
     /** Serialized Dockview JSON layout or Grid panel placement */
-    dockviewLayout: z.record(z.unknown()).optional(),
+    dockviewLayout: z.record(z.string(), z.unknown()).optional(),
     hiddenWidgets: z.array(z.string()).optional(),
     customControls: z.array(CustomControlSchema).optional(),
   })

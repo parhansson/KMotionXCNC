@@ -715,6 +715,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       const fontBuf = opts?.fontBuffer ?? pdfFontBuffer;
 
       const res = await parsePdfToIgm(bytes, {
+        standardFontDataUrl: new URL('standard_fonts/', document.baseURI).href,
         pageNumber: opts?.page ?? pdfPage,
         rotation: opts?.rotation ?? pdfRotation,
         includeText: opts?.includeText ?? pdfIncludeText,

@@ -32,8 +32,12 @@ export interface PdfParseOptions {
   includeText?: boolean;
   /** Initial visibility of the "PDF Text" layer when `includeText` is true (default: true). */
   textLayerVisible?: boolean;
+  /** Whether to map PDF Optional Content Groups (CAD/Illustrator layers) directly to named IGM layers (default: true). */
+  useOptionalContentLayers?: boolean;
   /** Optional fallback TTF/OTF font bytes for non-embedded PDF fonts (e.g. Base-14 Helvetica/Times). */
   fallbackFontBuffer?: ArrayBuffer | Uint8Array | null;
+  /** URL (with trailing slash) of PDF.js standard_fonts assets, or a filesystem path in Node. */
+  standardFontDataUrl?: string;
   /** Optional async font loader (e.g. fetching from machine root `settings/fonts/` via FileStorage). */
   loadFont?: (fontName: string) => Promise<ArrayBuffer | Uint8Array | null>;
 }
@@ -50,6 +54,12 @@ export interface PdfImportResult {
 export interface PdfOperatorListLike {
   fnArray: number[];
   argsArray: unknown[];
+}
+
+export interface PdfOptionalContentGroup {
+  id: string;
+  name: string;
+  visible: boolean;
 }
 
 export interface PdfOpsMap {
@@ -93,6 +103,9 @@ export interface PdfOpsMap {
   nextLine: number;
   showText: number;
   showSpacedText: number;
+  beginMarkedContent: number;
+  beginMarkedContentProps: number;
+  endMarkedContent: number;
 }
 
 /** Standard pdfjs-dist v4 OPS constants (used as default for pure `operatorListToIgm`). */
@@ -136,6 +149,9 @@ export const DEFAULT_PDF_OPS: PdfOpsMap = {
   setFillRGBColor: 59,
   setStrokeCMYKColor: 60,
   setFillCMYKColor: 61,
+  beginMarkedContent: 69,
+  beginMarkedContentProps: 70,
+  endMarkedContent: 71,
   constructPath: 91,
 };
 
@@ -357,11 +373,20 @@ export interface OperatorListToIgmInput {
   viewBox?: [number, number, number, number];
   /** Pre-parsed opentype.js fonts keyed by PDF `fontLoadedName`. */
   parsedFonts?: Map<string, OpenType.Font>;
+  /** Fonts converted by PDF.js use its remapped glyph.fontChar instead of Unicode. */
+  pdfJsFontNames?: Set<string>;
   /** Fallback opentype.js font when a PDF font is not embedded. */
   fallbackFont?: OpenType.Font | null;
+  /** Optional Content Groups (PDF/Illustrator layers) keyed by PDF OCG id. */
+  optionalContentGroups?: Map<string, PdfOptionalContentGroup>;
   options?: Pick<
     PdfParseOptions,
-    'rotation' | 'scale' | 'curveToleranceMm' | 'includeText' | 'textLayerVisible'
+    | 'rotation'
+    | 'scale'
+    | 'curveToleranceMm'
+    | 'includeText'
+    | 'textLayerVisible'
+    | 'useOptionalContentLayers'
   >;
 }
 
@@ -382,7 +407,9 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
     ops = DEFAULT_PDF_OPS,
     viewBox = [0, 0, 595, 842],
     parsedFonts = new Map<string, OpenType.Font>(),
+    pdfJsFontNames = new Set<string>(),
     fallbackFont = null,
+    optionalContentGroups = new Map<string, PdfOptionalContentGroup>(),
     options = {},
   } = input;
 
@@ -391,6 +418,7 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
   const tol = Math.max(0.01, options.curveToleranceMm ?? 0.1);
   const includeText = options.includeText ?? true;
   const textLayerVisible = options.textLayerVisible ?? true;
+  const useOptionalContentLayers = options.useOptionalContentLayers ?? true;
 
   const ptScale = PT_TO_MM * scale;
   const pageWidthMm = (viewBox[2] - viewBox[0]) * ptScale;
@@ -426,6 +454,7 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
   let textLineMatrix: Mat6 = [1, 0, 0, 1, 0, 0];
 
   const layerMap = new Map<string, IgmLayer>();
+  const markedContentStack: Array<PdfOptionalContentGroup | null> = [];
   const fontsUsedSet = new Set<string>();
   const warnings: string[] = [];
   let textGlyphCount = 0;
@@ -534,15 +563,62 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
     pathClose();
   };
 
+  const resolveOcgFromProps = (props: unknown): PdfOptionalContentGroup | null => {
+    if (!props || typeof props !== 'object') return null;
+    const rec = props as { type?: unknown; id?: unknown; ids?: unknown; policy?: unknown };
+    if (rec.type === 'OCG' && typeof rec.id === 'string') {
+      return optionalContentGroups.get(rec.id) ?? null;
+    }
+    if (rec.type === 'OCMD' && Array.isArray(rec.ids)) {
+      const matched = rec.ids
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => optionalContentGroups.get(id))
+        .filter((g): g is PdfOptionalContentGroup => Boolean(g));
+      if (matched.length === 0) return null;
+      const visible =
+        rec.policy === 'AllOn'
+          ? matched.every((g) => g.visible)
+          : matched.some((g) => g.visible);
+      return {
+        id: matched[0]!.id,
+        name: matched[0]!.name,
+        visible,
+      };
+    }
+    return null;
+  };
+
+  const getActiveOcg = (): PdfOptionalContentGroup | null => {
+    let innermost: PdfOptionalContentGroup | null = null;
+    let allVisible = true;
+    for (let i = markedContentStack.length - 1; i >= 0; i--) {
+      const entry = markedContentStack[i];
+      if (entry) {
+        if (!innermost) innermost = entry;
+        if (!entry.visible) allVisible = false;
+      }
+    }
+    if (!innermost) return null;
+    return { ...innermost, visible: allVisible };
+  };
+
   const flushPath = (mode: 'stroke' | 'fill' | 'fillStroke', closeFirst: boolean) => {
     if (closeFirst) pathClose();
     if (currentSubpaths.length === 0) return;
 
     const color = mode === 'fill' ? state.fillColor : state.strokeColor;
-    const prefix = mode === 'fill' ? 'pdf-fill' : 'pdf-stroke';
-    const layerId = `${prefix}-${color}`;
-    const layerName = `${mode === 'fill' ? 'PDF Fill' : 'PDF Stroke'} (${color})`;
-    const layer = getOrCreateLayer(layerId, layerName, color, true);
+    const activeOcg = useOptionalContentLayers ? getActiveOcg() : null;
+    let layer: IgmLayer;
+    if (activeOcg) {
+      const layerId = `pdf-ocg-${activeOcg.id}`;
+      const layerName = activeOcg.name || activeOcg.id;
+      layer = getOrCreateLayer(layerId, layerName, color, activeOcg.visible);
+    } else {
+      const prefix = mode === 'fill' ? 'pdf-fill' : 'pdf-stroke';
+      const layerId = `${prefix}-${color}`;
+      const layerName = `${mode === 'fill' ? 'PDF Fill' : 'PDF Stroke'} (${color})`;
+      layer = getOrCreateLayer(layerId, layerName, color, true);
+    }
 
     pathCounter += 1;
     const sourceId = `pdf-path-${pathCounter}`;
@@ -648,6 +724,7 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
     if (!Array.isArray(glyphs) || glyphs.length === 0) return;
 
     const font = parsedFonts.get(state.fontName) ?? fallbackFont ?? null;
+    const usesPdfJsEncoding = parsedFonts.has(state.fontName) && pdfJsFontNames.has(state.fontName);
     const textLayer = includeText
       ? getOrCreateLayer('pdf-text', 'PDF Text', '#60a5fa', textLayerVisible)
       : null;
@@ -667,17 +744,19 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
       if (!item || typeof item !== 'object') continue;
       const g = item as {
         unicode?: string;
+        fontChar?: string;
         width?: number;
         isSpace?: boolean;
       };
       const ch = g.unicode ?? '';
+      const outlineChar = usesPdfJsEncoding ? (g.fontChar ?? ch) : ch;
       const widthUnits = typeof g.width === 'number' ? g.width : 500;
       const advance =
         (widthUnits / 1000) * fontSize * hScale +
         state.charSpacing * hScale +
         (ch === ' ' || g.isSpace ? state.wordSpacing * hScale : 0);
 
-      if (ch && ch.trim().length > 0) {
+      if (usesPdfJsEncoding ? (outlineChar.length > 0 && !g.isSpace) : ch.trim().length > 0) {
         textGlyphCount += 1;
 
         if (includeText && textLayer) {
@@ -687,12 +766,13 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
           const glyphMatrix = multiplyMat6(trm, [hScale, 0, 0, 1, 0, state.textRise]);
 
           if (font) {
-            const path = font.getPath(ch, 0, 0, fontSize);
+            const path = font.getPath(outlineChar, 0, 0, fontSize);
             let sub: Pt2[] = [];
             let gx = 0;
             let gy = 0;
             const flushSub = () => {
-              if (sub.length > 1) pushPolyline(textLayer, sub, sourceId);
+              // Filled glyph contours are closed even when opentype.js omits Z.
+              if (sub.length > 1) pushPolyline(textLayer, [...sub, { ...sub[0]! }], sourceId);
               sub = [];
             };
             for (const cmd of path.commands) {
@@ -871,13 +951,18 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
       textLineMatrix = multiplyMat6(textLineMatrix, m);
       textMatrix = [...textLineMatrix] as Mat6;
     } else if (fn === ops.setTextMatrix) {
+      // PDF.js 6 wraps the matrix in a typed array; older streams use six args.
+      const values =
+        args.length === 1 && (Array.isArray(args[0]) || ArrayBuffer.isView(args[0]))
+          ? Array.from(args[0] as ArrayLike<number>)
+          : args;
       const m: Mat6 = [
-        Number(args[0] ?? 1),
-        Number(args[1] ?? 0),
-        Number(args[2] ?? 0),
-        Number(args[3] ?? 1),
-        Number(args[4] ?? 0),
-        Number(args[5] ?? 0),
+        Number(values[0] ?? 1),
+        Number(values[1] ?? 0),
+        Number(values[2] ?? 0),
+        Number(values[3] ?? 1),
+        Number(values[4] ?? 0),
+        Number(values[5] ?? 0),
       ];
       textLineMatrix = [...m] as Mat6;
       textMatrix = [...m] as Mat6;
@@ -887,6 +972,13 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
       textMatrix = [...textLineMatrix] as Mat6;
     } else if (fn === ops.showText || fn === ops.showSpacedText) {
       renderGlyphs(args[0] as unknown[]);
+    } else if (fn === ops.beginMarkedContent) {
+      markedContentStack.push(null);
+    } else if (fn === ops.beginMarkedContentProps) {
+      const tag = String(args[0] ?? '');
+      markedContentStack.push(tag === 'OC' ? resolveOcgFromProps(args[1]) : null);
+    } else if (fn === ops.endMarkedContent) {
+      markedContentStack.pop();
     }
   }
 
@@ -949,7 +1041,7 @@ export async function parsePdfToIgm(
     );
   }
 
-  const pdfjs = await import('pdfjs-dist');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 
   if (!pdfWorkerPort && typeof window !== 'undefined' && typeof Worker !== 'undefined') {
     try {
@@ -966,7 +1058,8 @@ export async function parsePdfToIgm(
     data: bytes,
     useSystemFonts: false,
     disableFontFace: true,
-    isEvalSupported: false,
+    fontExtraProperties: true,
+    standardFontDataUrl: options.standardFontDataUrl,
   });
 
   const pdfDoc = await loadingTask.promise;
@@ -980,6 +1073,7 @@ export async function parsePdfToIgm(
     const includeText = options.includeText ?? true;
 
     const parsedFonts = new Map<string, OpenType.Font>();
+    const pdfJsFontNames = new Set<string>();
     let fallbackFont: OpenType.Font | null = null;
     const warnings: string[] = [];
 
@@ -1016,6 +1110,7 @@ export async function parsePdfToIgm(
               if (fontObj?.data && fontObj.data.byteLength > 0) {
                 const parsed = opentype.parse(toArrayBuffer(fontObj.data));
                 parsedFonts.set(fontName, parsed);
+                pdfJsFontNames.add(fontName);
                 continue;
               }
             }
@@ -1029,12 +1124,42 @@ export async function parsePdfToIgm(
               const loaded = await options.loadFont(fontName);
               if (loaded && loaded.byteLength > 0) {
                 parsedFonts.set(fontName, opentype.parse(toArrayBuffer(loaded)));
+                warnings.push(
+                  `PDF font "${fontName}" was replaced with an external font; verify outlines before machining.`,
+                );
               }
             } catch {
               // Fall back to fallbackFont or stroke font
             }
           }
+          if (!parsedFonts.has(fontName) && fallbackFont) {
+            warnings.push(
+              `PDF font "${fontName}" was replaced with the fallback font; verify outlines before machining.`,
+            );
+          }
         }
+      }
+    }
+
+    const optionalContentGroups = new Map<string, PdfOptionalContentGroup>();
+    if (options.useOptionalContentLayers ?? true) {
+      try {
+        const ocConfig = await pdfDoc.getOptionalContentConfig();
+        if (ocConfig) {
+          for (const [id, group] of ocConfig) {
+            if (group && typeof id === 'string') {
+              const name =
+                typeof group.name === 'string' && group.name.trim() ? group.name.trim() : id;
+              optionalContentGroups.set(id, {
+                id,
+                name,
+                visible: group.visible !== false,
+              });
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed OCProperties — fall back to color-based layers
       }
     }
 
@@ -1043,7 +1168,9 @@ export async function parsePdfToIgm(
       ops: pdfjs.OPS as unknown as PdfOpsMap,
       viewBox,
       parsedFonts,
+      pdfJsFontNames,
       fallbackFont,
+      optionalContentGroups,
       options,
     });
 
@@ -1056,6 +1183,6 @@ export async function parsePdfToIgm(
       warnings: [...warnings, ...result.warnings],
     };
   } finally {
-    await pdfDoc.destroy();
+    await loadingTask.destroy();
   }
 }

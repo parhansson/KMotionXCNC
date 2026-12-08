@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pdfStandardFonts } from './build/pdf-standard-fonts.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
@@ -13,6 +14,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    pdfStandardFonts(),
     VitePWA({
       registerType: 'prompt',
       includeAssets: ['icon.svg'],
@@ -35,7 +37,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+        globPatterns: ['**/*.{js,css,html,svg,woff2}', 'standard_fonts/*'],
         navigateFallback: 'index.html',
         // NEVER cache or intercept backend API, uploads, settings, or WebSocket endpoints.
         // Leaving runtimeCaching empty ensures the Service Worker does not call
@@ -79,24 +81,26 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-dockview': ['dockview'],
-          'vendor-codemirror': [
-            '@codemirror/state',
-            '@codemirror/view',
-            '@codemirror/commands',
-            '@codemirror/language',
-            '@codemirror/search',
-          ],
-          'vendor-radix': [
-            '@radix-ui/react-dialog',
-            '@radix-ui/react-select',
-            '@radix-ui/react-switch',
-            '@radix-ui/react-tabs',
-            '@radix-ui/react-tooltip',
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /\/node_modules\/react(?:-dom)?\//,
+            },
+            {
+              name: 'vendor-dockview',
+              test: /\/node_modules\/dockview-(?:react|core)\//,
+            },
+            {
+              name: 'vendor-codemirror',
+              test: /\/node_modules\/@codemirror\/(?:state|view|commands|language|search)\//,
+            },
+            {
+              name: 'vendor-radix',
+              test: /\/node_modules\/@radix-ui\/react-(?:dialog|select|switch|tabs|tooltip)\//,
+            },
           ],
         },
       },

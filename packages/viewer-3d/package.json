@@ -10,9 +10,9 @@
   },
   "dependencies": {
     "@kmxcnc/igm": "*",
-    "three": "^0.172.0"
+    "three": "^0.187.0"
   },
   "devDependencies": {
-    "@types/three": "^0.172.0"
+    "@types/three": "^0.187.0"
   }
 }

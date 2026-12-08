@@ -4,7 +4,7 @@ export const JobSourceSchema = z.object({
   path: z.string().min(1),
   format: z.enum(['gcode', 'svg', 'dxf', 'pdf', 'generator']),
   generatorId: z.string().optional(),
-  generatorParams: z.record(z.unknown()).optional(),
+  generatorParams: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const MaterialPresetSchema = z.object({
@@ -69,7 +69,7 @@ export const JobCamParamsSchema = z.object({
   unit: z.enum(['mm', 'in']).optional(),
   supportArcs: z.boolean().optional(),
   spindleSpeed: z.number().nonnegative().optional(),
-  custom: z.record(z.unknown()).optional(),
+  custom: z.record(z.string(), z.unknown()).optional(),
 });
 
 /**
@@ -85,7 +85,7 @@ export const KmxJobSchema = z.object({
   cam: JobCamParamsSchema.default({ postProcessorId: 'mill' }),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type KmxJob = z.infer<typeof KmxJobSchema>;

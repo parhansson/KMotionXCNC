@@ -3,8 +3,9 @@ import {
   DockviewReact,
   type DockviewApi,
   type DockviewReadyEvent,
+  type DockviewTheme,
   type IDockviewPanelProps,
-} from 'dockview';
+} from 'dockview-react';
 import type { SourceRef } from '@kmxcnc/igm';
 import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
 import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
@@ -489,12 +490,22 @@ export const CncWorkspaceView: React.FC<CncWorkspaceViewProps> = ({
     );
   }
 
+  const dockviewTheme = useMemo<DockviewTheme>(
+    () => ({
+      name: 'kmx-workshop',
+      className: 'kmx-dockview',
+      colorScheme: theme,
+    }),
+    [theme],
+  );
+
   // Standard Dockview Layout (keyed by profileId so switching profiles loads that profile's layout)
   return (
-    <div className="kmx-dockview h-full w-full">
+    <div className="h-full w-full">
       <DockviewReact
         key={`${profileId}-${theme}`}
         className="h-full w-full"
+        theme={dockviewTheme}
         components={components}
         onReady={handleReady}
       />

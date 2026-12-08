@@ -1,4 +1,4 @@
-import type { DockviewApi, SerializedDockview } from 'dockview';
+import type { DockviewApi, SerializedDockview } from 'dockview-react';
 
 export type AxisKey = 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C' | 'U' | 'V';
 

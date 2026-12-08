@@ -11,8 +11,8 @@
   "dependencies": {
     "@kmxcnc/igm": "*",
     "dxf-parser": "^1.1.2",
-    "opentype.js": "^1.3.4",
-    "pdfjs-dist": "^4.10.38",
+    "opentype.js": "^2.0.0",
+    "pdfjs-dist": "^6.5.438",
     "svg-path-parser": "^1.1.0"
   },
   "devDependencies": {
