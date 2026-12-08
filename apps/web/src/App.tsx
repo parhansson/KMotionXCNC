@@ -257,7 +257,7 @@ const AppShell: React.FC = () => {
         : connectionSettings.baseUrl.replace(/^https?:\/\//, '');
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="flex h-dvh w-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-[var(--text-primary)]">
       <TopBar
         activeView={activeView}
         onViewChange={navigate}

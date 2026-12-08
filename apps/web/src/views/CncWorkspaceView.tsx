@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DockviewReact,
   type DockviewApi,
@@ -21,11 +21,13 @@ import { useCncRuntime, useCncStore } from '../context/CncContext';
 import {
   applyDefaultDockviewLayout,
   clearSavedLayout,
+  COMPACT_WORKSPACE_QUERY,
   loadSavedLayout,
   saveLayout,
   UI_PROFILES,
   type AxisKey,
   type UiProfileId,
+  type WorkspaceLayoutMode,
 } from '../profiles/ui-profiles';
 import { DroPanel } from '../components/cnc/DroPanel';
 import { ControlsPanel } from '../components/cnc/ControlsPanel';
@@ -43,6 +45,14 @@ export interface CncWorkspaceViewProps {
 }
 
 // Individual Dockview panel wrappers that subscribe granularly to the CNC store
+
+function subscribeWorkspaceSize(onChange: () => void): () => void {
+  const media = window.matchMedia(COMPACT_WORKSPACE_QUERY);
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
+
+const isCompactWorkspace = () => window.matchMedia(COMPACT_WORKSPACE_QUERY).matches;
 const DroDockPanel: React.FC<{ profileId: UiProfileId; touchMode?: boolean }> = ({
   profileId,
   touchMode,
@@ -396,6 +406,18 @@ export const CncWorkspaceView: React.FC<CncWorkspaceViewProps> = ({
   const profile = UI_PROFILES[profileId];
   const dockApiRef = useRef<DockviewApi | null>(null);
   const lastResetNonceRef = useRef(resetLayoutNonce);
+  const layoutSubscription = useRef<{ dispose(): void } | null>(null);
+  const compact = useSyncExternalStore(subscribeWorkspaceSize, isCompactWorkspace, () => false);
+  const layoutMode: WorkspaceLayoutMode = compact ? 'compact' : 'desktop';
+  const dockviewTheme = useMemo<DockviewTheme>(
+    () => ({ name: 'kmx-workshop', className: 'kmx-dockview', colorScheme: theme }),
+    [theme],
+  );
+
+  useEffect(() => () => {
+    layoutSubscription.current?.dispose();
+    dockApiRef.current = null;
+  }, []);
 
   // Sync profile's default diameter mode when switching profiles
   const { controller } = useCncRuntime();
@@ -407,12 +429,12 @@ export const CncWorkspaceView: React.FC<CncWorkspaceViewProps> = ({
   useEffect(() => {
     if (resetLayoutNonce !== lastResetNonceRef.current) {
       lastResetNonceRef.current = resetLayoutNonce;
-      clearSavedLayout(profileId);
+      clearSavedLayout(profileId, layoutMode);
       if (dockApiRef.current) {
-        applyDefaultDockviewLayout(dockApiRef.current, profileId);
+        applyDefaultDockviewLayout(dockApiRef.current, profileId, layoutMode);
       }
     }
-  }, [resetLayoutNonce, profileId]);
+  }, [resetLayoutNonce, profileId, layoutMode]);
 
   const panelPropsRef = useRef({ profileId, theme, machineBounds, onOpenFileDialog });
   panelPropsRef.current = { profileId, theme, machineBounds, onOpenFileDialog };
@@ -443,28 +465,29 @@ export const CncWorkspaceView: React.FC<CncWorkspaceViewProps> = ({
   const handleReady = useCallback(
     (event: DockviewReadyEvent) => {
       const api = event.api;
+      layoutSubscription.current?.dispose();
       dockApiRef.current = api;
 
-      const saved = loadSavedLayout(profileId);
+      const saved = loadSavedLayout(profileId, layoutMode);
       if (saved) {
         try {
           api.fromJSON(saved);
         } catch {
-          applyDefaultDockviewLayout(api, profileId);
+          applyDefaultDockviewLayout(api, profileId, layoutMode);
         }
       } else {
-        applyDefaultDockviewLayout(api, profileId);
+        applyDefaultDockviewLayout(api, profileId, layoutMode);
       }
 
-      api.onDidLayoutChange(() => {
+      layoutSubscription.current = api.onDidLayoutChange(() => {
         try {
-          saveLayout(profileId, api.toJSON());
+          saveLayout(profileId, api.toJSON(), layoutMode);
         } catch {
           // ignore
         }
       });
     },
-    [profileId],
+    [profileId, layoutMode],
   );
 
   // Touch Big Jog: Responsive CSS Grid Layout
@@ -490,20 +513,11 @@ export const CncWorkspaceView: React.FC<CncWorkspaceViewProps> = ({
     );
   }
 
-  const dockviewTheme = useMemo<DockviewTheme>(
-    () => ({
-      name: 'kmx-workshop',
-      className: 'kmx-dockview',
-      colorScheme: theme,
-    }),
-    [theme],
-  );
-
-  // Standard Dockview Layout (keyed by profileId so switching profiles loads that profile's layout)
+  // Restore the appropriate saved layout when profile, size mode, or theme changes.
   return (
-    <div className="h-full w-full">
+    <div className="h-full min-h-0 w-full min-w-0 overflow-hidden">
       <DockviewReact
-        key={`${profileId}-${theme}`}
+        key={`${profileId}-${layoutMode}-${theme}`}
         className="h-full w-full"
         theme={dockviewTheme}
         components={components}

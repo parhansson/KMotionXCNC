@@ -99,9 +99,20 @@ export const UI_PROFILE_LIST: UiProfile[] = Object.values(UI_PROFILES);
 
 const LAYOUT_STORAGE_PREFIX = 'kmxcnc:dockview-layout:v1:';
 
-export function loadSavedLayout(profileId: UiProfileId): SerializedDockview | null {
+export type WorkspaceLayoutMode = 'desktop' | 'compact';
+export const COMPACT_WORKSPACE_QUERY = '(max-width: 899px), (max-height: 499px)';
+
+function layoutStorageKey(profileId: UiProfileId, mode: WorkspaceLayoutMode): string {
+  // Keep existing desktop layouts; compact layouts must never overwrite them.
+  return `${LAYOUT_STORAGE_PREFIX}${profileId}${mode === 'compact' ? ':compact' : ''}`;
+}
+
+export function loadSavedLayout(
+  profileId: UiProfileId,
+  mode: WorkspaceLayoutMode = 'desktop',
+): SerializedDockview | null {
   try {
-    const raw = localStorage.getItem(`${LAYOUT_STORAGE_PREFIX}${profileId}`);
+    const raw = localStorage.getItem(layoutStorageKey(profileId, mode));
     if (!raw) return null;
     return JSON.parse(raw) as SerializedDockview;
   } catch {
@@ -109,24 +120,48 @@ export function loadSavedLayout(profileId: UiProfileId): SerializedDockview | nu
   }
 }
 
-export function saveLayout(profileId: UiProfileId, layout: SerializedDockview): void {
+export function saveLayout(
+  profileId: UiProfileId,
+  layout: SerializedDockview,
+  mode: WorkspaceLayoutMode = 'desktop',
+): void {
   try {
-    localStorage.setItem(`${LAYOUT_STORAGE_PREFIX}${profileId}`, JSON.stringify(layout));
+    localStorage.setItem(layoutStorageKey(profileId, mode), JSON.stringify(layout));
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export function clearSavedLayout(profileId: UiProfileId): void {
+export function clearSavedLayout(profileId: UiProfileId, mode: WorkspaceLayoutMode = 'desktop'): void {
   try {
-    localStorage.removeItem(`${LAYOUT_STORAGE_PREFIX}${profileId}`);
+    localStorage.removeItem(layoutStorageKey(profileId, mode));
   } catch {
     // Ignore
   }
 }
 
-export function applyDefaultDockviewLayout(api: DockviewApi, profileId: UiProfileId): void {
+export function applyDefaultDockviewLayout(
+  api: DockviewApi,
+  profileId: UiProfileId,
+  mode: WorkspaceLayoutMode = 'desktop',
+): void {
   api.clear();
+
+  if (mode === 'compact') {
+    // One full-size panel at a time instead of unreadable 100px desktop columns.
+    const dro = api.addPanel({ id: 'dro', component: 'dro', title: 'DRO' });
+    for (const [id, title] of [
+      ['controls', 'Controls & MDI'],
+      ['jog', 'Jog Pad'],
+      ['viewer-3d', '3D Toolpath'],
+      ['gcode-editor', 'G-Code Editor'],
+      ['logs', 'Logs'],
+    ] as const) {
+      api.addPanel({ id, component: id, title, position: { referencePanel: dro, direction: 'within' } });
+    }
+    dro.api.setActive();
+    return;
+  }
 
   if (profileId === 'laser-compact') {
     const viewer = api.addPanel({
