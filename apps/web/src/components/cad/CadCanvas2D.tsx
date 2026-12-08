@@ -49,6 +49,7 @@ import {
 } from '@kmxcnc/cam-engine';
 import type { PluginGenerator } from '@kmxcnc/plugin-sdk';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
+import { wheelCamera, zoomCamera, type Camera2D } from './cad-camera';
 
 export type ParametricToolSelection =
   | { kind: 'pocket'; pocketKind: ParametricPocketKind }
@@ -101,15 +102,6 @@ const LAYER_PALETTE = [
   '#facc15',
   '#2dd4bf',
 ];
-
-interface Camera2D {
-  /** World X at center of canvas (mm) */
-  cx: number;
-  /** World Y at center of canvas (mm) */
-  cy: number;
-  /** Pixels per millimeter */
-  zoom: number;
-}
 
 const DRAW_TOOLS: Array<{
   id: CadToolId;
@@ -475,8 +467,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     const sc = getCanvasCoords(e);
     const rawWorld = screenToWorld(sc.x, sc.y);
 
-    // Middle mouse or Pan tool
-    if (e.button === 1 || tool === 'pan') {
+    // Middle-button drag, OrbitControls-style right-button drag, or Pan tool.
+    if (e.button === 1 || e.button === 2 || tool === 'pan') {
+      e.preventDefault();
       panStateRef.current = { startX: sc.x, startY: sc.y, cx: camera.cx, cy: camera.cy };
       return;
     }
@@ -617,13 +610,16 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const sc = getCanvasCoords(e);
-    if (panStateRef.current) {
-      const dxPx = sc.x - panStateRef.current.startX;
-      const dyPx = sc.y - panStateRef.current.startY;
+    const pan = panStateRef.current;
+    if (pan) {
+      // Capture the drag snapshot before React queues the update: pointerup may
+      // clear the ref before the updater runs (including StrictMode replays).
+      const dxPx = sc.x - pan.startX;
+      const dyPx = sc.y - pan.startY;
       setCamera((prev) => ({
         ...prev,
-        cx: panStateRef.current!.cx - dxPx / prev.zoom,
-        cy: panStateRef.current!.cy + dyPx / prev.zoom,
+        cx: pan.cx - dxPx / prev.zoom,
+        cy: pan.cy + dyPx / prev.zoom,
       }));
       return;
     }
@@ -702,20 +698,63 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    const before = screenToWorld(sx, sy);
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    const nextZoom = Math.max(0.15, Math.min(200, camera.zoom * factor));
-    setCamera({
-      cx: before.x - (sx - size.width / 2) / nextZoom,
-      cy: before.y + (sy - size.height / 2) / nextZoom,
-      zoom: nextZoom,
-    });
-  };
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !isActive) return;
+    let controlDown = false;
+    let gestureScale = 1;
+    const onKey = (event: KeyboardEvent) => { controlDown = event.ctrlKey; };
+    const onBlur = () => { controlDown = false; gestureScale = 1; };
+    const cursor = (event: { clientX: number; clientY: number }) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    };
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const input = {
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+        pinch: event.ctrlKey && !controlDown,
+        cursor: cursor(event),
+      };
+      setCamera((previous) => wheelCamera(previous, size, input));
+    };
+    // Safari on macOS reports trackpad pinch as GestureEvents instead of Ctrl+wheel.
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      gestureScale = 1;
+    };
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      const gesture = event as Event & { scale: number; clientX: number; clientY: number };
+      if (!Number.isFinite(gesture.scale) || gesture.scale <= 0) return;
+      const factor = gesture.scale / gestureScale;
+      gestureScale = gesture.scale;
+      const anchor = cursor(gesture);
+      setCamera((previous) => zoomCamera(previous, size, anchor, factor));
+    };
+    const onGestureEnd = (event: Event) => {
+      event.preventDefault();
+      gestureScale = 1;
+    };
+    // React wheel handlers are passive; a native listener prevents page scroll/browser zoom.
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('gesturestart', onGestureStart, { passive: false });
+    canvas.addEventListener('gesturechange', onGestureChange, { passive: false });
+    canvas.addEventListener('gestureend', onGestureEnd, { passive: false });
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKey);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('gesturestart', onGestureStart);
+      canvas.removeEventListener('gesturechange', onGestureChange);
+      canvas.removeEventListener('gestureend', onGestureEnd);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [isActive, size]);
 
   // --- Render 2D Canvas ---
   useEffect(() => {
@@ -1194,7 +1233,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
               : tool === 'measure'
                 ? 'Click point A → point B to measure'
                 : tool === 'pan'
-                  ? 'Drag to pan, scroll to zoom'
+                  ? 'Drag to pan; scroll or pinch to zoom'
                   : 'Click to select · Double-click for closed contour · Drag to move · Del to delete';
 
   const renderToolButton = (t: (typeof TOOLS)[number]) => {
@@ -1438,7 +1477,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onDoubleClick={handleDoubleClick}
-          onWheel={handleWheel}
+          aria-label="2D CAD canvas"
+          title="Middle/right-button drag to pan; scroll or pinch to zoom"
+          onContextMenu={(event) => event.preventDefault()}
           className={`h-full w-full block ${
             activeParametricTool
               ? 'cursor-crosshair'
