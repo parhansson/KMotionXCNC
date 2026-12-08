@@ -4,38 +4,54 @@ import {
   type IgmDocument,
   type IgmLayer,
   type IgmSegment,
+  type IgmShapeObject,
 } from './types';
 
 export const IGM_PROJECT_FORMAT = 'kmxcnc-igm-project' as const;
 
-export interface IgmProjectLayerOp {
-  kind: 'contour' | 'pocket' | 'ignore';
-  /** Optional overrides when `kind === 'contour'` (inherits CAM job defaults when omitted). */
-  contour?: {
-    toolNumber?: number;
-    toolDiameter?: number;
-    feed?: number;
-    clockwise?: boolean;
-    cutSide?: 'on' | 'inside' | 'outside';
-    compMode?: 'cam' | 'controller';
-    cutZ?: number;
-    passCount?: number;
-  };
-  pocket?: {
-    toolDiameter: number;
-    toolNumber?: number;
-    strategy?: 'offset' | 'zigzag';
-    surfaceZ?: number;
-    depth: number;
-    retractZ?: number;
-    stepDown?: number;
-    stepOverPct?: number;
-    finishAllowance?: number;
-    entry?: 'plunge' | 'ramp';
-    clockwise?: boolean;
-    feed?: number;
-    plungeFeed?: number;
-  };
+export type CamOperationTarget =
+  | { type: 'layer'; layerId: string }
+  | { type: 'shapes'; shapeIds: string[] }
+  | { type: 'segments'; segmentIds: string[] };
+
+export interface CamOperationContourParams {
+  toolNumber?: number;
+  toolDiameter?: number;
+  feed?: number;
+  clockwise?: boolean;
+  cutSide?: 'on' | 'inside' | 'outside';
+  compMode?: 'cam' | 'controller';
+  cutZ?: number;
+  passCount?: number;
+}
+
+export interface CamOperationPocketParams {
+  toolDiameter: number;
+  toolNumber?: number;
+  strategy?: 'offset' | 'zigzag';
+  surfaceZ?: number;
+  depth: number;
+  retractZ?: number;
+  stepDown?: number;
+  stepOverPct?: number;
+  finishAllowance?: number;
+  entry?: 'plunge' | 'ramp';
+  clockwise?: boolean;
+  feed?: number;
+  plungeFeed?: number;
+}
+
+export type CamOperationKind = 'contour' | 'pocket' | 'drill';
+
+export interface CamOperation {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: CamOperationKind;
+  target: CamOperationTarget;
+  presetId?: string;
+  contour?: CamOperationContourParams;
+  pocket?: CamOperationPocketParams;
 }
 
 export interface IgmProjectJobDefaults {
@@ -52,7 +68,8 @@ export interface IgmProjectCamSettings {
   jobDefaults?: IgmProjectJobDefaults;
   postParamsById?: Record<string, Record<string, number | string | boolean>>;
   layerPresetIds?: Record<string, string>;
-  layerOps?: Record<string, IgmProjectLayerOp>;
+  /** Ordered list of CAM machining operations compiled in sequence. */
+  operations?: CamOperation[];
   optimize?: {
     scale?: number;
     translateToOrigin?: boolean;
@@ -108,6 +125,14 @@ export function ensureSegmentIds(doc: IgmDocument): IgmDocument {
 export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
   const layers: IgmLayer[] = doc.layers.map((layer) => ({
     ...layer,
+    ...(layer.shapes
+      ? {
+          shapes: layer.shapes.map((s) => ({
+            ...s,
+            shape: { ...s.shape },
+          })),
+        }
+      : {}),
     ...(layer.semanticCycle
       ? { semanticCycle: JSON.parse(JSON.stringify(layer.semanticCycle)) }
       : {}),
@@ -178,6 +203,20 @@ function validateIgmDocument(raw: unknown): IgmDocument {
     const name = typeof l.name === 'string' ? l.name : id;
     const visible = typeof l.visible === 'boolean' ? l.visible : true;
     const color = typeof l.color === 'string' ? l.color : undefined;
+    const cutZ = typeof l.cutZ === 'number' && Number.isFinite(l.cutZ) ? l.cutZ : undefined;
+    const passCount =
+      typeof l.passCount === 'number' && Number.isFinite(l.passCount) && l.passCount >= 1
+        ? Math.floor(l.passCount)
+        : undefined;
+    const shapes: IgmShapeObject[] | undefined = Array.isArray(l.shapes)
+      ? (l.shapes as unknown[]).filter(
+          (s): s is IgmShapeObject =>
+            isRecord(s) &&
+            typeof s.id === 'string' &&
+            typeof s.name === 'string' &&
+            isRecord(s.shape),
+        )
+      : undefined;
     const semanticCycle = isRecord(l.semanticCycle)
       ? (l.semanticCycle as IgmLayer['semanticCycle'])
       : undefined;
@@ -187,6 +226,9 @@ function validateIgmDocument(raw: unknown): IgmDocument {
       name,
       visible,
       ...(color ? { color } : {}),
+      ...(cutZ !== undefined ? { cutZ } : {}),
+      ...(passCount !== undefined ? { passCount } : {}),
+      ...(shapes && shapes.length > 0 ? { shapes } : {}),
       ...(semanticCycle ? { semanticCycle } : {}),
       segments,
     };

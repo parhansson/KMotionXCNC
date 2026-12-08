@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Box,
+  ChevronDown,
   Circle,
   Crosshair,
   Grid3x3,
@@ -10,12 +12,18 @@ import {
   PenTool,
   Redo2,
   Ruler,
+  Sparkles,
   Spline,
   Square,
   Trash2,
   Undo2,
 } from 'lucide-react';
-import { getArcGeometry, type IgmDocument, type IgmSegment } from '@kmxcnc/igm';
+import {
+  getArcGeometry,
+  type CamOperation,
+  type IgmDocument,
+  type IgmSegment,
+} from '@kmxcnc/igm';
 import {
   DEFAULT_SNAP_OPTIONS,
   applyOrthoConstraint,
@@ -34,8 +42,24 @@ import {
   type SnapOptions,
   type SnapResult,
 } from '@kmxcnc/cad-editor';
-import { extractClosedLoops } from '@kmxcnc/cam-engine';
+import {
+  extractClosedLoops,
+  resolveOperationSegments,
+  type ParametricPocketKind,
+} from '@kmxcnc/cam-engine';
+import type { PluginGenerator } from '@kmxcnc/plugin-sdk';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
+
+export type ParametricToolSelection =
+  | { kind: 'pocket'; pocketKind: ParametricPocketKind }
+  | { kind: 'generator'; generatorId: string };
+
+export interface GhostPreviewState {
+  doc: IgmDocument;
+  offset: Point2D;
+  /** Optional placement anchor marker (e.g. pocket center or generator insert point). */
+  marker?: Point2D;
+}
 
 export interface CadCanvas2DProps {
   /** Whether the parent view is currently visible; disables global keyboard shortcuts when false. */
@@ -43,8 +67,19 @@ export interface CadCanvas2DProps {
   doc: IgmDocument;
   activeLayerId: string;
   selectedIds: ReadonlySet<string>;
-  /** Optional per-layer CAM operation kinds for visual pocket fill & ignore styling. */
-  layerOpKinds?: Record<string, 'contour' | 'pocket' | 'ignore'>;
+  /** Ordered CAM operations for rendering translucent pocket fills on active pocket targets. */
+  operations?: readonly CamOperation[];
+  /** Optional segment IDs to highlight (e.g. target geometry of the currently selected CAM operation). */
+  highlightedIds?: ReadonlySet<string>;
+  /** Plugin generators available in the toolbar menu. */
+  generators?: readonly PluginGenerator[];
+  /** Currently active parametric/plugin tool (Pocket or Generator). */
+  activeParametricTool?: ParametricToolSelection | null;
+  onSelectParametricTool?: (selection: ParametricToolSelection | null) => void;
+  /** Optional live ghost preview of a parametric pocket or generator before insertion. */
+  ghostPreview?: GhostPreviewState | null;
+  /** Called when the user clicks on the canvas while a parametric tool is active. */
+  onPickPlacementPoint?: (point: Point2D) => void;
   theme: 'dark' | 'light';
   machineBounds?: MachineBounds;
   canUndo: boolean;
@@ -76,7 +111,7 @@ interface Camera2D {
   zoom: number;
 }
 
-const TOOLS: Array<{
+const DRAW_TOOLS: Array<{
   id: CadToolId;
   label: string;
   shortcut: string;
@@ -88,8 +123,28 @@ const TOOLS: Array<{
   { id: 'arc', label: '3-Pt Arc', shortcut: 'A', icon: Spline },
   { id: 'circle', label: 'Circle', shortcut: 'C', icon: Circle },
   { id: 'rect', label: 'Rect', shortcut: 'R', icon: Square },
+];
+
+const NAV_TOOLS: Array<{
+  id: CadToolId;
+  label: string;
+  shortcut: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
   { id: 'measure', label: 'Measure', shortcut: 'M', icon: Ruler },
   { id: 'pan', label: 'Pan', shortcut: 'H', icon: Hand },
+];
+
+const TOOLS = [...DRAW_TOOLS, ...NAV_TOOLS];
+
+const POCKET_MENU_ITEMS: Array<{
+  kind: ParametricPocketKind;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { kind: 'rect_pocket', label: 'Rect Pocket', icon: Square },
+  { kind: 'circ_pocket', label: 'Circle Pocket', icon: Circle },
+  { kind: 'slot', label: 'Slot', icon: Minus },
 ];
 
 function drawBadge(
@@ -122,7 +177,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   doc,
   activeLayerId,
   selectedIds,
-  layerOpKinds,
+  operations,
+  highlightedIds,
+  generators = [],
+  activeParametricTool = null,
+  onSelectParametricTool,
+  ghostPreview = null,
+  onPickPlacementPoint,
   theme,
   machineBounds,
   canUndo,
@@ -136,7 +197,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const toolbarMenuRef = useRef<HTMLDivElement | null>(null);
 
+  const [openMenu, setOpenMenu] = useState<'pocket' | 'generators' | null>(null);
   const [size, setSize] = useState({ width: 640, height: 420 });
   const [camera, setCamera] = useState<Camera2D>({ cx: 60, cy: 40, zoom: 4 });
   const [tool, setTool] = useState<CadToolId>('select');
@@ -169,17 +232,43 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     return map;
   }, [doc.layers]);
 
-  // Precompute closed loops for any visible pocket layers (for translucent evenodd shading)
-  const pocketLayerLoops = useMemo(() => {
-    const map = new Map<string, Array<Array<{ x: number; y: number }>>>();
-    if (!layerOpKinds) return map;
-    for (const layer of doc.layers) {
-      if (!layer.visible || layerOpKinds[layer.id] !== 'pocket') continue;
-      const { loops } = extractClosedLoops(layer.segments, 0.05, 0.1);
-      if (loops.length > 0) map.set(layer.id, loops);
+  // Precompute closed loops for any enabled pocket operations (for translucent evenodd shading)
+  const pocketOpLoops = useMemo(() => {
+    const list: Array<{ id: string; loops: Array<Array<{ x: number; y: number }>> }> = [];
+    if (!operations || operations.length === 0) return list;
+    for (const op of operations) {
+      if (!op.enabled || op.kind !== 'pocket') continue;
+      const segs = resolveOperationSegments(doc, op.target);
+      if (segs.length === 0) continue;
+      const { loops } = extractClosedLoops(segs, 0.05, 0.1);
+      if (loops.length > 0) list.push({ id: op.id, loops });
     }
-    return map;
-  }, [doc.layers, layerOpKinds]);
+    return list;
+  }, [doc, operations]);
+
+  // Close toolbar dropdowns when clicking outside
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (toolbarMenuRef.current && !toolbarMenuRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [openMenu]);
+
+  // Group plugin generators by category for the dropdown menu
+  const groupedGenerators = useMemo(() => {
+    const groups = new Map<string, PluginGenerator[]>();
+    for (const g of generators) {
+      const cat = g.category?.trim() || 'Generators';
+      const list = groups.get(cat) ?? [];
+      list.push(g);
+      groups.set(cat, list);
+    }
+    return Array.from(groups.entries());
+  }, [generators]);
 
   // Resize observer
   useEffect(() => {
@@ -271,11 +360,17 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       }
 
       if (e.key === 'Escape') {
+        setOpenMenu(null);
         setDraftPoints([]);
         setTypedLength('');
         setMeasurePts(null);
-        if (tool !== 'select') setTool('select');
-        else onSelectIds(new Set());
+        if (activeParametricTool) {
+          onSelectParametricTool?.(null);
+        } else if (tool !== 'select') {
+          setTool('select');
+        } else {
+          onSelectIds(new Set());
+        }
         return;
       }
 
@@ -334,8 +429,10 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       const matched = TOOLS.find((t) => t.shortcut.toLowerCase() === lower);
       if (matched) {
         e.preventDefault();
+        setOpenMenu(null);
         setDraftPoints([]);
         setTypedLength('');
+        onSelectParametricTool?.(null);
         setTool(matched.id);
       }
     };
@@ -353,6 +450,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   }, [
     isActive,
     tool,
+    activeParametricTool,
     draftPoints,
     typedLength,
     activeSnap.point,
@@ -362,6 +460,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     onDeleteSelection,
     onRedo,
     onSelectIds,
+    onSelectParametricTool,
     onUndo,
   ]);
 
@@ -387,17 +486,37 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     const snap = computeSnappedPoint(rawWorld, anchor);
     const pt = snap.point;
 
+    // Click-to-place for active parametric tool (Pocket or Plugin Generator)
+    if (activeParametricTool && onPickPlacementPoint) {
+      onPickPlacementPoint(pt);
+      return;
+    }
+
     if (tool === 'select') {
       const tol = Math.max(0.5, 8 / camera.zoom);
       const hit = hitTestDocument(doc, rawWorld, tol);
       if (hit) {
+        // If the clicked segment belongs to an editable parametric shape object,
+        // select all segments of that shape as one cohesive unit.
+        const hitLayer = doc.layers.find((l) => l.id === hit.layerId);
+        const shapeId = hit.segment.shapeId;
+        const unitIds =
+          shapeId && hitLayer
+            ? hitLayer.segments
+                .filter((s) => s.shapeId === shapeId && s.id)
+                .map((s) => s.id!)
+            : [hit.segmentId];
+
         if (e.shiftKey) {
           const next = new Set(selectedIds);
-          if (next.has(hit.segmentId)) next.delete(hit.segmentId);
-          else next.add(hit.segmentId);
+          const allSelected = unitIds.every((id) => next.has(id));
+          for (const id of unitIds) {
+            if (allSelected) next.delete(id);
+            else next.add(id);
+          }
           onSelectIds(next);
-        } else if (!selectedIds.has(hit.segmentId)) {
-          onSelectIds(new Set([hit.segmentId]));
+        } else if (!unitIds.every((id) => selectedIds.has(id))) {
+          onSelectIds(new Set(unitIds));
         }
         // Start drag move on selected geometry
         dragMoveRef.current = { start: pt, current: pt };
@@ -720,11 +839,10 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       ctx.restore();
     };
 
-    // 1.5. Translucent evenodd pocket shading for layers set to 2.5D Pocket
-    for (const [layerId, loops] of pocketLayerLoops.entries()) {
-      const baseColor = layerColorMap.get(layerId) ?? '#38bdf8';
+    // 1.5. Translucent evenodd pocket shading for active pocket CAM operations
+    for (const { loops } of pocketOpLoops) {
       ctx.save();
-      ctx.fillStyle = baseColor;
+      ctx.fillStyle = '#38bdf8';
       ctx.globalAlpha = isDark ? 0.16 : 0.14;
       ctx.beginPath();
       for (const loop of loops) {
@@ -746,10 +864,10 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     for (const layer of doc.layers) {
       if (!layer.visible) continue;
       const baseColor = layerColorMap.get(layer.id) ?? '#38bdf8';
-      const isIgnoredLayer = layerOpKinds?.[layer.id] === 'ignore';
       for (const seg of layer.segments) {
         const isSel = Boolean(seg.id && selectedIds.has(seg.id));
         const isHov = Boolean(seg.id && hoveredId === seg.id);
+        const isHighlighted = Boolean(seg.id && highlightedIds?.has(seg.id));
         if (isSel) selectedSegs.push(seg);
 
         const isRapid = seg.kind === 'rapid';
@@ -757,13 +875,15 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           ? '#f59e0b'
           : isHov
             ? '#22d3ee'
-            : isRapid || isIgnoredLayer
-              ? isDark
-                ? 'rgba(148,163,184,0.35)'
-                : 'rgba(100,116,139,0.4)'
-              : baseColor;
-        const width = isSel ? 2.5 : isHov ? 2.2 : isRapid || isIgnoredLayer ? 1 : 1.5;
-        drawSegment(seg, color, width, isSel ? dragDelta : null, isRapid || isIgnoredLayer);
+            : isHighlighted
+              ? '#38bdf8'
+              : isRapid
+                ? isDark
+                  ? 'rgba(148,163,184,0.35)'
+                  : 'rgba(100,116,139,0.4)'
+                : baseColor;
+        const width = isSel ? 2.5 : isHighlighted ? 2.6 : isHov ? 2.2 : isRapid ? 1 : 1.5;
+        drawSegment(seg, color, width, isSel ? dragDelta : null, isRapid);
       }
     }
 
@@ -928,6 +1048,31 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       }
     }
 
+    // 4b. Ghost preview for active parametric tool (Pocket / Generator)
+    if (ghostPreview) {
+      const { doc: gDoc, offset, marker } = ghostPreview;
+      for (const layer of gDoc.layers) {
+        if (!layer.visible) continue;
+        for (const seg of layer.segments) {
+          if (seg.kind === 'rapid') continue;
+          drawSegment(seg, 'rgba(251, 191, 36, 0.85)', 1.6, offset, true);
+        }
+      }
+      if (marker) {
+        const ms = worldToScreen(marker);
+        ctx.save();
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ms.x - 7, ms.y);
+        ctx.lineTo(ms.x + 7, ms.y);
+        ctx.moveTo(ms.x, ms.y - 7);
+        ctx.lineTo(ms.x, ms.y + 7);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // 5. Committed measurement overlay
     if (measurePts) {
       const [a, b] = measurePts;
@@ -1009,11 +1154,12 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     gridStepMm,
     machineBounds,
     layerColorMap,
-    layerOpKinds,
-    pocketLayerLoops,
+    pocketOpLoops,
+    highlightedIds,
     selectedIds,
     hoveredId,
     dragDelta,
+    ghostPreview,
     showDimensions,
     draftPoints,
     activeSnap,
@@ -1026,8 +1172,16 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     worldToScreen,
   ]);
 
-  const toolHint =
-    tool === 'line'
+  const activeGeneratorName =
+    activeParametricTool?.kind === 'generator'
+      ? (generators.find((g) => g.id === activeParametricTool.generatorId)?.name ?? 'Generator')
+      : null;
+
+  const toolHint = activeParametricTool
+    ? activeParametricTool.kind === 'pocket'
+      ? 'Click on canvas to set pocket center (with snap) · Configure & Insert in sidebar · Esc to exit'
+      : `Click on canvas to set ${activeGeneratorName} insert point (with snap) · Configure & Insert in sidebar · Esc to exit`
+    : tool === 'line'
       ? 'Click start → end (type length + Enter, Shift = ortho)'
       : tool === 'polyline'
         ? 'Click points continuously (type length + Enter, Esc to finish)'
@@ -1043,35 +1197,156 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
                   ? 'Drag to pan, scroll to zoom'
                   : 'Click to select · Double-click for closed contour · Drag to move · Del to delete';
 
+  const renderToolButton = (t: (typeof TOOLS)[number]) => {
+    const Icon = t.icon;
+    const active = !activeParametricTool && tool === t.id;
+    return (
+      <button
+        key={t.id}
+        type="button"
+        title={`${t.label} (${t.shortcut})`}
+        onClick={() => {
+          setOpenMenu(null);
+          setDraftPoints([]);
+          setTypedLength('');
+          onSelectParametricTool?.(null);
+          setTool(t.id);
+        }}
+        className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition ${
+          active
+            ? 'bg-[var(--accent-primary)] text-slate-950'
+            : 'bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+        }`}
+      >
+        <Icon className="h-3.5 w-3.5" />
+        <span className="hidden xl:inline">{t.label}</span>
+      </button>
+    );
+  };
+
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]">
       {/* Top 2D CAD Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs">
-        <div className="flex flex-wrap items-center gap-1">
-          {TOOLS.map((t) => {
-            const Icon = t.icon;
-            const active = tool === t.id;
-            return (
+        <div ref={toolbarMenuRef} className="flex flex-wrap items-center gap-1">
+          {DRAW_TOOLS.map(renderToolButton)}
+
+          {/* Parametric Pocket dropdown tool */}
+          {onSelectParametricTool && (
+            <div className="relative">
               <button
-                key={t.id}
                 type="button"
-                title={`${t.label} (${t.shortcut})`}
-                onClick={() => {
-                  setDraftPoints([]);
-                  setTypedLength('');
-                  setTool(t.id);
-                }}
+                title="Parametric Pocket (2.5D)"
+                onClick={() => setOpenMenu((m) => (m === 'pocket' ? null : 'pocket'))}
                 className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition ${
-                  active
+                  activeParametricTool?.kind === 'pocket'
                     ? 'bg-[var(--accent-primary)] text-slate-950'
                     : 'bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">{t.label}</span>
+                <Box className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Pocket</span>
+                <ChevronDown className="h-3 w-3 opacity-75" />
               </button>
-            );
-          })}
+              {openMenu === 'pocket' && (
+                <div className="absolute left-0 top-full z-30 mt-1 w-44 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 shadow-lg">
+                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                    Parametric Pocket
+                  </div>
+                  {POCKET_MENU_ITEMS.map((item) => {
+                    const ItemIcon = item.icon;
+                    const isItemActive =
+                      activeParametricTool?.kind === 'pocket' &&
+                      activeParametricTool.pocketKind === item.kind;
+                    return (
+                      <button
+                        key={item.kind}
+                        type="button"
+                        onClick={() => {
+                          setDraftPoints([]);
+                          setTypedLength('');
+                          onSelectParametricTool({ kind: 'pocket', pocketKind: item.kind });
+                          setOpenMenu(null);
+                        }}
+                        className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] font-medium transition ${
+                          isItemActive
+                            ? 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
+                            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <ItemIcon className="h-3.5 w-3.5 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Dynamic Plugin Generators dropdown tool */}
+          {onSelectParametricTool && generators.length > 0 && (
+            <div className="relative">
+              <button
+                type="button"
+                title="Plugin Generators"
+                onClick={() => setOpenMenu((m) => (m === 'generators' ? null : 'generators'))}
+                className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition ${
+                  activeParametricTool?.kind === 'generator'
+                    ? 'bg-[var(--accent-primary)] text-slate-950'
+                    : 'bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">{activeGeneratorName ?? 'Plugins'}</span>
+                <ChevronDown className="h-3 w-3 opacity-75" />
+              </button>
+              {openMenu === 'generators' && (
+                <div className="absolute left-0 top-full z-30 mt-1 max-h-80 w-56 overflow-y-auto rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 shadow-lg">
+                  {groupedGenerators.map(([category, items]) => (
+                    <div key={category} className="mb-1 last:mb-0">
+                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                        {category}
+                      </div>
+                      {items.map((gen) => {
+                        const isItemActive =
+                          activeParametricTool?.kind === 'generator' &&
+                          activeParametricTool.generatorId === gen.id;
+                        return (
+                          <button
+                            key={gen.id}
+                            type="button"
+                            onClick={() => {
+                              setDraftPoints([]);
+                              setTypedLength('');
+                              onSelectParametricTool({ kind: 'generator', generatorId: gen.id });
+                              setOpenMenu(null);
+                            }}
+                            className={`flex w-full flex-col rounded px-2 py-1.5 text-left transition ${
+                              isItemActive
+                                ? 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
+                                : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                            }`}
+                          >
+                            <span className="text-[11px] font-semibold">{gen.name}</span>
+                            {gen.description && (
+                              <span className="line-clamp-1 text-[10px] text-[var(--text-muted)]">
+                                {gen.description}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <span className="mx-0.5 h-4 w-px bg-[var(--border-default)]" />
+
+          {NAV_TOOLS.map(renderToolButton)}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1165,7 +1440,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           onDoubleClick={handleDoubleClick}
           onWheel={handleWheel}
           className={`h-full w-full block ${
-            tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : tool === 'select' ? 'cursor-default' : 'cursor-crosshair'
+            activeParametricTool
+              ? 'cursor-crosshair'
+              : tool === 'pan'
+                ? 'cursor-grab active:cursor-grabbing'
+                : tool === 'select'
+                  ? 'cursor-default'
+                  : 'cursor-crosshair'
           }`}
         />
       </div>

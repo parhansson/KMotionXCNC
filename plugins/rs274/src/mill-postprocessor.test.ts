@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyLayerCamOperations } from '@kmxcnc/cam-engine';
+import { compileCamOperations } from '@kmxcnc/cam-engine';
 import { computeBounds, createEmptyDocument } from '@kmxcnc/igm';
 import { parseGcodeToIgm } from './gcode-to-igm';
 import { MillPostProcessor } from './mill-postprocessor';
@@ -119,9 +119,13 @@ describe('MillPostProcessor', () => {
     );
     doc.bounds = computeBounds(doc);
 
-    const { document: processed } = applyLayerCamOperations(doc, {
-      'outer-frame': {
+    const { document: processed } = compileCamOperations(doc, [
+      {
+        id: 'outer-frame',
+        name: 'Outer Frame Pocket',
+        enabled: true,
         kind: 'pocket',
+        target: { type: 'layer', layerId: 'outer-frame' },
         pocket: {
           toolDiameter: 6,
           toolNumber: 3,
@@ -135,7 +139,14 @@ describe('MillPostProcessor', () => {
           plungeFeed: 120,
         },
       },
-    });
+      {
+        id: 'mounting-holes',
+        name: 'Mounting Holes',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'mounting-holes' },
+      },
+    ]);
     expect(processed.executable).toBe(true);
 
     const pp = new MillPostProcessor();
@@ -182,12 +193,16 @@ describe('MillPostProcessor', () => {
     });
     doc.bounds = computeBounds(doc);
 
-    const { document: processed } = applyLayerCamOperations(doc, {
-      outer: {
+    const { document: processed } = compileCamOperations(doc, [
+      {
+        id: 'outer',
+        name: 'Outer',
+        enabled: true,
         kind: 'contour',
+        target: { type: 'layer', layerId: 'outer' },
         contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 2, clockwise: false },
       },
-    });
+    ]);
 
     const pp = new MillPostProcessor();
     const gcode = pp.generate(processed, { feedRate: 600, cutZ: -2, safeZ: 5 });
@@ -221,18 +236,26 @@ describe('MillPostProcessor', () => {
     );
     doc.bounds = computeBounds(doc);
 
-    const { document: processed } = applyLayerCamOperations(
+    const { document: processed } = compileCamOperations(
       doc,
-      {
-        'pocket-layer': {
+      [
+        {
+          id: 'pocket-layer',
+          name: 'Pocket',
+          enabled: true,
           kind: 'pocket',
+          target: { type: 'layer', layerId: 'pocket-layer' },
           pocket: { toolDiameter: 6, depth: 4, stepDown: 2, feed: 600, plungeFeed: 120 },
         },
-        'deep-contour': {
+        {
+          id: 'deep-contour',
+          name: 'Deep Contour',
+          enabled: true,
           kind: 'contour',
+          target: { type: 'layer', layerId: 'deep-contour' },
           contour: { cutZ: -6, passCount: 2, feed: 400 },
         },
-      },
+      ],
       { safeZ: 8 },
     );
 

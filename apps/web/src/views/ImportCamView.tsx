@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Box,
@@ -15,7 +15,6 @@ import {
   Save,
   Send,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -27,12 +26,14 @@ import {
   type DxfUnitOverride,
 } from '@kmxcnc/cad-importers';
 import {
-  applyLayerCamOperations,
+  compileCamOperations,
+  buildParametricPocketContour,
   DEFAULT_MILL_PRESETS,
   defaultPostProcessorRegistry,
+  formatParametricShapeLabel,
   millCuttingPresetListSchema,
   optimizeIgm,
-  type LayerCamOperation,
+  resolveOperationSegments,
   type MillCuttingPreset,
   type PostParamField,
   type PostProcessorParams,
@@ -44,17 +45,23 @@ import {
   ensureSegmentIds,
   parseIgmProject,
   serializeIgmProject,
+  type CamOperation,
+  type CamOperationTarget,
   type IgmDocument,
+  type IgmParametricShape,
   type IgmSegment,
 } from '@kmxcnc/igm';
 import {
   addSegmentsToLayer,
+  addShapeToLayer,
   canRedo,
   canUndo,
   createHistory,
   createLayer,
   deleteLayer,
   deleteSegments,
+  deleteShapeObject,
+  detachShapeObject,
   duplicateSegments,
   mergeDocumentInto,
   moveSegments,
@@ -71,6 +78,7 @@ import {
   toggleArcDirection,
   toggleLayerVisibility,
   undoHistory,
+  updateShapeObject,
   type HistoryState,
 } from '@kmxcnc/cad-editor';
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
@@ -79,7 +87,12 @@ import {
   LaserPostAssistant,
   loadLaserMaterials,
 } from '../components/cam/LaserPostAssistant';
-import { CadCanvas2D } from '../components/cad/CadCanvas2D';
+import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
+import {
+  CadCanvas2D,
+  type GhostPreviewState,
+  type ParametricToolSelection,
+} from '../components/cad/CadCanvas2D';
 import { CadInspectorPanel } from '../components/cad/CadInspectorPanel';
 import { CadGeneratorsPanel } from '../components/cad/CadGeneratorsPanel';
 import { CadPocketPanel } from '../components/cad/CadPocketPanel';
@@ -263,7 +276,7 @@ function extractLegacyJobDefaults(
   };
 }
 
-type SidebarTab = 'design' | 'pocket' | 'generators' | 'cam';
+type SidebarTab = 'design' | 'cam';
 type ViewportMode = '2d' | '3d';
 
 export const ImportCamView: React.FC<ImportCamViewProps> = ({
@@ -282,6 +295,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     [rawCoordinateSystem],
   );
   const postProcessors = useMemo(() => collectPostProcessors(pluginRegistry), [pluginRegistry]);
+  const pluginGenerators = useMemo(() => pluginRegistry.getGenerators(), [pluginRegistry]);
 
   // --- Editable IGM Project State + Undo/Redo ---
   const [projectName, setProjectName] = useState('sample-bracket');
@@ -295,6 +309,45 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   );
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('design');
   const [viewportMode, setViewportMode] = useState<ViewportMode>('2d');
+  const [activeParametricTool, setActiveParametricTool] =
+    useState<ParametricToolSelection | null>(null);
+  const [pickedPlacement, setPickedPlacement] = useState<{
+    x: number;
+    y: number;
+    seq: number;
+  } | null>(null);
+  const [ghostPreview, setGhostPreview] = useState<GhostPreviewState | null>(null);
+
+  const handleSelectParametricTool = useCallback(
+    (selection: ParametricToolSelection | null) => {
+      setActiveParametricTool(selection);
+      if (selection) {
+        setSidebarTab('design');
+        setViewportMode('2d');
+      } else {
+        setGhostPreview(null);
+      }
+    },
+    [],
+  );
+
+  const handlePickPlacementPoint = useCallback((pt: { x: number; y: number }) => {
+    setPickedPlacement((prev) => ({ x: pt.x, y: pt.y, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const handlePocketPreviewChange = useCallback(
+    (doc: IgmDocument | null, center: { x: number; y: number }) => {
+      setGhostPreview(doc ? { doc, offset: { x: 0, y: 0 }, marker: center } : null);
+    },
+    [],
+  );
+
+  const handleGeneratorPreviewChange = useCallback(
+    (doc: IgmDocument | null, offset: { x: number; y: number }) => {
+      setGhostPreview(doc ? { doc, offset, marker: offset } : null);
+    },
+    [],
+  );
   const [importMode, setImportMode] = useState<'replace' | 'append'>('replace');
   const [dragging, setDragging] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -316,13 +369,48 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   const [pdfWarnings, setPdfWarnings] = useState<string[]>([]);
   const [pdfLoading, setPdfLoading] = useState(false);
 
-  // Per-layer laser preset overrides, mill cutting presets, CAM job defaults & per-layer 2.5D ops
+  // Per-layer laser preset overrides, mill cutting presets, CAM job defaults & ordered CAM operations
   const [laserMaterials, setLaserMaterials] = useState<LaserMaterialPreset[]>(loadLaserMaterials);
   const [millPresets, setMillPresets] = useState<MillCuttingPreset[]>(loadMillPresets);
-  const [layerMillPresetIds, setLayerMillPresetIds] = useState<Record<string, string>>({});
-  const [savingPresetName, setSavingPresetName] = useState<string | null>(null);
   const [layerPresetIds, setLayerPresetIds] = useState<Record<string, string>>({});
-  const [layerOps, setLayerOps] = useState<Record<string, LayerCamOperation>>({});
+  const [operations, setOperations] = useState<CamOperation[]>(() => [
+    {
+      id: 'op-center-pocket',
+      name: 'Center Pocket',
+      enabled: true,
+      kind: 'pocket',
+      target: { type: 'layer', layerId: 'center-pocket' },
+      pocket: {
+        toolDiameter: 6,
+        strategy: 'offset',
+        depth: 4,
+        stepDown: 2,
+        stepOverPct: 50,
+        finishAllowance: 0,
+        entry: 'plunge',
+        clockwise: false,
+        feed: DEFAULT_JOB_DEFAULTS.feedRate,
+        plungeFeed: DEFAULT_JOB_DEFAULTS.plungeFeedRate,
+      },
+    },
+    {
+      id: 'op-mounting-holes',
+      name: 'Mounting Holes',
+      enabled: true,
+      kind: 'contour',
+      target: { type: 'layer', layerId: 'mounting-holes' },
+      contour: { cutSide: 'inside', compMode: 'cam', toolDiameter: 3 },
+    },
+    {
+      id: 'op-outer-frame',
+      name: 'Outer Frame',
+      enabled: true,
+      kind: 'contour',
+      target: { type: 'layer', layerId: 'outer-frame' },
+      contour: { cutSide: 'outside', compMode: 'cam', toolDiameter: 6 },
+    },
+  ]);
+  const [selectedOpId, setSelectedOpId] = useState<string | null>(null);
   const [jobDefaults, setJobDefaults] = useState(DEFAULT_JOB_DEFAULTS);
   const [translateToOrigin, setTranslateToOrigin] = useState(false);
   const [joinAdjacent, setJoinAdjacent] = useState(true);
@@ -368,7 +456,10 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             );
           }
           if (project.cam.layerPresetIds) setLayerPresetIds(project.cam.layerPresetIds);
-          if (project.cam.layerOps) setLayerOps(project.cam.layerOps);
+          if (Array.isArray(project.cam.operations)) {
+            setOperations(project.cam.operations);
+            setSelectedOpId(null);
+          }
           if (project.cam.optimize) {
             if (project.cam.optimize.translateToOrigin !== undefined) {
               setTranslateToOrigin(project.cam.optimize.translateToOrigin);
@@ -381,9 +472,10 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             }
           }
         }
-        if (ui?.sidebarTab) setSidebarTab(ui.sidebarTab);
+        if (ui?.sidebarTab) {
+          setSidebarTab(ui.sidebarTab === 'cam' ? 'cam' : 'design');
+        }
         if (ui?.viewportMode) setViewportMode(ui.viewportMode);
-        if (ui?.layerMillPresetIds) setLayerMillPresetIds(ui.layerMillPresetIds);
         if (ui?.preserveExecutableZ !== undefined) {
           setPreserveExecutableZ(ui.preserveExecutableZ);
         }
@@ -409,7 +501,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
         jobDefaults,
         postParamsById,
         layerPresetIds,
-        layerOps,
+        operations,
         optimize: {
           scale: 1,
           translateToOrigin,
@@ -421,7 +513,6 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
         sidebarTab,
         viewportMode,
         activeLayerId,
-        layerMillPresetIds,
         preserveExecutableZ,
       },
     };
@@ -463,14 +554,13 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     jobDefaults,
     postParamsById,
     layerPresetIds,
-    layerOps,
+    operations,
     translateToOrigin,
     joinAdjacent,
     shortestPath,
     sidebarTab,
     viewportMode,
     activeLayerId,
-    layerMillPresetIds,
     preserveExecutableZ,
   ]);
 
@@ -527,6 +617,8 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     setHistory(createHistory(doc));
     setActiveLayerId(layerId);
     setSelectedIds(new Set());
+    setOperations([]);
+    setSelectedOpId(null);
     setLastDxfRaw(null);
     setLastPdfRaw(null);
     setParseError(null);
@@ -543,7 +635,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
         jobDefaults,
         postParamsById,
         layerPresetIds,
-        layerOps,
+        operations,
         optimize: {
           scale: 1,
           translateToOrigin,
@@ -575,6 +667,19 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       setProjectName(base);
       setSelectedIds(new Set());
       if (normalized.layers[0]) setActiveLayerId(normalized.layers[0].id);
+      // Create default contour operations in layer order for freshly imported models
+      setOperations(
+        normalized.layers
+          .filter((l) => l.segments.length > 0)
+          .map((l, idx) => ({
+            id: `op-${l.id}-${idx + 1}`,
+            name: l.name || l.id,
+            enabled: true,
+            kind: 'contour' as const,
+            target: { type: 'layer' as const, layerId: l.id },
+          })),
+      );
+      setSelectedOpId(null);
       flashNotice(`Loaded ${sourceFilename} into IGM`);
     }
   };
@@ -657,7 +762,8 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             );
           }
           if (proj.cam.layerPresetIds) setLayerPresetIds(proj.cam.layerPresetIds);
-          if (proj.cam.layerOps) setLayerOps(proj.cam.layerOps);
+          setOperations(Array.isArray(proj.cam.operations) ? proj.cam.operations : []);
+          setSelectedOpId(null);
           if (proj.cam.optimize) {
             if (proj.cam.optimize.translateToOrigin !== undefined) {
               setTranslateToOrigin(proj.cam.optimize.translateToOrigin);
@@ -793,22 +899,18 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   }, [selectedPost, activePostParams]);
 
   const hasLayerPocketOps = useMemo(
-    () => Object.values(layerOps).some((op) => op.kind === 'pocket'),
-    [layerOps],
+    () => operations.some((op) => op.enabled && op.kind === 'pocket'),
+    [operations],
   );
 
-  const layerOpKinds = useMemo(() => {
-    const out: Record<string, 'contour' | 'pocket' | 'ignore'> = {};
-    for (const [id, op] of Object.entries(layerOps)) {
-      out[id] = op.kind;
-    }
-    return out;
-  }, [layerOps]);
-
-  const activeLayer = useMemo(
-    () => workingIgm.layers.find((l) => l.id === activeLayerId) ?? workingIgm.layers[0] ?? null,
-    [workingIgm.layers, activeLayerId],
-  );
+  const highlightedOpSegmentIds = useMemo(() => {
+    if (!selectedOpId) return undefined;
+    const op = operations.find((o) => o.id === selectedOpId);
+    if (!op) return undefined;
+    const segs = resolveOperationSegments(workingIgm, op.target);
+    const ids = segs.map((s) => s.id!).filter(Boolean);
+    return ids.length > 0 ? new Set(ids) : undefined;
+  }, [workingIgm, operations, selectedOpId]);
 
   const defaultToolDia =
     toolTable[0]?.diameter && toolTable[0].diameter > 0 ? toolTable[0].diameter : 6;
@@ -827,30 +929,124 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     plungeFeed: jobDefaults.plungeFeedRate,
   });
 
-  const handleCreatePocketLayerFromSelection = () => {
-    if (selectedIds.size === 0) return;
-    const { doc: withLayer, layerId } = createLayer(
-      workingIgm,
-      `Pocket ${workingIgm.layers.length + 1}`,
-    );
-    const moved = moveSegmentsToLayer(withLayer, selectedIds, layerId);
-    commitDoc(moved);
-    setActiveLayerId(layerId);
-    setLayerOps((prev) => ({
-      ...prev,
-      [layerId]: { kind: 'pocket', pocket: makeDefaultPocketConfig() },
-    }));
-    flashNotice(`Moved ${selectedIds.size} segment(s) to new 2.5D Pocket layer`);
+  const buildTargetFromSelectionOrLayer = (): { target: CamOperationTarget; label: string } => {
+    if (selectedIds.size > 0) {
+      // Check if all selected segments belong to one or more IgmShapeObjects
+      const shapeIds = new Set<string>();
+      let allBelongToShapes = true;
+      for (const layer of workingIgm.layers) {
+        for (const seg of layer.segments) {
+          if (!seg.id || !selectedIds.has(seg.id)) continue;
+          if (seg.shapeId) shapeIds.add(seg.shapeId);
+          else allBelongToShapes = false;
+        }
+      }
+      if (allBelongToShapes && shapeIds.size > 0) {
+        const ids = Array.from(shapeIds);
+        const allShapes = workingIgm.layers.flatMap((l) => l.shapes ?? []);
+        const label =
+          ids.length === 1
+            ? (allShapes.find((s) => s.id === ids[0])?.name ?? 'Shape')
+            : `${ids.length} Shapes`;
+        return { target: { type: 'shapes', shapeIds: ids }, label };
+      }
+      return {
+        target: { type: 'segments', segmentIds: Array.from(selectedIds) },
+        label: `Selection (${selectedIds.size})`,
+      };
+    }
+    const targetLayer =
+      workingIgm.layers.find((l) => l.id === activeLayerId) ?? workingIgm.layers[0];
+    return {
+      target: { type: 'layer', layerId: targetLayer?.id ?? activeLayerId },
+      label: targetLayer?.name || targetLayer?.id || 'Layer',
+    };
   };
 
-  const applyMillPresetToLayer = (layerId: string, preset: MillCuttingPreset) => {
-    const current = layerOps[layerId] ?? { kind: 'contour' as const };
-    if (current.kind === 'pocket') {
-      const basePocket = current.pocket ?? makeDefaultPocketConfig();
-      setLayerOps((prev) => ({
-        ...prev,
-        [layerId]: {
-          kind: 'pocket',
+  const handleAddOperation = (kind: 'pocket' | 'contour') => {
+    const { target, label } = buildTargetFromSelectionOrLayer();
+    const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const newOp: CamOperation =
+      kind === 'pocket'
+        ? {
+            id,
+            name: `${label} Pocket`,
+            enabled: true,
+            kind: 'pocket',
+            target,
+            pocket: makeDefaultPocketConfig(),
+          }
+        : {
+            id,
+            name: `${label} Contour`,
+            enabled: true,
+            kind: 'contour',
+            target,
+            contour: { cutSide: 'on', compMode: 'cam' },
+          };
+    setOperations((prev) => [...prev, newOp]);
+    setSelectedOpId(id);
+    flashNotice(`Added ${kind === 'pocket' ? 'Pocket' : 'Contour'} operation for ${label}`);
+  };
+
+  const handleUpdateOperation = (opId: string, updater: (op: CamOperation) => CamOperation) => {
+    setOperations((prev) => prev.map((op) => (op.id === opId ? updater(op) : op)));
+  };
+
+  const handleMoveOperation = (opId: string, direction: 'up' | 'down') => {
+    setOperations((prev) => {
+      const idx = prev.findIndex((o) => o.id === opId);
+      if (idx < 0) return prev;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, item!);
+      return next;
+    });
+  };
+
+  const handleDuplicateOperation = (opId: string) => {
+    const orig = operations.find((o) => o.id === opId);
+    if (!orig) return;
+    const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const clone: CamOperation = {
+      ...orig,
+      id,
+      name: `${orig.name} Copy`,
+      ...(orig.pocket ? { pocket: { ...orig.pocket } } : {}),
+      ...(orig.contour ? { contour: { ...orig.contour } } : {}),
+    };
+    setOperations((prev) => {
+      const idx = prev.findIndex((o) => o.id === opId);
+      const next = [...prev];
+      next.splice(idx + 1, 0, clone);
+      return next;
+    });
+    setSelectedOpId(id);
+  };
+
+  const handleDeleteOperation = (opId: string) => {
+    setOperations((prev) => prev.filter((o) => o.id !== opId));
+    setSelectedOpId((cur) => (cur === opId ? null : cur));
+  };
+
+  const handleAssignSelectionAsTarget = (opId: string) => {
+    if (selectedIds.size === 0) return;
+    const { target, label } = buildTargetFromSelectionOrLayer();
+    handleUpdateOperation(opId, (cur) => ({ ...cur, target }));
+    flashNotice(`Updated operation target to ${label}`);
+  };
+
+  const handleApplyPresetToOp = (opId: string, presetId: string) => {
+    const preset = millPresets.find((m) => m.id === presetId);
+    if (!preset) return;
+    handleUpdateOperation(opId, (current) => {
+      if (current.kind === 'pocket') {
+        const basePocket = current.pocket ?? makeDefaultPocketConfig();
+        return {
+          ...current,
+          presetId: preset.id,
           pocket: {
             ...basePocket,
             toolDiameter: preset.toolDiameter,
@@ -862,55 +1058,41 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             clockwise: preset.clockwise ?? false,
             finishAllowance: preset.finishAllowance ?? 0,
           },
-        },
-      }));
-    } else if (current.kind === 'contour') {
+        };
+      }
       const baseContour = current.contour ?? {};
-      setLayerOps((prev) => ({
-        ...prev,
-        [layerId]: {
-          kind: 'contour',
-          contour: {
-            ...baseContour,
-            toolDiameter: preset.toolDiameter,
-            ...(preset.toolNumber !== undefined ? { toolNumber: preset.toolNumber } : {}),
-            feed: preset.feedRate,
-            clockwise: preset.clockwise ?? false,
-          },
+      return {
+        ...current,
+        presetId: preset.id,
+        contour: {
+          ...baseContour,
+          toolDiameter: preset.toolDiameter,
+          ...(preset.toolNumber !== undefined ? { toolNumber: preset.toolNumber } : {}),
+          feed: preset.feedRate,
+          clockwise: preset.clockwise ?? false,
         },
-      }));
-    }
+      };
+    });
     if (!isLaserPost && preset.spindleSpeed > 0) {
       setJobDefaults((prev) => ({ ...prev, spindleSpeed: preset.spindleSpeed }));
     }
-    setLayerMillPresetIds((prev) => ({ ...prev, [layerId]: preset.id }));
-    flashNotice(
-      `Applied "${preset.name}" (F${preset.feedRate}, S${preset.spindleSpeed})`,
-    );
+    flashNotice(`Applied "${preset.name}" (F${preset.feedRate}, S${preset.spindleSpeed})`);
   };
 
-  const handleSaveActiveLayerPreset = (layerId: string, rawName: string) => {
-    const name = rawName.trim();
+  const handleSavePresetFromOp = (opId: string) => {
+    const op = operations.find((o) => o.id === opId);
+    if (!op) return;
+    const defaultLabel = `${op.name} Ø${op.kind === 'pocket' ? (op.pocket?.toolDiameter ?? defaultToolDia) : (op.contour?.toolDiameter ?? defaultToolDia)}mm`;
+    const rawName = window.prompt('Save Mill Cutting Preset as:', defaultLabel);
+    const name = rawName?.trim();
     if (!name) return;
-    const current = layerOps[layerId] ?? { kind: 'contour' as const };
-    const p = current.pocket;
-    const c = current.contour;
-    const matchedTool =
-      c?.toolNumber !== undefined
-        ? toolTable.find((t) => t.number === c.toolNumber)
-        : undefined;
+    const p = op.pocket;
+    const c = op.contour;
     const toolDiameter =
-      current.kind === 'pocket'
-        ? p?.toolDiameter ?? defaultToolDia
-        : matchedTool && matchedTool.diameter > 0
-          ? matchedTool.diameter
-          : defaultToolDia;
-    const toolNumber =
-      current.kind === 'pocket' ? p?.toolNumber : c?.toolNumber;
+      op.kind === 'pocket' ? (p?.toolDiameter ?? defaultToolDia) : (c?.toolDiameter ?? defaultToolDia);
+    const toolNumber = op.kind === 'pocket' ? p?.toolNumber : c?.toolNumber;
     const feedRate =
-      current.kind === 'pocket'
-        ? p?.feed ?? jobDefaults.feedRate
-        : c?.feed ?? jobDefaults.feedRate;
+      op.kind === 'pocket' ? (p?.feed ?? jobDefaults.feedRate) : (c?.feed ?? jobDefaults.feedRate);
     const id = `custom-${Date.now().toString(36)}`;
     const nextPreset: MillCuttingPreset = {
       id,
@@ -923,14 +1105,13 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       plungeFeed: Math.max(1, p?.plungeFeed ?? jobDefaults.plungeFeedRate),
       stepDown: Math.max(0.05, p?.stepDown ?? 2),
       stepOverPct: Math.min(95, Math.max(5, p?.stepOverPct ?? 50)),
-      clockwise: current.kind === 'pocket' ? Boolean(p?.clockwise) : Boolean(c?.clockwise),
+      clockwise: op.kind === 'pocket' ? Boolean(p?.clockwise) : Boolean(c?.clockwise),
       finishAllowance: Math.max(0, p?.finishAllowance ?? 0),
     };
     const updated = [...millPresets, nextPreset];
     setMillPresets(updated);
     saveMillPresets(updated);
-    setLayerMillPresetIds((prev) => ({ ...prev, [layerId]: id }));
-    setSavingPresetName(null);
+    handleUpdateOperation(opId, (cur) => ({ ...cur, presetId: id }));
     flashNotice(`Saved cutting preset "${name}"`);
   };
 
@@ -939,31 +1120,17 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     if (updated.length === 0) return;
     setMillPresets(updated);
     saveMillPresets(updated);
-    setLayerMillPresetIds((prev) => {
-      const next = { ...prev };
-      for (const [lid, pid] of Object.entries(next)) {
-        if (pid === presetId) delete next[lid];
-      }
-      return next;
-    });
+    setOperations((prev) =>
+      prev.map((op) => (op.presetId === presetId ? { ...op, presetId: undefined } : op)),
+    );
     flashNotice('Removed cutting preset');
   };
 
-  const { optimizedIgm, pocketWarnings } = useMemo<{
+  const { optimizedIgm, warningsByOpId } = useMemo<{
     optimizedIgm: IgmDocument;
-    pocketWarnings: string[];
+    warningsByOpId: Record<string, string[]>;
   }>(() => {
-    const hasOps = Object.values(layerOps).some(
-      (op) =>
-        op.kind !== 'contour' ||
-        Boolean(op.contour?.feed) ||
-        Boolean(op.contour?.toolNumber) ||
-        Boolean(op.contour?.clockwise) ||
-        op.contour?.cutZ !== undefined ||
-        op.contour?.passCount !== undefined ||
-        Boolean(op.contour?.cutSide && op.contour.cutSide !== 'on'),
-    );
-    if (!hasOps) {
+    if (operations.length === 0) {
       return {
         optimizedIgm: optimizeIgm(workingIgm, {
           filterVisibleLayers: true,
@@ -973,11 +1140,11 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           joinAdjacent,
           shortestPath,
         }),
-        pocketWarnings: [],
+        warningsByOpId: {},
       };
     }
 
-    // Apply origin translation first, then run 2.5D pocket/contour CAM operations
+    // Apply origin translation first, then compile ordered CAM operations
     const positioned = optimizeIgm(workingIgm, {
       filterVisibleLayers: true,
       scale: 1,
@@ -986,12 +1153,12 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       joinAdjacent: false,
       shortestPath: false,
     });
-    const res = applyLayerCamOperations(positioned, layerOps, jobDefaults);
+    const res = compileCamOperations(positioned, operations, jobDefaults);
     return {
       optimizedIgm: res.document,
-      pocketWarnings: res.warnings,
+      warningsByOpId: res.warningsByOpId,
     };
-  }, [workingIgm, layerOps, jobDefaults, translateToOrigin, joinAdjacent, shortestPath]);
+  }, [workingIgm, operations, jobDefaults, translateToOrigin, joinAdjacent, shortestPath]);
 
   const generatedCode = useMemo(() => {
     if (!selectedPost) return '';
@@ -1175,7 +1342,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           )}
 
           {/* Sidebar Section Switcher */}
-          <div className="grid grid-cols-4 gap-1 rounded-md bg-[var(--bg-surface)] p-1">
+          <div className="grid grid-cols-2 gap-1 rounded-md bg-[var(--bg-surface)] p-1">
             <button
               type="button"
               onClick={() => setSidebarTab('design')}
@@ -1187,33 +1354,6 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             >
               <PenTool className="h-3 w-3" />
               CAD
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarTab('pocket')}
-              className={`flex items-center justify-center gap-1 rounded py-1 text-[11px] font-bold transition ${
-                sidebarTab === 'pocket'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--accent-primary)] shadow-sm'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Box className="h-3 w-3" />
-              Pocket
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSidebarTab('generators');
-                setViewportMode('2d');
-              }}
-              className={`flex items-center justify-center gap-1 rounded py-1 text-[11px] font-bold transition ${
-                sidebarTab === 'generators'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--accent-primary)] shadow-sm'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Sparkles className="h-3 w-3" />
-              Gen
             </button>
             <button
               type="button"
@@ -1241,11 +1381,81 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           )}
         </section>
 
-        {/* TAB 1: DESIGN (Import + Layers + Geometry Inspector) */}
+        {/* TAB 1: DESIGN (Contextual Tool Options + Import + Layers + Geometry Inspector) */}
         {sidebarTab === 'design' && (
           <>
-            {/* File Import Dropzone */}
-            <div
+            {/* Contextual Tool Panel for Pocket or Plugin Generator selected in 2D Toolbar */}
+            {activeParametricTool?.kind === 'pocket' && (
+              <CadPocketPanel
+                kind={activeParametricTool.pocketKind}
+                onKindChange={(pocketKind) =>
+                  setActiveParametricTool({ kind: 'pocket', pocketKind })
+                }
+                pickedCenter={pickedPlacement}
+                onPreviewChange={handlePocketPreviewChange}
+                onClose={() => handleSelectParametricTool(null)}
+                onInsertPocket={(pocketDoc, label, pocketOp) => {
+                  const srcLayer = pocketDoc.layers[0];
+                  const srcShape = srcLayer?.shapes?.[0];
+                  if (!srcLayer || !srcShape) return;
+                  const targetLayerId = 'features';
+                  const { doc: updatedDoc, shapeId, segmentIds } = addShapeToLayer(
+                    workingIgm,
+                    targetLayerId,
+                    srcShape,
+                    srcLayer.segments,
+                    'Features',
+                  );
+                  commitDoc(updatedDoc);
+                  setActiveLayerId(targetLayerId);
+                  setSelectedIds(new Set(segmentIds));
+                  const opId = `op-${shapeId}-${Date.now().toString(36)}`;
+                  setOperations((prev) => [
+                    ...prev,
+                    {
+                      id: opId,
+                      name: label,
+                      enabled: true,
+                      kind: 'pocket',
+                      target: { type: 'shapes', shapeIds: [shapeId] },
+                      pocket: pocketOp,
+                    },
+                  ]);
+                  setSelectedOpId(opId);
+                  handleSelectParametricTool(null);
+                  flashNotice(`Created editable ${label} + Pocket operation`);
+                }}
+              />
+            )}
+
+            {activeParametricTool?.kind === 'generator' && (
+              <CadGeneratorsPanel
+                generators={pluginGenerators}
+                selectedGeneratorId={activeParametricTool.generatorId}
+                onSelectGeneratorId={(generatorId) =>
+                  setActiveParametricTool({ kind: 'generator', generatorId })
+                }
+                pickedOffset={pickedPlacement}
+                onPreviewChange={handleGeneratorPreviewChange}
+                onClose={() => handleSelectParametricTool(null)}
+                onInsertDocument={(genDoc, label, offset) => {
+                  const { doc: merged, addedSegmentIds, addedLayerIds } = mergeDocumentInto(
+                    workingIgm,
+                    genDoc,
+                    { layerNamePrefix: label, offset },
+                  );
+                  commitDoc(merged);
+                  setSelectedIds(new Set(addedSegmentIds));
+                  if (addedLayerIds[0]) setActiveLayerId(addedLayerIds[0]);
+                  setViewportMode('2d');
+                  flashNotice(`Inserted ${label} (${addedSegmentIds.length} segments)`);
+                }}
+              />
+            )}
+
+            {/* File Import Dropzone (hidden while a parametric toolbar tool is active) */}
+            {!activeParametricTool && (
+              <div
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragging(true);
@@ -1302,13 +1512,14 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                   />
                 </label>
               </div>
-              {pdfLoading && (
+                {pdfLoading && (
                 <div className="flex items-center gap-1.5 text-xs text-[var(--accent-cyan)]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   Parsing PDF/AI…
                 </div>
               )}
             </div>
+            )}
 
             {/* Optional DXF Re-import Options */}
             {lastDxfRaw && (
@@ -1463,35 +1674,65 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               </section>
             )}
 
-            {/* Geometry Inspector (Lengths, Radii, Coordinates, Transforms) */}
-            <CadInspectorPanel
-              doc={workingIgm}
-              selectedIds={selectedIds}
-              onSetLineLength={(id, len, anchor) => commitDoc(setLineLength(workingIgm, id, len, anchor))}
-              onSetLineAngle={(id, deg, anchor) => commitDoc(setLineAngle(workingIgm, id, deg, anchor))}
-              onSetLineEndpoints={(id, s, e) => commitDoc(setLineEndpoints(workingIgm, id, s, e))}
-              onSetArcRadius={(id, r) => commitDoc(setArcRadius(workingIgm, id, r))}
-              onSetArcCenter={(id, cx, cy) => commitDoc(setArcCenter(workingIgm, id, cx, cy))}
-              onToggleArcDirection={(id) => commitDoc(toggleArcDirection(workingIgm, id))}
-              onMoveSelection={(dx, dy) => commitDoc(moveSegments(workingIgm, selectedIds, dx, dy))}
-              onRotateSelection={(deg) => commitDoc(rotateSegments(workingIgm, selectedIds, deg))}
-              onScaleSelectionToSize={(w, h, u) =>
-                commitDoc(scaleSelectionToSize(workingIgm, selectedIds, w, h, u))
-              }
-              onDuplicateSelection={() => {
-                const { doc, newIds } = duplicateSegments(workingIgm, selectedIds, 10, 10);
-                commitDoc(doc);
-                setSelectedIds(new Set(newIds));
-              }}
-              onMoveToLayer={(targetLayerId) =>
-                commitDoc(moveSegmentsToLayer(workingIgm, selectedIds, targetLayerId))
-              }
-              onCreatePocketLayerFromSelection={handleCreatePocketLayerFromSelection}
-              onDeleteSelection={() => {
-                commitDoc(deleteSegments(workingIgm, selectedIds));
-                setSelectedIds(new Set());
-              }}
-            />
+            {/* Geometry Inspector (Lengths, Radii, Coordinates, Editable Shapes, Transforms) */}
+            {!activeParametricTool && (
+              <CadInspectorPanel
+                doc={workingIgm}
+                selectedIds={selectedIds}
+                onSetLineLength={(id, len, anchor) => commitDoc(setLineLength(workingIgm, id, len, anchor))}
+                onSetLineAngle={(id, deg, anchor) => commitDoc(setLineAngle(workingIgm, id, deg, anchor))}
+                onSetLineEndpoints={(id, s, e) => commitDoc(setLineEndpoints(workingIgm, id, s, e))}
+                onSetArcRadius={(id, r) => commitDoc(setArcRadius(workingIgm, id, r))}
+                onSetArcCenter={(id, cx, cy) => commitDoc(setArcCenter(workingIgm, id, cx, cy))}
+                onToggleArcDirection={(id) => commitDoc(toggleArcDirection(workingIgm, id))}
+                onMoveSelection={(dx, dy) => commitDoc(moveSegments(workingIgm, selectedIds, dx, dy))}
+                onRotateSelection={(deg) => commitDoc(rotateSegments(workingIgm, selectedIds, deg))}
+                onScaleSelectionToSize={(w, h, u) =>
+                  commitDoc(scaleSelectionToSize(workingIgm, selectedIds, w, h, u))
+                }
+                onDuplicateSelection={() => {
+                  const { doc, newIds } = duplicateSegments(workingIgm, selectedIds, 10, 10);
+                  commitDoc(doc);
+                  setSelectedIds(new Set(newIds));
+                }}
+                onMoveToLayer={(targetLayerId) =>
+                  commitDoc(moveSegmentsToLayer(workingIgm, selectedIds, targetLayerId))
+                }
+                onCreatePocketOpFromSelection={() => handleAddOperation('pocket')}
+                onCreateContourOpFromSelection={() => handleAddOperation('contour')}
+                onUpdateShapeObject={(shapeId: string, nextShape: IgmParametricShape) => {
+                  const ownerLayer = workingIgm.layers.find((l) =>
+                    l.shapes?.some((s) => s.id === shapeId),
+                  );
+                  if (!ownerLayer) return;
+                  const nextLabel = formatParametricShapeLabel(nextShape);
+                  const segs = buildParametricPocketContour(nextShape, ownerLayer.id);
+                  const { doc: updated, segmentIds } = updateShapeObject(
+                    workingIgm,
+                    shapeId,
+                    nextShape,
+                    segs,
+                    nextLabel,
+                  );
+                  commitDoc(updated);
+                  setSelectedIds(new Set(segmentIds));
+                }}
+                onDetachShapeObject={(shapeId: string) => {
+                  commitDoc(detachShapeObject(workingIgm, shapeId));
+                  flashNotice('Detached shape to free 2D geometry');
+                }}
+                onSelectShapeSegments={(shapeId: string) => {
+                  const segs = workingIgm.layers.flatMap((l) =>
+                    l.segments.filter((s) => s.shapeId === shapeId && s.id).map((s) => s.id!),
+                  );
+                  setSelectedIds(new Set(segs));
+                }}
+                onDeleteSelection={() => {
+                  commitDoc(deleteSegments(workingIgm, selectedIds));
+                  setSelectedIds(new Set());
+                }}
+              />
+            )}
 
             {/* CAM Job Defaults (Dialect-independent machining & toolpath optimization) */}
             {!isLaserPost && (
@@ -1622,17 +1863,17 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               </section>
             )}
 
-            {/* Editable IGM Layers + Active Layer Machining */}
-            <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
+            {/* GEOMETRY (CAD Layers & Named Editable Shapes) */}
+            <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <Layers className="h-3.5 w-3.5 text-[var(--accent-cyan)]" />
-                  IGM Layers ({workingIgm.layers.length})
+                  Geometry ({workingIgm.layers.length})
                 </span>
                 <button
                   type="button"
                   onClick={handleAddLayer}
-                  title="Add new layer"
+                  title="Add new CAD layer"
                   className="btn-workshop !min-h-6 !px-1.5 !text-[11px]"
                 >
                   <Plus className="h-3 w-3" />
@@ -1642,628 +1883,133 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               <div className="space-y-1">
                 {workingIgm.layers.map((layer) => {
                   const isActive = layer.id === activeLayerId;
-                  const op = layerOps[layer.id];
+                  const shapes = layer.shapes ?? [];
                   return (
-                    <div
-                      key={layer.id}
-                      className={`flex items-center justify-between gap-1.5 rounded px-1.5 py-1 text-xs ${
-                        isActive
-                          ? 'bg-[var(--accent-primary)]/15 ring-1 ring-[var(--accent-primary)]/40'
-                          : 'hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => commitDoc(toggleLayerVisibility(workingIgm, layer.id))}
-                        title={layer.visible ? 'Hide layer' : 'Show layer'}
-                        className="shrink-0"
+                    <div key={layer.id} className="space-y-0.5">
+                      <div
+                        className={`flex items-center justify-between gap-1.5 rounded px-1.5 py-1 text-xs ${
+                          isActive
+                            ? 'bg-[var(--accent-primary)]/15 ring-1 ring-[var(--accent-primary)]/40'
+                            : 'hover:bg-[var(--bg-hover)]'
+                        }`}
                       >
-                        {layer.visible ? (
-                          <CheckSquare className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Square className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveLayerId(layer.id)}
-                        title="Select layer to draw & configure machining"
-                        className={`min-w-0 flex-1 truncate text-left ${
-                          layer.visible
-                            ? 'text-[var(--text-primary)]'
-                            : 'text-[var(--text-muted)] line-through'
-                        } ${isActive ? 'font-bold' : ''}`}
-                      >
-                        {layer.name || layer.id}
-                      </button>
-                      {op?.kind === 'pocket' && (
-                        <span className="shrink-0 rounded bg-cyan-500/20 px-1 py-0.5 font-mono-tabular text-[9px] font-bold text-cyan-300">
-                          PKT -{op.pocket?.depth ?? 4}
-                        </span>
-                      )}
-                      {op?.kind === 'ignore' && (
-                        <span className="shrink-0 rounded bg-slate-500/20 px-1 py-0.5 text-[9px] font-semibold text-slate-400">
-                          IGN
-                        </span>
-                      )}
-                      <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
-                        {layer.segments.length}
-                      </span>
-                      {workingIgm.layers.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => commitDoc(deleteLayer(workingIgm, layer.id))}
-                          title="Delete layer"
-                          className="shrink-0 text-[var(--text-muted)] hover:text-red-400"
+                          onClick={() => commitDoc(toggleLayerVisibility(workingIgm, layer.id))}
+                          title={layer.visible ? 'Hide layer' : 'Show layer'}
+                          className="shrink-0"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          {layer.visible ? (
+                            <CheckSquare className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <Square className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          )}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveLayerId(layer.id)}
+                          title="Set active CAD drawing layer"
+                          className={`min-w-0 flex-1 truncate text-left ${
+                            layer.visible
+                              ? 'text-[var(--text-primary)]'
+                              : 'text-[var(--text-muted)] line-through'
+                          } ${isActive ? 'font-bold' : ''}`}
+                        >
+                          {layer.name || layer.id}
+                        </button>
+                        <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                          {layer.segments.length}
+                        </span>
+                        {workingIgm.layers.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => commitDoc(deleteLayer(workingIgm, layer.id))}
+                            title="Delete CAD layer"
+                            className="shrink-0 text-[var(--text-muted)] hover:text-red-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+
+                      {shapes.length > 0 && (
+                        <div className="ml-4 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
+                          {shapes.map((sh) => {
+                            const shapeSegIds = layer.segments
+                              .filter((s) => s.shapeId === sh.id && s.id)
+                              .map((s) => s.id!);
+                            const isShapeSelected =
+                              shapeSegIds.length > 0 &&
+                              shapeSegIds.every((id) => selectedIds.has(id));
+                            return (
+                              <div
+                                key={sh.id}
+                                className={`flex items-center justify-between gap-1 rounded px-1.5 py-0.5 text-[11px] ${
+                                  isShapeSelected
+                                    ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40'
+                                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveLayerId(layer.id);
+                                    setSelectedIds(new Set(shapeSegIds));
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                >
+                                  <Box className="h-3 w-3 shrink-0 text-cyan-400" />
+                                  <span className="truncate">{sh.name}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    commitDoc(deleteShapeObject(workingIgm, sh.id));
+                                    setSelectedIds(new Set());
+                                  }}
+                                  title="Delete shape"
+                                  className="shrink-0 text-[var(--text-muted)] hover:text-red-400"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
                   );
                 })}
               </div>
-
-              {/* Active Layer Machining Properties */}
-              {activeLayer && (() => {
-                const op = layerOps[activeLayer.id] ?? { kind: 'contour' as const };
-                const p = op.pocket ?? makeDefaultPocketConfig();
-                const c = op.contour ?? {};
-                const updateActiveOp = (next: LayerCamOperation) =>
-                  setLayerOps((prev) => ({ ...prev, [activeLayer.id]: next }));
-                const selectedMillPresetId = layerMillPresetIds[activeLayer.id] ?? '';
-                const selectedMillPreset = millPresets.find((m) => m.id === selectedMillPresetId);
-                const isCustomPreset = selectedMillPresetId.startsWith('custom-');
-                const postDefaultTool = Number(activePostParams.toolNumber ?? 0);
-                const emptyToolLabel =
-                  postDefaultTool > 0
-                    ? `Post default (T${postDefaultTool})`
-                    : 'No tool change (current tool)';
-                const postDefaultFeed = jobDefaults.feedRate;
-
-                return (
-                  <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                        Machining: {activeLayer.name || activeLayer.id}
-                      </span>
-                      <select
-                        aria-label="Active layer machining operation"
-                        value={op.kind}
-                        onChange={(e) => {
-                          const nextKind = e.target.value as LayerCamOperation['kind'];
-                          updateActiveOp(
-                            nextKind === 'pocket'
-                              ? { kind: 'pocket', pocket: p }
-                              : nextKind === 'contour'
-                                ? { kind: 'contour', contour: c }
-                                : { kind: 'ignore' },
-                          );
-                        }}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px] font-semibold"
-                      >
-                        <option value="contour">Contour</option>
-                        <option value="pocket">2.5D Pocket</option>
-                        <option value="ignore">Ignore (Ref)</option>
-                      </select>
-                    </div>
-
-                    {!isLaserPost && op.kind !== 'ignore' && (
-                      <div className="space-y-1.5 text-[10px]">
-                        <div className="flex items-end gap-1">
-                          <label className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className="text-[var(--text-muted)]">Cutting Preset</span>
-                            <select
-                              aria-label="Cutting preset"
-                              value={selectedMillPresetId}
-                              onChange={(e) => {
-                                const found = millPresets.find((m) => m.id === e.target.value);
-                                if (found) {
-                                  applyMillPresetToLayer(activeLayer.id, found);
-                                } else {
-                                  setLayerMillPresetIds((prev) => {
-                                    const next = { ...prev };
-                                    delete next[activeLayer.id];
-                                    return next;
-                                  });
-                                }
-                              }}
-                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                            >
-                              <option value="">Custom / Manual</option>
-                              {millPresets.map((preset) => (
-                                <option key={preset.id} value={preset.id}>
-                                  {preset.name} (F{preset.feedRate})
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSavingPresetName(
-                                savingPresetName === null
-                                  ? `${activeLayer.name || 'Custom'} Ø${op.kind === 'pocket' ? p.toolDiameter : defaultToolDia}mm`
-                                  : null,
-                              )
-                            }
-                            title="Save current layer settings as a reusable cutting preset"
-                            className="btn-workshop !min-h-6 shrink-0 !px-1.5 !text-[10px]"
-                          >
-                            <Save className="h-3 w-3" />
-                          </button>
-                          {isCustomPreset && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteMillPreset(selectedMillPresetId)}
-                              title="Delete selected custom preset"
-                              className="btn-workshop !min-h-6 shrink-0 !px-1.5 !text-[10px] hover:!text-red-400"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-                        {selectedMillPreset?.notes && (
-                          <div className="text-[10px] text-[var(--text-muted)]">
-                            S{selectedMillPreset.spindleSpeed} · {selectedMillPreset.notes}
-                          </div>
-                        )}
-                        {savingPresetName !== null && (
-                          <div className="flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] p-1">
-                            <input
-                              type="text"
-                              value={savingPresetName}
-                              onChange={(e) => setSavingPresetName(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  handleSaveActiveLayerPreset(activeLayer.id, savingPresetName);
-                                } else if (e.key === 'Escape') {
-                                  setSavingPresetName(null);
-                                }
-                              }}
-                              placeholder="Preset name..."
-                              className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleSaveActiveLayerPreset(activeLayer.id, savingPresetName)
-                              }
-                              className="btn-workshop !min-h-6 !px-2 !text-[10px] !border-cyan-500/40 !text-cyan-300"
-                            >
-                              Save
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {op.kind === 'contour' && (
-                      <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                        {toolTable.length > 0 && (
-                          <label className="col-span-2 flex flex-col gap-0.5">
-                            <span className="text-[var(--text-muted)]">Tool (optional override)</span>
-                            <select
-                              value={c.toolNumber ?? ''}
-                              onChange={(e) => {
-                                const num = e.target.value ? Number(e.target.value) : undefined;
-                                const found =
-                                  num !== undefined
-                                    ? toolTable.find((t) => t.number === num)
-                                    : undefined;
-                                updateActiveOp({
-                                  kind: 'contour',
-                                  contour: {
-                                    ...c,
-                                    toolNumber: num,
-                                    ...(found && found.diameter > 0
-                                      ? { toolDiameter: found.diameter }
-                                      : {}),
-                                  },
-                                });
-                              }}
-                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                            >
-                              <option value="">{emptyToolLabel}</option>
-                              {toolTable.map((t) => (
-                                <option key={t.number} value={t.number}>
-                                  T{t.number} · Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        )}
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Cut Side</span>
-                          <select
-                            aria-label="Contour cut side"
-                            value={c.cutSide ?? 'on'}
-                            onChange={(e) => {
-                              const nextSide = e.target.value as 'on' | 'inside' | 'outside';
-                              updateActiveOp({
-                                kind: 'contour',
-                                contour: {
-                                  ...c,
-                                  cutSide: nextSide,
-                                  ...(nextSide !== 'on' && !c.toolDiameter
-                                    ? { toolDiameter: defaultToolDia }
-                                    : {}),
-                                },
-                              });
-                            }}
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                          >
-                            <option value="on">On Center (R0)</option>
-                            <option value="outside">Outside</option>
-                            <option value="inside">Inside</option>
-                          </select>
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Milling Dir</span>
-                          <select
-                            value={c.clockwise ? 'cw' : 'ccw'}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'contour',
-                                contour: { ...c, clockwise: e.target.value === 'cw' },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                          >
-                            <option value="ccw">Climb (CCW)</option>
-                            <option value="cw">Conventional (CW)</option>
-                          </select>
-                        </label>
-                        {c.cutSide && c.cutSide !== 'on' && (
-                          <>
-                            <label className="flex flex-col gap-0.5">
-                              <span className="text-[var(--text-muted)]">Comp Mode</span>
-                              <select
-                                aria-label="Radius compensation mode"
-                                value={c.compMode ?? 'cam'}
-                                onChange={(e) =>
-                                  updateActiveOp({
-                                    kind: 'contour',
-                                    contour: {
-                                      ...c,
-                                      compMode: e.target.value as 'cam' | 'controller',
-                                    },
-                                  })
-                                }
-                                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                              >
-                                <option value="cam">In CAM (Offset)</option>
-                                <option value="controller">Controller (G41/RL)</option>
-                              </select>
-                            </label>
-                            {(c.compMode ?? 'cam') === 'cam' ? (
-                              <label className="flex flex-col gap-0.5">
-                                <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
-                                <input
-                                  type="number"
-                                  step="any"
-                                  min={0.1}
-                                  value={c.toolDiameter ?? defaultToolDia}
-                                  onChange={(e) =>
-                                    updateActiveOp({
-                                      kind: 'contour',
-                                      contour: {
-                                        ...c,
-                                        toolDiameter: Number(e.target.value) || 1,
-                                      },
-                                    })
-                                  }
-                                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                                />
-                              </label>
-                            ) : (
-                              <div className="flex items-end pb-1 text-[10px] text-[var(--text-muted)]">
-                                Emits {c.clockwise ? 'G42 / RR / TC2' : 'G41 / RL / TC1'}
-                              </div>
-                            )}
-                          </>
-                        )}
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Cut Z (mm)</span>
-                          <input
-                            type="number"
-                            step="any"
-                            placeholder={`Job (${jobDefaults.cutZ})`}
-                            value={c.cutZ ?? ''}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'contour',
-                                contour: {
-                                  ...c,
-                                  cutZ: e.target.value !== '' ? Number(e.target.value) : undefined,
-                                },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Passes</span>
-                          <input
-                            type="number"
-                            min={1}
-                            placeholder={`Job (${jobDefaults.passCount})`}
-                            value={c.passCount ?? ''}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'contour',
-                                contour: {
-                                  ...c,
-                                  passCount: e.target.value
-                                    ? Math.max(1, Math.floor(Number(e.target.value)))
-                                    : undefined,
-                                },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="col-span-2 flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
-                          <input
-                            type="number"
-                            min={0}
-                            placeholder={`Job default (${postDefaultFeed})`}
-                            value={c.feed ?? ''}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'contour',
-                                contour: {
-                                  ...c,
-                                  feed: e.target.value ? Number(e.target.value) : undefined,
-                                },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                      </div>
-                    )}
-
-                    {op.kind === 'pocket' && (
-                      <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                        {toolTable.length > 0 && (
-                          <label className="col-span-2 flex flex-col gap-0.5">
-                            <span className="text-[var(--text-muted)]">Tool Table Preset</span>
-                            <select
-                              value={p.toolNumber ?? ''}
-                              onChange={(e) => {
-                                const num = e.target.value ? Number(e.target.value) : undefined;
-                                const found = num !== undefined ? toolTable.find((t) => t.number === num) : undefined;
-                                updateActiveOp({
-                                  kind: 'pocket',
-                                  pocket: {
-                                    ...p,
-                                    toolNumber: num,
-                                    ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
-                                  },
-                                });
-                              }}
-                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                            >
-                              <option value="">Custom tool diameter</option>
-                              {toolTable.map((t) => (
-                                <option key={t.number} value={t.number}>
-                                  T{t.number} · Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        )}
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Strategy</span>
-                          <select
-                            value={p.strategy ?? 'offset'}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, strategy: e.target.value as 'offset' | 'zigzag' },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                          >
-                            <option value="offset">Offset</option>
-                            <option value="zigzag">Zig-Zag</option>
-                          </select>
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Direction</span>
-                          <select
-                            value={p.clockwise ? 'cw' : 'ccw'}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, clockwise: e.target.value === 'cw' },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                          >
-                            <option value="ccw">Climb (CCW)</option>
-                            <option value="cw">Conventional (CW)</option>
-                          </select>
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Entry</span>
-                          <select
-                            value={p.entry ?? 'plunge'}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, entry: e.target.value as 'plunge' | 'ramp' },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                          >
-                            <option value="plunge">Plunge</option>
-                            <option value="ramp">Ramp</option>
-                          </select>
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
-                          <input
-                            type="number"
-                            step="any"
-                            min={0.1}
-                            value={p.toolDiameter}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, toolDiameter: Number(e.target.value) || 1 },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Depth (mm)</span>
-                          <input
-                            type="number"
-                            step="any"
-                            min={0.05}
-                            value={p.depth}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, depth: Number(e.target.value) || 1 },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Step Down</span>
-                          <input
-                            type="number"
-                            step="any"
-                            min={0.05}
-                            value={p.stepDown ?? p.depth}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, stepDown: Number(e.target.value) || 1 },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Step Over %</span>
-                          <input
-                            type="number"
-                            min={10}
-                            max={95}
-                            value={p.stepOverPct ?? 50}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, stepOverPct: Number(e.target.value) || 50 },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Finish Allow (mm)</span>
-                          <input
-                            type="number"
-                            step="any"
-                            min={0}
-                            value={p.finishAllowance ?? 0}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, finishAllowance: Math.max(0, Number(e.target.value) || 0) },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
-                          <input
-                            type="number"
-                            min={1}
-                            value={p.feed ?? 400}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, feed: Number(e.target.value) || 100 },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[var(--text-muted)]">Plunge (mm/min)</span>
-                          <input
-                            type="number"
-                            min={1}
-                            value={p.plungeFeed ?? 120}
-                            onChange={(e) =>
-                              updateActiveOp({
-                                kind: 'pocket',
-                                pocket: { ...p, plungeFeed: Number(e.target.value) || 50 },
-                              })
-                            }
-                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                      </div>
-                    )}
-
-                    {pocketWarnings.map((w, idx) => (
-                      <div key={idx} className="flex items-start gap-1.5 text-[11px] text-amber-300">
-                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>{w}</span>
-                      </div>
-                    ))}
-                  </div>
-                );
-              })()}
             </section>
+
+            {/* Ordered CAM Operations (Execution Order + Tool/Preset/Cutting Data) */}
+            {!isLaserPost && (
+              <CamOperationsPanel
+                doc={workingIgm}
+                operations={operations}
+                selectedOpId={selectedOpId}
+                selectedSegmentIds={selectedIds}
+                warningsByOpId={warningsByOpId}
+                toolTable={toolTable}
+                millPresets={millPresets}
+                jobDefaults={jobDefaults}
+                onSelectOp={setSelectedOpId}
+                onAddOperation={handleAddOperation}
+                onUpdateOperation={handleUpdateOperation}
+                onMoveOperation={handleMoveOperation}
+                onDuplicateOperation={handleDuplicateOperation}
+                onDeleteOperation={handleDeleteOperation}
+                onApplyPresetToOp={handleApplyPresetToOp}
+                onSavePresetFromOp={handleSavePresetFromOp}
+                onDeletePreset={handleDeleteMillPreset}
+                onAssignSelectionAsTarget={handleAssignSelectionAsTarget}
+              />
+            )}
           </>
         )}
 
-        {/* TAB 2: PARAMETRIC POCKETS (Level 1 2.5D Pocketing) */}
-        {sidebarTab === 'pocket' && (
-          <CadPocketPanel
-            onInsertPocket={(pocketDoc, label) => {
-              const { doc: merged, addedSegmentIds, addedLayerIds } = mergeDocumentInto(
-                workingIgm,
-                pocketDoc,
-              );
-              commitDoc({ ...merged, executable: true });
-              setSelectedIds(new Set(addedSegmentIds));
-              if (addedLayerIds[0]) setActiveLayerId(addedLayerIds[0]);
-              flashNotice(`Inserted ${label} (${addedSegmentIds.length} segments)`);
-            }}
-          />
-        )}
-
-        {/* TAB 3: PARAMETRIC GENERATORS (inserted directly into IGM) */}
-        {sidebarTab === 'generators' && (
-          <CadGeneratorsPanel
-            onInsertDocument={(genDoc, label, offset) => {
-              const { doc: merged, addedSegmentIds, addedLayerIds } = mergeDocumentInto(
-                workingIgm,
-                genDoc,
-                { layerNamePrefix: label, offset },
-              );
-              commitDoc(merged);
-              setSelectedIds(new Set(addedSegmentIds));
-              if (addedLayerIds[0]) setActiveLayerId(addedLayerIds[0]);
-              setViewportMode('2d');
-              flashNotice(`Inserted ${label} (${addedSegmentIds.length} segments)`);
-            }}
-          />
-        )}
-
-        {/* TAB 3: CAM & POSTPROCESSOR */}
+        {/* TAB 2: CAM & POSTPROCESSOR */}
         {sidebarTab === 'cam' && (
           <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
             <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -2534,7 +2280,13 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               doc={workingIgm}
               activeLayerId={activeLayerId}
               selectedIds={selectedIds}
-              layerOpKinds={layerOpKinds}
+              operations={operations}
+              highlightedIds={highlightedOpSegmentIds}
+              generators={pluginGenerators}
+              activeParametricTool={activeParametricTool}
+              onSelectParametricTool={handleSelectParametricTool}
+              ghostPreview={ghostPreview}
+              onPickPlacementPoint={handlePickPlacementPoint}
               theme={theme}
               machineBounds={machineBounds}
               canUndo={canUndo(history)}

@@ -424,6 +424,14 @@ export const GeneratorsView: React.FC<GeneratorsViewProps> = ({
           )}
         </div>
 
+        {generated?.warnings && generated.warnings.length > 0 && (
+          <div className="mb-2 space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+            {generated.warnings.map((w, idx) => (
+              <div key={idx}>⚠ {w}</div>
+            ))}
+          </div>
+        )}
+
         {genError ? (
           <div className="flex flex-1 items-center justify-center text-xs text-red-400">
             {genError}

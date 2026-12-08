@@ -4,7 +4,10 @@ import {
   numExpr,
   type IgmCycleSpec,
   type IgmDocument,
+  type IgmParametricShape,
   type IgmProgram,
+  type IgmSegment,
+  type IgmShapeObject,
 } from '@kmxcnc/igm';
 import { evaluateIgmProgram } from './program-evaluator';
 
@@ -285,6 +288,207 @@ export function generatePocketIgm(
     metadata: {
       pocketSpec: spec,
     },
+  };
+
+  return ensureSegmentIds(doc);
+}
+
+/**
+ * Extracts the pure 2D geometric shape definition (`IgmParametricShape`) from a
+ * `ParametricPocketSpec`.
+ */
+export function pocketSpecToShape(spec: ParametricPocketSpec): IgmParametricShape {
+  if (spec.kind === 'rect_pocket') {
+    return {
+      kind: 'rect_pocket',
+      centerX: spec.centerX,
+      centerY: spec.centerY,
+      lengthX: spec.lengthX,
+      widthY: spec.widthY,
+      cornerRadius: spec.cornerRadius,
+    };
+  }
+  if (spec.kind === 'circ_pocket') {
+    return {
+      kind: 'circ_pocket',
+      centerX: spec.centerX,
+      centerY: spec.centerY,
+      diameter: spec.diameter,
+    };
+  }
+  return {
+    kind: 'slot',
+    centerX: spec.centerX,
+    centerY: spec.centerY,
+    length: spec.length,
+    width: spec.width,
+    angleDeg: spec.angleDeg,
+  };
+}
+
+/**
+ * Builds an editable 2D closed contour (`kind: 'geometry'`) for a parametric
+ * pocket shape (`rect_pocket`, `circ_pocket`, or `slot`).
+ *
+ * The resulting contour is standard 2D CAD geometry that works seamlessly with
+ * Level 2 `applyLayerCamOperations` (including automatic `semanticCycle` detection
+ * for Heidenhain/ProtoTRAK, island support, and live editing in CAD).
+ */
+export function buildParametricPocketContour(
+  shape: IgmParametricShape,
+  layerId = 'pocket',
+): IgmSegment[] {
+  const segs: IgmSegment[] = [];
+  const line = (x0: number, y0: number, x1: number, y1: number) => {
+    segs.push({
+      type: 'line',
+      kind: 'geometry',
+      start: { x: x0, y: y0, z: 0 },
+      end: { x: x1, y: y1, z: 0 },
+      layer: layerId,
+    });
+  };
+  const arc = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    cx: number,
+    cy: number,
+    clockwise = false,
+  ) => {
+    segs.push({
+      type: 'arc',
+      kind: 'geometry',
+      start: { x: x0, y: y0, z: 0 },
+      end: { x: x1, y: y1, z: 0 },
+      center: { x: cx, y: cy },
+      clockwise,
+      plane: 'G17',
+      layer: layerId,
+    });
+  };
+
+  if (shape.kind === 'circ_pocket') {
+    const r = Math.max(0.05, shape.diameter / 2);
+    arc(shape.centerX + r, shape.centerY, shape.centerX + r, shape.centerY, shape.centerX, shape.centerY, false);
+    return segs;
+  }
+
+  if (shape.kind === 'rect_pocket') {
+    const hx = Math.max(0.05, shape.lengthX / 2);
+    const hy = Math.max(0.05, shape.widthY / 2);
+    const x0 = shape.centerX - hx;
+    const x1 = shape.centerX + hx;
+    const y0 = shape.centerY - hy;
+    const y1 = shape.centerY + hy;
+    const r = Math.max(0, Math.min(shape.cornerRadius, Math.min(hx, hy)));
+
+    if (r <= 1e-4) {
+      line(x0, y0, x1, y0);
+      line(x1, y0, x1, y1);
+      line(x1, y1, x0, y1);
+      line(x0, y1, x0, y0);
+      return segs;
+    }
+
+    const hasHoriz = x1 - r > x0 + r + 1e-5;
+    const hasVert = y1 - r > y0 + r + 1e-5;
+    if (hasHoriz) line(x0 + r, y0, x1 - r, y0);
+    arc(x1 - r, y0, x1, y0 + r, x1 - r, y0 + r, false);
+    if (hasVert) line(x1, y0 + r, x1, y1 - r);
+    arc(x1, y1 - r, x1 - r, y1, x1 - r, y1 - r, false);
+    if (hasHoriz) line(x1 - r, y1, x0 + r, y1);
+    arc(x0 + r, y1, x0, y1 - r, x0 + r, y1 - r, false);
+    if (hasVert) line(x0, y1 - r, x0, y0 + r);
+    arc(x0, y0 + r, x0 + r, y0, x0 + r, y0 + r, false);
+    return segs;
+  }
+
+  // Slot (stadium shape rotated by angleDeg around center)
+  const r = Math.max(0.05, shape.width / 2);
+  const halfStraight = Math.max(0, (shape.length - shape.width) / 2);
+  if (halfStraight <= 1e-4) {
+    arc(shape.centerX + r, shape.centerY, shape.centerX + r, shape.centerY, shape.centerX, shape.centerY, false);
+    return segs;
+  }
+
+  const rad = (shape.angleDeg * Math.PI) / 180;
+  const ux = Math.cos(rad);
+  const uy = Math.sin(rad);
+  const nx = -uy;
+  const ny = ux;
+
+  const c1x = shape.centerX - ux * halfStraight;
+  const c1y = shape.centerY - uy * halfStraight;
+  const c2x = shape.centerX + ux * halfStraight;
+  const c2y = shape.centerY + uy * halfStraight;
+
+  const p1x = c1x - nx * r;
+  const p1y = c1y - ny * r;
+  const p2x = c2x - nx * r;
+  const p2y = c2y - ny * r;
+  const p3x = c2x + nx * r;
+  const p3y = c2y + ny * r;
+  const p4x = c1x + nx * r;
+  const p4y = c1y + ny * r;
+
+  line(p1x, p1y, p2x, p2y);
+  arc(p2x, p2y, p3x, p3y, c2x, c2y, false);
+  line(p3x, p3y, p4x, p4y);
+  arc(p4x, p4y, p1x, p1y, c1x, c1y, false);
+  return segs;
+}
+
+/**
+ * Formats a concise human-readable label for a parametric pocket shape.
+ */
+export function formatParametricShapeLabel(shape: IgmParametricShape): string {
+  if (shape.kind === 'rect_pocket') {
+    return `Rect Pocket ${shape.lengthX}×${shape.widthY}`;
+  }
+  if (shape.kind === 'circ_pocket') {
+    return `Circ Pocket Ø${shape.diameter}`;
+  }
+  return `Slot ${shape.length}×${shape.width}`;
+}
+
+/**
+ * Builds an editable 2D `IgmDocument` containing a single layer with an
+ * `IgmShapeObject` and its `shapeId`-linked 2D contour segments.
+ */
+export function buildEditablePocketDocument(
+  spec: ParametricPocketSpec,
+  shapeName?: string,
+  layerId = 'features',
+): IgmDocument {
+  const shape = pocketSpecToShape(spec);
+  const label = shapeName ?? formatParametricShapeLabel(shape);
+  const shapeId =
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'shape';
+
+  const shapeObj: IgmShapeObject = { id: shapeId, name: label, shape };
+  const segments = buildParametricPocketContour(shape, layerId).map((s) => ({
+    ...s,
+    shapeId,
+  }));
+  const doc: IgmDocument = {
+    version: 1,
+    units: 'mm',
+    executable: false,
+    layers: [
+      {
+        id: layerId,
+        name: layerId === 'features' ? 'Features' : label,
+        visible: true,
+        shapes: [shapeObj],
+        segments,
+      },
+    ],
+    bounds: computeBounds(segments),
   };
 
   return ensureSegmentIds(doc);

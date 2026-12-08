@@ -7,7 +7,7 @@ import {
 } from '@kmxcnc/igm';
 import {
   PostProcessorRegistry,
-  applyLayerCamOperations,
+  compileCamOperations,
   generatePocketIgm,
   igmToGcode,
   runPostProcessor,
@@ -444,16 +444,24 @@ describe('HeidenhainPostProcessor', () => {
     );
     doc.bounds = computeBounds(doc);
 
-    const { document: processed } = applyLayerCamOperations(doc, {
-      'pocket-rect': {
+    const { document: processed } = compileCamOperations(doc, [
+      {
+        id: 'pocket-rect',
+        name: 'Rect Pocket',
+        enabled: true,
         kind: 'pocket',
+        target: { type: 'layer', layerId: 'pocket-rect' },
         pocket: { toolDiameter: 10, toolNumber: 1, depth: 4, stepDown: 2, feed: 600, plungeFeed: 120 },
       },
-      'pocket-circ': {
+      {
+        id: 'pocket-circ',
+        name: 'Circ Pocket',
+        enabled: true,
         kind: 'pocket',
+        target: { type: 'layer', layerId: 'pocket-circ' },
         pocket: { toolDiameter: 6, toolNumber: 2, depth: 4, stepDown: 2, feed: 500, plungeFeed: 100 },
       },
-    });
+    ]);
 
     const pp = new HeidenhainPostProcessor();
     const tnc155 = pp.generateResult(processed, { custom: { controllerFlavour: 'tnc155' } });
@@ -531,12 +539,16 @@ describe('HeidenhainPostProcessor', () => {
     });
     doc.bounds = computeBounds(doc);
 
-    const { document: processed } = applyLayerCamOperations(doc, {
-      outer: {
+    const { document: processed } = compileCamOperations(doc, [
+      {
+        id: 'outer',
+        name: 'Outer',
+        enabled: true,
         kind: 'contour',
+        target: { type: 'layer', layerId: 'outer' },
         contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 1, clockwise: false },
       },
-    });
+    ]);
 
     const pp = new HeidenhainPostProcessor();
     const code = pp.generate(processed, { feedRate: 500, cutZ: -2, safeZ: 5 });

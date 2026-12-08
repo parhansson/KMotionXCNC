@@ -1,0 +1,782 @@
+import React from 'react';
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  CheckSquare,
+  Copy,
+  ListOrdered,
+  Plus,
+  Save,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import type {
+  CamOperation,
+  CamOperationKind,
+  CamOperationTarget,
+  IgmDocument,
+  IgmTool,
+} from '@kmxcnc/igm';
+import type {
+  ContourCompMode,
+  ContourCutSide,
+  MillCuttingPreset,
+} from '@kmxcnc/cam-engine';
+
+export interface CamOperationsPanelProps {
+  doc: IgmDocument;
+  operations: readonly CamOperation[];
+  selectedOpId: string | null;
+  selectedSegmentIds: ReadonlySet<string>;
+  warningsByOpId: Record<string, string[]>;
+  toolTable: readonly IgmTool[];
+  millPresets: readonly MillCuttingPreset[];
+  jobDefaults: {
+    safeZ: number;
+    cutZ: number;
+    passCount: number;
+    feedRate: number;
+    plungeFeedRate: number;
+  };
+  onSelectOp: (opId: string | null) => void;
+  onAddOperation: (kind: 'pocket' | 'contour') => void;
+  onUpdateOperation: (opId: string, updater: (op: CamOperation) => CamOperation) => void;
+  onMoveOperation: (opId: string, direction: 'up' | 'down') => void;
+  onDuplicateOperation: (opId: string) => void;
+  onDeleteOperation: (opId: string) => void;
+  onApplyPresetToOp: (opId: string, presetId: string) => void;
+  onSavePresetFromOp: (opId: string) => void;
+  onDeletePreset: (presetId: string) => void;
+  onAssignSelectionAsTarget: (opId: string) => void;
+}
+
+function formatTargetSummary(doc: IgmDocument, target: CamOperationTarget): string {
+  if (target.type === 'layer') {
+    const l = doc.layers.find((layer) => layer.id === target.layerId);
+    return `Layer: ${l?.name || target.layerId}`;
+  }
+  if (target.type === 'shapes') {
+    const allShapes = doc.layers.flatMap((l) => l.shapes ?? []);
+    if (target.shapeIds.length === 1) {
+      const sh = allShapes.find((s) => s.id === target.shapeIds[0]);
+      return `Shape: ${sh?.name || target.shapeIds[0]}`;
+    }
+    return `${target.shapeIds.length} shapes`;
+  }
+  return `${target.segmentIds.length} segs`;
+}
+
+export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
+  doc,
+  operations,
+  selectedOpId,
+  selectedSegmentIds,
+  warningsByOpId,
+  toolTable,
+  millPresets,
+  jobDefaults,
+  onSelectOp,
+  onAddOperation,
+  onUpdateOperation,
+  onMoveOperation,
+  onDuplicateOperation,
+  onDeleteOperation,
+  onApplyPresetToOp,
+  onSavePresetFromOp,
+  onDeletePreset,
+  onAssignSelectionAsTarget,
+}) => {
+  const selectedOp = operations.find((o) => o.id === selectedOpId) ?? null;
+  const allShapes = doc.layers.flatMap((l) =>
+    (l.shapes ?? []).map((sh) => ({ layerId: l.id, layerName: l.name || l.id, shape: sh })),
+  );
+
+  const defaultToolDia =
+    toolTable[0] && toolTable[0].diameter > 0 ? toolTable[0].diameter : 6;
+
+  return (
+    <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
+      <div className="flex items-center justify-between gap-1.5">
+        <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+          <ListOrdered className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+          CAM Operations ({operations.length})
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onAddOperation('pocket')}
+            title="Add 2.5D Pocket operation (from selection or active layer)"
+            className="btn-workshop !min-h-6 !px-1.5 !text-[10px] !border-cyan-500/40 !text-cyan-300"
+          >
+            <Plus className="h-3 w-3" />
+            Pocket
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddOperation('contour')}
+            title="Add Contour operation (from selection or active layer)"
+            className="btn-workshop !min-h-6 !px-1.5 !text-[10px] !border-amber-500/40 !text-amber-300"
+          >
+            <Plus className="h-3 w-3" />
+            Contour
+          </button>
+        </div>
+      </div>
+
+      {operations.length === 0 ? (
+        <div className="rounded border border-dashed border-[var(--border-default)] p-2.5 text-[11px] text-[var(--text-muted)]">
+          No CAM operations yet. Add a <strong>Pocket</strong> or <strong>Contour</strong> operation to control toolpaths and machining order.
+        </div>
+      ) : (
+        <div className="space-y-1">
+          {operations.map((op, index) => {
+            const isSelected = op.id === selectedOpId;
+            const opWarnings = warningsByOpId[op.id] ?? [];
+            const toolNum =
+              op.kind === 'pocket' ? op.pocket?.toolNumber : op.contour?.toolNumber;
+            const toolDia =
+              op.kind === 'pocket' ? op.pocket?.toolDiameter : op.contour?.toolDiameter;
+            const depthBadge =
+              op.kind === 'pocket'
+                ? `-${op.pocket?.depth ?? 4}`
+                : op.contour?.cutZ !== undefined
+                  ? `${op.contour.cutZ}`
+                  : `${jobDefaults.cutZ}`;
+
+            return (
+              <div
+                key={op.id}
+                className={`flex items-center gap-1 rounded px-1.5 py-1 text-xs transition ${
+                  isSelected
+                    ? 'bg-[var(--accent-primary)]/15 ring-1 ring-[var(--accent-primary)]/50'
+                    : 'hover:bg-[var(--bg-hover)]'
+                } ${!op.enabled ? 'opacity-50' : ''}`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, enabled: !cur.enabled }))
+                  }
+                  title={op.enabled ? 'Disable operation' : 'Enable operation'}
+                  className="shrink-0"
+                >
+                  {op.enabled ? (
+                    <CheckSquare className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  )}
+                </button>
+
+                <span className="w-4 shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                  {index + 1}.
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectOp(isSelected ? null : op.id)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                >
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.5 font-mono-tabular text-[9px] font-bold uppercase ${
+                      op.kind === 'pocket'
+                        ? 'bg-cyan-500/20 text-cyan-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {op.kind === 'pocket' ? 'PKT' : 'CNT'}
+                  </span>
+                  <span
+                    className={`min-w-0 flex-1 truncate ${
+                      isSelected ? 'font-bold text-[var(--text-primary)]' : 'text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {op.name}
+                  </span>
+                </button>
+
+                {toolNum !== undefined && (
+                  <span
+                    className="shrink-0 rounded bg-[var(--bg-surface)] px-1 py-0.5 font-mono-tabular text-[9px] text-[var(--text-secondary)]"
+                    title={toolDia ? `Tool T${toolNum} · Ø${toolDia} mm` : `Tool T${toolNum}`}
+                  >
+                    T{toolNum}
+                  </span>
+                )}
+                <span
+                  className="shrink-0 font-mono-tabular text-[9px] text-[var(--text-muted)]"
+                  title="Cut depth (mm)"
+                >
+                  Z{depthBadge}
+                </span>
+
+                {opWarnings.length > 0 && (
+                  <span title={opWarnings.join('\n')} className="shrink-0 text-amber-400">
+                    <AlertCircle className="h-3 w-3" />
+                  </span>
+                )}
+
+                <div className="flex shrink-0 items-center">
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => onMoveOperation(op.id, 'up')}
+                    title="Move earlier in execution order"
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25"
+                  >
+                    <ArrowUp className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index === operations.length - 1}
+                    onClick={() => onMoveOperation(op.id, 'down')}
+                    title="Move later in execution order"
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25"
+                  >
+                    <ArrowDown className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateOperation(op.id)}
+                    title="Duplicate operation"
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteOperation(op.id)}
+                    title="Delete operation"
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:text-red-400"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Selected Operation Inspector */}
+      {selectedOp && (() => {
+        const op = selectedOp;
+        const p = op.pocket ?? {
+          toolDiameter: defaultToolDia,
+          toolNumber: toolTable[0]?.number,
+          strategy: 'offset' as const,
+          depth: 4,
+          stepDown: 2,
+          stepOverPct: 50,
+          finishAllowance: 0,
+          entry: 'plunge' as const,
+          clockwise: false,
+          feed: jobDefaults.feedRate,
+          plungeFeed: jobDefaults.plungeFeedRate,
+        };
+        const c = op.contour ?? {};
+        const activePreset = millPresets.find((pr) => pr.id === op.presetId);
+        const opWarnings = warningsByOpId[op.id] ?? [];
+
+        const targetSelectValue =
+          op.target.type === 'layer'
+            ? `layer:${op.target.layerId}`
+            : op.target.type === 'shapes' && op.target.shapeIds.length === 1
+              ? `shape:${op.target.shapeIds[0]}`
+              : '__custom__';
+
+        return (
+          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5 text-[11px]">
+            {/* Name & Kind */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="col-span-2 flex flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-muted)]">Operation Name</span>
+                <input
+                  type="text"
+                  value={op.name}
+                  onChange={(e) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, name: e.target.value }))
+                  }
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-muted)]">Type</span>
+                <select
+                  value={op.kind}
+                  onChange={(e) => {
+                    const nextKind = e.target.value as CamOperationKind;
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      kind: nextKind,
+                      ...(nextKind === 'pocket' && !cur.pocket ? { pocket: p } : {}),
+                      ...(nextKind === 'contour' && !cur.contour ? { contour: c } : {}),
+                    }));
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                >
+                  <option value="pocket">Pocket</option>
+                  <option value="contour">Contour</option>
+                </select>
+              </label>
+            </div>
+
+            {/* Target Geometry */}
+            <div className="flex items-end gap-1.5">
+              <label className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  Target ({formatTargetSummary(doc, op.target)})
+                </span>
+                <select
+                  value={targetSelectValue}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v.startsWith('layer:')) {
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        target: { type: 'layer', layerId: v.slice(6) },
+                      }));
+                    } else if (v.startsWith('shape:')) {
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        target: { type: 'shapes', shapeIds: [v.slice(6)] },
+                      }));
+                    }
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                >
+                  {targetSelectValue === '__custom__' && (
+                    <option value="__custom__">{formatTargetSummary(doc, op.target)}</option>
+                  )}
+                  <optgroup label="CAD Layers">
+                    {doc.layers.map((l) => (
+                      <option key={l.id} value={`layer:${l.id}`}>
+                        Layer: {l.name || l.id} ({l.segments.length})
+                      </option>
+                    ))}
+                  </optgroup>
+                  {allShapes.length > 0 && (
+                    <optgroup label="Editable Shapes">
+                      {allShapes.map(({ shape, layerName }) => (
+                        <option key={shape.id} value={`shape:${shape.id}`}>
+                          Shape: {shape.name} ({layerName})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+              {selectedSegmentIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onAssignSelectionAsTarget(op.id)}
+                  title="Assign current 2D selection as this operation's target"
+                  className="btn-workshop !min-h-6 shrink-0 !px-1.5 !text-[10px]"
+                >
+                  Use Sel
+                </button>
+              )}
+            </div>
+
+            {/* Mill Cutting Preset */}
+            <div className="flex items-center gap-1.5">
+              <select
+                value={op.presetId ?? ''}
+                onChange={(e) => {
+                  if (e.target.value) onApplyPresetToOp(op.id, e.target.value);
+                }}
+                title="Apply Mill Cutting Preset to this operation"
+                className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+              >
+                <option value="">Cutting Preset…</option>
+                {millPresets.map((pr) => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.name} · Ø{pr.toolDiameter} · F{pr.feedRate}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => onSavePresetFromOp(op.id)}
+                title="Save current settings as a custom Mill Preset"
+                className="btn-workshop !min-h-6 !px-1.5 !text-[10px]"
+              >
+                <Save className="h-3 w-3" />
+              </button>
+              {activePreset && activePreset.id.startsWith('custom-') && (
+                <button
+                  type="button"
+                  onClick={() => onDeletePreset(activePreset.id)}
+                  title="Delete selected custom preset"
+                  className="btn-workshop !min-h-6 !px-1.5 !text-[10px] text-red-400"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Contour Parameters */}
+            {op.kind === 'contour' && (
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                {toolTable.length > 0 && (
+                  <label className="col-span-2 flex flex-col gap-0.5">
+                    <span className="text-[var(--text-muted)]">Tool</span>
+                    <select
+                      value={c.toolNumber ?? ''}
+                      onChange={(e) => {
+                        const num = e.target.value ? Number(e.target.value) : undefined;
+                        const found = num !== undefined ? toolTable.find((t) => t.number === num) : undefined;
+                        onUpdateOperation(op.id, (cur) => ({
+                          ...cur,
+                          contour: {
+                            ...c,
+                            toolNumber: num,
+                            ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
+                          },
+                        }));
+                      }}
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                    >
+                      <option value="">Default tool</option>
+                      {toolTable.map((t) => (
+                        <option key={t.number} value={t.number}>
+                          T{t.number} · Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Cut Side</span>
+                  <select
+                    value={c.cutSide ?? 'on'}
+                    onChange={(e) => {
+                      const side = e.target.value as ContourCutSide;
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: {
+                          ...c,
+                          cutSide: side,
+                          ...(side !== 'on' && !c.toolDiameter ? { toolDiameter: defaultToolDia } : {}),
+                        },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                  >
+                    <option value="on">On Center</option>
+                    <option value="outside">Outside</option>
+                    <option value="inside">Inside</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Compensation</span>
+                  <select
+                    disabled={(c.cutSide ?? 'on') === 'on'}
+                    value={c.compMode ?? 'cam'}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, compMode: e.target.value as ContourCompMode },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px] disabled:opacity-40"
+                  >
+                    <option value="cam">CAM Offset</option>
+                    <option value="controller">Controller (G41/RL)</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    placeholder={String(defaultToolDia)}
+                    value={c.toolDiameter ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, toolDiameter: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder={String(jobDefaults.feedRate)}
+                    value={c.feed ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, feed: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Cut Z (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder={String(jobDefaults.cutZ)}
+                    value={c.cutZ ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, cutZ: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Passes</span>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder={String(jobDefaults.passCount)}
+                    value={c.passCount ?? ''}
+                    onChange={(e) => {
+                      const v =
+                        e.target.value === ''
+                          ? undefined
+                          : Math.max(1, Math.floor(Number(e.target.value) || 1));
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, passCount: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* Pocket Parameters */}
+            {op.kind === 'pocket' && (
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                {toolTable.length > 0 && (
+                  <label className="col-span-2 flex flex-col gap-0.5">
+                    <span className="text-[var(--text-muted)]">Tool</span>
+                    <select
+                      value={p.toolNumber ?? ''}
+                      onChange={(e) => {
+                        const num = e.target.value ? Number(e.target.value) : undefined;
+                        const found = num !== undefined ? toolTable.find((t) => t.number === num) : undefined;
+                        onUpdateOperation(op.id, (cur) => ({
+                          ...cur,
+                          pocket: {
+                            ...p,
+                            toolNumber: num,
+                            ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
+                          },
+                        }));
+                      }}
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                    >
+                      <option value="">Custom tool diameter</option>
+                      {toolTable.map((t) => (
+                        <option key={t.number} value={t.number}>
+                          T{t.number} · Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Strategy</span>
+                  <select
+                    value={p.strategy ?? 'offset'}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, strategy: e.target.value as 'offset' | 'zigzag' },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                  >
+                    <option value="offset">Offset</option>
+                    <option value="zigzag">Zig-Zag</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Entry</span>
+                  <select
+                    value={p.entry ?? 'plunge'}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, entry: e.target.value as 'plunge' | 'ramp' },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                  >
+                    <option value="plunge">Plunge</option>
+                    <option value="ramp">Ramp</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    value={p.toolDiameter}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, toolDiameter: Number(e.target.value) || 1 },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Depth (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.05}
+                    value={p.depth}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, depth: Number(e.target.value) || 1 },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Step Down (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.05}
+                    value={p.stepDown ?? p.depth}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, stepDown: Number(e.target.value) || 1 },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Step Over %</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={95}
+                    value={p.stepOverPct ?? 50}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, stepOverPct: Number(e.target.value) || 50 },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Finish Allow (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0}
+                    value={p.finishAllowance ?? 0}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, finishAllowance: Math.max(0, Number(e.target.value) || 0) },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Direction</span>
+                  <select
+                    value={p.clockwise ? 'cw' : 'ccw'}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, clockwise: e.target.value === 'cw' },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                  >
+                    <option value="ccw">Climb (CCW)</option>
+                    <option value="cw">Conventional (CW)</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={p.feed ?? jobDefaults.feedRate}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, feed: Number(e.target.value) || 100 },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Plunge (mm/min)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={p.plungeFeed ?? jobDefaults.plungeFeedRate}
+                    onChange={(e) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, plungeFeed: Number(e.target.value) || 50 },
+                      }))
+                    }
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+              </div>
+            )}
+
+            {opWarnings.map((w, idx) => (
+              <div key={idx} className="flex items-start gap-1.5 text-[11px] text-amber-300">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{w}</span>
+              </div>
+            ))}
+          </div>
+        );
+      })()}
+    </section>
+  );
+};

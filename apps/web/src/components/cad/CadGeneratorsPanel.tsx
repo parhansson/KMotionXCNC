@@ -1,15 +1,26 @@
-import React, { useMemo, useState } from 'react';
-import { PlusCircle, Sparkles } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Crosshair, PlusCircle, Sparkles, X } from 'lucide-react';
 import {
   getDefaultParams,
   type ParamField,
   type PluginGenerator,
 } from '@kmxcnc/plugin-sdk';
-import { generatorsPlugin } from '@kmxcnc/plugin-generators';
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import type { IgmDocument } from '@kmxcnc/igm';
+import { useCncRuntime } from '../../context/CncContext';
 
 export interface CadGeneratorsPanelProps {
+  /** Optional generator list; defaults to all generators registered in pluginRegistry. */
+  generators?: readonly PluginGenerator[];
+  /** Controlled generator ID (synced with toolbar menu). */
+  selectedGeneratorId?: string;
+  onSelectGeneratorId?: (id: string) => void;
+  /** Optional insert offset picked from the 2D canvas. */
+  pickedOffset?: { x: number; y: number; seq: number } | null;
+  /** Live preview callback for rendering a ghost overlay on the 2D canvas. */
+  onPreviewChange?: (doc: IgmDocument | null, offset: { x: number; y: number }) => void;
+  /** Optional close handler when shown as a contextual tool panel. */
+  onClose?: () => void;
   onInsertDocument: (
     doc: IgmDocument,
     label: string,
@@ -18,12 +29,35 @@ export interface CadGeneratorsPanelProps {
 }
 
 export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
+  generators: propGenerators,
+  selectedGeneratorId,
+  onSelectGeneratorId,
+  pickedOffset,
+  onPreviewChange,
+  onClose,
   onInsertDocument,
 }) => {
-  const generators: PluginGenerator[] = generatorsPlugin.generators ?? [];
-  const [selectedId, setSelectedId] = useState<string>(generators[0]?.id ?? '');
+  const { pluginRegistry } = useCncRuntime();
+  const generators = useMemo<readonly PluginGenerator[]>(
+    () => propGenerators ?? pluginRegistry.getGenerators(),
+    [propGenerators, pluginRegistry],
+  );
+  const [internalSelectedId, setInternalSelectedId] = useState<string>(
+    selectedGeneratorId ?? generators[0]?.id ?? '',
+  );
+  const selectedId = selectedGeneratorId ?? internalSelectedId;
+  const setSelectedId = (next: string) => {
+    setInternalSelectedId(next);
+    onSelectGeneratorId?.(next);
+  };
   const [offsetX, setOffsetX] = useState(0);
   const [offsetY, setOffsetY] = useState(0);
+
+  useEffect(() => {
+    if (!pickedOffset) return;
+    setOffsetX(Number(pickedOffset.x.toFixed(3)));
+    setOffsetY(Number(pickedOffset.y.toFixed(3)));
+  }, [pickedOffset]);
 
   const [paramsByGen, setParamsByGen] = useState<
     Record<string, Record<string, number | string | boolean>>
@@ -63,11 +97,28 @@ export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
     }));
   };
 
+  const previewIgm = useMemo(() => {
+    if (!generated) return null;
+    try {
+      return generated.igm ?? (generated.svg ? parseSvgToIgm(generated.svg) : null);
+    } catch {
+      return null;
+    }
+  }, [generated]);
+
+  useEffect(() => {
+    onPreviewChange?.(previewIgm, { x: offsetX, y: offsetY });
+  }, [previewIgm, offsetX, offsetY, onPreviewChange]);
+
+  useEffect(() => {
+    return () => {
+      onPreviewChange?.(null, { x: 0, y: 0 });
+    };
+  }, [onPreviewChange]);
+
   const handleInsert = () => {
-    if (!activeGen || !generated) return;
-    const igm = generated.igm ?? (generated.svg ? parseSvgToIgm(generated.svg) : null);
-    if (!igm) return;
-    onInsertDocument(igm, activeGen.name, { x: offsetX, y: offsetY });
+    if (!activeGen || !previewIgm) return;
+    onInsertDocument(previewIgm, activeGen.name, { x: offsetX, y: offsetY });
   };
 
   if (!activeGen) {
@@ -88,11 +139,30 @@ export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
     });
 
   return (
-    <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
-      <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-        <Sparkles className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-        Parametric Generators
+    <section className="space-y-3 rounded-lg border border-[var(--accent-primary)]/40 bg-[var(--bg-panel)] p-3 text-xs shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+          <Sparkles className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+          {onClose ? activeGen.name : 'Parametric Generators'}
+        </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close Generator tool (Esc)"
+            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
+
+      {onClose && (
+        <div className="flex items-center gap-1.5 rounded bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-muted)]">
+          <Crosshair className="h-3 w-3 shrink-0 text-[var(--accent-cyan)]" />
+          <span>Click on 2D canvas to set Insert X/Y (with snap)</span>
+        </div>
+      )}
 
       {/* Generator pills */}
       <div className="flex flex-wrap gap-1">
@@ -125,6 +195,13 @@ export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
       )}
 
       {error && <div className="text-[11px] text-red-400">{error}</div>}
+      {generated?.warnings && generated.warnings.length > 0 && (
+        <div className="space-y-0.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-300">
+          {generated.warnings.map((w, idx) => (
+            <div key={idx}>⚠ {w}</div>
+          ))}
+        </div>
+      )}
 
       {/* Parameter Form */}
       <div className="grid grid-cols-2 gap-2">

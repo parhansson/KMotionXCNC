@@ -1,34 +1,69 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   Box,
   Circle,
+  Crosshair,
   Minus,
   PlusCircle,
   Square,
+  X,
 } from 'lucide-react';
 import type { IgmDocument, IgmTool } from '@kmxcnc/igm';
 import {
-  generatePocketIgm,
+  buildEditablePocketDocument,
   validateParametricPocket,
+  type ContourPocketOptions,
   type ParametricPocketKind,
   type ParametricPocketSpec,
 } from '@kmxcnc/cam-engine';
 import { useCncStore } from '../../context/CncContext';
 
 export interface CadPocketPanelProps {
-  onInsertPocket: (doc: IgmDocument, label: string) => void;
+  /** Inserts an editable 2D pocket layer along with its Level 2 CAM pocket operation. */
+  onInsertPocket: (
+    doc: IgmDocument,
+    label: string,
+    pocketOp: ContourPocketOptions,
+  ) => void;
+  /** Controlled pocket shape kind (synced with toolbar menu). */
+  kind?: ParametricPocketKind;
+  onKindChange?: (kind: ParametricPocketKind) => void;
+  /** Optional center point picked from the 2D canvas. */
+  pickedCenter?: { x: number; y: number; seq: number } | null;
+  /** Live preview callback for rendering a ghost overlay on the 2D canvas. */
+  onPreviewChange?: (doc: IgmDocument | null, center: { x: number; y: number }) => void;
+  /** Optional close handler when shown as a contextual tool panel. */
+  onClose?: () => void;
 }
 
 export const CadPocketPanel: React.FC<CadPocketPanelProps> = ({
   onInsertPocket,
+  kind: controlledKind,
+  onKindChange,
+  pickedCenter,
+  onPreviewChange,
+  onClose,
 }) => {
   const toolTable: IgmTool[] = useCncStore((s) => s.toolTable);
 
-  const [kind, setKind] = useState<ParametricPocketKind>('rect_pocket');
+  const [internalKind, setInternalKind] = useState<ParametricPocketKind>(
+    controlledKind ?? 'rect_pocket',
+  );
+  const kind = controlledKind ?? internalKind;
+  const setKind = (next: ParametricPocketKind) => {
+    setInternalKind(next);
+    onKindChange?.(next);
+  };
   const [centerX, setCenterX] = useState(50);
   const [centerY, setCenterY] = useState(40);
+
+  useEffect(() => {
+    if (!pickedCenter) return;
+    setCenterX(Number(pickedCenter.x.toFixed(3)));
+    setCenterY(Number(pickedCenter.y.toFixed(3)));
+  }, [pickedCenter]);
 
   // Rect pocket
   const [lengthX, setLengthX] = useState(40);
@@ -112,11 +147,52 @@ export const CadPocketPanel: React.FC<CadPocketPanelProps> = ({
   const previewDoc = useMemo(() => {
     if (!validation.valid) return null;
     try {
-      return generatePocketIgm(spec);
+      return buildEditablePocketDocument(spec);
     } catch {
       return null;
     }
   }, [spec, validation.valid]);
+
+  const pocketOp = useMemo<ContourPocketOptions>(
+    () => ({
+      toolDiameter,
+      ...(toolNumber !== undefined ? { toolNumber } : {}),
+      strategy: 'offset',
+      surfaceZ,
+      depth,
+      retractZ,
+      stepDown,
+      stepOverPct,
+      ...(finishAllowance > 0 ? { finishAllowance } : {}),
+      entry: 'plunge',
+      clockwise,
+      feed,
+      plungeFeed,
+    }),
+    [
+      toolDiameter,
+      toolNumber,
+      surfaceZ,
+      depth,
+      retractZ,
+      stepDown,
+      stepOverPct,
+      finishAllowance,
+      clockwise,
+      feed,
+      plungeFeed,
+    ],
+  );
+
+  useEffect(() => {
+    onPreviewChange?.(previewDoc, { x: centerX, y: centerY });
+  }, [previewDoc, centerX, centerY, onPreviewChange]);
+
+  useEffect(() => {
+    return () => {
+      onPreviewChange?.(null, { x: 0, y: 0 });
+    };
+  }, [onPreviewChange]);
 
   const pocketLabel =
     kind === 'rect_pocket'
@@ -127,7 +203,7 @@ export const CadPocketPanel: React.FC<CadPocketPanelProps> = ({
 
   const handleInsert = () => {
     if (!previewDoc) return;
-    onInsertPocket(previewDoc, pocketLabel);
+    onInsertPocket(previewDoc, pocketLabel, pocketOp);
   };
 
   const handleSelectTool = (val: string) => {
@@ -143,30 +219,46 @@ export const CadPocketPanel: React.FC<CadPocketPanelProps> = ({
     }
   };
 
-  const cutCount = useMemo(
+  const contourSegCount = useMemo(
     () =>
       previewDoc
-        ? previewDoc.layers.reduce(
-            (sum, l) => sum + l.segments.filter((s) => s.kind === 'cut').length,
-            0,
-          )
+        ? previewDoc.layers.reduce((sum, l) => sum + l.segments.length, 0)
         : 0,
     [previewDoc],
   );
 
   return (
-    <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
+    <section className="space-y-3 rounded-lg border border-[var(--accent-primary)]/40 bg-[var(--bg-panel)] p-3 text-xs shadow-sm">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
           <Box className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-          Parametric Pocket (2.5D)
+          Editable Pocket (2.5D)
         </span>
-        {cutCount > 0 && (
-          <span className="font-mono-tabular text-[10px] text-[var(--accent-cyan)]">
-            {cutCount} cut segs
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {contourSegCount > 0 && (
+            <span className="font-mono-tabular text-[10px] text-[var(--accent-cyan)]">
+              {contourSegCount} segs
+            </span>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close Pocket tool (Esc)"
+              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
+
+      {onClose && (
+        <div className="flex items-center gap-1.5 rounded bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-muted)]">
+          <Crosshair className="h-3 w-3 shrink-0 text-[var(--accent-cyan)]" />
+          <span>Click on 2D canvas to set Center X/Y (with snap)</span>
+        </div>
+      )}
 
       {/* Pocket Shape Tabs */}
       <div className="grid grid-cols-3 gap-1 rounded bg-[var(--bg-surface)] p-1">
@@ -481,7 +573,7 @@ export const CadPocketPanel: React.FC<CadPocketPanelProps> = ({
         className="btn-workshop w-full !min-h-8 !bg-[var(--accent-primary)] !text-slate-950 !border-transparent font-bold hover:opacity-90 disabled:opacity-40"
       >
         <PlusCircle className="h-4 w-4" />
-        Insert {pocketLabel} into IGM
+        Create {pocketLabel}
       </button>
     </section>
   );

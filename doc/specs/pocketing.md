@@ -15,7 +15,7 @@ Systemet stödjer fickfräsning på två kompletterande nivåer — dels som par
 
 ### Nivå 1 — Parametriska fickor i CAD & CAM *(Implementerad)*
 Utnyttjar befintliga `rect_pocket`-, `circ_pocket`- och `slot`-motorer i `@kmxcnc/cam-engine` via [packages/cam-engine/src/pocket.ts](../../packages/cam-engine/src/pocket.ts) och [CadPocketPanel.tsx](../../apps/web/src/components/cad/CadPocketPanel.tsx):
-* Placera en parametrisk **rektangulär ficka** (bredd, höjd, hörnradie, centrum), **cirkulär ficka** (diameter, centrum) eller **spår/slot** direkt via fliken **Pocket** i CAD & CAM-vyn.
+* Placera en redigerbar parametrisk **rektangulär ficka** (bredd, höjd, hörnradie, centrum), **cirkulär ficka** (diameter, centrum) eller **spår/slot** direkt via **`Pocket ▾`**-menyn i 2D-verktygsraden (med klick-placering, snap och live ghost preview). Formen skapas som ett `IgmShapeObject` i CAD-trädet kopplat till en `CamOperation` (`kind: 'pocket'`) i den ordnade operationslistan, och måtten kan redigeras live i efterhand i Inspectorn.
 * Koppla parametrar för **verktygsdiameter** (förvalt från maskinens verktygstabell), **slutdjup (`Z`)**, **stegdjup (`stepDown`)**, **sidosteg (`stepOver` %)**, **matning**, **dykmatning**, **fräsriktning (med-/motfräsning)** och **finskäretillägg**.
 * **Bevarad semantik (`IgmLayer.semanticCycle`) hela vägen till Post-fliken**:
   * När fickan infogas i IGM sparas både de utvärderade 3D-segmenten (för 2D CAD, 3D-förhandsvisning, Cut Sim och RS274) **och** den semantiska cykeln (`semanticCycle`) på lagret — den sparas med i `.igm.json` och flyttas automatiskt med lagret i 2D CAD och vid `Origin (0,0)`.
@@ -39,7 +39,7 @@ Implementerad i [packages/cam-engine/src/pocket-2d.ts](../../packages/cam-engine
    * **Linjär ramp (`ramp`)**: Sicksack/linjär nedgång längs första segmentet ner till varje Z-pass.
    * **Rakt dyk (`plunge`)**: Vertikal nedgång vid `plungeFeed` för centrumskärande fräsar eller förborrat hål.
 4. **Automatisk formigenkänning för nativa cykler (`detectSemanticPocketCycle`)**:
-   * Om ett Nivå 2-pocketlager består av en enda sluten kontur utan öar som bildar en axelparallell rektangel (skarp eller rundad) eller en helcirkel fäster `applyLayerCamOperations` automatiskt en `semanticCycle` (`rect_pocket` / `circ_pocket`) på lagret, så att Heidenhain och ProtoTRAK emitterar nativa fickcykler även för ritade/importerade former.
+   * Om målgeometrin för en 2.5D-fickoperation består av en enda sluten kontur utan öar som bildar en axelparallell rektangel (skarp eller rundad), en helcirkel eller ett vinklat spår (`slot`) fäster `compileCamOperations` automatiskt en `semanticCycle` (`rect_pocket` / `circ_pocket` / `slot`) på det kompilerade utlagret, så att Heidenhain och ProtoTRAK emitterar nativa fickcykler även för ritade, redigerade eller importerade former.
 5. **Säkerhet, visuell återkoppling & blandade lager**:
    * Varnar när öppna segment saknar sluten kontur eller när verktygsdiametern är för stor för fickan/kanalen.
    * `CadCanvas2D` ritar pocket-lager med halvtransparent cyan fyllnad (med utsparade öar) och `ignore`-lager med streckade referenslinjer.
@@ -49,37 +49,36 @@ Implementerad i [packages/cam-engine/src/pocket-2d.ts](../../packages/cam-engine
 
 ## 2. Integration i CAD & CAM, Presets och `.igm.json`
 
-Per-lager bearbetningsinställningar lagras i `IgmProjectCamSettings.layerOps` (se [packages/igm/src/project.ts](../../packages/igm/src/project.ts)) med typen `LayerCamOperation` från [packages/cam-engine/src/pocket-2d.ts](../../packages/cam-engine/src/pocket-2d.ts):
+Bearbetningsinställningar lagras som en **ordnad lista** `IgmProjectCamSettings.operations` (`CamOperation[]`, se [cad-cam-operations.md](./cad-cam-operations.md) och [packages/igm/src/project.ts](../../packages/igm/src/project.ts)), helt separerad från CAD-lagren:
 
 ```ts
-export interface LayerCamOperation {
-  kind: 'contour' | 'pocket' | 'ignore';
-  contour?: {
-    toolNumber?: number;
-    toolDiameter?: number;
-    feed?: number;
-    clockwise?: boolean;
-    cutSide?: 'on' | 'inside' | 'outside';
-    compMode?: 'cam' | 'controller';
-    cutZ?: number;
-    passCount?: number;
-  };
-  pocket?: ContourPocketOptions;
+export interface CamOperation {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: 'contour' | 'pocket' | 'drill';
+  target:
+    | { type: 'layer'; layerId: string }
+    | { type: 'shapes'; shapeIds: string[] }
+    | { type: 'segments'; segmentIds: string[] };
+  presetId?: string;
+  contour?: CamOperationContourParams;
+  pocket?: CamOperationPocketParams;
 }
 ```
 
-* **Arbetsflöde i CAD-fliken**: I [ImportCamView.tsx](../../apps/web/src/views/ImportCamView.tsx) konfigureras det aktiva lagrets bearbetning (**Contour**, **2.5D Pocket** eller **Ignore (Ref)**) direkt under lagerlistan i **CAD**-fliken — inklusive val av **Mill Cutting Preset** ([packages/cam-engine/src/mill-presets.ts](../../packages/cam-engine/src/mill-presets.ts)) som fyller i skärdata (verktygsdiameter, matning, dykmatning, stegdjup, sidosteg, fräsriktning, finskäretillägg och spindelvarvtal) och kan sparas lokalt i `localStorage`.
-* **Exempel på flerlagerjobb**:
-  * Lager `outer-frame` → **`contour`** (valfritt eget verktyg `T<n>` och matning)
-  * Lager `center-pocket` → **`pocket`** (offset, djup 4 mm, `stepDown` 2 mm, `stepOverPct` 50 %)
-  * Lager `construction` → **`ignore`** (visas streckat i 2D CAD, skickas inte till postprocessorn)
+* **Arbetsflöde i CAD-fliken**: I [ImportCamView.tsx](../../apps/web/src/views/ImportCamView.tsx) och [CamOperationsPanel.tsx](../../apps/web/src/components/cam/CamOperationsPanel.tsx) styrs exakt körordning (`▲ / ▼`), verktyg, skärdata och **Mill Cutting Presets** ([packages/cam-engine/src/mill-presets.ts](../../packages/cam-engine/src/mill-presets.ts)) per operation.
+* **Exempel på flerstegsjobb**:
+  1. `Pocket · Center Pocket` (target: `layer: center-pocket` eller `shape: rect-pocket-40-25`) → `T1 Ø6`, djup `4 mm`, `stepDown 2 mm`
+  2. `Contour · Mounting Holes` (target: `layer: mounting-holes`) → `T2 Ø3`, `inside`
+  3. `Contour · Outer Frame` (target: `layer: outer-frame`) → `T1 Ø6`, `outside` (sist, så biten inte lossnar)
 
 ---
 
 ## 3. Arkitektur & Paketplacering
 
 * **`packages/cam-engine/src/pocket.ts` + `pocket.test.ts`**: Nivå 1 parametriska fickor (`rect_pocket`, `circ_pocket`, `slot`) med bevarad `semanticCycle`.
-* **`packages/cam-engine/src/pocket-2d.ts` + `pocket-2d.test.ts`**: Nivå 2 godtycklig 2.5D-fickfräsning med `clipper2-ts`, ö-detektion och `applyLayerCamOperations`.
+* **`packages/cam-engine/src/pocket-2d.ts` + `pocket-2d.test.ts`**: Nivå 2 godtycklig 2.5D-fickfräsning med `clipper2-ts`, ö-detektion, `detectSemanticPocketCycle` (inkl. `slot`) och `compileCamOperations`.
 * **`packages/cam-engine/src/mill-presets.ts` + `mill-presets.test.ts`**: Zod-validerade skärdata-presets för fräsning (`DEFAULT_MILL_PRESETS`).
 * **`packages/cam-engine/src/post-sdk.ts`**: Stöd i `walkIgmDocument` för blandade 3D-pocketlager och 2D-konturlager.
 * **`apps/web`**: Per-lager bearbetning + Cutting Presets i **CAD**-fliken i [ImportCamView.tsx](../../apps/web/src/views/ImportCamView.tsx), parametriska fickor i [CadPocketPanel.tsx](../../apps/web/src/components/cad/CadPocketPanel.tsx), samt dubbelklick-slingmarkering och pocket/ignore-visualisering i [CadCanvas2D.tsx](../../apps/web/src/components/cad/CadCanvas2D.tsx).

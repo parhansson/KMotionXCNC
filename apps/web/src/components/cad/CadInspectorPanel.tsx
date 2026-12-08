@@ -7,8 +7,9 @@ import {
   RotateCw,
   Ruler,
   Trash2,
+  Unlink,
 } from 'lucide-react';
-import type { IgmDocument } from '@kmxcnc/igm';
+import type { IgmDocument, IgmParametricShape, IgmShapeObject } from '@kmxcnc/igm';
 import {
   findSegmentById,
   getSegmentMetrics,
@@ -34,7 +35,11 @@ export interface CadInspectorPanelProps {
   onScaleSelectionToSize: (widthMm?: number, heightMm?: number, uniform?: boolean) => void;
   onDuplicateSelection: () => void;
   onMoveToLayer: (targetLayerId: string) => void;
-  onCreatePocketLayerFromSelection?: () => void;
+  onCreatePocketOpFromSelection?: () => void;
+  onCreateContourOpFromSelection?: () => void;
+  onUpdateShapeObject?: (shapeId: string, shape: IgmParametricShape) => void;
+  onDetachShapeObject?: (shapeId: string) => void;
+  onSelectShapeSegments?: (shapeId: string) => void;
   onDeleteSelection: () => void;
 }
 
@@ -56,7 +61,11 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onScaleSelectionToSize,
   onDuplicateSelection,
   onMoveToLayer,
-  onCreatePocketLayerFromSelection,
+  onCreatePocketOpFromSelection,
+  onCreateContourOpFromSelection,
+  onUpdateShapeObject,
+  onDetachShapeObject,
+  onSelectShapeSegments,
   onDeleteSelection,
 }) => {
   const singleId = selectedIds.size === 1 ? Array.from(selectedIds)[0]! : null;
@@ -72,6 +81,32 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
     () => (selectedIds.size > 0 ? getSelectionBounds(doc, selectedIds) : null),
     [doc, selectedIds],
   );
+
+  // Detect if all selected segments belong to a single IgmShapeObject
+  const selectedShapeEntry = useMemo<{
+    shapeObj: IgmShapeObject;
+    segmentIds: string[];
+  } | null>(() => {
+    if (selectedIds.size === 0) return null;
+    let foundShapeId: string | null = null;
+    let foundLayer: (typeof doc.layers)[number] | null = null;
+    for (const layer of doc.layers) {
+      for (const seg of layer.segments) {
+        if (!seg.id || !selectedIds.has(seg.id)) continue;
+        if (!seg.shapeId) return null;
+        if (foundShapeId && foundShapeId !== seg.shapeId) return null;
+        foundShapeId = seg.shapeId;
+        foundLayer = layer;
+      }
+    }
+    if (!foundShapeId || !foundLayer?.shapes) return null;
+    const shapeObj = foundLayer.shapes.find((s) => s.id === foundShapeId);
+    if (!shapeObj) return null;
+    const segmentIds = foundLayer.segments
+      .filter((s) => s.shapeId === foundShapeId && s.id)
+      .map((s) => s.id!);
+    return { shapeObj, segmentIds };
+  }, [doc.layers, selectedIds]);
 
   // Line form state
   const [anchor, setAnchor] = useState<LineLengthAnchor>('start');
@@ -119,6 +154,210 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
     }
   }, [selBounds]);
 
+  const renderParametricShapeEditor = () => {
+    if (!selectedShapeEntry || !onUpdateShapeObject) return null;
+    const { shapeObj, segmentIds } = selectedShapeEntry;
+    const shape = shapeObj.shape;
+    const update = (next: IgmParametricShape) =>
+      onUpdateShapeObject(shapeObj.id, next);
+    const allShapeSelected =
+      segmentIds.length > 0 && segmentIds.every((id) => selectedIds.has(id));
+
+    return (
+      <div className="space-y-2 rounded-md border border-cyan-500/35 bg-cyan-500/5 p-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+            <Box className="h-3.5 w-3.5" />
+            {shape.kind === 'rect_pocket'
+              ? 'Editable Rect Shape'
+              : shape.kind === 'circ_pocket'
+                ? 'Editable Circle Shape'
+                : 'Editable Slot Shape'}
+          </span>
+          <div className="flex items-center gap-1">
+            {onSelectShapeSegments && !allShapeSelected && (
+              <button
+                type="button"
+                onClick={() => onSelectShapeSegments(shapeObj.id)}
+                title="Select all segments of this shape"
+                className="btn-workshop !min-h-5 !px-1.5 !text-[10px]"
+              >
+                Select All
+              </button>
+            )}
+            {onDetachShapeObject && (
+              <button
+                type="button"
+                onClick={() => onDetachShapeObject(shapeObj.id)}
+                title="Detach parametric link and edit as free 2D geometry"
+                className="btn-workshop !min-h-5 !px-1.5 !text-[10px] text-[var(--text-muted)]"
+              >
+                <Unlink className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+          <label className="flex flex-col gap-0.5">
+            <span className="text-[10px] text-[var(--text-secondary)]">Center X (mm)</span>
+            <input
+              type="number"
+              step="any"
+              value={Number(shape.centerX.toFixed(3))}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) update({ ...shape, centerX: v });
+              }}
+              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5">
+            <span className="text-[10px] text-[var(--text-secondary)]">Center Y (mm)</span>
+            <input
+              type="number"
+              step="any"
+              value={Number(shape.centerY.toFixed(3))}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) update({ ...shape, centerY: v });
+              }}
+              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+            />
+          </label>
+
+          {shape.kind === 'rect_pocket' && (
+            <>
+              <label className="flex flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-secondary)]">Length X (mm)</span>
+                <input
+                  type="number"
+                  step="any"
+                  min={0.1}
+                  value={Number(shape.lengthX.toFixed(3))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v > 0.05) {
+                      const maxCr = Math.min(v, shape.widthY) / 2;
+                      update({
+                        ...shape,
+                        lengthX: v,
+                        cornerRadius: Math.min(shape.cornerRadius, maxCr),
+                      });
+                    }
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-secondary)]">Width Y (mm)</span>
+                <input
+                  type="number"
+                  step="any"
+                  min={0.1}
+                  value={Number(shape.widthY.toFixed(3))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v > 0.05) {
+                      const maxCr = Math.min(shape.lengthX, v) / 2;
+                      update({
+                        ...shape,
+                        widthY: v,
+                        cornerRadius: Math.min(shape.cornerRadius, maxCr),
+                      });
+                    }
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                />
+              </label>
+              <label className="col-span-2 flex flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-secondary)]">Corner Radius (mm)</span>
+                <input
+                  type="number"
+                  step="any"
+                  min={0}
+                  max={Math.min(shape.lengthX, shape.widthY) / 2}
+                  value={Number(shape.cornerRadius.toFixed(3))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 0) {
+                      const maxCr = Math.min(shape.lengthX, shape.widthY) / 2;
+                      update({ ...shape, cornerRadius: Math.min(v, maxCr) });
+                    }
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                />
+              </label>
+            </>
+          )}
+
+          {shape.kind === 'circ_pocket' && (
+            <label className="col-span-2 flex flex-col gap-0.5">
+              <span className="text-[10px] text-[var(--text-secondary)]">Diameter (mm)</span>
+              <input
+                type="number"
+                step="any"
+                min={0.1}
+                value={Number(shape.diameter.toFixed(3))}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v) && v > 0.05) update({ ...shape, diameter: v });
+                }}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+              />
+            </label>
+          )}
+
+          {shape.kind === 'slot' && (
+            <>
+              <label className="flex flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-secondary)]">Slot Length (mm)</span>
+                <input
+                  type="number"
+                  step="any"
+                  min={0.1}
+                  value={Number(shape.length.toFixed(3))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v > 0.05) update({ ...shape, length: v });
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-secondary)]">Slot Width (mm)</span>
+                <input
+                  type="number"
+                  step="any"
+                  min={0.1}
+                  value={Number(shape.width.toFixed(3))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v > 0.05) update({ ...shape, width: v });
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                />
+              </label>
+              <label className="col-span-2 flex flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-secondary)]">Angle (°)</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={Number(shape.angleDeg.toFixed(2))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) update({ ...shape, angleDeg: v });
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                />
+              </label>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   if (selectedIds.size === 0) {
     return (
       <section className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs text-[var(--text-muted)]">
@@ -126,13 +365,15 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           <Ruler className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
           Geometry Inspector
         </div>
-        <p>Select a line, arc, circle, or box-select geometry in the 2D canvas to inspect or edit exact lengths, radii, and coordinates.</p>
+        <p>Select a shape, line, arc, or circle in the 2D canvas or Geometry tree to edit dimensions, or select an operation in CAM Operations.</p>
       </section>
     );
   }
 
   return (
     <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
+      {renderParametricShapeEditor()}
+
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
           <Ruler className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
@@ -555,15 +796,29 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             </select>
           </label>
         )}
-        {onCreatePocketLayerFromSelection && (
-          <button
-            type="button"
-            onClick={onCreatePocketLayerFromSelection}
-            className="btn-workshop w-full !min-h-7 !border-cyan-500/40 !bg-cyan-500/10 !text-[11px] !text-cyan-300 hover:!bg-cyan-500/20"
-          >
-            <Box className="h-3.5 w-3.5" />
-            Move Selection to New 2.5D Pocket Layer
-          </button>
+        {(onCreatePocketOpFromSelection || onCreateContourOpFromSelection) && (
+          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+            {onCreatePocketOpFromSelection && (
+              <button
+                type="button"
+                onClick={onCreatePocketOpFromSelection}
+                className="btn-workshop !min-h-7 !border-cyan-500/40 !bg-cyan-500/10 !text-[11px] !text-cyan-300 hover:!bg-cyan-500/20"
+              >
+                <Box className="h-3.5 w-3.5" />
+                + Pocket Op
+              </button>
+            )}
+            {onCreateContourOpFromSelection && (
+              <button
+                type="button"
+                onClick={onCreateContourOpFromSelection}
+                className="btn-workshop !min-h-7 !border-amber-500/40 !bg-amber-500/10 !text-[11px] !text-amber-300 hover:!bg-amber-500/20"
+              >
+                <Ruler className="h-3.5 w-3.5" />
+                + Contour Op
+              </button>
+            )}
+          </div>
         )}
       </div>
     </section>

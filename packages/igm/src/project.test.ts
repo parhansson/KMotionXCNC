@@ -49,6 +49,20 @@ describe('IGM project serialization & segment IDs', () => {
       id: 'cuts',
       name: 'Cuts',
       visible: true,
+      shapes: [
+        {
+          id: 'shape-1',
+          name: 'Rect Pocket 40×25',
+          shape: {
+            kind: 'rect_pocket',
+            centerX: 50,
+            centerY: 40,
+            lengthX: 40,
+            widthY: 25,
+            cornerRadius: 4,
+          },
+        },
+      ],
       segments: [
         {
           type: 'arc',
@@ -59,6 +73,7 @@ describe('IGM project serialization & segment IDs', () => {
           clockwise: false,
           plane: 'G17',
           layer: 'cuts',
+          shapeId: 'shape-1',
         },
       ],
     });
@@ -69,6 +84,16 @@ describe('IGM project serialization & segment IDs', () => {
       cam: {
         selectedPostId: 'mill',
         postParamsById: { mill: { feedRate: 600, cutZ: -3 } },
+        operations: [
+          {
+            id: 'op-1',
+            name: 'Rect Pocket 40×25',
+            enabled: true,
+            kind: 'pocket',
+            target: { type: 'shapes', shapeIds: ['shape-1'] },
+            pocket: { toolDiameter: 6, depth: 6, stepDown: 2, stepOverPct: 50 },
+          },
+        ],
         optimize: { translateToOrigin: false, joinAdjacent: true, shortestPath: true },
       },
     });
@@ -78,6 +103,18 @@ describe('IGM project serialization & segment IDs', () => {
     expect(loaded.name).toBe('bracket-v2');
     expect(loaded.document.layers).toHaveLength(1);
     expect(loaded.document.layers[0]!.segments[0]!.id).toBeTruthy();
+    expect(loaded.document.layers[0]!.segments[0]!.shapeId).toBe('shape-1');
+    expect(loaded.document.layers[0]!.shapes).toHaveLength(1);
+    expect(loaded.document.layers[0]!.shapes![0]!.shape).toEqual({
+      kind: 'rect_pocket',
+      centerX: 50,
+      centerY: 40,
+      lengthX: 40,
+      widthY: 25,
+      cornerRadius: 4,
+    });
+    expect(loaded.cam?.operations).toHaveLength(1);
+    expect(loaded.cam?.operations![0]!.kind).toBe('pocket');
     expect(loaded.cam?.selectedPostId).toBe('mill');
     expect(loaded.cam?.postParamsById?.mill?.feedRate).toBe(600);
   });

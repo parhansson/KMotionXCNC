@@ -3,6 +3,7 @@ import { createEmptyDocument } from '@kmxcnc/igm';
 import {
   DEFAULT_SNAP_OPTIONS,
   addSegmentsToLayer,
+  addShapeToLayer,
   applyOrthoConstraint,
   canRedo,
   canUndo,
@@ -12,6 +13,8 @@ import {
   createLineSegment,
   createRectSegments,
   deleteSegments,
+  deleteShapeObject,
+  detachShapeObject,
   duplicateSegments,
   findConnectedContourIds,
   findSegmentById,
@@ -31,6 +34,7 @@ import {
   setLineAngle,
   setLineLength,
   undoHistory,
+  updateShapeObject,
 } from './index';
 
 describe('@kmxcnc/cad-editor', () => {
@@ -186,5 +190,61 @@ describe('@kmxcnc/cad-editor', () => {
     expect(canRedo(h)).toBe(true);
     h = redoHistory(h);
     expect(h.present).toBe(3);
+  });
+
+  it('keeps IgmShapeObject in sync on add, move, update, detach, and delete', () => {
+    const circle = createCircleSegment({ x: 20, y: 30 }, 10, 'features');
+    const added = addShapeToLayer(
+      createEmptyDocument(false),
+      'features',
+      {
+        id: 'shape-1',
+        name: 'Circ Pocket Ø20',
+        shape: { kind: 'circ_pocket', centerX: 20, centerY: 30, diameter: 20 },
+      },
+      [circle],
+      'Features',
+    );
+    let doc = added.doc;
+    expect(doc.layers[0]!.shapes).toHaveLength(1);
+    expect(doc.layers[0]!.segments[0]!.shapeId).toBe('shape-1');
+
+    // Moving all segments of shape-1 shifts its shape center
+    doc = moveSegments(doc, new Set(added.segmentIds), 15, -5);
+    expect(doc.layers[0]!.shapes![0]!.shape).toEqual({
+      kind: 'circ_pocket',
+      centerX: 35,
+      centerY: 25,
+      diameter: 20,
+    });
+
+    // Updating shape-1 regenerates its segments & name
+    const bigger = createCircleSegment({ x: 35, y: 25 }, 20, 'features');
+    const updated = updateShapeObject(
+      doc,
+      'shape-1',
+      { kind: 'circ_pocket', centerX: 35, centerY: 25, diameter: 40 },
+      [bigger],
+      'Circ Pocket Ø40',
+    );
+    expect(updated.segmentIds).toHaveLength(1);
+    expect(updated.doc.layers[0]!.shapes![0]!.name).toBe('Circ Pocket Ø40');
+    expect(updated.doc.layers[0]!.shapes![0]!.shape).toEqual({
+      kind: 'circ_pocket',
+      centerX: 35,
+      centerY: 25,
+      diameter: 40,
+    });
+
+    // Detaching removes shape metadata while keeping geometry
+    const detached = detachShapeObject(updated.doc, 'shape-1');
+    expect(detached.layers[0]!.shapes).toBeUndefined();
+    expect(detached.layers[0]!.segments).toHaveLength(1);
+    expect(detached.layers[0]!.segments[0]!.shapeId).toBeUndefined();
+
+    // Deleting shape removes both shape metadata and its segments
+    const deleted = deleteShapeObject(updated.doc, 'shape-1');
+    expect(deleted.layers[0]!.shapes).toBeUndefined();
+    expect(deleted.layers[0]!.segments).toHaveLength(0);
   });
 });

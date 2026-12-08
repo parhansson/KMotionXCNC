@@ -77,16 +77,24 @@ För att kunna spara sitt arbete och fortsätta senare serialiseras ett **`IgmPr
     "jobDefaults": { "safeZ": 5, "cutZ": -3, "passCount": 2, "feedRate": 600, "plungeFeedRate": 120, "spindleSpeed": 12000 },
     "postParamsById": { "mill": { "supportArcs": true, "unit": "mm" } },
     "layerPresetIds": {},
-    "layerOps": {
-      "outer-frame": {
-        "kind": "contour",
-        "contour": { "cutSide": "outside", "compMode": "controller", "toolNumber": 1, "cutZ": -4, "passCount": 2 }
-      },
-      "center-pocket": {
+    "operations": [
+      {
+        "id": "op-center-pocket",
+        "name": "Center Pocket",
+        "enabled": true,
         "kind": "pocket",
+        "target": { "type": "layer", "layerId": "center-pocket" },
         "pocket": { "toolDiameter": 6, "strategy": "offset", "depth": 4, "stepDown": 2, "stepOverPct": 50 }
+      },
+      {
+        "id": "op-outer-frame",
+        "name": "Outer Frame",
+        "enabled": true,
+        "kind": "contour",
+        "target": { "type": "layer", "layerId": "outer-frame" },
+        "contour": { "cutSide": "outside", "compMode": "controller", "toolNumber": 1, "cutZ": -4, "passCount": 2 }
       }
-    },
+    ],
     "optimize": { "scale": 1, "translateToOrigin": false, "joinAdjacent": true, "shortestPath": true }
   }
 }

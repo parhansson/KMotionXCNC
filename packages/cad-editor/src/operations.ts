@@ -6,7 +6,9 @@ import {
   type Bounds8,
   type IgmDocument,
   type IgmLayer,
+  type IgmParametricShape,
   type IgmSegment,
+  type IgmShapeObject,
   type LineSegment,
 } from '@kmxcnc/igm';
 import type { LineLengthAnchor, Point2D } from './types';
@@ -161,7 +163,22 @@ export function deleteSegments(
   segmentIds: ReadonlySet<string>,
 ): IgmDocument {
   if (segmentIds.size === 0) return doc;
-  return mapSegments(doc, (seg) => (seg.id && segmentIds.has(seg.id) ? null : seg));
+  const layers = doc.layers.map((layer) => {
+    const remaining = layer.segments.filter((seg) => !(seg.id && segmentIds.has(seg.id)));
+    if (remaining.length === layer.segments.length) return layer;
+    if (!layer.shapes || layer.shapes.length === 0) {
+      return { ...layer, segments: remaining };
+    }
+    const remainingShapeIds = new Set(remaining.map((s) => s.shapeId).filter(Boolean));
+    const nextShapes = layer.shapes.filter((sh) => remainingShapeIds.has(sh.id));
+    const { shapes: _old, ...rest } = layer;
+    return {
+      ...rest,
+      ...(nextShapes.length > 0 ? { shapes: nextShapes } : {}),
+      segments: remaining,
+    };
+  });
+  return rebuildDoc(doc, layers);
 }
 
 export function moveSegmentsToLayer(
@@ -419,11 +436,50 @@ export function moveSegments(
         nextCycle = undefined;
       }
     }
-    const { semanticCycle: _old, ...rest } = layer;
+    let nextShapes = layer.shapes;
+    let finalSegments = segments;
+    if (nextShapes && nextShapes.length > 0) {
+      const detachedIds = new Set<string>();
+      const updatedShapes: IgmShapeObject[] = [];
+      for (const sh of nextShapes) {
+        let total = 0;
+        let moved = 0;
+        for (const seg of layer.segments) {
+          if (seg.shapeId !== sh.id) continue;
+          total++;
+          if (seg.id && segmentIds.has(seg.id)) moved++;
+        }
+        if (moved === 0) {
+          updatedShapes.push(sh);
+        } else if (moved === total) {
+          updatedShapes.push({
+            ...sh,
+            shape: {
+              ...sh.shape,
+              centerX: sh.shape.centerX + dx,
+              centerY: sh.shape.centerY + dy,
+            },
+          });
+        } else {
+          // Partial move breaks parametric shape correspondence; detach shape
+          detachedIds.add(sh.id);
+        }
+      }
+      nextShapes = updatedShapes.length > 0 ? updatedShapes : undefined;
+      if (detachedIds.size > 0) {
+        finalSegments = segments.map((s) => {
+          if (!s.shapeId || !detachedIds.has(s.shapeId)) return s;
+          const { shapeId: _drop, ...segRest } = s;
+          return segRest;
+        });
+      }
+    }
+    const { semanticCycle: _old, shapes: _oldShapes, ...rest } = layer;
     return {
       ...rest,
       ...(nextCycle ? { semanticCycle: nextCycle } : {}),
-      segments,
+      ...(nextShapes ? { shapes: nextShapes } : {}),
+      segments: finalSegments,
     };
   });
   return rebuildDoc(doc, layers);
@@ -659,9 +715,21 @@ export function mergeDocumentInto(
               : nextCycle.centerY,
         };
       }
+      const nextShapes = layer.shapes?.map((sh) => ({
+        ...sh,
+        shape:
+          dx !== 0 || dy !== 0
+            ? {
+                ...sh.shape,
+                centerX: sh.shape.centerX + dx,
+                centerY: sh.shape.centerY + dy,
+              }
+            : { ...sh.shape },
+      }));
       return {
         ...layer,
         ...(nextCycle ? { semanticCycle: nextCycle } : {}),
+        ...(nextShapes && nextShapes.length > 0 ? { shapes: nextShapes } : {}),
         id: layerId,
         name: prefix ? `${prefix} · ${baseName}` : baseName,
         segments,
@@ -670,4 +738,129 @@ export function mergeDocumentInto(
 
   const merged = ensureSegmentIds(rebuildDoc(target, [...target.layers, ...newLayers]));
   return { doc: merged, addedSegmentIds, addedLayerIds };
+}
+
+/**
+ * Adds a named editable parametric shape object (`IgmShapeObject`) and its
+ * `shapeId`-tagged contour segments to `layerId` (creating the layer if needed).
+ */
+export function addShapeToLayer(
+  doc: IgmDocument,
+  layerId: string,
+  shapeObj: IgmShapeObject,
+  segments: readonly IgmSegment[],
+  layerName?: string,
+): { doc: IgmDocument; shapeId: string; segmentIds: string[] } {
+  const withLayer = ensureLayer(doc, layerId, layerName);
+  const existingShapeIds = new Set(
+    withLayer.layers.flatMap((l) => (l.shapes ?? []).map((s) => s.id)),
+  );
+  let shapeId = shapeObj.id;
+  let suffix = 2;
+  while (existingShapeIds.has(shapeId)) {
+    shapeId = `${shapeObj.id}-${suffix++}`;
+  }
+
+  const segmentIds: string[] = [];
+  const stamped = segments.map((seg) => {
+    const id = createSegmentId('shp');
+    segmentIds.push(id);
+    return { ...seg, id, layer: layerId, shapeId };
+  });
+
+  const nextObj: IgmShapeObject = {
+    id: shapeId,
+    name: shapeObj.name,
+    shape: { ...shapeObj.shape },
+  };
+
+  const layers = withLayer.layers.map((layer) => {
+    if (layer.id !== layerId) return layer;
+    return {
+      ...layer,
+      shapes: [...(layer.shapes ?? []), nextObj],
+      segments: [...layer.segments, ...stamped],
+    };
+  });
+
+  return {
+    doc: ensureSegmentIds(rebuildDoc(withLayer, layers)),
+    shapeId,
+    segmentIds,
+  };
+}
+
+/**
+ * Updates an existing `IgmShapeObject` in-place by `shapeId`, regenerating only
+ * the segments owned by that shape while leaving all other geometry on the layer untouched.
+ */
+export function updateShapeObject(
+  doc: IgmDocument,
+  shapeId: string,
+  shape: IgmParametricShape,
+  segments: readonly IgmSegment[],
+  nextName?: string,
+): { doc: IgmDocument; segmentIds: string[] } {
+  const segmentIds: string[] = [];
+  const layers = doc.layers.map((layer) => {
+    if (!layer.shapes?.some((s) => s.id === shapeId)) return layer;
+    const keptSegments = layer.segments.filter((seg) => seg.shapeId !== shapeId);
+    const stamped = segments.map((seg) => {
+      const id = createSegmentId('shp');
+      segmentIds.push(id);
+      return { ...seg, id, layer: layer.id, shapeId };
+    });
+    const nextShapes = layer.shapes.map((sh) =>
+      sh.id === shapeId
+        ? { ...sh, ...(nextName ? { name: nextName } : {}), shape: { ...shape } }
+        : sh,
+    );
+    return {
+      ...layer,
+      shapes: nextShapes,
+      segments: [...keptSegments, ...stamped],
+    };
+  });
+  return { doc: ensureSegmentIds(rebuildDoc(doc, layers)), segmentIds };
+}
+
+/**
+ * Detaches an `IgmShapeObject` so its segments remain as free 2D geometry
+ * without parametric regeneration.
+ */
+export function detachShapeObject(doc: IgmDocument, shapeId: string): IgmDocument {
+  const layers = doc.layers.map((layer) => {
+    if (!layer.shapes?.some((s) => s.id === shapeId)) return layer;
+    const nextShapes = layer.shapes.filter((s) => s.id !== shapeId);
+    const nextSegments = layer.segments.map((seg) => {
+      if (seg.shapeId !== shapeId) return seg;
+      const { shapeId: _drop, ...restSeg } = seg;
+      return restSeg;
+    });
+    const { shapes: _old, ...rest } = layer;
+    return {
+      ...rest,
+      ...(nextShapes.length > 0 ? { shapes: nextShapes } : {}),
+      segments: nextSegments,
+    };
+  });
+  return rebuildDoc(doc, layers);
+}
+
+/**
+ * Deletes an `IgmShapeObject` and all segments owned by it.
+ */
+export function deleteShapeObject(doc: IgmDocument, shapeId: string): IgmDocument {
+  const layers = doc.layers.map((layer) => {
+    if (!layer.shapes?.some((s) => s.id === shapeId)) return layer;
+    const nextShapes = layer.shapes.filter((s) => s.id !== shapeId);
+    const nextSegments = layer.segments.filter((seg) => seg.shapeId !== shapeId);
+    const { shapes: _old, ...rest } = layer;
+    return {
+      ...rest,
+      ...(nextShapes.length > 0 ? { shapes: nextShapes } : {}),
+      segments: nextSegments,
+    };
+  });
+  return rebuildDoc(doc, layers);
 }

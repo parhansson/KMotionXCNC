@@ -11,6 +11,9 @@ import {
   ensureSegmentIds,
   getArcGeometry,
   type ArcSegment,
+  type CamOperation,
+  type CamOperationContourParams,
+  type CamOperationTarget,
   type IgmCycleSpec,
   type IgmDocument,
   type IgmLayer,
@@ -517,31 +520,43 @@ export function generateContourPocket(
   return { segments: out, warnings, loopCount, islandCount };
 }
 
-/**
- * Applies per-layer 2.5D CAM operations (`pocket` / `ignore` / `contour`) to an IgmDocument,
- * returning a new document where pocket layers are replaced with their 3D clearing toolpaths
- * and contour layers receive any configured feed/tool overrides.
- */
 export type ContourCutSide = 'on' | 'inside' | 'outside';
 export type ContourCompMode = 'cam' | 'controller';
 
-export interface LayerCamOperation {
-  kind: 'contour' | 'pocket' | 'ignore';
-  contour?: {
-    toolNumber?: number;
-    toolDiameter?: number;
-    feed?: number;
-    clockwise?: boolean;
-    /** Which side of the contour to cut: 'on' (center, default), 'inside', or 'outside'. */
-    cutSide?: ContourCutSide;
-    /** Compensation strategy when cutSide !== 'on': 'cam' (offset path) or 'controller' (G41/G42, RL/RR, TC1/TC2). */
-    compMode?: ContourCompMode;
-    /** Optional per-layer cut Z override (mm, e.g. -3). Inherits job default cutZ when omitted. */
-    cutZ?: number;
-    /** Optional per-layer pass count override. Inherits job default passCount when omitted. */
-    passCount?: number;
-  };
-  pocket?: ContourPocketOptions;
+/**
+ * Resolves a `CamOperationTarget` (`layer`, `shapes`, or `segments`) against
+ * the visible CAD layers of `doc`, returning the matching 2D segments.
+ */
+export function resolveOperationSegments(
+  doc: IgmDocument,
+  target: CamOperationTarget,
+): IgmSegment[] {
+  if (target.type === 'layer') {
+    const layer = doc.layers.find((l) => l.id === target.layerId && l.visible);
+    return layer ? [...layer.segments] : [];
+  }
+  if (target.type === 'shapes') {
+    const idSet = new Set(target.shapeIds);
+    if (idSet.size === 0) return [];
+    const out: IgmSegment[] = [];
+    for (const layer of doc.layers) {
+      if (!layer.visible) continue;
+      for (const seg of layer.segments) {
+        if (seg.shapeId && idSet.has(seg.shapeId)) out.push(seg);
+      }
+    }
+    return out;
+  }
+  const segSet = new Set(target.segmentIds);
+  if (segSet.size === 0) return [];
+  const out: IgmSegment[] = [];
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    for (const seg of layer.segments) {
+      if (seg.id && segSet.has(seg.id)) out.push(seg);
+    }
+  }
+  return out;
 }
 
 const SHAPE_DETECT_TOL = 1e-2;
@@ -600,13 +615,99 @@ export function detectSemanticPocketCycle(
     });
   }
 
-  // 2. Axis-aligned sharp rectangle (4 lines) or rounded rectangle (4 lines + 4 quarter arcs)
+  // 2. Stadium / Slot (2 parallel lines + 2 equal-radius semicircles)
   const lines: LineSegment[] = [];
   const arcs: ArcSegment[] = [];
   for (const s of segments) {
     if (s.type === 'line') lines.push(s);
     else if (s.type === 'arc') arcs.push(s);
   }
+
+  if (lines.length === 2 && arcs.length === 2) {
+    const [a0, a1] = [arcs[0]!, arcs[1]!];
+    if (a0.plane === 'G17' && a1.plane === 'G17') {
+      const g0 = getArcGeometry(a0);
+      const g1 = getArcGeometry(a1);
+      const r0 = g0.radius;
+      const r1 = g1.radius;
+      const semiTol = 0.02; // rad (~1.1 deg)
+      if (
+        r0 > SHAPE_DETECT_TOL &&
+        Math.abs(r0 - r1) <= SHAPE_DETECT_TOL &&
+        Math.abs(Math.abs(g0.sweep) - Math.PI) <= semiTol &&
+        Math.abs(Math.abs(g1.sweep) - Math.PI) <= semiTol
+      ) {
+        const dxC = a1.center.x - a0.center.x;
+        const dyC = a1.center.y - a0.center.y;
+        const centerDist = Math.hypot(dxC, dyC);
+        if (centerDist > SHAPE_DETECT_TOL) {
+          const ux = dxC / centerDist;
+          const uy = dyC / centerDist;
+          const nx = -uy;
+          const ny = ux;
+          const r = (r0 + r1) / 2;
+          const midX = (a0.center.x + a1.center.x) / 2;
+          const midY = (a0.center.y + a1.center.y) / 2;
+
+          let linesValid = true;
+          const signedOffsets: number[] = [];
+          for (const l of lines) {
+            const ldx = l.end.x - l.start.x;
+            const ldy = l.end.y - l.start.y;
+            const lLen = Math.hypot(ldx, ldy);
+            if (Math.abs(lLen - centerDist) > SHAPE_DETECT_TOL) {
+              linesValid = false;
+              break;
+            }
+            // Check parallel to centerline
+            const cross = Math.abs((ldx * uy - ldy * ux) / lLen);
+            if (cross > 0.01) {
+              linesValid = false;
+              break;
+            }
+            const offStart = (l.start.x - midX) * nx + (l.start.y - midY) * ny;
+            const offEnd = (l.end.x - midX) * nx + (l.end.y - midY) * ny;
+            if (
+              Math.abs(Math.abs(offStart) - r) > SHAPE_DETECT_TOL ||
+              Math.abs(offStart - offEnd) > SHAPE_DETECT_TOL
+            ) {
+              linesValid = false;
+              break;
+            }
+            signedOffsets.push(offStart);
+          }
+
+          if (
+            linesValid &&
+            signedOffsets.length === 2 &&
+            signedOffsets[0]! * signedOffsets[1]! < 0
+          ) {
+            const width = r * 2;
+            const length = centerDist + width;
+            if (width >= toolD + finish * 2 - SHAPE_DETECT_TOL) {
+              let angleDeg = (Math.atan2(dyC, dxC) * 180) / Math.PI;
+              // Normalize to (-90, 90] for canonical slot orientation
+              if (angleDeg <= -90) angleDeg += 180;
+              else if (angleDeg > 90) angleDeg -= 180;
+              if (Math.abs(angleDeg) < 1e-6) angleDeg = 0;
+              return pocketSpecToCycle({
+                ...base,
+                kind: 'slot',
+                centerX: midX,
+                centerY: midY,
+                length,
+                width,
+                angleDeg,
+              });
+            }
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  // 3. Axis-aligned sharp rectangle (4 lines) or rounded rectangle (4 lines + 4 quarter arcs)
   if (lines.length !== 4 || (arcs.length !== 0 && arcs.length !== 4)) {
     return undefined;
   }
@@ -803,7 +904,7 @@ function orientContourSegments(segments: readonly IgmSegment[], wantCCW: boolean
 
 function applyContourLayerOp(
   layer: IgmLayer,
-  contour: NonNullable<LayerCamOperation['contour']>,
+  contour: CamOperationContourParams,
 ): { layer: IgmLayer; warnings: string[] } {
   const warnings: string[] = [];
   const feedOverride = contour.feed && contour.feed > 0 ? contour.feed : undefined;
@@ -960,38 +1061,66 @@ export interface CamJobDefaults {
   spindleSpeed?: number;
 }
 
-export function applyLayerCamOperations(
+export interface CompileCamOperationsResult {
+  document: IgmDocument;
+  warnings: string[];
+  warningsByOpId: Record<string, string[]>;
+}
+
+/**
+ * Compiles an ordered list of `CamOperation`s against a CAD `IgmDocument`,
+ * emitting one evaluated `IgmLayer` per enabled operation in exact execution order.
+ *
+ * The resulting `IgmDocument` is directly consumable by all postprocessors
+ * (RS274, Heidenhain, ProtoTRAK, Laser), 3D Toolpath Preview, and Cut Sim.
+ */
+export function compileCamOperations(
   doc: IgmDocument,
-  layerOps: Record<string, LayerCamOperation | undefined>,
+  operations: readonly CamOperation[],
   jobDefaults?: CamJobDefaults,
-): { document: IgmDocument; warnings: string[] } {
+): CompileCamOperationsResult {
   const warnings: string[] = [];
+  const warningsByOpId: Record<string, string[]> = {};
   let anyPocket = false;
   const outLayers: IgmLayer[] = [];
 
-  for (const layer of doc.layers) {
-    if (!layer.visible) continue;
-    const op = layerOps[layer.id];
-    if (op?.kind === 'ignore') continue;
+  const pushWarning = (opId: string, opName: string, msg: string) => {
+    const formatted = `[${opName}] ${msg}`;
+    warnings.push(formatted);
+    (warningsByOpId[opId] ??= []).push(msg);
+  };
 
-    if (op?.kind === 'pocket' && op.pocket) {
+  for (const op of operations) {
+    if (!op.enabled) continue;
+    const opName = op.name || op.id;
+    const targetSegments = resolveOperationSegments(doc, op.target);
+
+    if (targetSegments.length === 0) {
+      pushWarning(op.id, opName, 'Target has no visible geometry.');
+      continue;
+    }
+
+    if (op.kind === 'pocket' && op.pocket) {
       const pocketOpts: ContourPocketOptions = {
         ...op.pocket,
         ...(op.pocket.retractZ === undefined && jobDefaults?.safeZ !== undefined
           ? { retractZ: jobDefaults.safeZ }
           : {}),
       };
-      const res = generateContourPocket(layer.segments, pocketOpts, layer.id);
-      warnings.push(...res.warnings.map((w) => `[${layer.name || layer.id}] ${w}`));
+      const res = generateContourPocket(targetSegments, pocketOpts, op.id);
+      for (const w of res.warnings) {
+        pushWarning(op.id, opName, w);
+      }
       if (res.segments.length > 0) {
         anyPocket = true;
         const detectedCycle =
           res.islandCount === 0 && res.loopCount === 1
-            ? detectSemanticPocketCycle(layer.segments, pocketOpts)
+            ? detectSemanticPocketCycle(targetSegments, pocketOpts)
             : undefined;
-        const { semanticCycle: _drop, ...rest } = layer;
         outLayers.push({
-          ...rest,
+          id: op.id,
+          name: opName,
+          visible: true,
           ...(detectedCycle ? { semanticCycle: detectedCycle } : {}),
           segments: res.segments,
         });
@@ -999,8 +1128,15 @@ export function applyLayerCamOperations(
       continue;
     }
 
+    // Contour (or drill fallback)
+    const baseLayer: IgmLayer = {
+      id: op.id,
+      name: opName,
+      visible: true,
+      segments: targetSegments.map((s) => ({ ...s, layer: op.id })),
+    };
+
     if (
-      op?.kind === 'contour' &&
       op.contour &&
       (op.contour.feed ||
         op.contour.toolNumber ||
@@ -1008,13 +1144,16 @@ export function applyLayerCamOperations(
         op.contour.passCount !== undefined ||
         (op.contour.cutSide && op.contour.cutSide !== 'on'))
     ) {
-      const res = applyContourLayerOp(layer, op.contour);
-      warnings.push(...res.warnings);
+      const res = applyContourLayerOp(baseLayer, op.contour);
+      for (const w of res.warnings) {
+        warnings.push(w);
+        (warningsByOpId[op.id] ??= []).push(w);
+      }
       outLayers.push(res.layer);
       continue;
     }
 
-    outLayers.push(layer);
+    outLayers.push(baseLayer);
   }
 
   const nextDoc: IgmDocument = {
@@ -1027,5 +1166,6 @@ export function applyLayerCamOperations(
   return {
     document: ensureSegmentIds(nextDoc),
     warnings,
+    warningsByOpId,
   };
 }

@@ -33,12 +33,16 @@ describe('cam-workspace-storage', () => {
       cam: {
         selectedPostId: 'mill',
         postParamsById: { mill: { cutZ: -3, feedRate: 800 } },
-        layerOps: {
-          'layer-1': {
+        operations: [
+          {
+            id: 'op-1',
+            name: 'Outline Pocket',
+            enabled: true,
             kind: 'pocket',
+            target: { type: 'layer', layerId: 'layer-1' },
             pocket: { toolDiameter: 6, depth: 3 },
           },
-        },
+        ],
         optimize: {
           scale: 1,
           translateToOrigin: true,
@@ -62,7 +66,7 @@ describe('cam-workspace-storage', () => {
     expect(restored!.project.document.layers).toHaveLength(1);
     expect(restored!.project.document.layers[0]?.segments).toHaveLength(1);
     expect(restored!.project.cam?.selectedPostId).toBe('mill');
-    expect(restored!.project.cam?.layerOps?.['layer-1']?.kind).toBe('pocket');
+    expect(restored!.project.cam?.operations?.[0]?.kind).toBe('pocket');
     expect(restored!.project.cam?.optimize?.translateToOrigin).toBe(true);
     expect(restored!.ui).toEqual({
       sidebarTab: 'cam',

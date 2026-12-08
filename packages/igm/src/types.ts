@@ -95,6 +95,8 @@ export interface LineSegment {
   /** Optional cutter compensation tool/offset number (`G41 D<n>` / `G42 D<n>`). */
   compToolNumber?: number;
   layer: string;
+  /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
+  shapeId?: string;
   sourceRef?: SourceRef;
 }
 
@@ -118,10 +120,42 @@ export interface ArcSegment {
   /** Optional cutter compensation tool/offset number (`G41 D<n>` / `G42 D<n>`). */
   compToolNumber?: number;
   layer: string;
+  /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
+  shapeId?: string;
   sourceRef?: SourceRef;
 }
 
 export type IgmSegment = LineSegment | ArcSegment;
+
+export type IgmParametricShape =
+  | {
+      kind: 'rect_pocket';
+      centerX: number;
+      centerY: number;
+      lengthX: number;
+      widthY: number;
+      cornerRadius: number;
+    }
+  | {
+      kind: 'circ_pocket';
+      centerX: number;
+      centerY: number;
+      diameter: number;
+    }
+  | {
+      kind: 'slot';
+      centerX: number;
+      centerY: number;
+      length: number;
+      width: number;
+      angleDeg: number;
+    };
+
+export interface IgmShapeObject {
+  id: string;
+  name: string;
+  shape: IgmParametricShape;
+}
 
 export interface IgmLayer {
   id: string;
@@ -129,13 +163,18 @@ export interface IgmLayer {
   visible: boolean;
   color?: string;
   segments: IgmSegment[];
-  /** Optional per-layer target cut Z (mm) overriding job/post default cutZ for 2D contour layers. */
+  /** Optional per-layer target cut Z (mm) emitted on compiled CAM output layers. */
   cutZ?: number;
-  /** Optional per-layer pass count overriding job/post default passCount for 2D contour layers. */
+  /** Optional per-layer pass count emitted on compiled CAM output layers. */
   passCount?: number;
   /**
+   * Named editable parametric 2D objects (e.g. rounded rect, circle, angled slot)
+   * grouped on this CAD layer. Their segments reference `shape.id` via `segment.shapeId`.
+   */
+  shapes?: IgmShapeObject[];
+  /**
    * Optional semantic machining cycle (e.g. `rect_pocket`, `circ_pocket`, `slot`)
-   * preserved alongside the evaluated segments so dialect postprocessors (Heidenhain,
+   * preserved on compiled CAM layers so dialect postprocessors (Heidenhain,
    * ProtoTRAK) can emit native cycles when supported by the target controller flavour.
    */
   semanticCycle?: IgmCycleSpec;

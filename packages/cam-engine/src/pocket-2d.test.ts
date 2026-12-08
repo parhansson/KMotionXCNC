@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyDocument, type IgmSegment } from '@kmxcnc/igm';
 import {
-  applyLayerCamOperations,
+  compileCamOperations,
   extractClosedLoops,
   generateContourPocket,
 } from './pocket-2d';
+import {
+  buildEditablePocketDocument,
+  buildParametricPocketContour,
+} from './pocket';
 
 function makeRectSegments(
   x0: number,
@@ -114,7 +118,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     expect(tooBig.warnings.some((w) => w.includes('too large'))).toBe(true);
   });
 
-  it('applies per-layer CAM operations (pocket, contour, ignore) cleanly', () => {
+  it('compiles ordered CAM operations (pocket, contour, disabled) cleanly', () => {
     const doc = createEmptyDocument(false);
     doc.layers.push(
       { id: 'outline', name: 'Outline', visible: true, segments: makeRectSegments(0, 0, 100, 80, 'outline') },
@@ -122,18 +126,38 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       { id: 'notes', name: 'Notes', visible: true, segments: makeRectSegments(0, 0, 5, 5, 'notes') },
     );
 
-    const { document: out, warnings } = applyLayerCamOperations(doc, {
-      outline: { kind: 'contour' },
-      cavity: { kind: 'pocket', pocket: { toolDiameter: 6, depth: 3, stepDown: 1.5 } },
-      notes: { kind: 'ignore' },
-    });
+    const { document: out, warnings } = compileCamOperations(doc, [
+      {
+        id: 'op-cavity',
+        name: 'Cavity Pocket',
+        enabled: true,
+        kind: 'pocket',
+        target: { type: 'layer', layerId: 'cavity' },
+        pocket: { toolDiameter: 6, depth: 3, stepDown: 1.5 },
+      },
+      {
+        id: 'op-outline',
+        name: 'Outer Contour',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'outline' },
+      },
+      {
+        id: 'op-notes',
+        name: 'Disabled Notes',
+        enabled: false,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'notes' },
+      },
+    ]);
 
     expect(warnings).toHaveLength(0);
     expect(out.executable).toBe(true);
-    expect(out.layers.map((l) => l.id)).toEqual(['outline', 'cavity']);
-    expect(out.layers[1]!.segments.some((s) => s.kind === 'cut' && s.end.z === -3)).toBe(true);
+    // Exact operation order: cavity first, outline second, disabled skipped
+    expect(out.layers.map((l) => l.id)).toEqual(['op-cavity', 'op-outline']);
+    expect(out.layers[0]!.segments.some((s) => s.kind === 'cut' && s.end.z === -3)).toBe(true);
     // Simple axis-aligned rectangle pocket is automatically tagged with rect_pocket semanticCycle
-    expect(out.layers[1]!.semanticCycle?.kind).toBe('rect_pocket');
+    expect(out.layers[0]!.semanticCycle?.kind).toBe('rect_pocket');
   });
 
   it('auto-detects semanticCycle for sharp/rounded rectangles and circles, but not pockets with islands', () => {
@@ -160,11 +184,11 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       },
     );
 
-    const { document: out } = applyLayerCamOperations(doc, {
-      rrect: { kind: 'pocket', pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
-      circ: { kind: 'pocket', pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
-      island: { kind: 'pocket', pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
-    });
+    const { document: out } = compileCamOperations(doc, [
+      { id: 'rrect', name: 'Rounded', enabled: true, kind: 'pocket', target: { type: 'layer', layerId: 'rrect' }, pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
+      { id: 'circ', name: 'Circle', enabled: true, kind: 'pocket', target: { type: 'layer', layerId: 'circ' }, pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
+      { id: 'island', name: 'With Island', enabled: true, kind: 'pocket', target: { type: 'layer', layerId: 'island' }, pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
+    ]);
 
     const rrectLayer = out.layers.find((l) => l.id === 'rrect')!;
     expect(rrectLayer.semanticCycle?.kind).toBe('rect_pocket');
@@ -192,16 +216,24 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     );
 
     // 1. In CAM (Offset) with Ø4 mm tool: outer grows by +2 mm to [-2..42] x [-2..22], hole shrinks by -2 mm to R=4
-    const camRes = applyLayerCamOperations(doc, {
-      outer: {
+    const camRes = compileCamOperations(doc, [
+      {
+        id: 'outer',
+        name: 'Outer',
+        enabled: true,
         kind: 'contour',
+        target: { type: 'layer', layerId: 'outer' },
         contour: { cutSide: 'outside', compMode: 'cam', toolDiameter: 4, clockwise: false },
       },
-      hole: {
+      {
+        id: 'hole',
+        name: 'Hole',
+        enabled: true,
         kind: 'contour',
+        target: { type: 'layer', layerId: 'hole' },
         contour: { cutSide: 'inside', compMode: 'cam', toolDiameter: 4, clockwise: false },
       },
-    });
+    ]);
     expect(camRes.warnings).toHaveLength(0);
     const outerSegs = camRes.document.layers.find((l) => l.id === 'outer')!.segments;
     const xs = outerSegs.flatMap((s) => [s.start.x, s.end.x]);
@@ -221,18 +253,123 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     }
 
     // 2. Controller mode: preserves original contour and sets comp='left' (climb) / 'right' (conventional)
-    const ctrlRes = applyLayerCamOperations(doc, {
-      outer: {
+    const ctrlRes = compileCamOperations(doc, [
+      {
+        id: 'outer',
+        name: 'Outer',
+        enabled: true,
         kind: 'contour',
+        target: { type: 'layer', layerId: 'outer' },
         contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 2, clockwise: false },
       },
-      hole: {
+      {
+        id: 'hole',
+        name: 'Hole',
+        enabled: true,
         kind: 'contour',
+        target: { type: 'layer', layerId: 'hole' },
         contour: { cutSide: 'inside', compMode: 'controller', toolNumber: 2, clockwise: true },
       },
-    });
+    ]);
     expect(ctrlRes.warnings).toHaveLength(0);
     expect(ctrlRes.document.layers.find((l) => l.id === 'outer')!.segments.every((s) => s.comp === 'left')).toBe(true);
     expect(ctrlRes.document.layers.find((l) => l.id === 'hole')!.segments.every((s) => s.comp === 'right')).toBe(true);
+  });
+
+  it('builds editable 2D pocket contours and detects semantic cycles for rect, circle, and angled slot', () => {
+    const baseSpec = {
+      centerX: 50,
+      centerY: 40,
+      toolDiameter: 6,
+      surfaceZ: 0,
+      depth: 6,
+      retractZ: 5,
+      stepDown: 2,
+      stepOverPct: 50,
+      feed: 400,
+      plungeFeed: 120,
+      clockwise: false,
+    };
+
+    const rectDoc = buildEditablePocketDocument({
+      ...baseSpec,
+      kind: 'rect_pocket',
+      lengthX: 40,
+      widthY: 24,
+      cornerRadius: 4,
+    });
+    expect(rectDoc.executable).toBe(false);
+    const rectShapeId = rectDoc.layers[0]!.shapes![0]!.id;
+    expect(rectDoc.layers[0]!.shapes![0]!.shape.kind).toBe('rect_pocket');
+    expect(rectDoc.layers[0]!.segments).toHaveLength(8); // 4 lines + 4 corner arcs
+
+    const circDoc = buildEditablePocketDocument({
+      ...baseSpec,
+      kind: 'circ_pocket',
+      diameter: 30,
+    });
+    const circShapeId = circDoc.layers[0]!.shapes![0]!.id;
+    expect(circDoc.layers[0]!.shapes![0]!.shape.kind).toBe('circ_pocket');
+    expect(circDoc.layers[0]!.segments).toHaveLength(1);
+
+    const slotSegs = buildParametricPocketContour(
+      { kind: 'slot', centerX: 60, centerY: 30, length: 35, width: 12, angleDeg: 30 },
+      'features',
+    ).map((s) => ({ ...s, shapeId: 'slot-1' }));
+    expect(slotSegs).toHaveLength(4); // 2 parallel lines + 2 semicircles
+
+    // All three shapes live together on one CAD layer 'features'
+    const combined = createEmptyDocument(false);
+    combined.layers.push({
+      id: 'features',
+      name: 'Features',
+      visible: true,
+      shapes: [
+        rectDoc.layers[0]!.shapes![0]!,
+        circDoc.layers[0]!.shapes![0]!,
+        {
+          id: 'slot-1',
+          name: 'Slot 35×12',
+          shape: { kind: 'slot', centerX: 60, centerY: 30, length: 35, width: 12, angleDeg: 30 },
+        },
+      ],
+      segments: [
+        ...rectDoc.layers[0]!.segments,
+        ...circDoc.layers[0]!.segments,
+        ...slotSegs,
+      ],
+    });
+
+    const pocketCfg = { toolDiameter: 6, depth: 6, stepDown: 2, stepOverPct: 50 };
+    const { document: out, warnings } = compileCamOperations(combined, [
+      { id: 'r', name: 'Rect', enabled: true, kind: 'pocket', target: { type: 'shapes', shapeIds: [rectShapeId] }, pocket: pocketCfg },
+      { id: 'c', name: 'Circ', enabled: true, kind: 'pocket', target: { type: 'shapes', shapeIds: [circShapeId] }, pocket: pocketCfg },
+      { id: 's', name: 'Slot', enabled: true, kind: 'pocket', target: { type: 'shapes', shapeIds: ['slot-1'] }, pocket: pocketCfg },
+    ]);
+    expect(warnings).toHaveLength(0);
+
+    const rLayer = out.layers.find((l) => l.id === 'r')!;
+    expect(rLayer.semanticCycle?.kind).toBe('rect_pocket');
+    if (rLayer.semanticCycle?.kind === 'rect_pocket') {
+      expect(rLayer.semanticCycle.lengthX).toEqual({ type: 'number', value: 40 });
+      expect(rLayer.semanticCycle.widthY).toEqual({ type: 'number', value: 24 });
+      expect(rLayer.semanticCycle.cornerRadius).toEqual({ type: 'number', value: 4 });
+    }
+
+    const cLayer = out.layers.find((l) => l.id === 'c')!;
+    expect(cLayer.semanticCycle?.kind).toBe('circ_pocket');
+    if (cLayer.semanticCycle?.kind === 'circ_pocket') {
+      expect(cLayer.semanticCycle.radius).toEqual({ type: 'number', value: 15 });
+    }
+
+    const sLayer = out.layers.find((l) => l.id === 's')!;
+    expect(sLayer.semanticCycle?.kind).toBe('slot');
+    if (sLayer.semanticCycle?.kind === 'slot') {
+      expect(sLayer.semanticCycle.centerX.type === 'number' && sLayer.semanticCycle.centerX.value).toBeCloseTo(60, 3);
+      expect(sLayer.semanticCycle.centerY.type === 'number' && sLayer.semanticCycle.centerY.value).toBeCloseTo(30, 3);
+      expect(sLayer.semanticCycle.length.type === 'number' && sLayer.semanticCycle.length.value).toBeCloseTo(35, 3);
+      expect(sLayer.semanticCycle.width.type === 'number' && sLayer.semanticCycle.width.value).toBeCloseTo(12, 3);
+      expect(sLayer.semanticCycle.angleDeg?.type === 'number' && sLayer.semanticCycle.angleDeg.value).toBeCloseTo(30, 3);
+    }
   });
 });
