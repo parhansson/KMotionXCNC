@@ -9,6 +9,7 @@ import {
   type Vec8,
   cloneVec8,
   computeBounds,
+  flattenCurves,
 } from '@kmxcnc/igm';
 
 export interface RadiusCompOptions {
@@ -237,7 +238,7 @@ function buildOffsetEntry(
   }
 
   // Arc segment (G17 XY plane)
-  if (seg.plane !== 'G17') {
+  if (seg.type !== 'arc' || seg.plane !== 'G17') {
     const s = cloneVec8(seg.start);
     const e = cloneVec8(seg.end);
     return {
@@ -384,7 +385,8 @@ function makeCornerArc(
  */
 export function hasRadiusCompensation(doc: IgmDocument | null): boolean {
   if (!doc) return false;
-  for (const layer of doc.layers) {
+  const effectiveDoc = flattenCurves(doc, { toleranceMm: 0.02 });
+  for (const layer of effectiveDoc.layers) {
     for (const seg of layer.segments) {
       if (seg.comp === 'left' || seg.comp === 'right') {
         return true;
@@ -425,7 +427,8 @@ export function applyRadiusCompensation(
   const programmedContourSegments: IgmSegment[] = [];
   let anyCompensated = false;
 
-  for (const layer of doc.layers) {
+  const effectiveDoc = flattenCurves(doc, { toleranceMm: 0.02 });
+  for (const layer of effectiveDoc.layers) {
     const outSegments: IgmSegment[] = [];
     const segs = layer.segments;
     let i = 0;
@@ -749,7 +752,7 @@ export function applyRadiusCompensation(
                   (cand.x - curr.rawStart.x) * curr.tStart.x +
                   (cand.y - curr.rawStart.y) * curr.tStart.y;
                 if (currLen <= EPS || currFromRaw > currRawLen + 1e-2) continue;
-              } else {
+              } else if (curr.offset.type === 'arc') {
                 const prog = arcAngularProgress(curr.offset, curr.offset.start, curr.rawEnd, cand);
                 if (!prog || prog.delta <= 1e-5 || prog.delta > prog.sweep + 1e-3) continue;
               }
@@ -763,7 +766,7 @@ export function applyRadiusCompensation(
                   (cand.x - next.rawStart.x) * next.tStart.x +
                   (cand.y - next.rawStart.y) * next.tStart.y;
                 if (nextLen <= EPS || nextFromRaw < -1e-2) continue;
-              } else {
+              } else if (next.offset.type === 'arc') {
                 const prog = arcAngularProgress(next.offset, next.rawStart, next.rawEnd, cand);
                 if (!prog || prog.delta < -1e-3 || prog.delta >= prog.sweep - 1e-5) continue;
               }

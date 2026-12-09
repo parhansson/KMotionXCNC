@@ -1,10 +1,12 @@
-import type {
-  ArcSegment,
-  IgmDocument,
-  IgmSegment,
-  IgmStock,
-  IgmTool,
-  Vec8,
+import {
+  sampleBezier,
+  sampleSpline,
+  type ArcSegment,
+  type IgmDocument,
+  type IgmSegment,
+  type IgmStock,
+  type IgmTool,
+  type Vec8,
 } from '@kmxcnc/igm';
 import type { StockSimKinematicsOptions, StockSimOptions } from './stock-sim';
 import type { MeshGeometryData, RotaryAxisAOptions, Vec3 } from './types';
@@ -1255,10 +1257,22 @@ export function simulateVoxelStockRemoval(
               }
             : seg.end;
         carveLineVec8(seg.start, p1, tool, radius, length);
-      } else {
+      } else if (seg.type === 'arc') {
         const pts = sampleArcVec8(seg, segFraction, arcToleranceMm);
         for (let i = 1; i < pts.length; i++) {
           carveLineVec8(pts[i - 1]!, pts[i]!, tool, radius, length);
+        }
+      } else {
+        const rawPts =
+          seg.type === 'bezier'
+            ? sampleBezier(seg, arcToleranceMm)
+            : sampleSpline(seg, arcToleranceMm);
+        const count =
+          segFraction < 1
+            ? Math.max(2, Math.ceil(rawPts.length * segFraction))
+            : rawPts.length;
+        for (let i = 1; i < Math.min(count, rawPts.length); i++) {
+          carveLineVec8(rawPts[i - 1]!, rawPts[i]!, tool, radius, length);
         }
       }
     }

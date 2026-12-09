@@ -140,6 +140,7 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
 ### Implemented
 - **Parametric CAD/CAM Generators** (machine-agnostic, usable with any postprocessor):
   - **Mitre Box**, **Text Path** (TrueType/OpenType + built-in single-line stroke font), **Jigsaw Puzzle** (seeded PRNG, shared interior cuts), **Pattern** (grid, hex, concentric, spirograph), and **Cipher Wheel**.
+  - **Cycloidal Drive**: Roller-compensated rotor, ring pins, output carrier, and eccentric cam, with assembly/cut-sheet layouts and optional balanced disks. Checks mechanical clearances and warns about offset-induced undercut.
 - **Laser Plugin**:
   - **Laser PPI Calculator** (pulses/mm, pulses/sec, pulse period, duty cycle, energy/pulse, energy density, delivered power, `M100 P... Q...` output), reusable **Material Presets**, and embedded per-layer post-processing assistant.
 - **KFLOP / Kogna Hardware & Machine Configuration Plugin**:

@@ -1,10 +1,12 @@
-import type {
-  ArcSegment,
-  IgmDocument,
-  IgmSegment,
-  IgmStock,
-  IgmTool,
-  Vec8,
+import {
+  sampleBezier,
+  sampleSpline,
+  type ArcSegment,
+  type IgmDocument,
+  type IgmSegment,
+  type IgmStock,
+  type IgmTool,
+  type Vec8,
 } from '@kmxcnc/igm';
 import {
   evaluateToolProfileZ,
@@ -451,10 +453,22 @@ export function simulateCylindricalStockRemoval(
               }
             : seg.end;
         carveSubSegment(seg.start, p1, tool, toolRadius, radialProfile);
-      } else {
+      } else if (seg.type === 'arc') {
         const pts = sampleArcVec8(seg, segFraction, arcToleranceMm);
         for (let i = 1; i < pts.length; i++) {
           carveSubSegment(pts[i - 1]!, pts[i]!, tool, toolRadius, radialProfile);
+        }
+      } else {
+        const rawPts =
+          seg.type === 'bezier'
+            ? sampleBezier(seg, arcToleranceMm)
+            : sampleSpline(seg, arcToleranceMm);
+        const count =
+          segFraction < 1
+            ? Math.max(2, Math.ceil(rawPts.length * segFraction))
+            : rawPts.length;
+        for (let i = 1; i < Math.min(count, rawPts.length); i++) {
+          carveSubSegment(rawPts[i - 1]!, rawPts[i]!, tool, toolRadius, radialProfile);
         }
       }
     }

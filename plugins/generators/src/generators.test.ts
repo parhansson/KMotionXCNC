@@ -3,9 +3,13 @@ import { getDefaultParams } from '@kmxcnc/plugin-sdk';
 import {
   ALL_GENERATORS,
   cipherWheelGenerator,
+  cycloidalDriveGenerator,
   generateCipherWheelSvg,
+  generateCycloidalDrive,
+  generateCycloidalDriveSvg,
   generateJigsawSvg,
   generateMitreBoxSvg,
+  generatePattern,
   generatePatternSvg,
   generateTextPathSvg,
   generatorsPlugin,
@@ -24,7 +28,7 @@ function assertValidSvg(svg: string): void {
 }
 
 describe('Parametric SVG Generators plugin', () => {
-  it('registers all 5 generators without capability restrictions', () => {
+  it('registers all 6 generators without capability restrictions', () => {
     expect(generatorsPlugin.capabilities).toBeUndefined();
     expect(ALL_GENERATORS.map((g) => g.id)).toEqual([
       'mitre-box',
@@ -32,14 +36,17 @@ describe('Parametric SVG Generators plugin', () => {
       'jigsaw',
       'pattern',
       'cipher-wheel',
+      'cycloidal-drive',
     ]);
   });
 
-  it('generates valid SVG for every generator using its default ParamField values', async () => {
+  it('generates valid SVG and direct IGM for every generator using its default ParamField values', async () => {
     for (const generator of ALL_GENERATORS) {
       const defaults = getDefaultParams(generator.params);
       const result = await generator.generate(defaults);
       assertValidSvg(result.svg);
+      expect(result.igm, `${generator.id} should emit direct IGM`).toBeDefined();
+      expect(result.igm!.layers.length).toBeGreaterThan(0);
     }
   });
 
@@ -91,16 +98,29 @@ describe('Parametric SVG Generators plugin', () => {
     assertValidSvg(a1);
     expect(a1).toBe(a2);
     expect(a1).not.toBe(b);
-    expect(a1).toContain('<rect id="outer-frame"');
+    expect(a1).toContain('id="outer-frame"');
     expect(jigsawGenerator.id).toBe('jigsaw');
+
+    const res = jigsawGenerator.generate({ width: 180, height: 120, rows: 3, cols: 4, tabSize: 20, seed: 123 });
+    expect('igm' in res && res.igm).toBeTruthy();
+    const allSegs = ('igm' in res && res.igm ? res.igm.layers.flatMap((l) => l.segments) : []);
+    expect(allSegs.some((s) => s.type === 'bezier')).toBe(true);
+    expect(allSegs.some((s) => s.type === 'line')).toBe(true);
   });
 
   it('Pattern generator supports grid, hex, concentric, and spirograph modes', () => {
     for (const patternType of ['grid', 'hex', 'concentric', 'spirograph'] as const) {
-      const svg = generatePatternSvg({ patternType, width: 100, height: 100, cellSize: 12, rings: 5 });
-      assertValidSvg(svg);
-      expect(svg).toContain(`id="pattern-${patternType}"`);
+      const resolved = generatePattern({ patternType, width: 100, height: 100, cellSize: 12, rings: 5 });
+      assertValidSvg(resolved.svg);
+      expect(resolved.svg).toContain(`id="pattern-${patternType}"`);
+      expect(resolved.igm).toBeDefined();
+      if (patternType === 'concentric') {
+        const segs = resolved.igm!.layers.flatMap((l) => l.segments);
+        expect(segs.length).toBe(5);
+        expect(segs.every((s) => s.type === 'arc')).toBe(true);
+      }
     }
+    assertValidSvg(generatePatternSvg({ patternType: 'hex' }));
     expect(patternGenerator.id).toBe('pattern');
   });
 
@@ -123,8 +143,67 @@ describe('Parametric SVG Generators plugin', () => {
     assertValidSvg(dial);
     assertValidSvg(key);
     expect(dial).toContain('id="cipher-spokes"');
-    expect(dial).toContain('>A</text>');
+    expect(dial).toContain('id="cipher-labels"');
+    expect(dial).not.toContain('<text');
     expect(key).toContain('id="cipher-key-cutout"');
     expect(cipherWheelGenerator.id).toBe('cipher-wheel');
+  });
+
+  it('Cycloidal Drive generates valid assembly and cut-sheet SVGs with optional parts', () => {
+    const defaults = getDefaultParams(cycloidalDriveGenerator.params);
+    const assembly = generateCycloidalDrive(defaults);
+    assertValidSvg(assembly.svg);
+    expect(assembly.warnings).toBeUndefined();
+    expect(assembly.svg).toContain('id="cycloid-rotor-1"');
+    expect(assembly.svg).toContain('id="cycloid-ring-housing"');
+    expect(assembly.svg).toContain('id="cycloid-output-disk"');
+    expect(assembly.svg).toContain('id="cycloid-eccentric-cam"');
+    // 10 lobes -> 11 ring pins (ring-pin-0 .. ring-pin-10)
+    expect(assembly.svg).toContain('id="ring-pin-10"');
+    expect(assembly.svg).not.toContain('id="ring-pin-11"');
+    expect(assembly.svg).not.toContain('id="cycloid-rotor-2"');
+    expect(assembly.suggestedFilename).toBe('cycloidal-drive-10to1-assembly.svg');
+
+    const cutSheet = generateCycloidalDrive({
+      ...defaults,
+      layoutMode: 'cut-sheet',
+      dualDisk: true,
+      includeOutputDisk: false,
+      includeEccentric: false,
+    });
+    assertValidSvg(cutSheet.svg);
+    expect(cutSheet.svg).toContain('id="cycloid-rotor-1"');
+    expect(cutSheet.svg).toContain('id="cycloid-rotor-2"');
+    expect(cutSheet.svg).toContain('id="cycloid-ring-housing"');
+    expect(cutSheet.svg).not.toContain('id="cycloid-output-disk"');
+    expect(cutSheet.svg).not.toContain('id="cycloid-eccentric-cam"');
+    expect(cutSheet.suggestedFilename).toBe('cycloidal-drive-10to1-cut-sheet.svg');
+
+    const svgOnly = generateCycloidalDriveSvg({ reductionRatio: 12 });
+    assertValidSvg(svgOnly);
+    expect(svgOnly).toContain('id="ring-pin-12"');
+    expect(cycloidalDriveGenerator.id).toBe('cycloidal-drive');
+  });
+
+  it('Cycloidal Drive emits mechanical warnings for invalid geometry', () => {
+    const result = generateCycloidalDrive({
+      reductionRatio: 10,
+      ringPitchRadius: 30,
+      pinDiameter: 20, // overlaps adjacent pins
+      eccentricity: 5, // exceeds cusp limit 30/11 ≈ 2.727
+      centerBoreDiameter: 24,
+      shaftDiameter: 20, // breaks out of eccentric cam
+      outputPinCount: 6,
+      outputPitchRadius: 14, // intersects center bore
+      outputPinDiameter: 6,
+    });
+
+    assertValidSvg(result.svg);
+    expect(result.warnings).toBeDefined();
+    expect(result.warnings!.length).toBeGreaterThanOrEqual(4);
+    expect(result.warnings!.some((w) => w.includes('cusp limit'))).toBe(true);
+    expect(result.warnings!.some((w) => w.includes('Ring pins overlap'))).toBe(true);
+    expect(result.warnings!.some((w) => w.includes('center bearing bore'))).toBe(true);
+    expect(result.warnings!.some((w) => w.includes('eccentric cam'))).toBe(true);
   });
 });

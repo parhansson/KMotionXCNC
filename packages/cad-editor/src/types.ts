@@ -69,4 +69,12 @@ export interface ArcMetrics {
   midpoint: Point2D;
 }
 
-export type SegmentMetrics = LineMetrics | ArcMetrics;
+export interface CurveMetrics {
+  type: 'bezier' | 'spline';
+  length: number;
+  midpoint: Point2D;
+  controlPointCount: number;
+  degree?: number;
+}
+
+export type SegmentMetrics = LineMetrics | ArcMetrics | CurveMetrics;

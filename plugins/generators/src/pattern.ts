@@ -1,3 +1,12 @@
+import {
+  computeBounds,
+  igmToSvg,
+  type ArcSegment,
+  type IgmDocument,
+  type IgmLayer,
+  type IgmSegment,
+  type LineSegment,
+} from '@kmxcnc/igm';
 import type { GeneratorResult, ParamField, PluginGenerator } from '@kmxcnc/plugin-sdk';
 
 export type PatternType = 'grid' | 'hex' | 'concentric' | 'spirograph';
@@ -113,10 +122,6 @@ export const PATTERN_PARAMS: ParamField[] = [
   },
 ];
 
-function fmt(n: number): string {
-  return Number(n.toFixed(3)).toString();
-}
-
 function gcd(a: number, b: number): number {
   let x = Math.abs(Math.round(a));
   let y = Math.abs(Math.round(b));
@@ -128,85 +133,114 @@ function gcd(a: number, b: number): number {
   return Math.max(1, x);
 }
 
-function generateGridContent(width: number, height: number, cellSize: number, pad: number): string {
-  const parts: string[] = [];
+function buildGridSegments(width: number, height: number, cellSize: number, layer: string): LineSegment[] {
+  const segs: LineSegment[] = [];
   const cols = Math.max(1, Math.floor(width / cellSize));
   const rows = Math.max(1, Math.floor(height / cellSize));
   const actualW = cols * cellSize;
   const actualH = rows * cellSize;
 
   for (let c = 0; c <= cols; c++) {
-    const x = pad + c * cellSize;
-    parts.push(`M${fmt(x)} ${fmt(pad)} L${fmt(x)} ${fmt(pad + actualH)}`);
+    const x = c * cellSize;
+    segs.push({
+      id: `grid-v-${c}`,
+      type: 'line',
+      kind: 'geometry',
+      start: { x, y: 0, z: 0 },
+      end: { x, y: actualH, z: 0 },
+      layer,
+    });
   }
   for (let r = 0; r <= rows; r++) {
-    const y = pad + r * cellSize;
-    parts.push(`M${fmt(pad)} ${fmt(y)} L${fmt(pad + actualW)} ${fmt(y)}`);
+    const y = r * cellSize;
+    segs.push({
+      id: `grid-h-${r}`,
+      type: 'line',
+      kind: 'geometry',
+      start: { x: 0, y, z: 0 },
+      end: { x: actualW, y, z: 0 },
+      layer,
+    });
   }
-
-  return `    <path id="pattern-grid" d="${parts.join(' ')}" fill="none" stroke="#000000" stroke-width="0.2" />`;
+  return segs;
 }
 
-function generateHexContent(width: number, height: number, cellSize: number, pad: number): string {
+function buildHexSegments(width: number, height: number, cellSize: number, layer: string): LineSegment[] {
   const r = Math.max(2, cellSize / 2);
   const dx = r * 1.5;
   const dy = r * Math.sqrt(3);
   const cols = Math.max(1, Math.floor((width - r * 2) / dx) + 1);
   const rows = Math.max(1, Math.floor((height - dy) / dy) + 1);
 
-  const hexPaths: string[] = [];
+  const segs: LineSegment[] = [];
   for (let c = 0; c < cols; c++) {
     for (let row = 0; row < rows; row++) {
-      const cx = pad + r + c * dx;
-      const cy = pad + dy / 2 + row * dy + (c % 2 === 1 ? dy / 2 : 0);
-      if (cx + r > pad + width + 0.01 || cy + dy / 2 > pad + height + 0.01) {
+      const cx = r + c * dx;
+      const cy = dy / 2 + row * dy + (c % 2 === 1 ? dy / 2 : 0);
+      if (cx + r > width + 0.01 || cy + dy / 2 > height + 0.01) {
         continue;
       }
-      const verts: string[] = [];
+      const verts: Array<{ x: number; y: number }> = [];
       for (let k = 0; k < 6; k++) {
         const angle = (Math.PI / 3) * k;
-        const vx = cx + r * Math.cos(angle);
-        const vy = cy + r * Math.sin(angle);
-        verts.push(`${k === 0 ? 'M' : 'L'}${fmt(vx)} ${fmt(vy)}`);
+        verts.push({ x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle) });
       }
-      verts.push('Z');
-      hexPaths.push(verts.join(' '));
+      for (let k = 0; k < 6; k++) {
+        const a = verts[k]!;
+        const b = verts[(k + 1) % 6]!;
+        segs.push({
+          id: `hex-${c}-${row}-${k}`,
+          type: 'line',
+          kind: 'geometry',
+          start: { x: a.x, y: a.y, z: 0 },
+          end: { x: b.x, y: b.y, z: 0 },
+          layer,
+        });
+      }
     }
   }
-
-  return `    <path id="pattern-hex" d="${hexPaths.join(' ')}" fill="none" stroke="#000000" stroke-width="0.2" />`;
+  return segs;
 }
 
-function generateConcentricContent(
+function buildConcentricSegments(
   width: number,
   height: number,
   rings: number,
-  pad: number,
-): string {
-  const cx = pad + width / 2;
-  const cy = pad + height / 2;
+  layer: string,
+): ArcSegment[] {
+  const cx = width / 2;
+  const cy = height / 2;
   const maxR = Math.min(width, height) / 2;
-  const circles: string[] = [];
+  const segs: ArcSegment[] = [];
 
   for (let i = 1; i <= rings; i++) {
     const r = (maxR * i) / rings;
-    circles.push(
-      `    <circle id="ring-${i}" cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(r)}" fill="none" stroke="#000000" stroke-width="0.2" />`,
-    );
+    const start = { x: cx + r, y: cy, z: 0 };
+    segs.push({
+      id: `ring-${i}`,
+      type: 'arc',
+      kind: 'geometry',
+      start,
+      end: { ...start },
+      center: { x: cx, y: cy, z: 0 },
+      clockwise: false,
+      plane: 'G17',
+      layer,
+    });
   }
-  return circles.join('\n');
+  return segs;
 }
 
-function generateSpirographContent(
+function buildSpirographSegments(
   width: number,
   height: number,
   R: number,
   r: number,
   d: number,
-  pad: number,
-): string {
-  const cx = pad + width / 2;
-  const cy = pad + height / 2;
+  layer: string,
+): LineSegment[] {
+  const cx = width / 2;
+  const cy = height / 2;
   const maxExtent = Math.abs(R - r) + Math.abs(d);
   const maxAllowed = Math.min(width, height) / 2;
   const scale = maxExtent > maxAllowed && maxExtent > 0 ? maxAllowed / maxExtent : 1;
@@ -216,18 +250,32 @@ function generateSpirographContent(
   const steps = Math.max(180, revolutions * 90);
   const diff = R - r;
 
-  const commands: string[] = [];
+  const pts: Array<{ x: number; y: number }> = [];
   for (let i = 0; i <= steps; i++) {
     const t = (totalAngle * i) / steps;
-    const x = cx + scale * (diff * Math.cos(t) + d * Math.cos((diff / r) * t));
-    const y = cy + scale * (diff * Math.sin(t) - d * Math.sin((diff / r) * t));
-    commands.push(`${i === 0 ? 'M' : 'L'}${fmt(x)} ${fmt(y)}`);
+    pts.push({
+      x: cx + scale * (diff * Math.cos(t) + d * Math.cos((diff / r) * t)),
+      y: cy + scale * (diff * Math.sin(t) - d * Math.sin((diff / r) * t)),
+    });
   }
 
-  return `    <path id="pattern-spirograph" d="${commands.join(' ')}" fill="none" stroke="#000000" stroke-width="0.2" />`;
+  const segs: LineSegment[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    segs.push({
+      id: `spiro-${i - 1}`,
+      type: 'line',
+      kind: 'geometry',
+      start: { x: a.x, y: a.y, z: 0 },
+      end: { x: b.x, y: b.y, z: 0 },
+      layer,
+    });
+  }
+  return segs;
 }
 
-export function generatePatternSvg(rawParams: Partial<PatternParams> = {}): string {
+export function generatePattern(rawParams: Partial<PatternParams> = {}): GeneratorResult {
   const patternType = (rawParams.patternType ?? 'hex') as PatternType;
   const width = Math.max(10, Number(rawParams.width ?? 120));
   const height = Math.max(10, Number(rawParams.height ?? 120));
@@ -237,34 +285,63 @@ export function generatePatternSvg(rawParams: Partial<PatternParams> = {}): stri
   const spiroSmallR = Math.max(2, Number(rawParams.spiroSmallR ?? 18));
   const spiroD = Math.max(1, Number(rawParams.spiroD ?? 30));
 
-  const pad = 2;
-  const totalW = width + pad * 2;
-  const totalH = height + pad * 2;
+  const layerId = `pattern-${patternType}`;
+  let segments: IgmSegment[];
+  let layerName: string;
 
-  let body: string;
   switch (patternType) {
     case 'grid':
-      body = generateGridContent(width, height, cellSize, pad);
+      layerName = 'Grid Lattice';
+      segments = buildGridSegments(width, height, cellSize, layerId);
       break;
     case 'concentric':
-      body = generateConcentricContent(width, height, rings, pad);
+      layerName = 'Concentric Circles';
+      segments = buildConcentricSegments(width, height, rings, layerId);
       break;
     case 'spirograph':
-      body = generateSpirographContent(width, height, spiroR, spiroSmallR, spiroD, pad);
+      layerName = 'Spirograph';
+      segments = buildSpirographSegments(width, height, spiroR, spiroSmallR, spiroD, layerId);
       break;
     case 'hex':
     default:
-      body = generateHexContent(width, height, cellSize, pad);
+      layerName = 'Hexagonal Honeycomb';
+      segments = buildHexSegments(width, height, cellSize, layerId);
       break;
   }
 
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(totalW)}mm" height="${fmt(totalH)}mm" viewBox="0 0 ${fmt(totalW)} ${fmt(totalH)}">`,
-    `  <g id="pattern-${patternType}">`,
-    body,
-    `  </g>`,
-    `</svg>`,
-  ].join('\n');
+  const layers: IgmLayer[] = [
+    {
+      id: layerId,
+      name: layerName,
+      visible: true,
+      color: '#000000',
+      segments,
+    },
+  ];
+
+  const igm: IgmDocument = {
+    version: 1,
+    units: 'mm',
+    executable: false,
+    layers,
+    bounds: computeBounds(layers),
+    metadata: {
+      generator: 'pattern',
+      patternType,
+    },
+  };
+
+  const svg = igmToSvg(igm, { padding: 2, strokeWidth: 0.2 });
+
+  return {
+    svg,
+    igm,
+    suggestedFilename: `pattern-${patternType}.svg`,
+  };
+}
+
+export function generatePatternSvg(rawParams: Partial<PatternParams> = {}): string {
+  return generatePattern(rawParams).svg;
 }
 
 export const patternGenerator: PluginGenerator<PatternParams> = {
@@ -273,10 +350,5 @@ export const patternGenerator: PluginGenerator<PatternParams> = {
   description: 'Parametric geometric & lattice pattern generator (grid, hex, concentric circles, spirograph).',
   category: 'Patterns',
   params: PATTERN_PARAMS,
-  generate(params): GeneratorResult {
-    return {
-      svg: generatePatternSvg(params),
-      suggestedFilename: `pattern-${params.patternType ?? 'hex'}.svg`,
-    };
-  },
+  generate: (params): GeneratorResult => generatePattern(params),
 };

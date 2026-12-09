@@ -125,7 +125,63 @@ export interface ArcSegment {
   sourceRef?: SourceRef;
 }
 
-export type IgmSegment = LineSegment | ArcSegment;
+export interface BezierSegment {
+  /** Optional stable identifier for interactive CAD editing & selection. */
+  id?: string;
+  type: 'bezier';
+  kind: MoveKind;
+  start: Vec8;
+  /** First cubic Bezier control point in mm. */
+  cp1: Vec3;
+  /** Second cubic Bezier control point in mm. */
+  cp2: Vec3;
+  end: Vec8;
+  /** Feed rate in mm/min (canonical). */
+  feedRate?: number;
+  /** Active tool number (matches T<n>, TOOL CALL, and Default.tbl). */
+  toolNumber?: number;
+  /** Active cutter radius compensation mode for this segment. */
+  comp?: RadiusCompMode;
+  /** Optional cutter compensation tool/offset number (`G41 D<n>` / `G42 D<n>`). */
+  compToolNumber?: number;
+  layer: string;
+  /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
+  shapeId?: string;
+  sourceRef?: SourceRef;
+}
+
+export interface SplineSegment {
+  /** Optional stable identifier for interactive CAD editing & selection. */
+  id?: string;
+  type: 'spline';
+  kind: MoveKind;
+  start: Vec8;
+  end: Vec8;
+  /** B-spline / NURBS degree (typically 2 or 3). */
+  degree: number;
+  /** Control points in mm (length >= degree + 1). */
+  controlPoints: Vec3[];
+  /** Optional knot vector; if omitted or invalid length, a clamped uniform knot vector is inferred. */
+  knots?: number[];
+  /** Optional rational NURBS weights (same length as controlPoints). */
+  weights?: number[];
+  /** Whether the spline is closed. */
+  closed?: boolean;
+  /** Feed rate in mm/min (canonical). */
+  feedRate?: number;
+  /** Active tool number (matches T<n>, TOOL CALL, and Default.tbl). */
+  toolNumber?: number;
+  /** Active cutter radius compensation mode for this segment. */
+  comp?: RadiusCompMode;
+  /** Optional cutter compensation tool/offset number (`G41 D<n>` / `G42 D<n>`). */
+  compToolNumber?: number;
+  layer: string;
+  /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
+  shapeId?: string;
+  sourceRef?: SourceRef;
+}
+
+export type IgmSegment = LineSegment | ArcSegment | BezierSegment | SplineSegment;
 
 export type IgmParametricShape =
   | {

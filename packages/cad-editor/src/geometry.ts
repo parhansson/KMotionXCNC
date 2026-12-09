@@ -1,14 +1,21 @@
 import {
+  computeCurveLength,
   computeSegmentBounds,
   createSegmentId,
+  evaluateBezierPoint,
   getArcGeometry,
+  sampleBezier,
+  sampleSpline,
   type ArcSegment,
+  type BezierSegment,
   type IgmDocument,
   type IgmSegment,
   type LineSegment,
+  type SplineSegment,
 } from '@kmxcnc/igm';
 import type {
   ArcMetrics,
+  CurveMetrics,
   HitTestResult,
   LineMetrics,
   Point2D,
@@ -68,8 +75,33 @@ export function getArcMetrics(seg: ArcSegment): ArcMetrics {
   };
 }
 
+export function getCurveMetrics(seg: BezierSegment | SplineSegment): CurveMetrics {
+  const length = computeCurveLength(seg, 0.05);
+  if (seg.type === 'bezier') {
+    const mid = evaluateBezierPoint(seg.start, seg.cp1, seg.cp2, seg.end, 0.5);
+    return {
+      type: 'bezier',
+      length,
+      midpoint: { x: mid.x, y: mid.y },
+      controlPointCount: 4,
+      degree: 3,
+    };
+  }
+  const pts = sampleSpline(seg, 0.05);
+  const midPt = pts[Math.floor(pts.length / 2)] ?? seg.start;
+  return {
+    type: 'spline',
+    length,
+    midpoint: { x: midPt.x, y: midPt.y },
+    controlPointCount: seg.controlPoints.length,
+    degree: seg.degree,
+  };
+}
+
 export function getSegmentMetrics(seg: IgmSegment): SegmentMetrics {
-  return seg.type === 'line' ? getLineMetrics(seg) : getArcMetrics(seg);
+  if (seg.type === 'line') return getLineMetrics(seg);
+  if (seg.type === 'arc') return getArcMetrics(seg);
+  return getCurveMetrics(seg);
 }
 
 export function distancePointToLine2D(p: Point2D, a: Point2D, b: Point2D): number {
@@ -116,7 +148,16 @@ export function distancePointToSegment2D(p: Point2D, seg: IgmSegment): number {
   if (seg.type === 'line') {
     return distancePointToLine2D(p, seg.start, seg.end);
   }
-  return distancePointToArc2D(p, seg);
+  if (seg.type === 'arc') {
+    return distancePointToArc2D(p, seg);
+  }
+  const pts = seg.type === 'bezier' ? sampleBezier(seg, 0.05) : sampleSpline(seg, 0.05);
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < pts.length; i++) {
+    const d = distancePointToLine2D(p, pts[i - 1]!, pts[i]!);
+    if (d < best) best = d;
+  }
+  return Number.isFinite(best) ? best : Math.hypot(p.x - seg.start.x, p.y - seg.start.y);
 }
 
 export function hitTestDocument(

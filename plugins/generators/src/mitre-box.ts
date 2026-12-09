@@ -1,3 +1,10 @@
+import {
+  computeBounds,
+  igmToSvg,
+  type IgmDocument,
+  type IgmLayer,
+  type LineSegment,
+} from '@kmxcnc/igm';
 import type { GeneratorResult, ParamField, PluginGenerator } from '@kmxcnc/plugin-sdk';
 
 export interface MitreBoxParams extends Record<string, unknown> {
@@ -93,10 +100,6 @@ export const MITRE_BOX_PARAMS: ParamField[] = [
 
 type Point = [number, number];
 
-function fmt(n: number): string {
-  return Number(n.toFixed(3)).toString();
-}
-
 /**
  * Generates points along a single finger-jointed edge from (x0, y0) to (x1, y1).
  * `outwardNormal` points away from the panel interior; `mode`:
@@ -163,6 +166,7 @@ function buildFingerEdge(
 
 interface PanelSpec {
   id: string;
+  label: string;
   ox: number;
   oy: number;
   w: number;
@@ -173,30 +177,52 @@ interface PanelSpec {
   left: 'flat' | 'tabs' | 'slots';
 }
 
-function buildPanelPath(
+function buildPanelLayer(
   spec: PanelSpec,
   thickness: number,
   tabWidth: number,
   kerf: number,
-): string {
+): IgmLayer {
   const { ox, oy, w, h } = spec;
-  const pts: Point[] = [[ox, oy]];
+  const layerId = `panel-${spec.id}`;
+  // Canonical CNC Y-up: bottom is oy, top is oy + h
+  const pts: Point[] = [[ox, oy + h]];
 
-  // Top edge: (ox, oy) -> (ox + w, oy), outward normal (0, -1)
-  pts.push(...buildFingerEdge(ox, oy, ox + w, oy, 0, -1, thickness, tabWidth, kerf, spec.top));
-  // Right edge: (ox + w, oy) -> (ox + w, oy + h), outward normal (1, 0)
-  pts.push(...buildFingerEdge(ox + w, oy, ox + w, oy + h, 1, 0, thickness, tabWidth, kerf, spec.right));
-  // Bottom edge: (ox + w, oy + h) -> (ox, oy + h), outward normal (0, 1)
-  pts.push(...buildFingerEdge(ox + w, oy + h, ox, oy + h, 0, 1, thickness, tabWidth, kerf, spec.bottom));
-  // Left edge: (ox, oy + h) -> (ox, oy), outward normal (-1, 0)
-  pts.push(...buildFingerEdge(ox, oy + h, ox, oy, -1, 0, thickness, tabWidth, kerf, spec.left));
+  // Top edge: (ox, oy + h) -> (ox + w, oy + h), outward normal (0, +1)
+  pts.push(...buildFingerEdge(ox, oy + h, ox + w, oy + h, 0, 1, thickness, tabWidth, kerf, spec.top));
+  // Right edge: (ox + w, oy + h) -> (ox + w, oy), outward normal (+1, 0)
+  pts.push(...buildFingerEdge(ox + w, oy + h, ox + w, oy, 1, 0, thickness, tabWidth, kerf, spec.right));
+  // Bottom edge: (ox + w, oy) -> (ox, oy), outward normal (0, -1)
+  pts.push(...buildFingerEdge(ox + w, oy, ox, oy, 0, -1, thickness, tabWidth, kerf, spec.bottom));
+  // Left edge: (ox, oy) -> (ox, oy + h), outward normal (-1, 0)
+  pts.push(...buildFingerEdge(ox, oy, ox, oy + h, -1, 0, thickness, tabWidth, kerf, spec.left));
 
-  const commands = pts.map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${fmt(x)} ${fmt(y)}`);
-  commands.push('Z');
-  return commands.join(' ');
+  const segments: LineSegment[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6) continue;
+    segments.push({
+      id: `${layerId}-${segments.length}`,
+      shapeId: layerId,
+      type: 'line',
+      kind: 'geometry',
+      start: { x: a[0], y: a[1], z: 0 },
+      end: { x: b[0], y: b[1], z: 0 },
+      layer: layerId,
+    });
+  }
+
+  return {
+    id: layerId,
+    name: spec.label,
+    visible: true,
+    color: '#000000',
+    segments,
+  };
 }
 
-export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): string {
+export function generateMitreBox(rawParams: Partial<MitreBoxParams> = {}): GeneratorResult {
   const width = Math.max(10, Number(rawParams.width ?? 70));
   const depth = Math.max(10, Number(rawParams.depth ?? 50));
   const height = Math.max(10, Number(rawParams.height ?? 60));
@@ -205,7 +231,6 @@ export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): st
   const kerf = Math.max(0, Number(rawParams.kerf ?? 0.1));
   const lid = rawParams.lid !== undefined ? Boolean(rawParams.lid) : true;
 
-  const pad = thick + 4;
   const gap = thick * 2 + 6;
   const topEdgeMode: 'flat' | 'slots' = lid ? 'slots' : 'flat';
 
@@ -214,12 +239,17 @@ export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): st
   const innerD = Math.max(thick * 2, depth - thick * 2);
   const innerH = Math.max(thick * 2, height - (lid ? thick * 2 : thick));
 
+  const rowBottomY = 0;
+  const rowMidY = innerD + gap;
+  const rowTopY = innerD + gap + innerH + gap;
+
   const panels: PanelSpec[] = [
-    // Row 1: Front, Back, Left, Right
+    // Top row: Front, Back
     {
       id: 'front',
-      ox: pad,
-      oy: pad,
+      label: 'Front Panel',
+      ox: 0,
+      oy: rowTopY,
       w: innerW,
       h: innerH,
       top: topEdgeMode,
@@ -229,8 +259,9 @@ export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): st
     },
     {
       id: 'back',
-      ox: pad + innerW + gap,
-      oy: pad,
+      label: 'Back Panel',
+      ox: innerW + gap,
+      oy: rowTopY,
       w: innerW,
       h: innerH,
       top: topEdgeMode,
@@ -238,10 +269,12 @@ export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): st
       bottom: 'slots',
       left: 'tabs',
     },
+    // Middle row: Left, Right
     {
       id: 'left',
-      ox: pad,
-      oy: pad + innerH + gap,
+      label: 'Left Panel',
+      ox: 0,
+      oy: rowMidY,
       w: innerD,
       h: innerH,
       top: topEdgeMode,
@@ -251,8 +284,9 @@ export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): st
     },
     {
       id: 'right',
-      ox: pad + innerD + gap,
-      oy: pad + innerH + gap,
+      label: 'Right Panel',
+      ox: innerD + gap,
+      oy: rowMidY,
       w: innerD,
       h: innerH,
       top: topEdgeMode,
@@ -260,11 +294,12 @@ export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): st
       bottom: 'slots',
       left: 'slots',
     },
-    // Row 3: Bottom (+ optional Lid)
+    // Bottom row: Bottom (+ optional Lid)
     {
       id: 'bottom',
-      ox: pad,
-      oy: pad + (innerH + gap) * 2,
+      label: 'Bottom Panel',
+      ox: 0,
+      oy: rowBottomY,
       w: innerW,
       h: innerD,
       top: 'tabs',
@@ -277,8 +312,9 @@ export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): st
   if (lid) {
     panels.push({
       id: 'lid',
-      ox: pad + innerW + gap,
-      oy: pad + (innerH + gap) * 2,
+      label: 'Lid Panel',
+      ox: innerW + gap,
+      oy: rowBottomY,
       w: innerW,
       h: innerD,
       top: 'tabs',
@@ -288,23 +324,34 @@ export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): st
     });
   }
 
-  const totalW = Math.max(pad * 2 + innerW * 2 + gap, pad * 2 + innerD * 2 + gap);
-  const totalH = pad * 2 + innerH * 2 + innerD + gap * 2;
+  const layers = panels.map((panel) => buildPanelLayer(panel, thick, tabWidth, kerf));
+  const igm: IgmDocument = {
+    version: 1,
+    units: 'mm',
+    executable: false,
+    layers,
+    bounds: computeBounds(layers),
+    metadata: {
+      generator: 'mitre-box',
+      width,
+      depth,
+      height,
+      materialThickness: thick,
+      lid,
+    },
+  };
 
-  const paths = panels
-    .map(
-      (panel) =>
-        `  <path id="panel-${panel.id}" d="${buildPanelPath(panel, thick, tabWidth, kerf)}" fill="none" stroke="#000000" stroke-width="0.2" />`,
-    )
-    .join('\n');
+  const svg = igmToSvg(igm, { padding: 4, strokeWidth: 0.2 });
 
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(totalW)}mm" height="${fmt(totalH)}mm" viewBox="0 0 ${fmt(totalW)} ${fmt(totalH)}">`,
-    `  <g id="mitre-box">`,
-    paths,
-    `  </g>`,
-    `</svg>`,
-  ].join('\n');
+  return {
+    svg,
+    igm,
+    suggestedFilename: `mitre-box-${width}x${depth}x${height}.svg`,
+  };
+}
+
+export function generateMitreBoxSvg(rawParams: Partial<MitreBoxParams> = {}): string {
+  return generateMitreBox(rawParams).svg;
 }
 
 export const mitreBoxGenerator: PluginGenerator<MitreBoxParams> = {
@@ -313,10 +360,5 @@ export const mitreBoxGenerator: PluginGenerator<MitreBoxParams> = {
   description: 'Parametric finger-joint box panels with kerf compensation and optional lid.',
   category: 'Enclosures',
   params: MITRE_BOX_PARAMS,
-  generate(params): GeneratorResult {
-    return {
-      svg: generateMitreBoxSvg(params),
-      suggestedFilename: `mitre-box-${params.width ?? 70}x${params.depth ?? 50}x${params.height ?? 60}.svg`,
-    };
-  },
+  generate: (params): GeneratorResult => generateMitreBox(params),
 };

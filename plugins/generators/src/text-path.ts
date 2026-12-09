@@ -1,4 +1,13 @@
 import * as opentype from 'opentype.js';
+import {
+  computeBounds,
+  igmToSvg,
+  type BezierSegment,
+  type IgmDocument,
+  type IgmLayer,
+  type IgmSegment,
+  type LineSegment,
+} from '@kmxcnc/igm';
 import type {
   GeneratorOptions,
   GeneratorResult,
@@ -74,9 +83,9 @@ export const TEXT_PATH_PARAMS: ParamField[] = [
  * Minimal Hershey-inspired single-line vector glyphs on a normalized 0..6 (X) x 0..10 (Y, top=0, bottom=10) grid.
  * Each glyph is a list of polylines (arrays of [x, y] coordinates).
  */
-type GlyphStrokes = ReadonlyArray<ReadonlyArray<readonly [number, number]>>;
+export type GlyphStrokes = ReadonlyArray<ReadonlyArray<readonly [number, number]>>;
 
-const STROKE_GLYPHS: Record<string, GlyphStrokes> = {
+export const STROKE_GLYPHS: Record<string, GlyphStrokes> = {
   A: [[[0, 10], [3, 0], [6, 10]], [[1, 6.5], [5, 6.5]]],
   B: [[[0, 10], [0, 0], [4, 0], [5.5, 1.5], [5.5, 3.5], [4, 5], [0, 5]], [[4, 5], [6, 6.5], [6, 8.5], [4, 10], [0, 10]]],
   C: [[[6, 2], [4.5, 0], [1.5, 0], [0, 2], [0, 8], [1.5, 10], [4.5, 10], [6, 8]]],
@@ -128,131 +137,282 @@ const STROKE_GLYPHS: Record<string, GlyphStrokes> = {
   ' ': [],
 };
 
-function fmt(n: number): string {
-  return Number(n.toFixed(3)).toString();
+/**
+ * Generates centered, rotated single-line vector stroke segments (CNC Y-up) for
+ * a short label string (e.g., dial engravings on a cipher wheel).
+ */
+export function buildCenteredStrokeTextSegments(
+  text: string,
+  cx: number,
+  cy: number,
+  fontSize: number,
+  rotationRad: number,
+  layer: string,
+  idPrefix: string,
+): LineSegment[] {
+  const chars = Array.from(text);
+  if (chars.length === 0) return [];
+
+  const scale = fontSize / 10;
+  const charW = 6 * scale;
+  const gap = 1.6 * scale;
+  const totalW = chars.length * charW + Math.max(0, chars.length - 1) * gap;
+  const cosR = Math.cos(rotationRad);
+  const sinR = Math.sin(rotationRad);
+
+  const segments: LineSegment[] = [];
+  chars.forEach((rawChar, charIdx) => {
+    const upper = rawChar.toUpperCase();
+    const strokes = STROKE_GLYPHS[upper] ?? STROKE_GLYPHS['?'] ?? [];
+    const charOffsetX = -totalW / 2 + charIdx * (charW + gap);
+
+    for (const poly of strokes) {
+      if (poly.length < 2) continue;
+      for (let ptIdx = 1; ptIdx < poly.length; ptIdx++) {
+        const [gx0, gy0] = poly[ptIdx - 1]!;
+        const [gx1, gy1] = poly[ptIdx]!;
+        const lx0 = charOffsetX + gx0 * scale;
+        const ly0 = (5 - gy0) * scale;
+        const lx1 = charOffsetX + gx1 * scale;
+        const ly1 = (5 - gy1) * scale;
+
+        segments.push({
+          id: `${idPrefix}-${segments.length}`,
+          type: 'line',
+          kind: 'geometry',
+          start: {
+            x: cx + lx0 * cosR - ly0 * sinR,
+            y: cy + lx0 * sinR + ly0 * cosR,
+            z: 0,
+          },
+          end: {
+            x: cx + lx1 * cosR - ly1 * sinR,
+            y: cy + lx1 * sinR + ly1 * cosR,
+            z: 0,
+          },
+          layer,
+        });
+      }
+    }
+  });
+
+  return segments;
 }
 
-function buildStrokeSvg(
+function buildStrokeIgm(
   text: string,
   fontSize: number,
   letterSpacing: number,
   lineHeight: number,
-): string {
+): IgmDocument {
   const lines = text.split(/\r?\n/);
   const scale = fontSize / 10;
   const charW = 6 * scale;
   const stepX = charW + letterSpacing;
   const stepY = fontSize * lineHeight;
-  const pad = Math.max(2, fontSize * 0.25);
 
-  let maxLineChars = 1;
-  for (const line of lines) {
-    maxLineChars = Math.max(maxLineChars, line.length);
-  }
-
-  const totalW = pad * 2 + maxLineChars * stepX;
-  const totalH = pad * 2 + Math.max(1, lines.length) * stepY;
-
-  const pathParts: string[] = [];
+  const segments: LineSegment[] = [];
+  const layerId = 'text-path';
 
   lines.forEach((line, lineIdx) => {
-    const baseY = pad + lineIdx * stepY;
+    const baseY = (lines.length - 1 - lineIdx) * stepY;
     Array.from(line).forEach((rawChar, charIdx) => {
       const upper = rawChar.toUpperCase();
       const strokes = STROKE_GLYPHS[upper] ?? STROKE_GLYPHS['?'] ?? [];
-      const baseX = pad + charIdx * stepX;
+      const baseX = charIdx * stepX;
       for (const poly of strokes) {
         if (poly.length < 2) continue;
-        const cmd = poly
-          .map(([gx, gy], ptIdx) => {
-            const x = baseX + gx * scale;
-            const y = baseY + gy * scale;
-            return `${ptIdx === 0 ? 'M' : 'L'}${fmt(x)} ${fmt(y)}`;
-          })
-          .join(' ');
-        pathParts.push(cmd);
+        for (let ptIdx = 1; ptIdx < poly.length; ptIdx++) {
+          const [gx0, gy0] = poly[ptIdx - 1]!;
+          const [gx1, gy1] = poly[ptIdx]!;
+          segments.push({
+            id: `text-${lineIdx}-${charIdx}-${segments.length}`,
+            type: 'line',
+            kind: 'geometry',
+            start: { x: baseX + gx0 * scale, y: baseY + (10 - gy0) * scale, z: 0 },
+            end: { x: baseX + gx1 * scale, y: baseY + (10 - gy1) * scale, z: 0 },
+            layer: layerId,
+          });
+        }
       }
     });
   });
 
-  const dAttr = pathParts.join(' ');
+  const layers: IgmLayer[] = [
+    {
+      id: layerId,
+      name: 'Text Path',
+      visible: true,
+      color: '#000000',
+      segments,
+    },
+  ];
 
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(totalW)}mm" height="${fmt(totalH)}mm" viewBox="0 0 ${fmt(totalW)} ${fmt(totalH)}">`,
-    `  <g id="text-path">`,
-    `    <path id="text-strokes" d="${dAttr}" fill="none" stroke="#000000" stroke-width="0.25" stroke-linecap="round" stroke-linejoin="round" />`,
-    `  </g>`,
-    `</svg>`,
-  ].join('\n');
+  return {
+    version: 1,
+    units: 'mm',
+    executable: false,
+    layers,
+    bounds: computeBounds(layers),
+    metadata: { generator: 'text-path', mode: 'stroke' },
+  };
 }
 
-function buildOpenTypeSvg(
+function buildOpenTypeIgm(
   text: string,
   fontSize: number,
   letterSpacing: number,
   lineHeight: number,
   fontBuffer: ArrayBuffer,
-): string {
+): IgmDocument {
   const font = opentype.parse(fontBuffer);
   const lines = text.split(/\r?\n/);
-  const pad = Math.max(2, fontSize * 0.25);
   const stepY = fontSize * lineHeight;
-
-  const pathElements: string[] = [];
-  let maxX = pad * 2 + fontSize;
-  let maxY = pad * 2 + fontSize;
+  const layers: IgmLayer[] = [];
 
   lines.forEach((line, idx) => {
-    const baselineY = pad + fontSize + idx * stepY;
-    const path = font.getPath(line, pad, baselineY, fontSize, {
+    const layerId = `text-line-${idx + 1}`;
+    const baselineY = idx * stepY;
+    const path = font.getPath(line, 0, baselineY, fontSize, {
       letterSpacing: letterSpacing / Math.max(1, fontSize),
     });
-    const bbox = path.getBoundingBox();
-    maxX = Math.max(maxX, bbox.x2 + pad);
-    maxY = Math.max(maxY, bbox.y2 + pad);
-    const d = path.toPathData(3);
-    if (d.trim().length > 0) {
-      pathElements.push(
-        `    <path id="text-line-${idx + 1}" d="${d}" fill="none" stroke="#000000" stroke-width="0.2" />`,
-      );
+
+    const segments: IgmSegment[] = [];
+    let curX = 0;
+    let curY = 0;
+    let startX = 0;
+    let startY = 0;
+
+    for (const cmd of path.commands) {
+      if (cmd.type === 'M') {
+        curX = cmd.x;
+        curY = -cmd.y;
+        startX = curX;
+        startY = curY;
+      } else if (cmd.type === 'L') {
+        const nx = cmd.x;
+        const ny = -cmd.y;
+        segments.push({
+          id: `${layerId}-${segments.length}`,
+          type: 'line',
+          kind: 'geometry',
+          start: { x: curX, y: curY, z: 0 },
+          end: { x: nx, y: ny, z: 0 },
+          layer: layerId,
+        });
+        curX = nx;
+        curY = ny;
+      } else if (cmd.type === 'C') {
+        const nx = cmd.x;
+        const ny = -cmd.y;
+        const seg: BezierSegment = {
+          id: `${layerId}-${segments.length}`,
+          type: 'bezier',
+          kind: 'geometry',
+          start: { x: curX, y: curY, z: 0 },
+          cp1: { x: cmd.x1, y: -cmd.y1, z: 0 },
+          cp2: { x: cmd.x2, y: -cmd.y2, z: 0 },
+          end: { x: nx, y: ny, z: 0 },
+          layer: layerId,
+        };
+        segments.push(seg);
+        curX = nx;
+        curY = ny;
+      } else if (cmd.type === 'Q') {
+        // Exact degree elevation from quadratic (cur, q, end) to cubic Bezier
+        const qx = cmd.x1;
+        const qy = -cmd.y1;
+        const nx = cmd.x;
+        const ny = -cmd.y;
+        const seg: BezierSegment = {
+          id: `${layerId}-${segments.length}`,
+          type: 'bezier',
+          kind: 'geometry',
+          start: { x: curX, y: curY, z: 0 },
+          cp1: { x: curX + (2 / 3) * (qx - curX), y: curY + (2 / 3) * (qy - curY), z: 0 },
+          cp2: { x: nx + (2 / 3) * (qx - nx), y: ny + (2 / 3) * (qy - ny), z: 0 },
+          end: { x: nx, y: ny, z: 0 },
+          layer: layerId,
+        };
+        segments.push(seg);
+        curX = nx;
+        curY = ny;
+      } else if (cmd.type === 'Z') {
+        if (Math.hypot(startX - curX, startY - curY) > 1e-6) {
+          segments.push({
+            id: `${layerId}-${segments.length}`,
+            type: 'line',
+            kind: 'geometry',
+            start: { x: curX, y: curY, z: 0 },
+            end: { x: startX, y: startY, z: 0 },
+            layer: layerId,
+          });
+        }
+        curX = startX;
+        curY = startY;
+      }
+    }
+
+    if (segments.length > 0) {
+      layers.push({
+        id: layerId,
+        name: `Text Line ${idx + 1}`,
+        visible: true,
+        color: '#000000',
+        segments,
+      });
     }
   });
 
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(maxX)}mm" height="${fmt(maxY)}mm" viewBox="0 0 ${fmt(maxX)} ${fmt(maxY)}">`,
-    `  <g id="text-path">`,
-    ...pathElements,
-    `  </g>`,
-    `</svg>`,
-  ].join('\n');
+  return {
+    version: 1,
+    units: 'mm',
+    executable: false,
+    layers,
+    bounds: computeBounds(layers),
+    metadata: { generator: 'text-path', mode: 'opentype' },
+  };
+}
+
+export function generateTextPath(
+  rawParams: Partial<TextPathParams> = {},
+  options?: GeneratorOptions,
+): GeneratorResult {
+  const text = String(rawParams.text ?? 'KMXCNC');
+  const fontSize = Math.max(2, Number(rawParams.fontSize ?? 20));
+  const letterSpacing = Math.max(0, Number(rawParams.letterSpacing ?? 2));
+  const lineHeight = Math.max(0.8, Number(rawParams.lineHeight ?? 1.35));
+
+  const igm =
+    options?.fontBuffer && options.fontBuffer.byteLength > 0
+      ? buildOpenTypeIgm(text, fontSize, letterSpacing, lineHeight, options.fontBuffer)
+      : buildStrokeIgm(text, fontSize, letterSpacing, lineHeight);
+
+  const svg = igmToSvg(igm, {
+    padding: Math.max(2, fontSize * 0.25),
+    strokeWidth: 0.25,
+  });
+
+  return {
+    svg,
+    igm,
+    suggestedFilename: 'text-path.svg',
+  };
 }
 
 export function generateTextPathSvg(
   rawParams: Partial<TextPathParams> = {},
   options?: GeneratorOptions,
 ): string {
-  const text = String(rawParams.text ?? 'KMXCNC');
-  const fontSize = Math.max(2, Number(rawParams.fontSize ?? 20));
-  const letterSpacing = Math.max(0, Number(rawParams.letterSpacing ?? 2));
-  const lineHeight = Math.max(0.8, Number(rawParams.lineHeight ?? 1.35));
-
-  if (options?.fontBuffer && options.fontBuffer.byteLength > 0) {
-    return buildOpenTypeSvg(text, fontSize, letterSpacing, lineHeight, options.fontBuffer);
-  }
-  return buildStrokeSvg(text, fontSize, letterSpacing, lineHeight);
+  return generateTextPath(rawParams, options).svg;
 }
 
 export const textPathGenerator: PluginGenerator<TextPathParams> = {
   id: 'text-path',
   name: 'Text Path',
   description:
-    'Vector text SVG generator with built-in single-line stroke font and OpenType (.ttf/.otf) path extraction.',
+    'Vector text generator with built-in single-line stroke font and OpenType (.ttf/.otf) cubic Bezier path extraction.',
   category: 'Typography',
   params: TEXT_PATH_PARAMS,
-  generate(params, options): GeneratorResult {
-    return {
-      svg: generateTextPathSvg(params, options),
-      suggestedFilename: 'text-path.svg',
-    };
-  },
+  generate: (params, options): GeneratorResult => generateTextPath(params, options),
 };

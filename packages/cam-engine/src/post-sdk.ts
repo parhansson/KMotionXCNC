@@ -7,6 +7,7 @@ import {
   type IgmTool,
   type SourceRef,
   type Vec8,
+  flattenCurves,
   getArcGeometry,
 } from '@kmxcnc/igm';
 
@@ -602,19 +603,20 @@ export function walkIgmDocument(
   const connectedTolerance = options.connectedTolerance ?? 1e-3;
   const arcStepsPerQuadrant = options.arcStepsPerQuadrant ?? 8;
 
-  const visibleLayers = doc.layers.filter((layer) => layer.visible);
+  const effectiveDoc = flattenCurves(doc, { toleranceMm: 0.02 });
+  const visibleLayers = effectiveDoc.layers.filter((layer) => layer.visible);
   const totalSegments = visibleLayers.reduce((sum, l) => sum + l.segments.length, 0);
   const passDepths = preserveExecutable ? [0] : computePassDepths(params);
 
   const toolMap = new Map<number, IgmTool>();
-  if (doc.tools) {
-    for (const tool of doc.tools) {
+  if (effectiveDoc.tools) {
+    for (const tool of effectiveDoc.tools) {
       toolMap.set(tool.number, tool);
     }
   }
 
   const ctx: WalkContext = {
-    doc,
+    doc: effectiveDoc,
     params,
     mode,
     preserveExecutable,
@@ -735,40 +737,42 @@ export function walkIgmDocument(
           },
           ctx,
         );
-      } else if (!supportArcs || !hooks.onCircular) {
-        const pts = linearizeArc(seg, arcStepsPerQuadrant);
-        let prev: Vec8 = fromPt;
-        for (const p of pts) {
-          const next: Vec8 = { x: p.x, y: p.y, z: passZ };
-          hooks.onLinear?.(
+      } else if (seg.type === 'arc') {
+        if (!supportArcs || !hooks.onCircular) {
+          const pts = linearizeArc(seg, arcStepsPerQuadrant);
+          let prev: Vec8 = fromPt;
+          for (const p of pts) {
+            const next: Vec8 = { x: p.x, y: p.y, z: passZ };
+            hooks.onLinear?.(
+              {
+                from: prev,
+                to: next,
+                feedRate: segFeed,
+                segment: seg,
+                layer,
+                sourceLine,
+                synthetic: false,
+              },
+              ctx,
+            );
+            prev = next;
+          }
+        } else {
+          hooks.onCircular(
             {
-              from: prev,
-              to: next,
-              feedRate: segFeed,
               segment: seg,
+              from: fromPt,
+              to: toPt,
+              center: { x: seg.center.x, y: seg.center.y, z: passZ },
+              clockwise: seg.clockwise,
+              plane: seg.plane,
+              feedRate: segFeed,
               layer,
               sourceLine,
-              synthetic: false,
             },
             ctx,
           );
-          prev = next;
         }
-      } else {
-        hooks.onCircular(
-          {
-            segment: seg,
-            from: fromPt,
-            to: toPt,
-            center: { x: seg.center.x, y: seg.center.y, z: passZ },
-            clockwise: seg.clockwise,
-            plane: seg.plane,
-            feedRate: segFeed,
-            layer,
-            sourceLine,
-          },
-          ctx,
-        );
       }
 
       state.curX = seg.end.x;
@@ -873,7 +877,7 @@ export function walkIgmDocument(
                 ctx,
               );
             }
-          } else {
+          } else if (seg.type === 'arc') {
             const segFeed = seg.feedRate ?? feedRate;
             if (!supportArcs || !hooks.onCircular) {
               const pts = linearizeArc(seg, arcStepsPerQuadrant);

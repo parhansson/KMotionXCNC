@@ -380,9 +380,13 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           {singleEntry
             ? singleMetrics?.type === 'line'
               ? 'Line Properties'
-              : singleMetrics?.isFullCircle
-                ? 'Circle Properties'
-                : 'Arc Properties'
+              : singleMetrics?.type === 'arc'
+                ? singleMetrics.isFullCircle
+                  ? 'Circle Properties'
+                  : 'Arc Properties'
+                : singleMetrics?.type === 'bezier'
+                  ? 'Bézier Properties'
+                  : 'Spline Properties'
             : `Selection (${selectedIds.size} segs)`}
         </span>
         <div className="flex items-center gap-1">

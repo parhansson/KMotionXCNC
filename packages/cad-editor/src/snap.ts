@@ -1,5 +1,5 @@
 import type { IgmDocument } from '@kmxcnc/igm';
-import { getArcMetrics } from './geometry';
+import { getArcMetrics, getCurveMetrics } from './geometry';
 import type { Point2D, SnapOptions, SnapResult } from './types';
 
 export const DEFAULT_SNAP_OPTIONS: SnapOptions = {
@@ -66,12 +66,17 @@ export function findSnapPoint(
               seg.id,
             );
           }
-        } else {
+        } else if (seg.type === 'arc') {
           if (options.center) {
             tryCandidate({ x: seg.center.x, y: seg.center.y }, 'center', 0.02, seg.id);
           }
           if (options.midpoint) {
             const m = getArcMetrics(seg);
+            tryCandidate(m.midpoint, 'midpoint', 0.05, seg.id);
+          }
+        } else {
+          if (options.midpoint) {
+            const m = getCurveMetrics(seg);
             tryCandidate(m.midpoint, 'midpoint', 0.05, seg.id);
           }
         }

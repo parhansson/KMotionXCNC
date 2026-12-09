@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   getArcGeometry,
+  sampleSpline,
   type CamOperation,
   type IgmDocument,
   type IgmSegment,
@@ -860,6 +861,24 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         const b = worldToScreen({ x: seg.end.x + ox, y: seg.end.y + oy });
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
+      } else if (seg.type === 'bezier') {
+        const a = worldToScreen({ x: seg.start.x + ox, y: seg.start.y + oy });
+        const c1 = worldToScreen({ x: seg.cp1.x + ox, y: seg.cp1.y + oy });
+        const c2 = worldToScreen({ x: seg.cp2.x + ox, y: seg.cp2.y + oy });
+        const b = worldToScreen({ x: seg.end.x + ox, y: seg.end.y + oy });
+        ctx.moveTo(a.x, a.y);
+        ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, b.x, b.y);
+      } else if (seg.type === 'spline') {
+        const tol = Math.max(0.01, 0.5 / Math.max(camera.zoom, 0.1));
+        const pts = sampleSpline(seg, tol);
+        if (pts.length >= 2) {
+          const p0 = worldToScreen({ x: pts[0]!.x + ox, y: pts[0]!.y + oy });
+          ctx.moveTo(p0.x, p0.y);
+          for (let k = 1; k < pts.length; k++) {
+            const pk = worldToScreen({ x: pts[k]!.x + ox, y: pts[k]!.y + oy });
+            ctx.lineTo(pk.x, pk.y);
+          }
+        }
       } else {
         const g = getArcGeometry(seg);
         const c = worldToScreen({ x: g.cu + ox, y: g.cv + oy });
@@ -949,7 +968,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             isDark ? 'rgba(15,23,42,0.9)' : 'rgba(255,255,255,0.92)',
             isDark ? '#fbbf24' : '#b45309',
           );
-        } else {
+        } else if (m.type === 'arc') {
           const cPt = worldToScreen({ x: m.center.x + ox, y: m.center.y + oy });
           ctx.strokeStyle = '#fbbf24';
           ctx.lineWidth = 1;
@@ -968,6 +987,20 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             label,
             cPt.x,
             cPt.y - 14,
+            isDark ? 'rgba(15,23,42,0.9)' : 'rgba(255,255,255,0.92)',
+            isDark ? '#fbbf24' : '#b45309',
+          );
+        } else {
+          const mid = worldToScreen({ x: m.midpoint.x + ox, y: m.midpoint.y + oy });
+          const label =
+            m.type === 'bezier'
+              ? `Bézier · L${m.length.toFixed(1)} mm`
+              : `Spline (${m.controlPointCount} pts) · L${m.length.toFixed(1)} mm`;
+          drawBadge(
+            ctx,
+            label,
+            mid.x,
+            mid.y - 12,
             isDark ? 'rgba(15,23,42,0.9)' : 'rgba(255,255,255,0.92)',
             isDark ? '#fbbf24' : '#b45309',
           );

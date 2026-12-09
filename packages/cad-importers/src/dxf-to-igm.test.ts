@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { flattenCurves } from '@kmxcnc/igm';
 import { parseDxfToIgm } from './dxf-to-igm';
 
 function buildDxf(blocksSection: string, entitiesSection: string): string {
@@ -114,8 +115,11 @@ describe('parseDxfToIgm', () => {
     const doc = parseDxfToIgm(dxfText);
 
     expect(doc.layers.length).toBeGreaterThan(0);
-    const totalSegments = doc.layers.reduce((sum, l) => sum + l.segments.length, 0);
-    expect(totalSegments).toBeGreaterThan(500);
+    const allSegments = doc.layers.flatMap((l) => l.segments);
+    expect(allSegments.some((s) => s.type === 'spline')).toBe(true);
+    const flattened = flattenCurves(doc, { toleranceMm: 0.05 });
+    const flatSegments = flattened.layers.reduce((sum, l) => sum + l.segments.length, 0);
+    expect(flatSegments).toBeGreaterThan(500);
     expect(Number.isFinite(doc.bounds.min.x)).toBe(true);
     expect(Number.isFinite(doc.bounds.max.x)).toBe(true);
     expect(doc.bounds.max.x - doc.bounds.min.x).toBeGreaterThan(100);

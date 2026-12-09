@@ -1,9 +1,11 @@
-import type {
-  ArcSegment,
-  IgmDocument,
-  IgmSegment,
-  IgmStock,
-  IgmTool,
+import {
+  sampleBezier,
+  sampleSpline,
+  type ArcSegment,
+  type IgmDocument,
+  type IgmSegment,
+  type IgmStock,
+  type IgmTool,
 } from '@kmxcnc/igm';
 import type { MeshGeometryData, RotaryAxisAOptions, Vec3 } from './types';
 
@@ -908,10 +910,15 @@ export function simulateStockRemoval(
               }
             : { x: seg.end.x, y: seg.end.y, z: seg.end.z };
         carveLineSegment(grid, p0, p1, tool, radius, radialProfile);
-      } else if (seg.plane === 'G17') {
+      } else if (seg.type === 'arc' && seg.plane === 'G17') {
         carveArcSegmentG17(grid, seg, segFraction, tool, radius, radialProfile);
       } else {
-        let polyline = tessellateArcPoints(seg, arcToleranceMm);
+        let polyline =
+          seg.type === 'arc'
+            ? tessellateArcPoints(seg, arcToleranceMm)
+            : seg.type === 'bezier'
+              ? sampleBezier(seg, arcToleranceMm)
+              : sampleSpline(seg, arcToleranceMm);
         if (segFraction < 1) {
           polyline = truncatePolyline(polyline, segFraction);
         }

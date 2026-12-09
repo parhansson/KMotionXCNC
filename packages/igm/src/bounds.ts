@@ -9,6 +9,7 @@ import {
   type Vec8,
   createEmptyBounds8,
 } from './types';
+import { computeCurveLength, sampleBezier, sampleSpline } from './curves';
 
 export interface PlaneAxes {
   u: 'x' | 'y' | 'z';
@@ -166,6 +167,16 @@ class BoundsAccumulator {
           }
         }
       }
+    } else if (seg.type === 'bezier') {
+      const pts = sampleBezier(seg, 0.05);
+      for (const p of pts) {
+        this.includePoint(p);
+      }
+    } else if (seg.type === 'spline') {
+      const pts = sampleSpline(seg, 0.05);
+      for (const p of pts) {
+        this.includePoint(p);
+      }
     }
   }
 
@@ -265,6 +276,10 @@ export function computeSegmentLength(seg: IgmSegment): number {
     const du = (seg.end.u ?? 0) - (seg.start.u ?? 0);
     const dv = (seg.end.v ?? 0) - (seg.start.v ?? 0);
     return Math.sqrt(dx * dx + dy * dy + dz * dz + du * du + dv * dv);
+  }
+
+  if (seg.type === 'bezier' || seg.type === 'spline') {
+    return computeCurveLength(seg);
   }
 
   const { radius, sweep, axes } = getArcGeometry(seg);

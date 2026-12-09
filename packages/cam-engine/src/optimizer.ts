@@ -86,6 +86,43 @@ function transformSegment(
     return { ...seg, start, end };
   }
 
+  if (seg.type === 'bezier') {
+    const t3 = (p: { x: number; y: number; z: number }) => {
+      const xs = p.x * sx;
+      const ys = p.y * sy;
+      return {
+        x: xs * cosR - ys * sinR + dx,
+        y: xs * sinR + ys * cosR + dy,
+        z: p.z * sz + dz,
+      };
+    };
+    return {
+      ...seg,
+      start,
+      cp1: t3(seg.cp1),
+      cp2: t3(seg.cp2),
+      end,
+    };
+  }
+
+  if (seg.type === 'spline') {
+    const t3 = (p: { x: number; y: number; z: number }) => {
+      const xs = p.x * sx;
+      const ys = p.y * sy;
+      return {
+        x: xs * cosR - ys * sinR + dx,
+        y: xs * sinR + ys * cosR + dy,
+        z: p.z * sz + dz,
+      };
+    };
+    return {
+      ...seg,
+      start,
+      end,
+      controlPoints: seg.controlPoints.map(t3),
+    };
+  }
+
   const cxScaled = seg.center.x * sx;
   const cyScaled = seg.center.y * sy;
   const czScaled = (seg.center.z ?? 0) * sz;
@@ -112,6 +149,33 @@ function reverseSegment(seg: IgmSegment): IgmSegment {
       ...seg,
       start: cloneVec8(seg.end),
       end: cloneVec8(seg.start),
+    };
+  }
+  if (seg.type === 'bezier') {
+    return {
+      ...seg,
+      start: cloneVec8(seg.end),
+      cp1: { ...seg.cp2 },
+      cp2: { ...seg.cp1 },
+      end: cloneVec8(seg.start),
+    };
+  }
+  if (seg.type === 'spline') {
+    const reversedCtrl = [...seg.controlPoints].reverse().map((cp) => ({ ...cp }));
+    let reversedKnots: number[] | undefined;
+    if (seg.knots && seg.knots.length > 0) {
+      const kMin = seg.knots[0]!;
+      const kMax = seg.knots[seg.knots.length - 1]!;
+      reversedKnots = [...seg.knots].reverse().map((k) => kMin + kMax - k);
+    }
+    const reversedWeights = seg.weights ? [...seg.weights].reverse() : undefined;
+    return {
+      ...seg,
+      start: cloneVec8(seg.end),
+      end: cloneVec8(seg.start),
+      controlPoints: reversedCtrl,
+      ...(reversedKnots ? { knots: reversedKnots } : {}),
+      ...(reversedWeights ? { weights: reversedWeights } : {}),
     };
   }
   return {
@@ -267,16 +331,36 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
     })
     .map((l) => ({
       ...l,
-      segments: l.segments.map((s) =>
-        s.type === 'line'
-          ? { ...s, start: cloneVec8(s.start), end: cloneVec8(s.end) }
-          : {
-              ...s,
-              start: cloneVec8(s.start),
-              end: cloneVec8(s.end),
-              center: { ...s.center },
-            },
-      ),
+      segments: l.segments.map((s): IgmSegment => {
+        if (s.type === 'line') {
+          return { ...s, start: cloneVec8(s.start), end: cloneVec8(s.end) };
+        }
+        if (s.type === 'bezier') {
+          return {
+            ...s,
+            start: cloneVec8(s.start),
+            cp1: { ...s.cp1 },
+            cp2: { ...s.cp2 },
+            end: cloneVec8(s.end),
+          };
+        }
+        if (s.type === 'spline') {
+          return {
+            ...s,
+            start: cloneVec8(s.start),
+            end: cloneVec8(s.end),
+            controlPoints: s.controlPoints.map((cp) => ({ ...cp })),
+            ...(s.knots ? { knots: [...s.knots] } : {}),
+            ...(s.weights ? { weights: [...s.weights] } : {}),
+          };
+        }
+        return {
+          ...s,
+          start: cloneVec8(s.start),
+          end: cloneVec8(s.end),
+          center: { ...s.center },
+        };
+      }),
     }));
 
   // 2. Scale & Rotate

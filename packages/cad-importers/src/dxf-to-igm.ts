@@ -16,6 +16,7 @@ import {
   type IgmDocument,
   type IgmLayer,
   type LineSegment,
+  type SplineSegment,
   computeBounds,
 } from '@kmxcnc/igm';
 
@@ -28,8 +29,10 @@ export interface DxfParseOptions {
   units?: DxfUnitOverride;
   /** Extra uniform scale factor (default: 1). */
   scale?: number;
-  /** Number of segments used when approximating SPLINE and ELLIPSE entities (default: 32). */
+  /** Number of segments used when approximating SPLINE (when preserveSplines is false) and ELLIPSE entities (default: 32). */
   splineSubdivisions?: number;
+  /** Preserve DXF SPLINE entities as first-class IGM SplineSegments instead of pre-tessellating (default: true). */
+  preserveSplines?: boolean;
 }
 
 export function getDxfInsUnitsLabel(insUnits: number | undefined): string {
@@ -681,8 +684,33 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
 
         case 'SPLINE': {
           const spline = entity as ISplineEntity;
-          const pts = sampleSpline(spline, subdivisions);
-          pushPolylinePoints(layer, pts.map(pt), handle);
+          const preserveSplines = options.preserveSplines ?? true;
+          const ctrl = spline.controlPoints;
+          if (preserveSplines && ctrl && ctrl.length >= 2) {
+            const transformedCtrl = ctrl.map((c) => pt(c));
+            const degree = Math.max(1, Math.min(spline.degreeOfSplineCurve || 3, transformedCtrl.length - 1));
+            const knots =
+              spline.knotValues && spline.knotValues.length === transformedCtrl.length + degree + 1
+                ? [...spline.knotValues]
+                : undefined;
+            const first = transformedCtrl[0]!;
+            const last = transformedCtrl[transformedCtrl.length - 1]!;
+            const seg: SplineSegment = {
+              type: 'spline',
+              kind: 'geometry',
+              start: { x: first.x, y: first.y, z: first.z },
+              end: { x: last.x, y: last.y, z: last.z },
+              degree,
+              controlPoints: transformedCtrl,
+              ...(knots ? { knots } : {}),
+              layer: layer.id,
+              sourceRef: { kind: 'dxf', handle },
+            };
+            layer.segments.push(seg);
+          } else {
+            const pts = sampleSpline(spline, subdivisions);
+            pushPolylinePoints(layer, pts.map(pt), handle);
+          }
           break;
         }
 

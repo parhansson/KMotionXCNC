@@ -1,3 +1,11 @@
+import {
+  computeBounds,
+  igmToSvg,
+  type BezierSegment,
+  type IgmDocument,
+  type IgmLayer,
+  type LineSegment,
+} from '@kmxcnc/igm';
 import type { GeneratorResult, ParamField, PluginGenerator } from '@kmxcnc/plugin-sdk';
 
 export interface JigsawParams extends Record<string, unknown> {
@@ -79,10 +87,6 @@ export const JIGSAW_PARAMS: ParamField[] = [
   },
 ];
 
-function fmt(n: number): string {
-  return Number(n.toFixed(3)).toString();
-}
-
 /** Deterministic Mulberry32 PRNG. */
 function createRng(seed: number): () => number {
   let state = (seed | 0) >>> 0;
@@ -95,22 +99,23 @@ function createRng(seed: number): () => number {
 }
 
 /**
- * Emits a smooth classic jigsaw tab cubic-bezier edge from (x0, y0) to (x1, y1).
+ * Emits a smooth classic jigsaw tab as 3 first-class cubic BezierSegment primitives.
  */
-function buildJigsawEdge(
+function buildJigsawEdgeBeziers(
   x0: number,
   y0: number,
   x1: number,
   y1: number,
   tabRatio: number,
   rng: () => number,
-): string {
+  layer: string,
+  idPrefix: string,
+): BezierSegment[] {
   const dx = x1 - x0;
   const dy = y1 - y0;
   const len = Math.hypot(dx, dy);
   const ux = dx / len;
   const uy = dy / len;
-  // Normal vector
   const flip = rng() < 0.5 ? -1 : 1;
   const nx = -uy * flip;
   const ny = ux * flip;
@@ -124,10 +129,11 @@ function buildJigsawEdge(
   const tabHeight = (t + jitter(0.02)) * len;
   const headBulge = (0.08 + jitter(0.015)) * len;
 
-  const pt = (along: number, perp: number): [number, number] => [
-    x0 + ux * along + nx * perp,
-    y0 + uy * along + ny * perp,
-  ];
+  const pt = (along: number, perp: number) => ({
+    x: x0 + ux * along + nx * perp,
+    y: y0 + uy * along + ny * perp,
+    z: 0,
+  });
 
   const p0 = pt(0, 0);
   const c1 = pt(len * 0.2, shoulderY);
@@ -143,14 +149,13 @@ function buildJigsawEdge(
   const p3 = pt(len, 0);
 
   return [
-    `M${fmt(p0[0])} ${fmt(p0[1])}`,
-    `C${fmt(c1[0])} ${fmt(c1[1])}, ${fmt(c2[0])} ${fmt(c2[1])}, ${fmt(p1[0])} ${fmt(p1[1])}`,
-    `C${fmt(c3[0])} ${fmt(c3[1])}, ${fmt(c4[0])} ${fmt(c4[1])}, ${fmt(p2[0])} ${fmt(p2[1])}`,
-    `C${fmt(c5[0])} ${fmt(c5[1])}, ${fmt(c6[0])} ${fmt(c6[1])}, ${fmt(p3[0])} ${fmt(p3[1])}`,
-  ].join(' ');
+    { id: `${idPrefix}-0`, type: 'bezier', kind: 'geometry', start: p0, cp1: c1, cp2: c2, end: p1, layer },
+    { id: `${idPrefix}-1`, type: 'bezier', kind: 'geometry', start: p1, cp1: c3, cp2: c4, end: p2, layer },
+    { id: `${idPrefix}-2`, type: 'bezier', kind: 'geometry', start: p2, cp1: c5, cp2: c6, end: p3, layer },
+  ];
 }
 
-export function generateJigsawSvg(rawParams: Partial<JigsawParams> = {}): string {
+export function generateJigsaw(rawParams: Partial<JigsawParams> = {}): GeneratorResult {
   const width = Math.max(20, Number(rawParams.width ?? 200));
   const height = Math.max(20, Number(rawParams.height ?? 150));
   const rows = Math.max(1, Math.floor(Number(rawParams.rows ?? 4)));
@@ -162,63 +167,100 @@ export function generateJigsawSvg(rawParams: Partial<JigsawParams> = {}): string
   const tabRatio = tabSize / 100;
   const cellW = width / cols;
   const cellH = height / rows;
-  const pad = 2;
 
-  const horizontalPaths: string[] = [];
+  const horizontalBeziers: BezierSegment[] = [];
   for (let r = 1; r < rows; r++) {
-    const y = pad + r * cellH;
+    const y = r * cellH;
     for (let c = 0; c < cols; c++) {
-      const x0 = pad + c * cellW;
+      const x0 = c * cellW;
       const x1 = x0 + cellW;
-      horizontalPaths.push(buildJigsawEdge(x0, y, x1, y, tabRatio, rng));
+      horizontalBeziers.push(
+        ...buildJigsawEdgeBeziers(x0, y, x1, y, tabRatio, rng, 'horizontal-cuts', `h-${r}-${c}`),
+      );
     }
   }
 
-  const verticalPaths: string[] = [];
+  const verticalBeziers: BezierSegment[] = [];
   for (let c = 1; c < cols; c++) {
-    const x = pad + c * cellW;
+    const x = c * cellW;
     for (let r = 0; r < rows; r++) {
-      const y0 = pad + r * cellH;
+      const y0 = r * cellH;
       const y1 = y0 + cellH;
-      verticalPaths.push(buildJigsawEdge(x, y0, x, y1, tabRatio, rng));
+      verticalBeziers.push(
+        ...buildJigsawEdgeBeziers(x, y0, x, y1, tabRatio, rng, 'vertical-cuts', `v-${c}-${r}`),
+      );
     }
   }
 
-  const totalW = width + pad * 2;
-  const totalH = height + pad * 2;
+  const frameLines: LineSegment[] = [
+    { id: 'outer-frame-bottom', type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: width, y: 0, z: 0 }, layer: 'outer-frame' },
+    { id: 'outer-frame-right', type: 'line', kind: 'geometry', start: { x: width, y: 0, z: 0 }, end: { x: width, y: height, z: 0 }, layer: 'outer-frame' },
+    { id: 'outer-frame-top', type: 'line', kind: 'geometry', start: { x: width, y: height, z: 0 }, end: { x: 0, y: height, z: 0 }, layer: 'outer-frame' },
+    { id: 'outer-frame-left', type: 'line', kind: 'geometry', start: { x: 0, y: height, z: 0 }, end: { x: 0, y: 0, z: 0 }, layer: 'outer-frame' },
+  ];
 
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(totalW)}mm" height="${fmt(totalH)}mm" viewBox="0 0 ${fmt(totalW)} ${fmt(totalH)}">`,
-    `  <g id="jigsaw-horizontal" fill="none" stroke="#000000" stroke-width="0.2">`,
-    horizontalPaths.length > 0
-      ? `    <path id="jigsaw-h-cuts" d="${horizontalPaths.join(' ')}" />`
-      : '',
-    `  </g>`,
-    `  <g id="jigsaw-vertical" fill="none" stroke="#000000" stroke-width="0.2">`,
-    verticalPaths.length > 0
-      ? `    <path id="jigsaw-v-cuts" d="${verticalPaths.join(' ')}" />`
-      : '',
-    `  </g>`,
-    `  <g id="jigsaw-border" fill="none" stroke="#000000" stroke-width="0.25">`,
-    `    <rect id="outer-frame" x="${fmt(pad)}" y="${fmt(pad)}" width="${fmt(width)}" height="${fmt(height)}" />`,
-    `  </g>`,
-    `</svg>`,
-  ]
-    .filter((line) => line.length > 0)
-    .join('\n');
+  const layers: IgmLayer[] = [
+    { id: 'outer-frame', name: 'Outer Frame', visible: true, color: '#000000', segments: frameLines },
+  ];
+  if (horizontalBeziers.length > 0) {
+    layers.push({
+      id: 'horizontal-cuts',
+      name: 'Horizontal Cuts',
+      visible: true,
+      color: '#1e3a5f',
+      segments: horizontalBeziers,
+    });
+  }
+  if (verticalBeziers.length > 0) {
+    layers.push({
+      id: 'vertical-cuts',
+      name: 'Vertical Cuts',
+      visible: true,
+      color: '#1e3a5f',
+      segments: verticalBeziers,
+    });
+  }
+
+  const igm: IgmDocument = {
+    version: 1,
+    units: 'mm',
+    executable: false,
+    layers,
+    bounds: computeBounds(layers),
+    metadata: {
+      generator: 'jigsaw',
+      rows,
+      cols,
+      seed,
+    },
+  };
+
+  const svg = igmToSvg(igm, {
+    padding: 2,
+    layerStyles: {
+      'outer-frame': { stroke: '#000000', strokeWidth: 0.3 },
+      'horizontal-cuts': { stroke: '#000000', strokeWidth: 0.25 },
+      'vertical-cuts': { stroke: '#000000', strokeWidth: 0.25 },
+    },
+  });
+
+  return {
+    svg,
+    igm,
+    suggestedFilename: `jigsaw-${rows}x${cols}-seed${seed}.svg`,
+  };
+}
+
+export function generateJigsawSvg(rawParams: Partial<JigsawParams> = {}): string {
+  return generateJigsaw(rawParams).svg;
 }
 
 export const jigsawGenerator: PluginGenerator<JigsawParams> = {
   id: 'jigsaw',
   name: 'Jigsaw Puzzle',
   description:
-    'Deterministic parametric jigsaw puzzle generator with non-overlapping shared cut lines.',
-  category: 'Puzzles & Games',
+    'Parametric interlocking jigsaw puzzle generator with first-class cubic Bezier tabs and deterministic seed.',
+  category: 'Puzzles',
   params: JIGSAW_PARAMS,
-  generate(params): GeneratorResult {
-    return {
-      svg: generateJigsawSvg(params),
-      suggestedFilename: `jigsaw-${params.cols ?? 5}x${params.rows ?? 4}.svg`,
-    };
-  },
+  generate: (params): GeneratorResult => generateJigsaw(params),
 };

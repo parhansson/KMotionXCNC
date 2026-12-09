@@ -145,6 +145,27 @@ export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
           ...(seg.sourceRef ? { sourceRef: { ...seg.sourceRef } } : {}),
         };
       }
+      if (seg.type === 'bezier') {
+        return {
+          ...seg,
+          start: cloneVec8(seg.start),
+          cp1: { ...seg.cp1 },
+          cp2: { ...seg.cp2 },
+          end: cloneVec8(seg.end),
+          ...(seg.sourceRef ? { sourceRef: { ...seg.sourceRef } } : {}),
+        };
+      }
+      if (seg.type === 'spline') {
+        return {
+          ...seg,
+          start: cloneVec8(seg.start),
+          end: cloneVec8(seg.end),
+          controlPoints: seg.controlPoints.map((cp) => ({ ...cp })),
+          ...(seg.knots ? { knots: [...seg.knots] } : {}),
+          ...(seg.weights ? { weights: [...seg.weights] } : {}),
+          ...(seg.sourceRef ? { sourceRef: { ...seg.sourceRef } } : {}),
+        };
+      }
       return {
         ...seg,
         start: cloneVec8(seg.start),

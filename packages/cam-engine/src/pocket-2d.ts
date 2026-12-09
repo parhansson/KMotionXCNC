@@ -10,6 +10,8 @@ import {
   computeBounds,
   ensureSegmentIds,
   getArcGeometry,
+  sampleBezier,
+  sampleSpline,
   type ArcSegment,
   type CamOperation,
   type CamOperationContourParams,
@@ -88,6 +90,12 @@ function sampleSegmentPoints(seg: IgmSegment, arcTolMm: number): Pt2[] {
       { x: seg.start.x, y: seg.start.y },
       { x: seg.end.x, y: seg.end.y },
     ];
+  }
+  if (seg.type === 'bezier') {
+    return sampleBezier(seg, arcTolMm).map((p) => ({ x: p.x, y: p.y }));
+  }
+  if (seg.type === 'spline') {
+    return sampleSpline(seg, arcTolMm).map((p) => ({ x: p.x, y: p.y }));
   }
   const { cu, cv, radius, startAngle, sweep } = getArcGeometry(seg);
   if (radius < EPS) {
@@ -807,6 +815,33 @@ export function detectSemanticPocketCycle(
 function reverseSegment(seg: IgmSegment): IgmSegment {
   if (seg.type === 'line') {
     return { ...seg, start: { ...seg.end }, end: { ...seg.start } };
+  }
+  if (seg.type === 'bezier') {
+    return {
+      ...seg,
+      start: { ...seg.end },
+      cp1: { ...seg.cp2 },
+      cp2: { ...seg.cp1 },
+      end: { ...seg.start },
+    };
+  }
+  if (seg.type === 'spline') {
+    const reversedCtrl = [...seg.controlPoints].reverse().map((cp) => ({ ...cp }));
+    let reversedKnots: number[] | undefined;
+    if (seg.knots && seg.knots.length > 0) {
+      const kMin = seg.knots[0]!;
+      const kMax = seg.knots[seg.knots.length - 1]!;
+      reversedKnots = [...seg.knots].reverse().map((k) => kMin + kMax - k);
+    }
+    const reversedWeights = seg.weights ? [...seg.weights].reverse() : undefined;
+    return {
+      ...seg,
+      start: { ...seg.end },
+      end: { ...seg.start },
+      controlPoints: reversedCtrl,
+      ...(reversedKnots ? { knots: reversedKnots } : {}),
+      ...(reversedWeights ? { weights: reversedWeights } : {}),
+    };
   }
   return {
     ...seg,

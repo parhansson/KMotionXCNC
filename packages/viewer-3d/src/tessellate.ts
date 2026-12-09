@@ -1,11 +1,13 @@
-import type {
-  ArcSegment,
-  IgmDocument,
-  IgmSegment,
-  LineSegment,
-  MoveKind,
-  SourceRef,
-  Vec8,
+import {
+  sampleBezier,
+  sampleSpline,
+  type ArcSegment,
+  type IgmDocument,
+  type IgmSegment,
+  type LineSegment,
+  type MoveKind,
+  type SourceRef,
+  type Vec8,
 } from '@kmxcnc/igm';
 import type {
   RenderLayerBuffer,
@@ -230,6 +232,12 @@ function tessellateSegment(
 ): Vec8[] {
   if (seg.type === 'line') {
     return tessellateLine(seg, toleranceMm, rotary);
+  }
+  if (seg.type === 'bezier') {
+    return sampleBezier(seg, toleranceMm);
+  }
+  if (seg.type === 'spline') {
+    return sampleSpline(seg, toleranceMm);
   }
   return tessellateArc(seg, toleranceMm);
 }

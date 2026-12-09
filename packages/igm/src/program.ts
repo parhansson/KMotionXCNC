@@ -1,3 +1,4 @@
+import { flattenSegment } from './curves';
 import type { MCodeTiming } from './modals';
 import type {
   ArcPlane,
@@ -394,63 +395,69 @@ export function documentToFlatProgram(doc: IgmDocument, name?: string): IgmProgr
 
   for (const layer of doc.layers) {
     if (!layer.visible) continue;
-    for (const seg of layer.segments) {
-      if (seg.toolNumber !== undefined && seg.toolNumber !== activeTool) {
-        activeTool = seg.toolNumber;
-        main.push({
-          type: 'tool_change',
-          tool: seg.toolNumber,
-          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
-        });
-      }
-
-      if (seg.type === 'line') {
-        const axes: Partial<Record<AxisName, IgmAxisExpr>> = {
-          x: { value: numExpr(seg.end.x) },
-          y: { value: numExpr(seg.end.y) },
-          z: { value: numExpr(seg.end.z) },
-        };
-        if (seg.end.a !== undefined) axes.a = { value: numExpr(seg.end.a) };
-        if (seg.end.b !== undefined) axes.b = { value: numExpr(seg.end.b) };
-        if (seg.end.c !== undefined) axes.c = { value: numExpr(seg.end.c) };
-        if (seg.end.u !== undefined) axes.u = { value: numExpr(seg.end.u) };
-        if (seg.end.v !== undefined) axes.v = { value: numExpr(seg.end.v) };
-
-        main.push({
-          type: seg.kind === 'rapid' ? 'rapid' : 'linear',
-          axes,
-          ...(seg.feedRate !== undefined ? { feed: numExpr(seg.feedRate) } : {}),
-          ...(seg.comp ? { comp: seg.comp } : {}),
-          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
-        });
-      } else {
-        if (seg.plane !== activePlane) {
-          activePlane = seg.plane;
+    for (const rawSeg of layer.segments) {
+      const expanded =
+        rawSeg.type === 'bezier' || rawSeg.type === 'spline'
+          ? flattenSegment(rawSeg)
+          : [rawSeg];
+      for (const seg of expanded) {
+        if (seg.toolNumber !== undefined && seg.toolNumber !== activeTool) {
+          activeTool = seg.toolNumber;
           main.push({
-            type: 'plane',
-            plane: seg.plane,
+            type: 'tool_change',
+            tool: seg.toolNumber,
             ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
           });
         }
-        main.push({
-          type: 'arc',
-          axes: {
+
+        if (seg.type === 'line') {
+          const axes: Partial<Record<AxisName, IgmAxisExpr>> = {
             x: { value: numExpr(seg.end.x) },
             y: { value: numExpr(seg.end.y) },
             z: { value: numExpr(seg.end.z) },
-          },
-          centerMode: 'absolute',
-          center: {
-            x: numExpr(seg.center.x),
-            y: numExpr(seg.center.y),
-            ...(seg.center.z !== undefined ? { z: numExpr(seg.center.z) } : {}),
-          },
-          clockwise: seg.clockwise,
-          plane: seg.plane,
-          ...(seg.feedRate !== undefined ? { feed: numExpr(seg.feedRate) } : {}),
-          ...(seg.comp ? { comp: seg.comp } : {}),
-          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
-        });
+          };
+          if (seg.end.a !== undefined) axes.a = { value: numExpr(seg.end.a) };
+          if (seg.end.b !== undefined) axes.b = { value: numExpr(seg.end.b) };
+          if (seg.end.c !== undefined) axes.c = { value: numExpr(seg.end.c) };
+          if (seg.end.u !== undefined) axes.u = { value: numExpr(seg.end.u) };
+          if (seg.end.v !== undefined) axes.v = { value: numExpr(seg.end.v) };
+
+          main.push({
+            type: seg.kind === 'rapid' ? 'rapid' : 'linear',
+            axes,
+            ...(seg.feedRate !== undefined ? { feed: numExpr(seg.feedRate) } : {}),
+            ...(seg.comp ? { comp: seg.comp } : {}),
+            ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+          });
+        } else {
+          if (seg.plane !== activePlane) {
+            activePlane = seg.plane;
+            main.push({
+              type: 'plane',
+              plane: seg.plane,
+              ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+            });
+          }
+          main.push({
+            type: 'arc',
+            axes: {
+              x: { value: numExpr(seg.end.x) },
+              y: { value: numExpr(seg.end.y) },
+              z: { value: numExpr(seg.end.z) },
+            },
+            centerMode: 'absolute',
+            center: {
+              x: numExpr(seg.center.x),
+              y: numExpr(seg.center.y),
+              ...(seg.center.z !== undefined ? { z: numExpr(seg.center.z) } : {}),
+            },
+            clockwise: seg.clockwise,
+            plane: seg.plane,
+            ...(seg.feedRate !== undefined ? { feed: numExpr(seg.feedRate) } : {}),
+            ...(seg.comp ? { comp: seg.comp } : {}),
+            ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+          });
+        }
       }
     }
   }

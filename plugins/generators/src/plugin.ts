@@ -1,5 +1,6 @@
 import type { KmxPlugin, PluginGenerator } from '@kmxcnc/plugin-sdk';
 import { cipherWheelGenerator } from './cipher-wheel.js';
+import { cycloidalDriveGenerator } from './cycloidal-drive.js';
 import { jigsawGenerator } from './jigsaw.js';
 import { mitreBoxGenerator } from './mitre-box.js';
 import { patternGenerator } from './pattern.js';
@@ -11,6 +12,7 @@ export const ALL_GENERATORS: PluginGenerator[] = [
   jigsawGenerator as PluginGenerator,
   patternGenerator as PluginGenerator,
   cipherWheelGenerator as PluginGenerator,
+  cycloidalDriveGenerator as PluginGenerator,
 ];
 
 /**
@@ -21,7 +23,7 @@ export const generatorsPlugin: KmxPlugin = {
   name: 'Parametric CAD/CAM Generators',
   version: '0.1.0',
   description:
-    'Parametric SVG generators for Mitre Box, Text Path, Jigsaw Puzzle, Geometric Patterns, and Cipher Wheel.',
+    'Parametric SVG generators for Mitre Box, Text Path, Jigsaw Puzzle, Geometric Patterns, Cipher Wheel, and Cycloidal Drive.',
   routes: [
     {
       id: 'generators',

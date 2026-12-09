@@ -398,6 +398,27 @@ export function moveSegments(
           end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
         };
       }
+      if (seg.type === 'bezier') {
+        return {
+          ...seg,
+          start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
+          cp1: { x: seg.cp1.x + dx, y: seg.cp1.y + dy, z: seg.cp1.z + dz },
+          cp2: { x: seg.cp2.x + dx, y: seg.cp2.y + dy, z: seg.cp2.z + dz },
+          end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
+        };
+      }
+      if (seg.type === 'spline') {
+        return {
+          ...seg,
+          start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
+          end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
+          controlPoints: seg.controlPoints.map((cp) => ({
+            x: cp.x + dx,
+            y: cp.y + dy,
+            z: cp.z + dz,
+          })),
+        };
+      }
       return {
         ...seg,
         start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
@@ -523,6 +544,28 @@ export function rotateSegments(
         end: { ...seg.end, x: e.x, y: e.y },
       };
     }
+    if (seg.type === 'bezier') {
+      const c1 = rotatePoint(seg.cp1, p, cos, sin);
+      const c2 = rotatePoint(seg.cp2, p, cos, sin);
+      return {
+        ...seg,
+        start: { ...seg.start, x: s.x, y: s.y },
+        cp1: { ...seg.cp1, x: c1.x, y: c1.y },
+        cp2: { ...seg.cp2, x: c2.x, y: c2.y },
+        end: { ...seg.end, x: e.x, y: e.y },
+      };
+    }
+    if (seg.type === 'spline') {
+      return {
+        ...seg,
+        start: { ...seg.start, x: s.x, y: s.y },
+        end: { ...seg.end, x: e.x, y: e.y },
+        controlPoints: seg.controlPoints.map((cp) => {
+          const r = rotatePoint(cp, p, cos, sin);
+          return { ...cp, x: r.x, y: r.y };
+        }),
+      };
+    }
     const c = rotatePoint(seg.center, p, cos, sin);
     return {
       ...seg,
@@ -559,6 +602,27 @@ export function scaleSegments(
         ...seg,
         start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
         end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+      };
+    }
+    if (seg.type === 'bezier') {
+      return {
+        ...seg,
+        start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
+        cp1: { ...seg.cp1, x: sxPt(seg.cp1.x), y: syPt(seg.cp1.y) },
+        cp2: { ...seg.cp2, x: sxPt(seg.cp2.x), y: syPt(seg.cp2.y) },
+        end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+      };
+    }
+    if (seg.type === 'spline') {
+      return {
+        ...seg,
+        start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
+        end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+        controlPoints: seg.controlPoints.map((cp) => ({
+          ...cp,
+          x: sxPt(cp.x),
+          y: syPt(cp.y),
+        })),
       };
     }
     // For circular arcs under uniform scaling, scale center + start + end.
@@ -622,6 +686,31 @@ export function duplicateSegments(
           start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
           end: { ...seg.end, x: seg.end.x + offsetX, y: seg.end.y + offsetY },
         });
+      } else if (seg.type === 'bezier') {
+        clones.push({
+          ...seg,
+          id,
+          sourceRef: { kind: 'cad', id },
+          start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
+          cp1: { ...seg.cp1, x: seg.cp1.x + offsetX, y: seg.cp1.y + offsetY },
+          cp2: { ...seg.cp2, x: seg.cp2.x + offsetX, y: seg.cp2.y + offsetY },
+          end: { ...seg.end, x: seg.end.x + offsetX, y: seg.end.y + offsetY },
+        });
+      } else if (seg.type === 'spline') {
+        clones.push({
+          ...seg,
+          id,
+          sourceRef: { kind: 'cad', id },
+          start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
+          end: { ...seg.end, x: seg.end.x + offsetX, y: seg.end.y + offsetY },
+          controlPoints: seg.controlPoints.map((cp) => ({
+            ...cp,
+            x: cp.x + offsetX,
+            y: cp.y + offsetY,
+          })),
+          ...(seg.knots ? { knots: [...seg.knots] } : {}),
+          ...(seg.weights ? { weights: [...seg.weights] } : {}),
+        });
       } else {
         clones.push({
           ...seg,
@@ -682,6 +771,33 @@ export function mergeDocumentInto(
             layer: layerId,
             start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy },
             end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy },
+          };
+        }
+        if (seg.type === 'bezier') {
+          return {
+            ...seg,
+            id,
+            layer: layerId,
+            start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy },
+            cp1: { ...seg.cp1, x: seg.cp1.x + dx, y: seg.cp1.y + dy },
+            cp2: { ...seg.cp2, x: seg.cp2.x + dx, y: seg.cp2.y + dy },
+            end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy },
+          };
+        }
+        if (seg.type === 'spline') {
+          return {
+            ...seg,
+            id,
+            layer: layerId,
+            start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy },
+            end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy },
+            controlPoints: seg.controlPoints.map((cp) => ({
+              ...cp,
+              x: cp.x + dx,
+              y: cp.y + dy,
+            })),
+            ...(seg.knots ? { knots: [...seg.knots] } : {}),
+            ...(seg.weights ? { weights: [...seg.weights] } : {}),
           };
         }
         return {

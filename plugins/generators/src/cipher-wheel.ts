@@ -1,4 +1,14 @@
+import {
+  computeBounds,
+  igmToSvg,
+  type ArcSegment,
+  type IgmDocument,
+  type IgmLayer,
+  type IgmSegment,
+  type LineSegment,
+} from '@kmxcnc/igm';
 import type { GeneratorResult, ParamField, PluginGenerator } from '@kmxcnc/plugin-sdk';
+import { buildCenteredStrokeTextSegments } from './text-path.js';
 
 export interface CipherWheelParams extends Record<string, unknown> {
   outerRadius: number;
@@ -60,47 +70,34 @@ export const CIPHER_WHEEL_PARAMS: ParamField[] = [
   },
 ];
 
-function fmt(n: number): string {
-  return Number(n.toFixed(3)).toString();
-}
-
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function polarToCartesian(
-  cx: number,
-  cy: number,
-  radius: number,
-  angleDeg: number,
-): { x: number; y: number } {
-  const rad = ((angleDeg - 90) * Math.PI) / 180;
+/**
+ * Converts clockwise dial angle (0° = 12 o'clock) into canonical CNC Y-up coordinates.
+ */
+function dialPolar(radius: number, angleDeg: number): { x: number; y: number } {
+  const rad = ((90 - angleDeg) * Math.PI) / 180;
   return {
-    x: cx + radius * Math.cos(rad),
-    y: cy + radius * Math.sin(rad),
+    x: radius * Math.cos(rad),
+    y: radius * Math.sin(rad),
   };
 }
 
-function describeArc(
-  cx: number,
-  cy: number,
-  radius: number,
-  startAngle: number,
-  endAngle: number,
-  lineTo = false,
-): string {
-  const start = polarToCartesian(cx, cy, radius, endAngle);
-  const end = polarToCartesian(cx, cy, radius, startAngle);
-  const largeArcFlag = Math.abs(endAngle - startAngle) <= 180 ? '0' : '1';
-  const sweepFlag = endAngle >= startAngle ? '0' : '1';
-  return `${lineTo ? 'L' : 'M'}${fmt(start.x)} ${fmt(start.y)} A${fmt(radius)} ${fmt(radius)} 0 ${largeArcFlag} ${sweepFlag} ${fmt(end.x)} ${fmt(end.y)}`;
+function makeCircleArc(id: string, layer: string, radius: number): ArcSegment {
+  return {
+    id,
+    type: 'arc',
+    kind: 'geometry',
+    start: { x: radius, y: 0, z: 0 },
+    end: { x: radius, y: 0, z: 0 },
+    center: { x: 0, y: 0, z: 0 },
+    clockwise: false,
+    plane: 'G17',
+    layer,
+  };
 }
 
-export function generateCipherWheelSvg(rawParams: Partial<CipherWheelParams> = {}): string {
+export function generateCipherWheel(
+  rawParams: Partial<CipherWheelParams> = {},
+): GeneratorResult {
   const outerRadius = Math.max(15, Number(rawParams.outerRadius ?? 80));
   const rawInner = Math.max(5, Number(rawParams.innerRadius ?? 45));
   const innerRadius = Math.min(rawInner, outerRadius - 8);
@@ -109,88 +106,201 @@ export function generateCipherWheelSvg(rawParams: Partial<CipherWheelParams> = {
   const rings = Math.max(1, Math.min(5, Math.floor(Number(rawParams.rings ?? 2))));
   const includeKeyCutout = Boolean(rawParams.includeKeyCutout ?? false);
 
-  const pad = 4;
-  const cx = outerRadius + pad;
-  const cy = outerRadius + pad;
-  const size = (outerRadius + pad) * 2;
   const slices = letters.length;
   const sliceAngle = 360 / slices;
   const ringStep = (outerRadius - innerRadius) / rings;
+  const pivotRadius = Math.max(2, Math.min(4, innerRadius * 0.15));
 
-  const elements: string[] = [];
+  const layers: IgmLayer[] = [];
 
   if (includeKeyCutout) {
-    const outerArc = describeArc(cx, cy, outerRadius, sliceAngle, 360, false);
-    const innerArc = describeArc(cx, cy, innerRadius, 360, sliceAngle, true);
-    elements.push(
-      `    <path id="cipher-key-cutout" d="${outerArc} ${innerArc} Z" fill="none" stroke="#000000" stroke-width="0.25" />`,
-    );
+    // Sector cutout: outer arc from sliceAngle -> 360° (CW), radial line in, inner arc 360° -> sliceAngle (CCW), radial line out
+    const pOutStart = dialPolar(outerRadius, sliceAngle);
+    const pOutEnd = dialPolar(outerRadius, 360);
+    const pInEnd = dialPolar(innerRadius, 360);
+    const pInStart = dialPolar(innerRadius, sliceAngle);
+
+    const cutoutSegs: IgmSegment[] = [
+      {
+        id: 'cipher-key-cutout-outer-arc',
+        shapeId: 'cipher-key-cutout',
+        type: 'arc',
+        kind: 'geometry',
+        start: { x: pOutStart.x, y: pOutStart.y, z: 0 },
+        end: { x: pOutEnd.x, y: pOutEnd.y, z: 0 },
+        center: { x: 0, y: 0, z: 0 },
+        clockwise: true,
+        plane: 'G17',
+        layer: 'cipher-key-cutout',
+      },
+      {
+        id: 'cipher-key-cutout-radial-1',
+        shapeId: 'cipher-key-cutout',
+        type: 'line',
+        kind: 'geometry',
+        start: { x: pOutEnd.x, y: pOutEnd.y, z: 0 },
+        end: { x: pInEnd.x, y: pInEnd.y, z: 0 },
+        layer: 'cipher-key-cutout',
+      },
+      {
+        id: 'cipher-key-cutout-inner-arc',
+        shapeId: 'cipher-key-cutout',
+        type: 'arc',
+        kind: 'geometry',
+        start: { x: pInEnd.x, y: pInEnd.y, z: 0 },
+        end: { x: pInStart.x, y: pInStart.y, z: 0 },
+        center: { x: 0, y: 0, z: 0 },
+        clockwise: false,
+        plane: 'G17',
+        layer: 'cipher-key-cutout',
+      },
+      {
+        id: 'cipher-key-cutout-radial-2',
+        shapeId: 'cipher-key-cutout',
+        type: 'line',
+        kind: 'geometry',
+        start: { x: pInStart.x, y: pInStart.y, z: 0 },
+        end: { x: pOutStart.x, y: pOutStart.y, z: 0 },
+        layer: 'cipher-key-cutout',
+      },
+    ];
+
+    layers.push({
+      id: 'cipher-key-cutout',
+      name: 'Key Sector Cutout',
+      visible: true,
+      color: '#000000',
+      segments: cutoutSegs,
+    });
   } else {
-    // Ring circles
-    for (let rIdx = 0; rIdx <= rings; rIdx++) {
+    // Concentric ring dividers (inner rings; outer perimeter goes on cipher-cut)
+    const ringSegs: ArcSegment[] = [];
+    for (let rIdx = 0; rIdx < rings; rIdx++) {
       const r = innerRadius + rIdx * ringStep;
-      elements.push(
-        `    <circle id="cipher-ring-${rIdx}" cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(r)}" fill="none" stroke="#000000" stroke-width="0.2" />`,
-      );
+      ringSegs.push(makeCircleArc(`cipher-ring-${rIdx}`, 'cipher-rings', r));
     }
+    layers.push({
+      id: 'cipher-rings',
+      name: 'Dial Rings',
+      visible: true,
+      color: '#334155',
+      segments: ringSegs,
+    });
 
     // Radial spokes
-    const spokeParts: string[] = [];
+    const spokeSegs: LineSegment[] = [];
     for (let i = 0; i < slices; i++) {
       const angle = i * sliceAngle;
-      const pIn = polarToCartesian(cx, cy, innerRadius, angle);
-      const pOut = polarToCartesian(cx, cy, outerRadius, angle);
-      spokeParts.push(`M${fmt(pIn.x)} ${fmt(pIn.y)} L${fmt(pOut.x)} ${fmt(pOut.y)}`);
+      const pIn = dialPolar(innerRadius, angle);
+      const pOut = dialPolar(outerRadius, angle);
+      spokeSegs.push({
+        id: `cipher-spoke-${i}`,
+        type: 'line',
+        kind: 'geometry',
+        start: { x: pIn.x, y: pIn.y, z: 0 },
+        end: { x: pOut.x, y: pOut.y, z: 0 },
+        layer: 'cipher-spokes',
+      });
     }
-    elements.push(
-      `    <path id="cipher-spokes" d="${spokeParts.join(' ')}" fill="none" stroke="#446688" stroke-width="0.15" />`,
-    );
+    layers.push({
+      id: 'cipher-spokes',
+      name: 'Radial Spokes',
+      visible: true,
+      color: '#446688',
+      segments: spokeSegs,
+    });
 
-    // Ring labels (outer ring = letters, inner rings = shifted indices / numbers)
+    // Vector-stroked ring labels (machinable / laser-engravable single-line strokes)
+    const labelSegs: LineSegment[] = [];
     for (let rIdx = 0; rIdx < rings; rIdx++) {
       const labelRadius = outerRadius - (rIdx + 0.5) * ringStep;
-      const fontSize = Math.max(3, Math.min(ringStep * 0.55, (2 * Math.PI * labelRadius) / (slices * 1.4)));
+      const fontSize = Math.max(
+        3,
+        Math.min(ringStep * 0.52, (2 * Math.PI * labelRadius) / (slices * 1.5)),
+      );
       for (let i = 0; i < slices; i++) {
         const textAngle = i * sliceAngle + sliceAngle / 2;
-        const pos = polarToCartesian(cx, cy, labelRadius, textAngle);
+        const pos = dialPolar(labelRadius, textAngle);
         const label =
-          rIdx === 0
-            ? letters[i]!
-            : String(((i + rIdx * 7) % slices) + 1);
-        elements.push(
-          `    <text x="0" y="0" font-size="${fmt(fontSize)}" font-family="sans-serif" dominant-baseline="middle" text-anchor="middle" transform="translate(${fmt(pos.x)},${fmt(pos.y)}) rotate(${fmt(textAngle)})">${escapeXml(label)}</text>`,
+          rIdx === 0 ? letters[i]! : String(((i + rIdx * 7) % slices) + 1);
+        const rotRad = (-textAngle * Math.PI) / 180;
+        labelSegs.push(
+          ...buildCenteredStrokeTextSegments(
+            label,
+            pos.x,
+            pos.y,
+            fontSize,
+            rotRad,
+            'cipher-labels',
+            `cipher-label-${rIdx}-${i}`,
+          ),
         );
       }
     }
+    layers.push({
+      id: 'cipher-labels',
+      name: 'Engraved Labels',
+      visible: true,
+      color: '#0f172a',
+      segments: labelSegs,
+    });
   }
 
   // Center pivot hole & outer perimeter cut
-  elements.push(
-    `    <circle id="cipher-pivot" cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(Math.max(2, Math.min(4, innerRadius * 0.15)))}" fill="none" stroke="#000000" stroke-width="0.25" />`,
-  );
-  elements.push(
-    `    <circle id="cipher-outer-cut" cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(outerRadius)}" fill="none" stroke="#000000" stroke-width="0.3" />`,
-  );
+  layers.push({
+    id: 'cipher-cut',
+    name: 'Outer & Pivot Cut',
+    visible: true,
+    color: '#000000',
+    segments: [
+      makeCircleArc('cipher-pivot', 'cipher-cut', pivotRadius),
+      makeCircleArc('cipher-outer-cut', 'cipher-cut', outerRadius),
+    ],
+  });
 
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(size)}mm" height="${fmt(size)}mm" viewBox="0 0 ${fmt(size)} ${fmt(size)}">`,
-    `  <g id="cipher-wheel">`,
-    ...elements,
-    `  </g>`,
-    `</svg>`,
-  ].join('\n');
+  const igm: IgmDocument = {
+    version: 1,
+    units: 'mm',
+    executable: false,
+    layers,
+    bounds: computeBounds(layers),
+    metadata: {
+      generator: 'cipher-wheel',
+      outerRadius,
+      innerRadius,
+      rings,
+      includeKeyCutout,
+    },
+  };
+
+  const svg = igmToSvg(igm, {
+    padding: 4,
+    layerStyles: {
+      'cipher-rings': { stroke: '#000000', strokeWidth: 0.2 },
+      'cipher-spokes': { stroke: '#446688', strokeWidth: 0.15 },
+      'cipher-labels': { stroke: '#0f172a', strokeWidth: 0.22 },
+      'cipher-key-cutout': { stroke: '#000000', strokeWidth: 0.25 },
+      'cipher-cut': { stroke: '#000000', strokeWidth: 0.3 },
+    },
+  });
+
+  return {
+    svg,
+    igm,
+    suggestedFilename: `cipher-wheel-r${outerRadius}.svg`,
+  };
+}
+
+export function generateCipherWheelSvg(rawParams: Partial<CipherWheelParams> = {}): string {
+  return generateCipherWheel(rawParams).svg;
 }
 
 export const cipherWheelGenerator: PluginGenerator<CipherWheelParams> = {
   id: 'cipher-wheel',
   name: 'Cipher Wheel',
-  description: 'Parametric circular cipher wheel with customizable alphabet, rings, and optional key cutout.',
+  description:
+    'Parametric circular cipher wheel with customizable alphabet, rings, vector-engraved labels, and optional key cutout.',
   category: 'Puzzles & Games',
   params: CIPHER_WHEEL_PARAMS,
-  generate(params): GeneratorResult {
-    return {
-      svg: generateCipherWheelSvg(params),
-      suggestedFilename: `cipher-wheel-r${params.outerRadius ?? 80}.svg`,
-    };
-  },
+  generate: (params): GeneratorResult => generateCipherWheel(params),
 };
