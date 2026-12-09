@@ -198,8 +198,10 @@ function downloadTextFile(filename: string, content: string, mime = 'text/plain;
 }
 
 export interface ImportCamViewProps {
-  /** Whether the CAD & CAM tab is currently visible. */
+  /** Whether the CAD or CAM workspace is currently visible. */
   isActive?: boolean;
+  /** Active top-level workspace: 'cad' (2D design & geometry) or 'cam' (operations, 3D sim & post). */
+  workspaceMode?: 'cad' | 'cam';
   theme: 'dark' | 'light';
   machineBounds: MachineBounds;
   onSendGcodeToController: (filename: string, gcode: string) => void;
@@ -293,6 +295,7 @@ type ViewportMode = '2d' | '3d';
 
 export const ImportCamView: React.FC<ImportCamViewProps> = ({
   isActive = true,
+  workspaceMode = 'cad',
   theme,
   machineBounds,
   onSendGcodeToController,
@@ -319,8 +322,17 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   const [activeLayerId, setActiveLayerId] = useState<string>(
     () => workingIgm.layers[0]?.id ?? 'sketch',
   );
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('design');
-  const [viewportMode, setViewportMode] = useState<ViewportMode>('2d');
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(workspaceMode === 'cam' ? 'cam' : 'design');
+  const [viewportMode, setViewportMode] = useState<ViewportMode>('3d');
+
+  // Sync sidebar & parametric tool when switching between top-level CAD and CAM views
+  useEffect(() => {
+    setSidebarTab(workspaceMode === 'cam' ? 'cam' : 'design');
+    if (workspaceMode === 'cam') {
+      setActiveParametricTool(null);
+      setGhostPreview(null);
+    }
+  }, [workspaceMode]);
   const [activeParametricTool, setActiveParametricTool] =
     useState<ParametricToolSelection | null>(null);
   const [pickedPlacement, setPickedPlacement] = useState<{
@@ -362,6 +374,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   );
   const [importMode, setImportMode] = useState<'replace' | 'append'>('replace');
   const [dragging, setDragging] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -1370,6 +1383,15 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             >
               <Save className="h-3.5 w-3.5" />
             </button>
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              title="Import SVG, DXF, PDF/AI, G-Code, or .h file"
+              className="btn-workshop !min-h-7 !px-2 !text-[11px] !border-amber-500/40 !text-amber-300"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Import</span>
+            </button>
             <input
               ref={projectOpenInputRef}
               type="file"
@@ -1394,34 +1416,6 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               </span>
             </div>
           )}
-
-          {/* Sidebar Section Switcher */}
-          <div className="grid grid-cols-2 gap-1 rounded-md bg-[var(--bg-surface)] p-1">
-            <button
-              type="button"
-              onClick={() => setSidebarTab('design')}
-              className={`flex items-center justify-center gap-1 rounded py-1 text-[11px] font-bold transition ${
-                sidebarTab === 'design'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--accent-primary)] shadow-sm'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <PenTool className="h-3 w-3" />
-              CAD
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarTab('cam')}
-              className={`flex items-center justify-center gap-1 rounded py-1 text-[11px] font-bold transition ${
-                sidebarTab === 'cam'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--accent-primary)] shadow-sm'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <SlidersHorizontal className="h-3 w-3" />
-              Post
-            </button>
-          </div>
 
           {statusNotice && (
             <div className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300">
@@ -1507,227 +1501,6 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               />
             )}
 
-            {/* File Import Dropzone (hidden while a parametric toolbar tool is active) */}
-            {!activeParametricTool && (
-              <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragging(false);
-                const f = e.dataTransfer.files[0];
-                if (f) void loadFile(f);
-              }}
-              className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed p-3 text-center transition ${
-                dragging
-                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/10'
-                  : 'border-[var(--border-default)] bg-[var(--bg-panel)]'
-              }`}
-            >
-              <FileUp className="h-5 w-5 text-[var(--accent-primary)]" />
-              <div className="text-xs font-bold text-[var(--text-primary)]">
-                Import SVG, DXF, PDF/AI, G-Code, .h or .igm.json
-              </div>
-              <div className="flex items-center gap-2 text-[11px]">
-                <label className="flex cursor-pointer items-center gap-1 text-[var(--text-secondary)]">
-                  <input
-                    type="radio"
-                    name="import-mode"
-                    checked={importMode === 'replace'}
-                    onChange={() => setImportMode('replace')}
-                    className="accent-amber-500"
-                  />
-                  Replace
-                </label>
-                <label className="flex cursor-pointer items-center gap-1 text-[var(--text-secondary)]">
-                  <input
-                    type="radio"
-                    name="import-mode"
-                    checked={importMode === 'append'}
-                    onChange={() => setImportMode('append')}
-                    className="accent-amber-500"
-                  />
-                  Add as Layer
-                </label>
-                <label className="btn-workshop !min-h-6 !px-2.5 !text-[11px] cursor-pointer">
-                  Browse
-                  <input
-                    type="file"
-                    accept=".igm.json,.igm,.json,.svg,.dxf,.pdf,.ai,.h,.nc,.ngc,.gcode,.gco,.tap,.cnc,.txt"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void loadFile(f);
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
-              </div>
-                {pdfLoading && (
-                <div className="flex items-center gap-1.5 text-xs text-[var(--accent-cyan)]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Parsing PDF/AI…
-                </div>
-              )}
-            </div>
-            )}
-
-            {/* Optional DXF Re-import Options */}
-            {lastDxfRaw && (
-              <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-xs">
-                <div className="flex items-center justify-between font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  <span className="flex items-center gap-1.5">
-                    <FileType className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                    DXF Import Options
-                  </span>
-                </div>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={dxfUseInsUnits}
-                    onChange={(e) => setDxfUseInsUnits(e.target.checked)}
-                  />
-                  <span>
-                    Use <code className="font-mono-tabular">$INSUNITS</code> (
-                    {getDxfInsUnitsLabel(
-                      typeof workingIgm.metadata?.insUnits === 'number'
-                        ? workingIgm.metadata.insUnits
-                        : undefined,
-                    )}
-                    )
-                  </span>
-                </label>
-                {dxfUseInsUnits ? (
-                  <select
-                    value={dxfDrawingScale}
-                    onChange={(e) => setDxfDrawingScale(Number(e.target.value))}
-                    className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                  >
-                    {DXF_DRAWING_SCALES.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <select
-                    value={dxfUnitOverride}
-                    onChange={(e) => setDxfUnitOverride(e.target.value as DxfUnitOverride)}
-                    className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                  >
-                    {DXF_UNIT_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const doc = parseDxfToIgm(lastDxfRaw.text, {
-                      useInsUnits: dxfUseInsUnits,
-                      ...(dxfUseInsUnits ? { scale: dxfDrawingScale } : { units: dxfUnitOverride }),
-                    });
-                    applyImportedDoc(doc, lastDxfRaw.name, 'replace');
-                  }}
-                  className="btn-workshop w-full !min-h-7 !text-[11px]"
-                >
-                  Re-import DXF with Options
-                </button>
-              </section>
-            )}
-
-            {/* Optional PDF Re-import Options */}
-            {lastPdfRaw && (
-              <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-xs">
-                <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  <FileType className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                  PDF / AI Options
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] text-[var(--text-secondary)]">
-                      Page (1–{pdfPageCount})
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={pdfPageCount}
-                      value={pdfPage}
-                      onChange={(e) =>
-                        setPdfPage(Math.max(1, Math.min(pdfPageCount, Number(e.target.value) || 1)))
-                      }
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] text-[var(--text-secondary)]">Rotation</span>
-                    <select
-                      value={pdfRotation}
-                      onChange={(e) => setPdfRotation(Number(e.target.value) as 0 | 90 | 180 | 270)}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                    >
-                      <option value={0}>0°</option>
-                      <option value={90}>90°</option>
-                      <option value={180}>180°</option>
-                      <option value={270}>270°</option>
-                    </select>
-                  </label>
-                </div>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={pdfIncludeText}
-                    onChange={(e) => setPdfIncludeText(e.target.checked)}
-                  />
-                  <span>Extract PDF Text layer</span>
-                </label>
-                {pdfIncludeText && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[11px] text-[var(--text-muted)]">
-                      Font: {pdfFontName ?? 'Embedded / Stroke'}
-                    </span>
-                    <label className="btn-workshop !min-h-6 !px-2 !text-[11px] cursor-pointer shrink-0">
-                      .ttf/.otf
-                      <input
-                        type="file"
-                        accept=".ttf,.otf"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (!f) return;
-                          void f.arrayBuffer().then((buf) => {
-                            setPdfFontBuffer(buf);
-                            setPdfFontName(f.name);
-                          });
-                        }}
-                      />
-                    </label>
-                  </div>
-                )}
-                {pdfWarnings.map((w, idx) => (
-                  <div key={idx} className="flex items-start gap-1.5 text-[11px] text-amber-300">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{w}</span>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  disabled={pdfLoading}
-                  onClick={() =>
-                    void runPdfImport(lastPdfRaw.bytes, lastPdfRaw.name, { mode: 'replace' })
-                  }
-                  className="btn-workshop w-full !min-h-7 !text-[11px]"
-                >
-                  Re-import PDF with Options
-                </button>
-              </section>
-            )}
-
             {/* Geometry Inspector (Lengths, Radii, Coordinates, Editable Shapes, Transforms) */}
             {!activeParametricTool && (
               <CadInspectorPanel
@@ -1790,8 +1563,6 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                 onMoveToLayer={(targetLayerId) =>
                   commitDoc(moveSegmentsToLayer(workingIgm, selectedIds, targetLayerId))
                 }
-                onCreatePocketOpFromSelection={() => handleAddOperation('pocket')}
-                onCreateContourOpFromSelection={() => handleAddOperation('contour')}
                 onUpdateShapeObject={(shapeId: string, nextShape: IgmParametricShape) => {
                   const ownerLayer = workingIgm.layers.find((l) =>
                     l.shapes?.some((s) => s.id === shapeId),
@@ -1826,6 +1597,132 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               />
             )}
 
+            {/* GEOMETRY (CAD Layers & Named Editable Shapes) */}
+            <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <Layers className="h-3.5 w-3.5 text-[var(--accent-cyan)]" />
+                  Geometry ({workingIgm.layers.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAddLayer}
+                  title="Add new CAD layer"
+                  className="btn-workshop !min-h-6 !px-1.5 !text-[11px]"
+                >
+                  <Plus className="h-3 w-3" />
+                  Layer
+                </button>
+              </div>
+              <div className="space-y-1">
+                {workingIgm.layers.map((layer) => {
+                  const isActive = layer.id === activeLayerId;
+                  const shapes = layer.shapes ?? [];
+                  return (
+                    <div key={layer.id} className="space-y-0.5">
+                      <div
+                        className={`flex items-center justify-between gap-1.5 rounded px-1.5 py-1 text-xs ${
+                          isActive
+                            ? 'bg-[var(--accent-primary)]/15 ring-1 ring-[var(--accent-primary)]/40'
+                            : 'hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => commitDoc(toggleLayerVisibility(workingIgm, layer.id))}
+                          title={layer.visible ? 'Hide layer' : 'Show layer'}
+                          className="shrink-0"
+                        >
+                          {layer.visible ? (
+                            <CheckSquare className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <Square className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveLayerId(layer.id)}
+                          title="Set active CAD drawing layer"
+                          className={`min-w-0 flex-1 truncate text-left ${
+                            layer.visible
+                              ? 'text-[var(--text-primary)]'
+                              : 'text-[var(--text-muted)] line-through'
+                          } ${isActive ? 'font-bold' : ''}`}
+                        >
+                          {layer.name || layer.id}
+                        </button>
+                        <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                          {layer.segments.length}
+                        </span>
+                        {workingIgm.layers.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => commitDoc(deleteLayer(workingIgm, layer.id))}
+                            title="Delete CAD layer"
+                            className="shrink-0 text-[var(--text-muted)] hover:text-red-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+
+                      {shapes.length > 0 && (
+                        <div className="ml-4 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
+                          {shapes.map((sh) => {
+                            const shapeSegIds = layer.segments
+                              .filter((s) => s.shapeId === sh.id && s.id)
+                              .map((s) => s.id!);
+                            const isShapeSelected =
+                              shapeSegIds.length > 0 &&
+                              shapeSegIds.every((id) => selectedIds.has(id));
+                            return (
+                              <div
+                                key={sh.id}
+                                className={`flex items-center justify-between gap-1 rounded px-1.5 py-0.5 text-[11px] ${
+                                  isShapeSelected
+                                    ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40'
+                                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveLayerId(layer.id);
+                                    setSelectedIds(new Set(shapeSegIds));
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                >
+                                  <Box className="h-3 w-3 shrink-0 text-cyan-400" />
+                                  <span className="truncate">{sh.name}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    commitDoc(deleteShapeObject(workingIgm, sh.id));
+                                    setSelectedIds(new Set());
+                                  }}
+                                  title="Delete shape"
+                                  className="shrink-0 text-[var(--text-muted)] hover:text-red-400"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+          </>
+        )}
+
+        {/* WORKSPACE 2: CAM (Job Defaults + Ordered CAM Operations + Postprocessor & Export) */}
+        {workspaceMode === 'cam' && (
+          <>
             {/* CAM Job Defaults (Dialect-independent machining & toolpath optimization) */}
             {!isLaserPost && (
               <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
@@ -1973,126 +1870,6 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               </section>
             )}
 
-            {/* GEOMETRY (CAD Layers & Named Editable Shapes) */}
-            <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  <Layers className="h-3.5 w-3.5 text-[var(--accent-cyan)]" />
-                  Geometry ({workingIgm.layers.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={handleAddLayer}
-                  title="Add new CAD layer"
-                  className="btn-workshop !min-h-6 !px-1.5 !text-[11px]"
-                >
-                  <Plus className="h-3 w-3" />
-                  Layer
-                </button>
-              </div>
-              <div className="space-y-1">
-                {workingIgm.layers.map((layer) => {
-                  const isActive = layer.id === activeLayerId;
-                  const shapes = layer.shapes ?? [];
-                  return (
-                    <div key={layer.id} className="space-y-0.5">
-                      <div
-                        className={`flex items-center justify-between gap-1.5 rounded px-1.5 py-1 text-xs ${
-                          isActive
-                            ? 'bg-[var(--accent-primary)]/15 ring-1 ring-[var(--accent-primary)]/40'
-                            : 'hover:bg-[var(--bg-hover)]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => commitDoc(toggleLayerVisibility(workingIgm, layer.id))}
-                          title={layer.visible ? 'Hide layer' : 'Show layer'}
-                          className="shrink-0"
-                        >
-                          {layer.visible ? (
-                            <CheckSquare className="h-3.5 w-3.5 text-emerald-400" />
-                          ) : (
-                            <Square className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveLayerId(layer.id)}
-                          title="Set active CAD drawing layer"
-                          className={`min-w-0 flex-1 truncate text-left ${
-                            layer.visible
-                              ? 'text-[var(--text-primary)]'
-                              : 'text-[var(--text-muted)] line-through'
-                          } ${isActive ? 'font-bold' : ''}`}
-                        >
-                          {layer.name || layer.id}
-                        </button>
-                        <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
-                          {layer.segments.length}
-                        </span>
-                        {workingIgm.layers.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => commitDoc(deleteLayer(workingIgm, layer.id))}
-                            title="Delete CAD layer"
-                            className="shrink-0 text-[var(--text-muted)] hover:text-red-400"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        )}
-                      </div>
-
-                      {shapes.length > 0 && (
-                        <div className="ml-4 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
-                          {shapes.map((sh) => {
-                            const shapeSegIds = layer.segments
-                              .filter((s) => s.shapeId === sh.id && s.id)
-                              .map((s) => s.id!);
-                            const isShapeSelected =
-                              shapeSegIds.length > 0 &&
-                              shapeSegIds.every((id) => selectedIds.has(id));
-                            return (
-                              <div
-                                key={sh.id}
-                                className={`flex items-center justify-between gap-1 rounded px-1.5 py-0.5 text-[11px] ${
-                                  isShapeSelected
-                                    ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40'
-                                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveLayerId(layer.id);
-                                    setSelectedIds(new Set(shapeSegIds));
-                                  }}
-                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                                >
-                                  <Box className="h-3 w-3 shrink-0 text-cyan-400" />
-                                  <span className="truncate">{sh.name}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    commitDoc(deleteShapeObject(workingIgm, sh.id));
-                                    setSelectedIds(new Set());
-                                  }}
-                                  title="Delete shape"
-                                  className="shrink-0 text-[var(--text-muted)] hover:text-red-400"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
             {/* Ordered CAM Operations (Execution Order + Tool/Preset/Cutting Data) */}
             {!isLaserPost && (
               <CamOperationsPanel
@@ -2116,12 +1893,8 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                 onAssignSelectionAsTarget={handleAssignSelectionAsTarget}
               />
             )}
-          </>
-        )}
 
-        {/* TAB 2: CAM & POSTPROCESSOR */}
-        {sidebarTab === 'cam' && (
-          <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
+            <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
             <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
               Postprocessor &amp; Export
@@ -2329,39 +2102,47 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               </button>
             </div>
           </section>
+          </>
         )}
       </div>
 
-      {/* Right Main Viewport: 2D CAD Editor <-> 3D CAM Toolpath Preview */}
+      {/* Right Main Viewport: CAD -> 2D Editor, CAM -> 3D Toolpath Preview / 2D Target Picker */}
       <div className="flex min-h-[460px] flex-col gap-2 lg:col-span-8 xl:col-span-9">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5 text-xs">
           <div className="flex items-center gap-2">
-            <div className="flex overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
-              <button
-                type="button"
-                onClick={() => setViewportMode('2d')}
-                className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-bold transition ${
-                  viewportMode === '2d'
-                    ? 'bg-[var(--accent-primary)] text-slate-950'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <PenTool className="h-3.5 w-3.5" />
-                2D CAD
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewportMode('3d')}
-                className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-bold transition ${
-                  viewportMode === '3d'
-                    ? 'bg-[var(--accent-cyan)] text-slate-950'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Box className="h-3.5 w-3.5" />
-                3D Toolpath Preview
-              </button>
-            </div>
+            {workspaceMode === 'cam' ? (
+              <div className="flex overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewportMode('3d')}
+                  className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-bold transition ${
+                    viewportMode === '3d'
+                      ? 'bg-[var(--accent-cyan)] text-slate-950'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Box className="h-3.5 w-3.5" />
+                  3D Toolpath &amp; Sim
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewportMode('2d')}
+                  className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-bold transition ${
+                    viewportMode === '2d'
+                      ? 'bg-[var(--accent-primary)] text-slate-950'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <PenTool className="h-3.5 w-3.5" />
+                  2D Target Picker
+                </button>
+              </div>
+            ) : (
+              <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                <PenTool className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                2D CAD Workspace
+              </span>
+            )}
 
             {!workingIgm.bounds.empty && (
               <span className="hidden font-mono-tabular text-[11px] text-[var(--text-muted)] sm:inline">
@@ -2371,7 +2152,7 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             )}
           </div>
 
-          {preflight && (
+          {workspaceMode === 'cam' && preflight && (
             <div className="flex items-center gap-3 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
               <span>Cut: {preflight.cutDistanceMm.toFixed(1)} mm</span>
               <span>Rapid: {preflight.rapidDistanceMm.toFixed(1)} mm</span>
@@ -2384,9 +2165,10 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
         </div>
 
         <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-[var(--border-default)]">
-          {viewportMode === '2d' ? (
+          {workspaceMode === 'cad' || viewportMode === '2d' ? (
             <CadCanvas2D
               isActive={isActive}
+              mode={workspaceMode}
               doc={workingIgm}
               activeLayerId={activeLayerId}
               selectedIds={selectedIds}
@@ -2467,6 +2249,274 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Spacious Import Modal (SVG, DXF, PDF/AI, G-Code, Heidenhain .h, .igm.json) */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          onClick={() => setImportModalOpen(false)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-5 text-xs shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
+              <div className="flex items-center gap-2">
+                <FileUp className="h-4 w-4 text-[var(--accent-primary)]" />
+                <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                  Import CAD / CNC File
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="btn-workshop !min-h-7 !px-2.5 !text-[11px]"
+              >
+                Done
+              </button>
+            </div>
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(false);
+                const f = e.dataTransfer.files[0];
+                if (f) {
+                  void loadFile(f);
+                  const lower = f.name.toLowerCase();
+                  if (!lower.endsWith('.dxf') && !lower.endsWith('.pdf') && !lower.endsWith('.ai')) {
+                    setImportModalOpen(false);
+                  }
+                }
+              }}
+              className={`flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed p-8 text-center transition ${
+                dragging
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/10'
+                  : 'border-[var(--border-default)] bg-[var(--bg-panel)]'
+              }`}
+            >
+              <FileUp className="h-8 w-8 text-[var(--accent-primary)]" />
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-[var(--text-primary)]">
+                  Drop a file here or click Browse
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Supports SVG, DXF, PDF/AI, G-Code (.nc/.ngc), Heidenhain (.h), and .igm.json
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-xs">
+                <label className="flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
+                  <input
+                    type="radio"
+                    name="import-mode"
+                    checked={importMode === 'replace'}
+                    onChange={() => setImportMode('replace')}
+                    className="accent-amber-500"
+                  />
+                  Replace current model
+                </label>
+                <label className="flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
+                  <input
+                    type="radio"
+                    name="import-mode"
+                    checked={importMode === 'append'}
+                    onChange={() => setImportMode('append')}
+                    className="accent-amber-500"
+                  />
+                  Add as Layer
+                </label>
+                <label className="btn-workshop !min-h-8 !bg-[var(--accent-primary)] !px-4 !text-xs !font-bold !text-slate-950 !border-transparent cursor-pointer">
+                  Browse File…
+                  <input
+                    type="file"
+                    accept=".igm.json,.igm,.json,.svg,.dxf,.pdf,.ai,.h,.nc,.ngc,.gcode,.gco,.tap,.cnc,.txt"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        void loadFile(f);
+                        const lower = f.name.toLowerCase();
+                        if (
+                          !lower.endsWith('.dxf') &&
+                          !lower.endsWith('.pdf') &&
+                          !lower.endsWith('.ai')
+                        ) {
+                          setImportModalOpen(false);
+                        }
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+              {pdfLoading && (
+                <div className="flex items-center gap-1.5 text-xs text-[var(--accent-cyan)]">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Parsing PDF/AI…
+                </div>
+              )}
+            </div>
+
+            {lastDxfRaw && (
+              <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3.5 text-xs">
+                <div className="flex items-center justify-between font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <span className="flex items-center gap-1.5">
+                    <FileType className="h-4 w-4 text-[var(--accent-primary)]" />
+                    DXF Import Options ({lastDxfRaw.name})
+                  </span>
+                </div>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={dxfUseInsUnits}
+                    onChange={(e) => setDxfUseInsUnits(e.target.checked)}
+                  />
+                  <span>
+                    Use <code className="font-mono-tabular">$INSUNITS</code> (
+                    {getDxfInsUnitsLabel(
+                      typeof workingIgm.metadata?.insUnits === 'number'
+                        ? workingIgm.metadata.insUnits
+                        : undefined,
+                    )}
+                    )
+                  </span>
+                </label>
+                {dxfUseInsUnits ? (
+                  <select
+                    value={dxfDrawingScale}
+                    onChange={(e) => setDxfDrawingScale(Number(e.target.value))}
+                    className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs"
+                  >
+                    {DXF_DRAWING_SCALES.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    value={dxfUnitOverride}
+                    onChange={(e) => setDxfUnitOverride(e.target.value as DxfUnitOverride)}
+                    className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs"
+                  >
+                    {DXF_UNIT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const doc = parseDxfToIgm(lastDxfRaw.text, {
+                      useInsUnits: dxfUseInsUnits,
+                      ...(dxfUseInsUnits ? { scale: dxfDrawingScale } : { units: dxfUnitOverride }),
+                    });
+                    applyImportedDoc(doc, lastDxfRaw.name, 'replace');
+                    setImportModalOpen(false);
+                  }}
+                  className="btn-workshop w-full !min-h-8 !text-xs"
+                >
+                  Apply DXF Options &amp; Close
+                </button>
+              </section>
+            )}
+
+            {lastPdfRaw && (
+              <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3.5 text-xs">
+                <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <FileType className="h-4 w-4 text-[var(--accent-primary)]" />
+                  PDF / AI Options ({lastPdfRaw.name})
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      Page (1–{pdfPageCount})
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={pdfPageCount}
+                      value={pdfPage}
+                      onChange={(e) =>
+                        setPdfPage(Math.max(1, Math.min(pdfPageCount, Number(e.target.value) || 1)))
+                      }
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono-tabular"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-secondary)]">Rotation</span>
+                    <select
+                      value={pdfRotation}
+                      onChange={(e) => setPdfRotation(Number(e.target.value) as 0 | 90 | 180 | 270)}
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs"
+                    >
+                      <option value={0}>0°</option>
+                      <option value={90}>90°</option>
+                      <option value={180}>180°</option>
+                      <option value={270}>270°</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={pdfIncludeText}
+                    onChange={(e) => setPdfIncludeText(e.target.checked)}
+                  />
+                  <span>Extract PDF Text layer</span>
+                </label>
+                {pdfIncludeText && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[11px] text-[var(--text-muted)]">
+                      Font: {pdfFontName ?? 'Embedded / Stroke'}
+                    </span>
+                    <label className="btn-workshop !min-h-7 !px-2.5 !text-[11px] cursor-pointer shrink-0">
+                      Load .ttf/.otf
+                      <input
+                        type="file"
+                        accept=".ttf,.otf"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          void f.arrayBuffer().then((buf) => {
+                            setPdfFontBuffer(buf);
+                            setPdfFontName(f.name);
+                          });
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
+                {pdfWarnings.map((w, idx) => (
+                  <div key={idx} className="flex items-start gap-1.5 text-[11px] text-amber-300">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{w}</span>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  disabled={pdfLoading}
+                  onClick={() => {
+                    void runPdfImport(lastPdfRaw.bytes, lastPdfRaw.name, { mode: 'replace' });
+                    setImportModalOpen(false);
+                  }}
+                  className="btn-workshop w-full !min-h-8 !text-xs"
+                >
+                  Apply PDF Options &amp; Close
+                </button>
+              </section>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

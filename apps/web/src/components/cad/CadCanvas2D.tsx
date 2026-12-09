@@ -77,6 +77,8 @@ export interface GhostPreviewState {
 export interface CadCanvas2DProps {
   /** Whether the parent view is currently visible; disables global keyboard shortcuts when false. */
   isActive?: boolean;
+  /** 'cad' shows full drawing/editing tools; 'cam' shows read-only selection/measure/pan for CAM target picking. */
+  mode?: 'cad' | 'cam';
   doc: IgmDocument;
   activeLayerId: string;
   selectedIds: ReadonlySet<string>;
@@ -190,6 +192,7 @@ function drawBadge(
 
 export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   isActive = true,
+  mode = 'cad',
   doc,
   activeLayerId,
   selectedIds,
@@ -225,6 +228,17 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   const [size, setSize] = useState({ width: 640, height: 420 });
   const [camera, setCamera] = useState<Camera2D>({ cx: 60, cy: 40, zoom: 4 });
   const [tool, setTool] = useState<CadToolId>('select');
+  const isCamMode = mode === 'cam';
+
+  useEffect(() => {
+    if (isCamMode && tool !== 'select' && tool !== 'measure' && tool !== 'pan') {
+      setTool('select');
+      setDraftPoints([]);
+      setCornerFirstSegId(null);
+      setTypedLength('');
+      setOpenMenu(null);
+    }
+  }, [isCamMode, tool]);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [gridStepMm, setGridStepMm] = useState(5);
   const [showDimensions, setShowDimensions] = useState(true);
@@ -425,7 +439,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         return;
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && draftPoints.length === 0 && !typedLength) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !isCamMode && draftPoints.length === 0 && !typedLength) {
         if (selectedIds.size > 0) {
           e.preventDefault();
           onDeleteSelection();
@@ -486,7 +500,10 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
 
       // Tool single-key shortcuts
       const lower = e.key.toLowerCase();
-      const matched = TOOLS.find((t) => t.shortcut.toLowerCase() === lower);
+      const allowedTools = isCamMode
+        ? TOOLS.filter((t) => t.id === 'select' || t.id === 'measure' || t.id === 'pan')
+        : TOOLS;
+      const matched = allowedTools.find((t) => t.shortcut.toLowerCase() === lower);
       if (matched) {
         e.preventDefault();
         setOpenMenu(null);
@@ -555,8 +572,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     }
 
     if (tool === 'select') {
-      // First check draggable control-point handles on a single selected Bezier/Spline
-      if (singleSelectedCurve && singleSelectedCurve.id) {
+      // First check draggable control-point handles on a single selected Bezier/Spline (CAD mode only)
+      if (!isCamMode && singleSelectedCurve && singleSelectedCurve.id) {
         const handleRadiusPx = 10;
         if (singleSelectedCurve.type === 'bezier' && onSetBezierPoint) {
           const handles: Array<{ key: BezierHandleKey; pt: Point2D }> = [
@@ -631,9 +648,11 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         } else if (!unitIds.every((id) => selectedIds.has(id))) {
           onSelectIds(new Set(unitIds));
         }
-        // Start drag move on selected geometry
-        dragMoveRef.current = { start: pt, current: pt };
-        setDragDelta({ x: 0, y: 0 });
+        // Start drag move on selected geometry (CAD mode only)
+        if (!isCamMode) {
+          dragMoveRef.current = { start: pt, current: pt };
+          setDragDelta({ x: 0, y: 0 });
+        }
       } else {
         if (!e.shiftKey) onSelectIds(new Set());
         marqueeRef.current = { start: rawWorld, current: rawWorld };
@@ -860,8 +879,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     }
 
     if (tool === 'select') {
-      // First check draggable control-point handles on a single selected Bezier/Spline
-      if (singleSelectedCurve && singleSelectedCurve.id) {
+      // First check draggable control-point handles on a single selected Bezier/Spline (CAD mode only)
+      if (!isCamMode && singleSelectedCurve && singleSelectedCurve.id) {
         const handleRadiusPx = 10;
         if (singleSelectedCurve.type === 'bezier' && onSetBezierPoint) {
           const handles: Array<{ key: BezierHandleKey; pt: Point2D }> = [
@@ -1255,8 +1274,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       }
     }
 
-    // 2.5. Draggable control-point polygon & handles for a single selected Bezier / Spline
-    if (singleSelectedCurve && tool === 'select') {
+    // 2.5. Draggable control-point polygon & handles for a single selected Bezier / Spline (CAD mode only)
+    if (!isCamMode && singleSelectedCurve && tool === 'select') {
       const ox = dragDelta?.x ?? 0;
       const oy = dragDelta?.y ?? 0;
       const applyPreview = (
@@ -1693,8 +1712,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       ctx.strokeRect(x, y, w, h);
     }
 
-    // 7. Snap marker
-    if (activeSnap.kind !== 'none' && tool !== 'pan') {
+    // 7. Snap marker (hidden in CAM select mode where snapping is unused)
+    if (activeSnap.kind !== 'none' && tool !== 'pan' && !(isCamMode && tool === 'select')) {
       const sp = worldToScreen(activeSnap.point);
       ctx.save();
       ctx.strokeStyle = activeSnap.kind === 'grid' ? '#94a3b8' : '#22d3ee';
@@ -1815,9 +1834,11 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       {/* Top 2D CAD Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs">
         <div ref={toolbarMenuRef} className="flex flex-wrap items-center gap-1">
-          {DRAW_TOOLS.map(renderToolButton)}
+          {(isCamMode ? DRAW_TOOLS.filter((t) => t.id === 'select') : DRAW_TOOLS).map(
+            renderToolButton,
+          )}
 
-          {(tool === 'fillet' || tool === 'chamfer') && (
+          {!isCamMode && (tool === 'fillet' || tool === 'chamfer') && (
             <label className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
               <span>{tool === 'fillet' ? 'R' : 'CHF'}</span>
               <input
@@ -1841,7 +1862,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           )}
 
           {/* Parametric Pocket dropdown tool */}
-          {onSelectParametricTool && (
+          {!isCamMode && onSelectParametricTool && (
             <div className="relative">
               <button
                 type="button"
@@ -1894,7 +1915,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           )}
 
           {/* Dynamic Plugin Generators dropdown tool */}
-          {onSelectParametricTool && generators.length > 0 && (
+          {!isCamMode && onSelectParametricTool && generators.length > 0 && (
             <div className="relative">
               <button
                 type="button"
@@ -1959,62 +1980,66 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            disabled={!canUndo}
-            onClick={onUndo}
-            title="Undo (Ctrl/Cmd+Z)"
-            className="btn-workshop !min-h-6 !px-1.5 !text-[11px] disabled:opacity-40"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={!canRedo}
-            onClick={onRedo}
-            title="Redo (Ctrl/Cmd+Shift+Z)"
-            className="btn-workshop !min-h-6 !px-1.5 !text-[11px] disabled:opacity-40"
-          >
-            <Redo2 className="h-3.5 w-3.5" />
-          </button>
+          {!isCamMode && (
+            <>
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title="Undo (Ctrl/Cmd+Z)"
+                className="btn-workshop !min-h-6 !px-1.5 !text-[11px] disabled:opacity-40"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title="Redo (Ctrl/Cmd+Shift+Z)"
+                className="btn-workshop !min-h-6 !px-1.5 !text-[11px] disabled:opacity-40"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
 
-          <button
-            type="button"
-            disabled={selectedIds.size === 0}
-            onClick={onDeleteSelection}
-            title="Delete selected (Del)"
-            className="btn-workshop !min-h-6 !px-1.5 !text-[11px] text-red-400 disabled:opacity-40"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={onDeleteSelection}
+                title="Delete selected (Del)"
+                className="btn-workshop !min-h-6 !px-1.5 !text-[11px] text-red-400 disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setSnapEnabled((s) => !s)}
-            title="Toggle Object & Grid Snap"
-            className={`btn-workshop !min-h-6 !px-2 !text-[11px] ${
-              snapEnabled ? '!border-cyan-400/50 !bg-cyan-500/15 !text-cyan-300' : ''
-            }`}
-          >
-            <Crosshair className="h-3.5 w-3.5" />
-            Snap
-          </button>
+              <button
+                type="button"
+                onClick={() => setSnapEnabled((s) => !s)}
+                title="Toggle Object & Grid Snap"
+                className={`btn-workshop !min-h-6 !px-2 !text-[11px] ${
+                  snapEnabled ? '!border-cyan-400/50 !bg-cyan-500/15 !text-cyan-300' : ''
+                }`}
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                Snap
+              </button>
 
-          <label className="flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
-            <Grid3x3 className="h-3 w-3" />
-            <select
-              aria-label="Grid size"
-              value={gridStepMm}
-              onChange={(e) => setGridStepMm(Number(e.target.value))}
-              className="bg-transparent font-mono-tabular text-[11px] text-[var(--text-primary)] focus:outline-none"
-            >
-              <option value={1}>1 mm</option>
-              <option value={2}>2 mm</option>
-              <option value={5}>5 mm</option>
-              <option value={10}>10 mm</option>
-              <option value={25}>25 mm</option>
-            </select>
-          </label>
+              <label className="flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                <Grid3x3 className="h-3 w-3" />
+                <select
+                  aria-label="Grid size"
+                  value={gridStepMm}
+                  onChange={(e) => setGridStepMm(Number(e.target.value))}
+                  className="bg-transparent font-mono-tabular text-[11px] text-[var(--text-primary)] focus:outline-none"
+                >
+                  <option value={1}>1 mm</option>
+                  <option value={2}>2 mm</option>
+                  <option value={5}>5 mm</option>
+                  <option value={10}>10 mm</option>
+                  <option value={25}>25 mm</option>
+                </select>
+              </label>
+            </>
+          )}
 
           <button
             type="button"

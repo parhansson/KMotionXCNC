@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   Moon,
   OctagonX,
+  PenTool,
   RotateCcw,
   Settings,
   Sliders,
@@ -15,7 +16,7 @@ import {
 } from 'lucide-react';
 import { UI_PROFILE_LIST, type UiProfileId } from '../../profiles/ui-profiles';
 
-export type AppViewId = 'cnc' | 'cam' | 'kflop';
+export type AppViewId = 'cnc' | 'cad' | 'cam' | 'kflop';
 
 export interface TopBarProps {
   activeView: AppViewId;
@@ -49,7 +50,8 @@ const STATE_BADGE_STYLES: Record<string, string> = {
 
 const NAV_TABS: { id: AppViewId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'cnc', label: 'CNC Control', icon: Sliders },
-  { id: 'cam', label: 'CAD & CAM', icon: FolderInput },
+  { id: 'cad', label: 'CAD', icon: PenTool },
+  { id: 'cam', label: 'CAM', icon: FolderInput },
   { id: 'kflop', label: 'KFLOP & Config', icon: Settings },
 ];
 

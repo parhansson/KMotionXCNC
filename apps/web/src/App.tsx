@@ -17,11 +17,11 @@ import type { MachineConfigEditable } from './views/KflopConfigView';
 const ImportCamView = lazy(() => import('./views/ImportCamView'));
 const KflopConfigView = lazy(() => import('./views/KflopConfigView'));
 
-const VALID_VIEWS = new Set<AppViewId>(['cnc', 'cam', 'kflop']);
+const VALID_VIEWS = new Set<AppViewId>(['cnc', 'cad', 'cam', 'kflop']);
 
 function readHashView(): AppViewId {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
-  if (raw === 'generators') return 'cam';
+  if (raw === 'generators') return 'cad';
   return VALID_VIEWS.has(raw as AppViewId) ? (raw as AppViewId) : 'cnc';
 }
 
@@ -295,14 +295,15 @@ const AppShell: React.FC = () => {
           </div>
         )}
 
-        {mountedViews.has('cam') && (
+        {(mountedViews.has('cad') || mountedViews.has('cam')) && (
           <div
-            className={activeView === 'cam' ? 'h-full w-full' : 'hidden'}
-            aria-hidden={activeView !== 'cam'}
+            className={activeView === 'cad' || activeView === 'cam' ? 'h-full w-full' : 'hidden'}
+            aria-hidden={activeView !== 'cad' && activeView !== 'cam'}
           >
             <Suspense fallback={<ViewFallback />}>
               <ImportCamView
-                isActive={activeView === 'cam'}
+                isActive={activeView === 'cad' || activeView === 'cam'}
+                workspaceMode={activeView === 'cam' ? 'cam' : 'cad'}
                 theme={theme}
                 machineBounds={machineBounds}
                 onSendGcodeToController={handleLoadGeneratedGcode}
