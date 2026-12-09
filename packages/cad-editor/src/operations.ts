@@ -376,6 +376,72 @@ export function toggleArcDirection(doc: IgmDocument, segmentId: string): IgmDocu
   });
 }
 
+export type BezierHandleKey = 'start' | 'cp1' | 'cp2' | 'end';
+
+export function setBezierPoint(
+  doc: IgmDocument,
+  segmentId: string,
+  handle: BezierHandleKey,
+  point: Point2D,
+): IgmDocument {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return doc;
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'bezier') return seg;
+    if (handle === 'start') {
+      return { ...seg, start: { ...seg.start, x: point.x, y: point.y } };
+    }
+    if (handle === 'cp1') {
+      return { ...seg, cp1: { ...seg.cp1, x: point.x, y: point.y } };
+    }
+    if (handle === 'cp2') {
+      return { ...seg, cp2: { ...seg.cp2, x: point.x, y: point.y } };
+    }
+    return { ...seg, end: { ...seg.end, x: point.x, y: point.y } };
+  });
+}
+
+export function setSplineControlPoint(
+  doc: IgmDocument,
+  segmentId: string,
+  index: number,
+  point: Point2D,
+): IgmDocument {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return doc;
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'spline') return seg;
+    if (index < 0 || index >= seg.controlPoints.length) return seg;
+    const nextCtrl = seg.controlPoints.map((cp, i) =>
+      i === index ? { ...cp, x: point.x, y: point.y } : cp,
+    );
+    const first = nextCtrl[0]!;
+    const last = nextCtrl[nextCtrl.length - 1]!;
+    return {
+      ...seg,
+      controlPoints: nextCtrl,
+      start: { ...seg.start, x: first.x, y: first.y },
+      end: seg.closed
+        ? { ...seg.end, x: first.x, y: first.y }
+        : { ...seg.end, x: last.x, y: last.y },
+    };
+  });
+}
+
+export function toggleSplineClosed(doc: IgmDocument, segmentId: string): IgmDocument {
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'spline') return seg;
+    const nextClosed = !seg.closed;
+    const first = seg.controlPoints[0] ?? seg.start;
+    const last = seg.controlPoints[seg.controlPoints.length - 1] ?? seg.end;
+    return {
+      ...seg,
+      closed: nextClosed,
+      end: nextClosed
+        ? { ...seg.end, x: first.x, y: first.y }
+        : { ...seg.end, x: last.x, y: last.y },
+    };
+  });
+}
+
 // --- Selection Transforms (Move, Rotate, Scale, Duplicate) ---
 
 export function moveSegments(

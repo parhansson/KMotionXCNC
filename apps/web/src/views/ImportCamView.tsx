@@ -72,11 +72,14 @@ import {
   scaleSelectionToSize,
   setArcCenter,
   setArcRadius,
+  setBezierPoint,
   setLineAngle,
   setLineEndpoints,
   setLineLength,
+  setSplineControlPoint,
   toggleArcDirection,
   toggleLayerVisibility,
+  toggleSplineClosed,
   undoHistory,
   updateShapeObject,
   type HistoryState,
@@ -1686,6 +1689,13 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                 onSetArcRadius={(id, r) => commitDoc(setArcRadius(workingIgm, id, r))}
                 onSetArcCenter={(id, cx, cy) => commitDoc(setArcCenter(workingIgm, id, cx, cy))}
                 onToggleArcDirection={(id) => commitDoc(toggleArcDirection(workingIgm, id))}
+                onSetBezierPoint={(id, handle, pt) =>
+                  commitDoc(setBezierPoint(workingIgm, id, handle, pt))
+                }
+                onSetSplineControlPoint={(id, idx, pt) =>
+                  commitDoc(setSplineControlPoint(workingIgm, id, idx, pt))
+                }
+                onToggleSplineClosed={(id) => commitDoc(toggleSplineClosed(workingIgm, id))}
                 onMoveSelection={(dx, dy) => commitDoc(moveSegments(workingIgm, selectedIds, dx, dy))}
                 onRotateSelection={(deg) => commitDoc(rotateSegments(workingIgm, selectedIds, deg))}
                 onScaleSelectionToSize={(w, h, u) =>
@@ -2298,6 +2308,12 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               onAddSegments={handleAddSegments}
               onMoveSelection={(dx, dy) =>
                 commitDoc(moveSegments(workingIgm, selectedIds, dx, dy))
+              }
+              onSetBezierPoint={(id, handle, pt) =>
+                commitDoc(setBezierPoint(workingIgm, id, handle, pt))
+              }
+              onSetSplineControlPoint={(id, idx, pt) =>
+                commitDoc(setSplineControlPoint(workingIgm, id, idx, pt))
               }
               onDeleteSelection={() => {
                 commitDoc(deleteSegments(workingIgm, selectedIds));

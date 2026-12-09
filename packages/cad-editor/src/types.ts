@@ -10,6 +10,8 @@ export type CadToolId =
   | 'line'
   | 'polyline'
   | 'arc'
+  | 'bezier'
+  | 'spline'
   | 'circle'
   | 'rect'
   | 'measure'

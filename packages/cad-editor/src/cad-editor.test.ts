@@ -8,10 +8,12 @@ import {
   canRedo,
   canUndo,
   createArcFrom3Points,
+  createBezierSegment,
   createCircleSegment,
   createHistory,
   createLineSegment,
   createRectSegments,
+  createSplineSegment,
   deleteSegments,
   deleteShapeObject,
   detachShapeObject,
@@ -31,8 +33,11 @@ import {
   scaleSelectionToSize,
   setArcCenter,
   setArcRadius,
+  setBezierPoint,
   setLineAngle,
   setLineLength,
+  setSplineControlPoint,
+  toggleSplineClosed,
   undoHistory,
   updateShapeObject,
 } from './index';
@@ -246,5 +251,60 @@ describe('@kmxcnc/cad-editor', () => {
     const deleted = deleteShapeObject(updated.doc, 'shape-1');
     expect(deleted.layers[0]!.shapes).toBeUndefined();
     expect(deleted.layers[0]!.segments).toHaveLength(0);
+  });
+
+  it('creates and edits Bezier and Spline control points with hit-testing and metrics', () => {
+    const bez = createBezierSegment(
+      { x: 0, y: 0 },
+      { x: 10, y: 20 },
+      { x: 30, y: 20 },
+      { x: 40, y: 0 },
+      'curves',
+    );
+    const spl = createSplineSegment(
+      [
+        { x: 0, y: 30 },
+        { x: 15, y: 45 },
+        { x: 30, y: 25 },
+        { x: 45, y: 40 },
+      ],
+      'curves',
+      3,
+      false,
+    );
+
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'curves', [bez, spl], 'Curves');
+
+    // Hit-test midpoint of cubic Bezier at (20, 15)
+    const hit = hitTestDocument(doc, { x: 20, y: 15.2 }, 1.0);
+    expect(hit).not.toBeNull();
+    expect(hit!.segmentId).toBe(bez.id);
+
+    // Edit Bezier control point cp1
+    doc = setBezierPoint(doc, bez.id!, 'cp1', { x: 10, y: 40 });
+    const editedBez = findSegmentById(doc, bez.id!)!.segment;
+    expect(editedBez.type).toBe('bezier');
+    if (editedBez.type === 'bezier') {
+      expect(editedBez.cp1.y).toBeCloseTo(40, 6);
+    }
+
+    // Edit Spline control point P1 and toggle closed
+    doc = setSplineControlPoint(doc, spl.id!, 0, { x: 5, y: 35 });
+    doc = toggleSplineClosed(doc, spl.id!);
+    const editedSpl = findSegmentById(doc, spl.id!)!.segment;
+    expect(editedSpl.type).toBe('spline');
+    if (editedSpl.type === 'spline') {
+      expect(editedSpl.controlPoints[0]!.x).toBeCloseTo(5, 6);
+      expect(editedSpl.start.x).toBeCloseTo(5, 6);
+      expect(editedSpl.closed).toBe(true);
+      expect(editedSpl.end.x).toBeCloseTo(5, 6);
+      expect(editedSpl.end.y).toBeCloseTo(35, 6);
+    }
+
+    const m = getSegmentMetrics(editedBez);
+    expect(m.type).toBe('bezier');
+    if (m.type === 'bezier') {
+      expect(m.length).toBeGreaterThan(45);
+    }
   });
 });

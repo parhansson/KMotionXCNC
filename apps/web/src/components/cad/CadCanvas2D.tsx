@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Box,
   ChevronDown,
   Circle,
@@ -17,27 +18,33 @@ import {
   Square,
   Trash2,
   Undo2,
+  Waypoints,
 } from 'lucide-react';
 import {
   getArcGeometry,
   sampleSpline,
+  type BezierSegment,
   type CamOperation,
   type IgmDocument,
   type IgmSegment,
+  type SplineSegment,
 } from '@kmxcnc/igm';
 import {
   DEFAULT_SNAP_OPTIONS,
   applyOrthoConstraint,
   createArcFrom3Points,
+  createBezierSegment,
   createCircleSegment,
   createLineSegment,
   createRectSegments,
+  createSplineSegment,
   findConnectedContourIds,
   findSnapPoint,
   getSegmentMetrics,
   hitTestDocument,
   hitTestMarquee,
   pointAtDistance,
+  type BezierHandleKey,
   type CadToolId,
   type Point2D,
   type SnapOptions,
@@ -91,6 +98,8 @@ export interface CadCanvas2DProps {
   onSelectIds: (ids: Set<string>) => void;
   onAddSegments: (segments: IgmSegment[]) => void;
   onMoveSelection: (dx: number, dy: number) => void;
+  onSetBezierPoint?: (segmentId: string, handle: BezierHandleKey, point: Point2D) => void;
+  onSetSplineControlPoint?: (segmentId: string, index: number, point: Point2D) => void;
   onDeleteSelection: () => void;
 }
 
@@ -114,6 +123,8 @@ const DRAW_TOOLS: Array<{
   { id: 'line', label: 'Line', shortcut: 'L', icon: Minus },
   { id: 'polyline', label: 'Polyline', shortcut: 'P', icon: PenTool },
   { id: 'arc', label: '3-Pt Arc', shortcut: 'A', icon: Spline },
+  { id: 'bezier', label: 'Bézier', shortcut: 'B', icon: Waypoints },
+  { id: 'spline', label: 'Spline', shortcut: 'S', icon: Activity },
   { id: 'circle', label: 'Circle', shortcut: 'C', icon: Circle },
   { id: 'rect', label: 'Rect', shortcut: 'R', icon: Square },
 ];
@@ -186,6 +197,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   onSelectIds,
   onAddSegments,
   onMoveSelection,
+  onSetBezierPoint,
+  onSetSplineControlPoint,
   onDeleteSelection,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -215,7 +228,32 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   const [marqueeBox, setMarqueeBox] = useState<{ start: Point2D; current: Point2D } | null>(null);
   const dragMoveRef = useRef<{ start: Point2D; current: Point2D } | null>(null);
   const [dragDelta, setDragDelta] = useState<Point2D | null>(null);
+  const dragHandleRef = useRef<
+    | { segmentId: string; kind: 'bezier'; bezierKey: BezierHandleKey; current: Point2D }
+    | { segmentId: string; kind: 'spline'; splineIndex: number; current: Point2D }
+    | null
+  >(null);
+  const [dragHandlePreview, setDragHandlePreview] = useState<
+    | { segmentId: string; kind: 'bezier'; bezierKey: BezierHandleKey; point: Point2D }
+    | { segmentId: string; kind: 'spline'; splineIndex: number; point: Point2D }
+    | null
+  >(null);
   const hasAutoFitRef = useRef(false);
+
+  // If exactly one Bezier or Spline segment is selected, expose it for control-point handle editing
+  const singleSelectedCurve = useMemo<BezierSegment | SplineSegment | null>(() => {
+    if (selectedIds.size !== 1) return null;
+    const onlyId = Array.from(selectedIds)[0]!;
+    for (const layer of doc.layers) {
+      if (!layer.visible) continue;
+      for (const seg of layer.segments) {
+        if (seg.id === onlyId && (seg.type === 'bezier' || seg.type === 'spline')) {
+          return seg;
+        }
+      }
+    }
+    return null;
+  }, [doc, selectedIds]);
 
   const layerColorMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -375,6 +413,15 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         return;
       }
 
+      if (e.key === 'Enter' && tool === 'spline' && draftPoints.length >= 2) {
+        e.preventDefault();
+        const seg = createSplineSegment(draftPoints, activeLayerId, 3, false);
+        onAddSegments([seg]);
+        onSelectIds(new Set([seg.id!]));
+        setDraftPoints([]);
+        return;
+      }
+
       // Direct numeric input while drawing line / polyline / circle
       if (
         draftPoints.length > 0 &&
@@ -487,6 +534,57 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     }
 
     if (tool === 'select') {
+      // First check draggable control-point handles on a single selected Bezier/Spline
+      if (singleSelectedCurve && singleSelectedCurve.id) {
+        const handleRadiusPx = 10;
+        if (singleSelectedCurve.type === 'bezier' && onSetBezierPoint) {
+          const handles: Array<{ key: BezierHandleKey; pt: Point2D }> = [
+            { key: 'cp1', pt: singleSelectedCurve.cp1 },
+            { key: 'cp2', pt: singleSelectedCurve.cp2 },
+            { key: 'start', pt: singleSelectedCurve.start },
+            { key: 'end', pt: singleSelectedCurve.end },
+          ];
+          for (const h of handles) {
+            const hSc = worldToScreen(h.pt);
+            if (Math.hypot(sc.x - hSc.x, sc.y - hSc.y) <= handleRadiusPx) {
+              dragHandleRef.current = {
+                segmentId: singleSelectedCurve.id,
+                kind: 'bezier',
+                bezierKey: h.key,
+                current: h.pt,
+              };
+              setDragHandlePreview({
+                segmentId: singleSelectedCurve.id,
+                kind: 'bezier',
+                bezierKey: h.key,
+                point: h.pt,
+              });
+              return;
+            }
+          }
+        } else if (singleSelectedCurve.type === 'spline' && onSetSplineControlPoint) {
+          for (let idx = 0; idx < singleSelectedCurve.controlPoints.length; idx++) {
+            const cp = singleSelectedCurve.controlPoints[idx]!;
+            const hSc = worldToScreen(cp);
+            if (Math.hypot(sc.x - hSc.x, sc.y - hSc.y) <= handleRadiusPx) {
+              dragHandleRef.current = {
+                segmentId: singleSelectedCurve.id,
+                kind: 'spline',
+                splineIndex: idx,
+                current: cp,
+              };
+              setDragHandlePreview({
+                segmentId: singleSelectedCurve.id,
+                kind: 'spline',
+                splineIndex: idx,
+                point: cp,
+              });
+              return;
+            }
+          }
+        }
+      }
+
       const tol = Math.max(0.5, 8 / camera.zoom);
       const hit = hitTestDocument(doc, rawWorld, tol);
       if (hit) {
@@ -606,6 +704,40 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         onSelectIds(new Set([seg.id!]));
         setDraftPoints([]);
       }
+      return;
+    }
+
+    if (tool === 'bezier') {
+      if (draftPoints.length < 3) {
+        setDraftPoints([...draftPoints, pt]);
+      } else {
+        const seg = createBezierSegment(
+          draftPoints[0]!,
+          draftPoints[1]!,
+          draftPoints[2]!,
+          pt,
+          activeLayerId,
+        );
+        onAddSegments([seg]);
+        onSelectIds(new Set([seg.id!]));
+        setDraftPoints([]);
+      }
+      return;
+    }
+
+    if (tool === 'spline') {
+      if (draftPoints.length >= 3) {
+        const first = draftPoints[0]!;
+        const closeTol = Math.max(0.5, 10 / camera.zoom);
+        if (Math.hypot(pt.x - first.x, pt.y - first.y) <= closeTol) {
+          const seg = createSplineSegment(draftPoints, activeLayerId, 3, true);
+          onAddSegments([seg]);
+          onSelectIds(new Set([seg.id!]));
+          setDraftPoints([]);
+          return;
+        }
+      }
+      setDraftPoints([...draftPoints, pt]);
     }
   };
 
@@ -638,6 +770,29 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     const snap = computeSnappedPoint(rawWorld, anchor);
     setActiveSnap(snap);
 
+    if (dragHandleRef.current) {
+      const h = dragHandleRef.current;
+      const snapPt = snap.point;
+      if (h.kind === 'bezier') {
+        dragHandleRef.current = { ...h, current: snapPt };
+        setDragHandlePreview({
+          segmentId: h.segmentId,
+          kind: 'bezier',
+          bezierKey: h.bezierKey,
+          point: snapPt,
+        });
+      } else {
+        dragHandleRef.current = { ...h, current: snapPt };
+        setDragHandlePreview({
+          segmentId: h.segmentId,
+          kind: 'spline',
+          splineIndex: h.splineIndex,
+          point: snapPt,
+        });
+      }
+      return;
+    }
+
     if (dragMoveRef.current) {
       dragMoveRef.current = { ...dragMoveRef.current, current: snap.point };
       setDragDelta({
@@ -648,6 +803,57 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     }
 
     if (tool === 'select') {
+      // First check draggable control-point handles on a single selected Bezier/Spline
+      if (singleSelectedCurve && singleSelectedCurve.id) {
+        const handleRadiusPx = 10;
+        if (singleSelectedCurve.type === 'bezier' && onSetBezierPoint) {
+          const handles: Array<{ key: BezierHandleKey; pt: Point2D }> = [
+            { key: 'cp1', pt: singleSelectedCurve.cp1 },
+            { key: 'cp2', pt: singleSelectedCurve.cp2 },
+            { key: 'start', pt: singleSelectedCurve.start },
+            { key: 'end', pt: singleSelectedCurve.end },
+          ];
+          for (const h of handles) {
+            const hSc = worldToScreen(h.pt);
+            if (Math.hypot(sc.x - hSc.x, sc.y - hSc.y) <= handleRadiusPx) {
+              dragHandleRef.current = {
+                segmentId: singleSelectedCurve.id,
+                kind: 'bezier',
+                bezierKey: h.key,
+                current: h.pt,
+              };
+              setDragHandlePreview({
+                segmentId: singleSelectedCurve.id,
+                kind: 'bezier',
+                bezierKey: h.key,
+                point: h.pt,
+              });
+              return;
+            }
+          }
+        } else if (singleSelectedCurve.type === 'spline' && onSetSplineControlPoint) {
+          for (let idx = 0; idx < singleSelectedCurve.controlPoints.length; idx++) {
+            const cp = singleSelectedCurve.controlPoints[idx]!;
+            const hSc = worldToScreen(cp);
+            if (Math.hypot(sc.x - hSc.x, sc.y - hSc.y) <= handleRadiusPx) {
+              dragHandleRef.current = {
+                segmentId: singleSelectedCurve.id,
+                kind: 'spline',
+                splineIndex: idx,
+                current: cp,
+              };
+              setDragHandlePreview({
+                segmentId: singleSelectedCurve.id,
+                kind: 'spline',
+                splineIndex: idx,
+                point: cp,
+              });
+              return;
+            }
+          }
+        }
+      }
+
       const tol = Math.max(0.5, 8 / camera.zoom);
       const hit = hitTestDocument(doc, rawWorld, tol);
       setHoveredId(hit?.segmentId ?? null);
@@ -669,6 +875,18 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       setMarqueeBox(null);
     }
 
+    if (dragHandleRef.current) {
+      const h = dragHandleRef.current;
+      if (h.kind === 'bezier') {
+        onSetBezierPoint?.(h.segmentId, h.bezierKey, h.current);
+      } else {
+        onSetSplineControlPoint?.(h.segmentId, h.splineIndex, h.current);
+      }
+      dragHandleRef.current = null;
+      setDragHandlePreview(null);
+      return;
+    }
+
     if (dragMoveRef.current) {
       const dx = dragMoveRef.current.current.x - dragMoveRef.current.start.x;
       const dy = dragMoveRef.current.current.y - dragMoveRef.current.start.y;
@@ -681,6 +899,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (tool === 'spline' && draftPoints.length >= 2) {
+      const seg = createSplineSegment(draftPoints, activeLayerId, 3, false);
+      onAddSegments([seg]);
+      onSelectIds(new Set([seg.id!]));
+      setDraftPoints([]);
+      return;
+    }
     if (tool !== 'select') return;
     const rect = canvasRef.current!.getBoundingClientRect();
     const rawWorld = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
@@ -941,8 +1166,144 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
                   : 'rgba(100,116,139,0.4)'
                 : baseColor;
         const width = isSel ? 2.5 : isHighlighted ? 2.6 : isHov ? 2.2 : isRapid ? 1 : 1.5;
-        drawSegment(seg, color, width, isSel ? dragDelta : null, isRapid);
+        let renderSeg: IgmSegment = seg;
+        if (dragHandlePreview && seg.id === dragHandlePreview.segmentId) {
+          if (dragHandlePreview.kind === 'bezier' && seg.type === 'bezier') {
+            const p = dragHandlePreview.point;
+            renderSeg = {
+              ...seg,
+              ...(dragHandlePreview.bezierKey === 'start' ? { start: { ...seg.start, x: p.x, y: p.y } } : {}),
+              ...(dragHandlePreview.bezierKey === 'cp1' ? { cp1: { ...seg.cp1, x: p.x, y: p.y } } : {}),
+              ...(dragHandlePreview.bezierKey === 'cp2' ? { cp2: { ...seg.cp2, x: p.x, y: p.y } } : {}),
+              ...(dragHandlePreview.bezierKey === 'end' ? { end: { ...seg.end, x: p.x, y: p.y } } : {}),
+            };
+          } else if (dragHandlePreview.kind === 'spline' && seg.type === 'spline') {
+            const p = dragHandlePreview.point;
+            const nextCtrl = seg.controlPoints.map((cp, idx) =>
+              idx === dragHandlePreview.splineIndex ? { ...cp, x: p.x, y: p.y } : cp,
+            );
+            const first = nextCtrl[0]!;
+            const last = nextCtrl[nextCtrl.length - 1]!;
+            renderSeg = {
+              ...seg,
+              controlPoints: nextCtrl,
+              start: { ...seg.start, x: first.x, y: first.y },
+              end: seg.closed
+                ? { ...seg.end, x: first.x, y: first.y }
+                : { ...seg.end, x: last.x, y: last.y },
+            };
+          }
+        }
+        drawSegment(renderSeg, color, width, isSel ? dragDelta : null, isRapid);
       }
+    }
+
+    // 2.5. Draggable control-point polygon & handles for a single selected Bezier / Spline
+    if (singleSelectedCurve && tool === 'select') {
+      const ox = dragDelta?.x ?? 0;
+      const oy = dragDelta?.y ?? 0;
+      const applyPreview = (
+        pt: Point2D,
+        match: boolean,
+      ): Point2D =>
+        match && dragHandlePreview ? dragHandlePreview.point : { x: pt.x + ox, y: pt.y + oy };
+
+      ctx.save();
+      if (singleSelectedCurve.type === 'bezier') {
+        const s = applyPreview(
+          singleSelectedCurve.start,
+          dragHandlePreview?.kind === 'bezier' &&
+            dragHandlePreview.segmentId === singleSelectedCurve.id &&
+            dragHandlePreview.bezierKey === 'start',
+        );
+        const c1 = applyPreview(
+          singleSelectedCurve.cp1,
+          dragHandlePreview?.kind === 'bezier' &&
+            dragHandlePreview.segmentId === singleSelectedCurve.id &&
+            dragHandlePreview.bezierKey === 'cp1',
+        );
+        const c2 = applyPreview(
+          singleSelectedCurve.cp2,
+          dragHandlePreview?.kind === 'bezier' &&
+            dragHandlePreview.segmentId === singleSelectedCurve.id &&
+            dragHandlePreview.bezierKey === 'cp2',
+        );
+        const e = applyPreview(
+          singleSelectedCurve.end,
+          dragHandlePreview?.kind === 'bezier' &&
+            dragHandlePreview.segmentId === singleSelectedCurve.id &&
+            dragHandlePreview.bezierKey === 'end',
+        );
+        const ss = worldToScreen(s);
+        const sc1 = worldToScreen(c1);
+        const sc2 = worldToScreen(c2);
+        const se = worldToScreen(e);
+
+        // Tangent arms
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.75)';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ss.x, ss.y);
+        ctx.lineTo(sc1.x, sc1.y);
+        ctx.moveTo(se.x, se.y);
+        ctx.lineTo(sc2.x, sc2.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Control handles (cyan circles) & endpoint handles (amber squares)
+        for (const h of [sc1, sc2]) {
+          ctx.fillStyle = '#0f172a';
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(h.x, h.y, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        for (const ep of [ss, se]) {
+          ctx.fillStyle = '#fbbf24';
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(ep.x - 4.5, ep.y - 4.5, 9, 9);
+          ctx.strokeRect(ep.x - 4.5, ep.y - 4.5, 9, 9);
+        }
+      } else {
+        const pts = singleSelectedCurve.controlPoints.map((cp, idx) =>
+          worldToScreen(
+            applyPreview(
+              cp,
+              dragHandlePreview?.kind === 'spline' &&
+                dragHandlePreview.segmentId === singleSelectedCurve.id &&
+                dragHandlePreview.splineIndex === idx,
+            ),
+          ),
+        );
+        if (pts.length >= 2) {
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.65)';
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(pts[0]!.x, pts[0]!.y);
+          for (let k = 1; k < pts.length; k++) {
+            ctx.lineTo(pts[k]!.x, pts[k]!.y);
+          }
+          if (singleSelectedCurve.closed) ctx.closePath();
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        pts.forEach((p, idx) => {
+          const isEnd = idx === 0 || idx === pts.length - 1;
+          ctx.fillStyle = isEnd ? '#fbbf24' : '#0f172a';
+          ctx.strokeStyle = isEnd ? '#0f172a' : '#22d3ee';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        });
+      }
+      ctx.restore();
     }
 
     // 3. Endpoint handles & dimension labels on selected segments
@@ -1117,6 +1478,92 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             drawBadge(ctx, `R ${m.radius.toFixed(2)} mm`, sc.x, sc.y - 14, '#0f172a', '#38bdf8');
           }
         }
+      } else if (tool === 'bezier') {
+        const previewPts = [...draftPoints, activeSnap.point];
+        const screenPts = previewPts.map(worldToScreen);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.7)';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(screenPts[0]!.x, screenPts[0]!.y);
+        for (let k = 1; k < screenPts.length; k++) {
+          ctx.lineTo(screenPts[k]!.x, screenPts[k]!.y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (const sp of screenPts) {
+          ctx.fillStyle = '#22d3ee';
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        if (draftPoints.length === 2) {
+          const preview = createBezierSegment(
+            draftPoints[0]!,
+            draftPoints[1]!,
+            activeSnap.point,
+            activeSnap.point,
+            activeLayerId,
+          );
+          drawSegment(preview, '#f59e0b', 1.75, null, true);
+        } else if (draftPoints.length === 3) {
+          const preview = createBezierSegment(
+            draftPoints[0]!,
+            draftPoints[1]!,
+            draftPoints[2]!,
+            activeSnap.point,
+            activeLayerId,
+          );
+          drawSegment(preview, '#f59e0b', 1.75, null, true);
+        }
+        const tip = screenPts[screenPts.length - 1]!;
+        const stepLabels = ['CP1 (2/4)', 'CP2 (3/4)', 'End (4/4)'];
+        drawBadge(
+          ctx,
+          `Bézier: click ${stepLabels[draftPoints.length - 1] ?? 'point'}`,
+          tip.x,
+          tip.y - 16,
+          '#0f172a',
+          '#38bdf8',
+        );
+      } else if (tool === 'spline') {
+        const previewPts = [...draftPoints, activeSnap.point];
+        const screenPts = previewPts.map(worldToScreen);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.6)';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(screenPts[0]!.x, screenPts[0]!.y);
+        for (let k = 1; k < screenPts.length; k++) {
+          ctx.lineTo(screenPts[k]!.x, screenPts[k]!.y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (const sp of screenPts) {
+          ctx.fillStyle = '#22d3ee';
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        if (previewPts.length >= 2) {
+          const preview = createSplineSegment(previewPts, activeLayerId, 3, false);
+          drawSegment(preview, '#f59e0b', 1.75, null, true);
+        }
+        const tip = screenPts[screenPts.length - 1]!;
+        drawBadge(
+          ctx,
+          `Spline (${previewPts.length} pts · Enter/DblClick)`,
+          tip.x,
+          tip.y - 16,
+          '#0f172a',
+          '#38bdf8',
+        );
       }
     }
 
@@ -1231,6 +1678,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     selectedIds,
     hoveredId,
     dragDelta,
+    dragHandlePreview,
+    singleSelectedCurve,
     ghostPreview,
     showDimensions,
     draftPoints,

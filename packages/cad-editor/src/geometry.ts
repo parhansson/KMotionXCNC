@@ -301,6 +301,54 @@ export function createCircleSegment(
   };
 }
 
+export function createBezierSegment(
+  start: Point2D,
+  cp1: Point2D,
+  cp2: Point2D,
+  end: Point2D,
+  layerId: string,
+  z = 0,
+): BezierSegment {
+  const id = createSegmentId('bezier');
+  return {
+    id,
+    type: 'bezier',
+    kind: 'geometry',
+    start: { x: start.x, y: start.y, z },
+    cp1: { x: cp1.x, y: cp1.y, z },
+    cp2: { x: cp2.x, y: cp2.y, z },
+    end: { x: end.x, y: end.y, z },
+    layer: layerId,
+    sourceRef: { kind: 'cad', id },
+  };
+}
+
+export function createSplineSegment(
+  controlPoints: readonly Point2D[],
+  layerId: string,
+  degree = 3,
+  closed = false,
+  z = 0,
+): SplineSegment {
+  const id = createSegmentId('spline');
+  const pts = controlPoints.map((p) => ({ x: p.x, y: p.y, z }));
+  const first = pts[0] ?? { x: 0, y: 0, z };
+  const last = pts[pts.length - 1] ?? first;
+  const effDegree = Math.max(1, Math.min(degree, Math.max(1, pts.length - 1)));
+  return {
+    id,
+    type: 'spline',
+    kind: 'geometry',
+    start: { ...first },
+    end: { ...(closed ? first : last) },
+    degree: effDegree,
+    controlPoints: pts,
+    ...(closed ? { closed: true } : {}),
+    layer: layerId,
+    sourceRef: { kind: 'cad', id },
+  };
+}
+
 /**
  * Creates a circular arc passing from `start` through `mid` to `end`.
  * Falls back to a straight line if the 3 points are collinear.

@@ -14,7 +14,9 @@ import {
   findSegmentById,
   getSegmentMetrics,
   getSelectionBounds,
+  type BezierHandleKey,
   type LineLengthAnchor,
+  type Point2D,
 } from '@kmxcnc/cad-editor';
 
 export interface CadInspectorPanelProps {
@@ -30,6 +32,9 @@ export interface CadInspectorPanelProps {
   onSetArcRadius: (segmentId: string, radiusMm: number) => void;
   onSetArcCenter: (segmentId: string, cx: number, cy: number) => void;
   onToggleArcDirection: (segmentId: string) => void;
+  onSetBezierPoint?: (segmentId: string, handle: BezierHandleKey, point: Point2D) => void;
+  onSetSplineControlPoint?: (segmentId: string, index: number, point: Point2D) => void;
+  onToggleSplineClosed?: (segmentId: string) => void;
   onMoveSelection: (dx: number, dy: number) => void;
   onRotateSelection: (angleDeg: number) => void;
   onScaleSelectionToSize: (widthMm?: number, heightMm?: number, uniform?: boolean) => void;
@@ -56,6 +61,9 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onSetArcRadius,
   onSetArcCenter,
   onToggleArcDirection,
+  onSetBezierPoint,
+  onSetSplineControlPoint,
+  onToggleSplineClosed,
   onMoveSelection,
   onRotateSelection,
   onScaleSelectionToSize,
@@ -656,6 +664,122 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Single Bezier editor */}
+      {singleEntry && singleEntry.segment.type === 'bezier' && singleMetrics?.type === 'bezier' && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between rounded bg-[var(--bg-surface)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+            <span>Length: {singleMetrics.length.toFixed(2)} mm</span>
+            <span className="text-[10px] text-cyan-300">Drag handles in 2D</span>
+          </div>
+          {onSetBezierPoint && (
+            <div className="space-y-1.5">
+              {(
+                [
+                  { key: 'start' as const, label: 'Start', pt: singleEntry.segment.start },
+                  { key: 'cp1' as const, label: 'CP 1', pt: singleEntry.segment.cp1 },
+                  { key: 'cp2' as const, label: 'CP 2', pt: singleEntry.segment.cp2 },
+                  { key: 'end' as const, label: 'End', pt: singleEntry.segment.end },
+                ] as const
+              ).map(({ key, label, pt }) => (
+                <div key={key} className="grid grid-cols-5 items-center gap-1.5">
+                  <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+                    {label}
+                  </span>
+                  <input
+                    type="number"
+                    step="any"
+                    aria-label={`${label} X`}
+                    defaultValue={fmt(pt.x)}
+                    key={`${singleEntry.segment.id}-${key}-x-${fmt(pt.x)}`}
+                    onBlur={(e) => {
+                      const x = Number(e.target.value);
+                      if (Number.isFinite(x)) {
+                        onSetBezierPoint(singleEntry.segment.id!, key, { x, y: pt.y });
+                      }
+                    }}
+                    className="col-span-2 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                  <input
+                    type="number"
+                    step="any"
+                    aria-label={`${label} Y`}
+                    defaultValue={fmt(pt.y)}
+                    key={`${singleEntry.segment.id}-${key}-y-${fmt(pt.y)}`}
+                    onBlur={(e) => {
+                      const y = Number(e.target.value);
+                      if (Number.isFinite(y)) {
+                        onSetBezierPoint(singleEntry.segment.id!, key, { x: pt.x, y });
+                      }
+                    }}
+                    className="col-span-2 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Single Spline editor */}
+      {singleEntry && singleEntry.segment.type === 'spline' && singleMetrics?.type === 'spline' && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between rounded bg-[var(--bg-surface)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+            <span>L: {singleMetrics.length.toFixed(2)} mm</span>
+            <span>
+              Deg {singleEntry.segment.degree} · {singleEntry.segment.controlPoints.length} pts
+            </span>
+            {onToggleSplineClosed && (
+              <button
+                type="button"
+                onClick={() => onToggleSplineClosed(singleEntry.segment.id!)}
+                className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-cyan)] hover:bg-[var(--bg-hover)]"
+              >
+                {singleEntry.segment.closed ? 'Closed' : 'Open'}
+              </button>
+            )}
+          </div>
+          {onSetSplineControlPoint && (
+            <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
+              {singleEntry.segment.controlPoints.map((cp, idx) => (
+                <div key={idx} className="grid grid-cols-5 items-center gap-1.5">
+                  <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+                    P{idx + 1}
+                  </span>
+                  <input
+                    type="number"
+                    step="any"
+                    aria-label={`P${idx + 1} X`}
+                    defaultValue={fmt(cp.x)}
+                    key={`${singleEntry.segment.id}-p${idx}-x-${fmt(cp.x)}`}
+                    onBlur={(e) => {
+                      const x = Number(e.target.value);
+                      if (Number.isFinite(x)) {
+                        onSetSplineControlPoint(singleEntry.segment.id!, idx, { x, y: cp.y });
+                      }
+                    }}
+                    className="col-span-2 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                  <input
+                    type="number"
+                    step="any"
+                    aria-label={`P${idx + 1} Y`}
+                    defaultValue={fmt(cp.y)}
+                    key={`${singleEntry.segment.id}-p${idx}-y-${fmt(cp.y)}`}
+                    onBlur={(e) => {
+                      const y = Number(e.target.value);
+                      if (Number.isFinite(y)) {
+                        onSetSplineControlPoint(singleEntry.segment.id!, idx, { x: cp.x, y });
+                      }
+                    }}
+                    className="col-span-2 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
