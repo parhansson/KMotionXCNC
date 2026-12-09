@@ -1,5 +1,6 @@
 import {
   type AxisName,
+  type ContourElement2D,
   type IgmAxisExpr,
   type IgmCompareOp,
   type IgmCycleSpec,
@@ -16,12 +17,8 @@ import {
   getMCodeTiming,
   numExpr,
   partitionMCodesByTiming,
-} from '@kmxcnc/igm';
-
-import {
   solveCornerFillet,
-  type ContourElement2D,
-} from './corner-fillet';
+} from '@kmxcnc/igm';
 
 export type HeidenhainControllerFlavour = 'tnc640' | 'tnc155' | 'tnc145';
 

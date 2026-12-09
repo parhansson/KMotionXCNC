@@ -142,6 +142,7 @@ export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
           ...seg,
           start: cloneVec8(seg.start),
           end: cloneVec8(seg.end),
+          ...(seg.cornerFeature ? { cornerFeature: { ...seg.cornerFeature } } : {}),
           ...(seg.sourceRef ? { sourceRef: { ...seg.sourceRef } } : {}),
         };
       }
@@ -171,6 +172,7 @@ export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
         start: cloneVec8(seg.start),
         end: cloneVec8(seg.end),
         center: { ...seg.center },
+        ...(seg.cornerFeature ? { cornerFeature: { ...seg.cornerFeature } } : {}),
         ...(seg.sourceRef ? { sourceRef: { ...seg.sourceRef } } : {}),
       };
     }),

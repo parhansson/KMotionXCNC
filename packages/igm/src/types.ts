@@ -79,6 +79,29 @@ export type ArcPlane = 'G17' | 'G18' | 'G19';
 /** Cutter radius compensation mode (`G40`/`R0`, `G41`/`RL`, `G42`/`RR`). */
 export type RadiusCompMode = 'none' | 'left' | 'right';
 
+/**
+ * Semantic corner metadata preserved on fillet (`RND`) and chamfer (`CHF`) segments
+ * so the CAD inspector can re-edit the radius/size parametrically and dialect
+ * postprocessors (e.g. Heidenhain) can optionally emit native `RND` / `CHF` blocks.
+ */
+export type IgmCornerFeature =
+  | {
+      kind: 'fillet';
+      radius: number;
+      /** Original sharp corner vertex X (mm) prior to rounding. */
+      cornerX: number;
+      /** Original sharp corner vertex Y (mm) prior to rounding. */
+      cornerY: number;
+    }
+  | {
+      kind: 'chamfer';
+      size: number;
+      /** Original sharp corner vertex X (mm) prior to chamfering. */
+      cornerX: number;
+      /** Original sharp corner vertex Y (mm) prior to chamfering. */
+      cornerY: number;
+    };
+
 export interface LineSegment {
   /** Optional stable identifier for interactive CAD editing & selection. */
   id?: string;
@@ -97,6 +120,8 @@ export interface LineSegment {
   layer: string;
   /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
   shapeId?: string;
+  /** Optional first-class corner metadata when this line was created by a chamfer. */
+  cornerFeature?: IgmCornerFeature;
   sourceRef?: SourceRef;
 }
 
@@ -122,6 +147,8 @@ export interface ArcSegment {
   layer: string;
   /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
   shapeId?: string;
+  /** Optional first-class corner metadata when this arc was created by a fillet. */
+  cornerFeature?: IgmCornerFeature;
   sourceRef?: SourceRef;
 }
 

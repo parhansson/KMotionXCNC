@@ -56,6 +56,7 @@ import {
   addShapeToLayer,
   canRedo,
   canUndo,
+  chamferCorner,
   createHistory,
   createLayer,
   deleteLayer,
@@ -63,6 +64,7 @@ import {
   deleteShapeObject,
   detachShapeObject,
   duplicateSegments,
+  filletCorner,
   mergeDocumentInto,
   moveSegments,
   moveSegmentsToLayer,
@@ -81,6 +83,7 @@ import {
   toggleLayerVisibility,
   toggleSplineClosed,
   undoHistory,
+  updateCornerFeature,
   updateShapeObject,
   type HistoryState,
 } from '@kmxcnc/cad-editor';
@@ -1696,6 +1699,9 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                   commitDoc(setSplineControlPoint(workingIgm, id, idx, pt))
                 }
                 onToggleSplineClosed={(id) => commitDoc(toggleSplineClosed(workingIgm, id))}
+                onUpdateCornerFeature={(id, val) =>
+                  commitDoc(updateCornerFeature(workingIgm, id, val))
+                }
                 onMoveSelection={(dx, dy) => commitDoc(moveSegments(workingIgm, selectedIds, dx, dy))}
                 onRotateSelection={(deg) => commitDoc(rotateSegments(workingIgm, selectedIds, deg))}
                 onScaleSelectionToSize={(w, h, u) =>
@@ -2315,6 +2321,24 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
               onSetSplineControlPoint={(id, idx, pt) =>
                 commitDoc(setSplineControlPoint(workingIgm, id, idx, pt))
               }
+              onFilletCorner={(segIdA, segIdB, radius) => {
+                const res = filletCorner(workingIgm, segIdA, segIdB, radius);
+                if (res.cornerSegmentId) {
+                  commitDoc(res.doc);
+                  setSelectedIds(new Set([res.cornerSegmentId]));
+                } else {
+                  flashNotice('Could not fit fillet between those two segments');
+                }
+              }}
+              onChamferCorner={(segIdA, segIdB, size) => {
+                const res = chamferCorner(workingIgm, segIdA, segIdB, size);
+                if (res.cornerSegmentId) {
+                  commitDoc(res.doc);
+                  setSelectedIds(new Set([res.cornerSegmentId]));
+                } else {
+                  flashNotice('Could not chamfer those two segments (must be meeting lines)');
+                }
+              }}
               onDeleteSelection={() => {
                 commitDoc(deleteSegments(workingIgm, selectedIds));
                 setSelectedIds(new Set());

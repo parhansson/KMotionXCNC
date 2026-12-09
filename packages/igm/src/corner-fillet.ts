@@ -35,6 +35,17 @@ export interface CornerFilletSolution {
   radius: number;
 }
 
+export interface CornerChamferSolution {
+  /** Trim point on the incoming (first) line where it should end. */
+  trimEndX: number;
+  trimEndY: number;
+  /** Trim point on the outgoing (second) line where the chamfer ends. */
+  trimStartX: number;
+  trimStartY: number;
+  /** Effective symmetric chamfer setback distance used. */
+  size: number;
+}
+
 const TWO_PI = Math.PI * 2;
 const EPS = 1e-9;
 
@@ -187,7 +198,7 @@ function tangentPointOnElement(
 }
 
 /**
- * Computes an exact tangential corner rounding arc (`RND`) of radius `radius`
+ * Computes an exact tangential corner rounding arc (`RND` / Fillet) of radius `requestedRadius`
  * between any two consecutive 2D contour elements meeting at `(el1.endX, el1.endY)`:
  * Line→Line, Arc→Line, Line→Arc, or Arc→Arc.
  *
@@ -327,4 +338,47 @@ export function solveCornerFillet(
   }
 
   return best;
+}
+
+/**
+ * Computes a symmetric corner chamfer (`CHF`) of setback distance `requestedSize`
+ * between two consecutive 2D lines meeting at `(el1.endX, el1.endY)`.
+ * Automatically clamps the setback to 99.9% of the shorter line if needed.
+ */
+export function solveCornerChamfer(
+  el1: LineElement2D,
+  el2: LineElement2D,
+  requestedSize: number,
+): CornerChamferSolution | null {
+  const s = Math.abs(requestedSize);
+  if (s < EPS) return null;
+
+  const cornerX = el1.endX;
+  const cornerY = el1.endY;
+
+  const L1 = Math.hypot(el1.endX - el1.startX, el1.endY - el1.startY);
+  const L2 = Math.hypot(el2.endX - el2.startX, el2.endY - el2.startY);
+  if (L1 < EPS || L2 < EPS) return null;
+
+  const t1x = (el1.endX - el1.startX) / L1;
+  const t1y = (el1.endY - el1.startY) / L1;
+  const t2x = (el2.endX - el2.startX) / L2;
+  const t2y = (el2.endY - el2.startY) / L2;
+
+  const cross = t1x * t2y - t1y * t2x;
+  if (Math.abs(cross) < 1e-7) {
+    // Collinear — no corner to chamfer.
+    return null;
+  }
+
+  const effSize = Math.min(s, Math.min(L1, L2) * 0.999);
+  if (effSize < EPS) return null;
+
+  return {
+    trimEndX: cornerX - t1x * effSize,
+    trimEndY: cornerY - t1y * effSize,
+    trimStartX: cornerX + t2x * effSize,
+    trimStartY: cornerY + t2y * effSize,
+    size: effSize,
+  };
 }

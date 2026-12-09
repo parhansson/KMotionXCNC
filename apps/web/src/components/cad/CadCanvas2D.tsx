@@ -4,6 +4,7 @@ import {
   Box,
   ChevronDown,
   Circle,
+  CornerUpRight,
   Crosshair,
   Grid3x3,
   Hand,
@@ -13,6 +14,7 @@ import {
   PenTool,
   Redo2,
   Ruler,
+  Scissors,
   Sparkles,
   Spline,
   Square,
@@ -100,6 +102,8 @@ export interface CadCanvas2DProps {
   onMoveSelection: (dx: number, dy: number) => void;
   onSetBezierPoint?: (segmentId: string, handle: BezierHandleKey, point: Point2D) => void;
   onSetSplineControlPoint?: (segmentId: string, index: number, point: Point2D) => void;
+  onFilletCorner?: (segIdA: string, segIdB: string, radius: number) => void;
+  onChamferCorner?: (segIdA: string, segIdB: string, size: number) => void;
   onDeleteSelection: () => void;
 }
 
@@ -127,6 +131,8 @@ const DRAW_TOOLS: Array<{
   { id: 'spline', label: 'Spline', shortcut: 'S', icon: Activity },
   { id: 'circle', label: 'Circle', shortcut: 'C', icon: Circle },
   { id: 'rect', label: 'Rect', shortcut: 'R', icon: Square },
+  { id: 'fillet', label: 'Fillet', shortcut: 'F', icon: CornerUpRight },
+  { id: 'chamfer', label: 'Chamfer', shortcut: 'K', icon: Scissors },
 ];
 
 const NAV_TOOLS: Array<{
@@ -199,6 +205,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   onMoveSelection,
   onSetBezierPoint,
   onSetSplineControlPoint,
+  onFilletCorner,
+  onChamferCorner,
   onDeleteSelection,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -215,6 +223,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
 
   // Interactive drawing / drag states
   const [draftPoints, setDraftPoints] = useState<Point2D[]>([]);
+  const [cornerFirstSegId, setCornerFirstSegId] = useState<string | null>(null);
+  const [filletRadius, setFilletRadius] = useState(5);
+  const [chamferSize, setChamferSize] = useState(3);
   const [measurePts, setMeasurePts] = useState<[Point2D, Point2D] | null>(null);
   const [cursorWorld, setCursorWorld] = useState<Point2D>({ x: 0, y: 0 });
   const [activeSnap, setActiveSnap] = useState<SnapResult>({ point: { x: 0, y: 0 }, kind: 'none' });
@@ -393,6 +404,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       if (e.key === 'Escape') {
         setOpenMenu(null);
         setDraftPoints([]);
+        setCornerFirstSegId(null);
         setTypedLength('');
         setMeasurePts(null);
         if (activeParametricTool) {
@@ -471,6 +483,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         e.preventDefault();
         setOpenMenu(null);
         setDraftPoints([]);
+        setCornerFirstSegId(null);
         setTypedLength('');
         onSelectParametricTool?.(null);
         setTool(matched.id);
@@ -617,6 +630,29 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         if (!e.shiftKey) onSelectIds(new Set());
         marqueeRef.current = { start: rawWorld, current: rawWorld };
         setMarqueeBox({ start: rawWorld, current: rawWorld });
+      }
+      return;
+    }
+
+    if (tool === 'fillet' || tool === 'chamfer') {
+      const tol = Math.max(0.5, 8 / camera.zoom);
+      const hit = hitTestDocument(doc, rawWorld, tol);
+      if (!hit) {
+        setCornerFirstSegId(null);
+        return;
+      }
+      if (!cornerFirstSegId) {
+        setCornerFirstSegId(hit.segmentId);
+        onSelectIds(new Set([hit.segmentId]));
+      } else if (hit.segmentId === cornerFirstSegId) {
+        setCornerFirstSegId(null);
+      } else {
+        if (tool === 'fillet') {
+          onFilletCorner?.(cornerFirstSegId, hit.segmentId, Math.max(0.1, filletRadius));
+        } else {
+          onChamferCorner?.(cornerFirstSegId, hit.segmentId, Math.max(0.1, chamferSize));
+        }
+        setCornerFirstSegId(null);
       }
       return;
     }
@@ -1729,6 +1765,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         onClick={() => {
           setOpenMenu(null);
           setDraftPoints([]);
+          setCornerFirstSegId(null);
           setTypedLength('');
           onSelectParametricTool?.(null);
           setTool(t.id);
@@ -1751,6 +1788,29 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs">
         <div ref={toolbarMenuRef} className="flex flex-wrap items-center gap-1">
           {DRAW_TOOLS.map(renderToolButton)}
+
+          {(tool === 'fillet' || tool === 'chamfer') && (
+            <label className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+              <span>{tool === 'fillet' ? 'R' : 'CHF'}</span>
+              <input
+                type="number"
+                min={0.1}
+                step={0.5}
+                value={tool === 'fillet' ? filletRadius : chamferSize}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v) && v > 0) {
+                    if (tool === 'fillet') setFilletRadius(v);
+                    else setChamferSize(v);
+                  }
+                }}
+                className="w-14 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 font-mono-tabular text-[11px] text-[var(--text-primary)]"
+              />
+              <span className="text-[10px] text-[var(--text-muted)]">
+                mm · {cornerFirstSegId ? 'click 2nd seg' : 'click 1st seg'}
+              </span>
+            </label>
+          )}
 
           {/* Parametric Pocket dropdown tool */}
           {onSelectParametricTool && (

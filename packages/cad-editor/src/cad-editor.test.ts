@@ -7,6 +7,7 @@ import {
   applyOrthoConstraint,
   canRedo,
   canUndo,
+  chamferCorner,
   createArcFrom3Points,
   createBezierSegment,
   createCircleSegment,
@@ -18,6 +19,7 @@ import {
   deleteShapeObject,
   detachShapeObject,
   duplicateSegments,
+  filletCorner,
   findConnectedContourIds,
   findSegmentById,
   findSnapPoint,
@@ -39,6 +41,7 @@ import {
   setSplineControlPoint,
   toggleSplineClosed,
   undoHistory,
+  updateCornerFeature,
   updateShapeObject,
 } from './index';
 
@@ -305,6 +308,65 @@ describe('@kmxcnc/cad-editor', () => {
     expect(m.type).toBe('bezier');
     if (m.type === 'bezier') {
       expect(m.length).toBeGreaterThan(45);
+    }
+  });
+
+  it('applies first-class fillet and chamfer corners and updates them parametrically', () => {
+    // 40 x 30 rectangle
+    const rect = createRectSegments({ x: 0, y: 0 }, { x: 40, y: 30 }, 'part');
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'part', rect, 'Part');
+
+    // Fillet bottom-right corner (seg 0 -> seg 1) with R5
+    const fRes = filletCorner(doc, rect[0]!.id!, rect[1]!.id!, 5);
+    expect(fRes.cornerSegmentId).not.toBeNull();
+    doc = fRes.doc;
+    const filletSeg = findSegmentById(doc, fRes.cornerSegmentId!)!.segment;
+    expect(filletSeg.type).toBe('arc');
+    if (filletSeg.type === 'arc') {
+      expect(filletSeg.cornerFeature).toEqual({
+        kind: 'fillet',
+        radius: 5,
+        cornerX: 40,
+        cornerY: 0,
+      });
+      expect(filletSeg.start.x).toBeCloseTo(35, 5);
+      expect(filletSeg.end.y).toBeCloseTo(5, 5);
+    }
+
+    // Parametrically update fillet radius from R5 -> R8
+    doc = updateCornerFeature(doc, fRes.cornerSegmentId!, 8);
+    const updatedFillet = findSegmentById(doc, fRes.cornerSegmentId!)!.segment;
+    expect(updatedFillet.type).toBe('arc');
+    if (updatedFillet.type === 'arc') {
+      expect(updatedFillet.cornerFeature?.kind).toBe('fillet');
+      expect(updatedFillet.start.x).toBeCloseTo(32, 5);
+      expect(updatedFillet.end.y).toBeCloseTo(8, 5);
+    }
+
+    // Chamfer top-right corner (seg 1 -> seg 2) with 4 mm
+    const cRes = chamferCorner(doc, rect[1]!.id!, rect[2]!.id!, 4);
+    expect(cRes.cornerSegmentId).not.toBeNull();
+    doc = cRes.doc;
+    const chamferSeg = findSegmentById(doc, cRes.cornerSegmentId!)!.segment;
+    expect(chamferSeg.type).toBe('line');
+    if (chamferSeg.type === 'line') {
+      expect(chamferSeg.cornerFeature).toEqual({
+        kind: 'chamfer',
+        size: 4,
+        cornerX: 40,
+        cornerY: 30,
+      });
+      expect(chamferSeg.start.y).toBeCloseTo(26, 5);
+      expect(chamferSeg.end.x).toBeCloseTo(36, 5);
+    }
+
+    // Parametrically update chamfer size from 4 -> 6 mm
+    doc = updateCornerFeature(doc, cRes.cornerSegmentId!, 6);
+    const updatedChamfer = findSegmentById(doc, cRes.cornerSegmentId!)!.segment;
+    expect(updatedChamfer.type).toBe('line');
+    if (updatedChamfer.type === 'line') {
+      expect(updatedChamfer.start.y).toBeCloseTo(24, 5);
+      expect(updatedChamfer.end.x).toBeCloseTo(34, 5);
     }
   });
 });

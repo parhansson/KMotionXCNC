@@ -1,4 +1,10 @@
-import type { IgmDocument, IgmLayer, IgmProgram } from '@kmxcnc/igm';
+import type {
+  IgmCornerFeature,
+  IgmDocument,
+  IgmLayer,
+  IgmProgram,
+  IgmSegment,
+} from '@kmxcnc/igm';
 import {
   MM_PER_INCH,
   type PostParamField,
@@ -51,7 +57,71 @@ export const HEIDENHAIN_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
     ],
     order: 3,
   },
+  {
+    name: 'nativeCorners',
+    label: 'Native RND / CHF Corners',
+    type: 'boolean',
+    defaultValue: true,
+    description: 'Emit native Heidenhain RND / CHF blocks for first-class fillet and chamfer features.',
+    order: 4,
+  },
 ] as const;
+
+function prepareNativeCornerLayers(
+  layers: readonly IgmLayer[],
+  enabled: boolean,
+): { layers: IgmLayer[]; nativeCornerMap: WeakMap<IgmSegment, IgmCornerFeature> } {
+  const nativeCornerMap = new WeakMap<IgmSegment, IgmCornerFeature>();
+  if (!enabled) return { layers: [...layers], nativeCornerMap };
+
+  const near = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+    Math.hypot(a.x - b.x, a.y - b.y) <= 0.05;
+
+  const outLayers = layers.map((layer) => {
+    const hasCorners = layer.segments.some(
+      (s) => (s.type === 'line' || s.type === 'arc') && s.cornerFeature !== undefined,
+    );
+    if (!hasCorners) return layer;
+
+    const segs: IgmSegment[] = layer.segments.map((s) => ({ ...s }));
+    for (let i = 1; i < segs.length - 1; i++) {
+      const seg = segs[i]!;
+      if ((seg.type !== 'line' && seg.type !== 'arc') || !seg.cornerFeature) continue;
+
+      const cf = seg.cornerFeature;
+      const prev = segs[i - 1]!;
+      const next = segs[i + 1]!;
+      if (!near(prev.end, seg.start) || !near(seg.end, next.start)) continue;
+
+      if (cf.kind === 'chamfer') {
+        if (prev.type !== 'line' || next.type !== 'line') continue;
+      } else {
+        if (
+          (prev.type !== 'line' && prev.type !== 'arc') ||
+          (next.type !== 'line' && next.type !== 'arc')
+        ) {
+          continue;
+        }
+      }
+
+      // Restore sharp corner on prev.end and next.start, and turn seg into a zero-gap corner marker
+      segs[i - 1] = { ...prev, end: { ...prev.end, x: cf.cornerX, y: cf.cornerY } };
+      segs[i + 1] = { ...next, start: { ...next.start, x: cf.cornerX, y: cf.cornerY } };
+      const marker: IgmSegment = {
+        ...seg,
+        type: 'line',
+        start: { ...seg.start, x: cf.cornerX, y: cf.cornerY },
+        end: { ...seg.end, x: cf.cornerX, y: cf.cornerY },
+      };
+      segs[i] = marker;
+      nativeCornerMap.set(marker, cf);
+    }
+
+    return { ...layer, segments: segs };
+  });
+
+  return { layers: outLayers, nativeCornerMap };
+}
 
 function sanitizeProgramName(raw: string | undefined): string {
   if (!raw) return 'PROGRAM';
@@ -141,8 +211,14 @@ export class HeidenhainPostProcessor {
         walkedLayers.push(layer);
       }
     }
-    const geometryDoc: IgmDocument =
-      nativeCycleLayers.length > 0 ? { ...doc, layers: walkedLayers } : doc;
+    const nativeCornersParam =
+      params.custom?.nativeCorners ?? (params as Record<string, unknown>).nativeCorners;
+    const nativeCornersEnabled = nativeCornersParam !== false;
+    const { layers: preparedWalkLayers, nativeCornerMap } = prepareNativeCornerLayers(
+      walkedLayers,
+      nativeCornersEnabled,
+    );
+    const geometryDoc: IgmDocument = { ...doc, layers: preparedWalkLayers };
 
     const writer = new PostWriter({
       formatLine: (line, lineNumber) => `${lineNumber - 1} ${line}`,
@@ -241,6 +317,23 @@ export class HeidenhainPostProcessor {
       },
 
       onLinear(event, ctx) {
+        const nativeCorner = event.segment ? nativeCornerMap.get(event.segment) : undefined;
+        if (nativeCorner) {
+          const f = event.feedRate ?? ctx.feedRate;
+          if (nativeCorner.kind === 'fillet') {
+            writer.writeBlock(
+              ['RND', `R${feedFmt.format(nativeCorner.radius)}`, feedModal.format(f)],
+              event.sourceLine,
+            );
+          } else {
+            writer.writeBlock(
+              ['CHF', `${feedFmt.format(nativeCorner.size)}`],
+              event.sourceLine,
+            );
+          }
+          return;
+        }
+
         const f = event.feedRate ?? ctx.feedRate;
         const compCode =
           event.syntheticKind === 'plunge'

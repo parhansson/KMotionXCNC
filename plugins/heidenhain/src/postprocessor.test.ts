@@ -79,7 +79,7 @@ describe('HeidenhainPostProcessor', () => {
     expect(pp.paramsSchema).toBe(HEIDENHAIN_POSTPROCESSOR_FIELDS);
 
     const fieldNames = HEIDENHAIN_POSTPROCESSOR_FIELDS.map((f) => f.name);
-    expect(fieldNames).toEqual(['controllerFlavour', 'toolNumber', 'unit']);
+    expect(fieldNames).toEqual(['controllerFlavour', 'toolNumber', 'unit', 'nativeCorners']);
   });
 
   it('posts CAD/SVG geometry IGM with multipass, safeZ, cutZ, lines & arcs and round-trips through parser+evaluator', () => {
@@ -556,5 +556,64 @@ describe('HeidenhainPostProcessor', () => {
     expect(code).toContain(' RL F500');
     expect(code).toContain('R0 FMAX');
     expect(parseHeidenhainToAst(code).warnings).toHaveLength(0);
+  });
+
+  it('emits native RND and CHF blocks for first-class cornerFeature segments (and falls back when disabled)', () => {
+    const doc = createEmptyDocument(false, { programName: 'CORNER_TEST' });
+    doc.layers.push({
+      id: 'profile',
+      name: 'Profile',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 45, y: 0, z: 0 }, layer: 'profile' },
+        {
+          type: 'arc',
+          kind: 'geometry',
+          start: { x: 45, y: 0, z: 0 },
+          end: { x: 50, y: 5, z: 0 },
+          center: { x: 45, y: 5, z: 0 },
+          clockwise: false,
+          plane: 'G17',
+          layer: 'profile',
+          cornerFeature: { kind: 'fillet', radius: 5, cornerX: 50, cornerY: 0 },
+        },
+        { type: 'line', kind: 'geometry', start: { x: 50, y: 5, z: 0 }, end: { x: 50, y: 37, z: 0 }, layer: 'profile' },
+        {
+          type: 'line',
+          kind: 'geometry',
+          start: { x: 50, y: 37, z: 0 },
+          end: { x: 47, y: 40, z: 0 },
+          layer: 'profile',
+          cornerFeature: { kind: 'chamfer', size: 3, cornerX: 50, cornerY: 40 },
+        },
+        { type: 'line', kind: 'geometry', start: { x: 47, y: 40, z: 0 }, end: { x: 0, y: 40, z: 0 }, layer: 'profile' },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const pp = new HeidenhainPostProcessor();
+    const nativeCode = pp.generate(doc, { feedRate: 500, cutZ: -2, safeZ: 5 });
+    expect(nativeCode).toContain('L X+50 Y+0 R0 F500');
+    expect(nativeCode).toContain('RND R5');
+    expect(nativeCode).toContain('L X+50 Y+40 R0 F500');
+    expect(nativeCode).toContain('CHF 3');
+    expect(nativeCode).not.toContain('CC ');
+    expect(parseHeidenhainToAst(nativeCode).warnings).toHaveLength(0);
+
+    // Round-trip evaluation of emitted native RND/CHF recovers exact geometry
+    const rt = evaluateHeidenhainToIgm(parseHeidenhainToAst(nativeCode));
+    expect(rt.warnings).toHaveLength(0);
+    expect(rt.document.layers[0]!.segments.some((s) => s.type === 'arc')).toBe(true);
+
+    // With nativeCorners disabled, emits explicit CC/C and L segments instead
+    const loweredCode = pp.generate(doc, {
+      feedRate: 500,
+      cutZ: -2,
+      safeZ: 5,
+      custom: { nativeCorners: false },
+    });
+    expect(loweredCode).not.toContain('RND ');
+    expect(loweredCode).not.toContain('CHF ');
+    expect(loweredCode).toContain('CC X+45 Y+5');
   });
 });

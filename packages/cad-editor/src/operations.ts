@@ -2,13 +2,17 @@ import {
   computeBounds,
   createSegmentId,
   ensureSegmentIds,
+  solveCornerChamfer,
+  solveCornerFillet,
   type ArcSegment,
   type Bounds8,
+  type ContourElement2D,
   type IgmDocument,
   type IgmLayer,
   type IgmParametricShape,
   type IgmSegment,
   type IgmShapeObject,
+  type LineElement2D,
   type LineSegment,
 } from '@kmxcnc/igm';
 import type { LineLengthAnchor, Point2D } from './types';
@@ -440,6 +444,387 @@ export function toggleSplineClosed(doc: IgmDocument, segmentId: string): IgmDocu
         : { ...seg.end, x: last.x, y: last.y },
     };
   });
+}
+
+// --- First-class Fillet & Chamfer Corner Operations ---
+
+export interface CornerOperationResult {
+  doc: IgmDocument;
+  /** ID of the newly inserted or updated fillet/chamfer segment, or null if no valid corner was found. */
+  cornerSegmentId: string | null;
+}
+
+const CORNER_TOL = 0.05;
+
+function ptsNear2D(a: { x: number; y: number }, b: { x: number; y: number }, tol = CORNER_TOL): boolean {
+  return Math.hypot(a.x - b.x, a.y - b.y) <= tol;
+}
+
+function toContourElement2D(
+  seg: LineSegment | ArcSegment,
+  reversed: boolean,
+): ContourElement2D {
+  const s = reversed ? seg.end : seg.start;
+  const e = reversed ? seg.start : seg.end;
+  if (seg.type === 'line') {
+    return { kind: 'line', startX: s.x, startY: s.y, endX: e.x, endY: e.y };
+  }
+  return {
+    kind: 'arc',
+    startX: s.x,
+    startY: s.y,
+    endX: e.x,
+    endY: e.y,
+    centerX: seg.center.x,
+    centerY: seg.center.y,
+    clockwise: reversed ? !seg.clockwise : seg.clockwise,
+  };
+}
+
+function trimSegmentEndpoint(
+  seg: LineSegment | ArcSegment,
+  which: 'start' | 'end',
+  x: number,
+  y: number,
+): LineSegment | ArcSegment {
+  if (which === 'start') {
+    return { ...seg, start: { ...seg.start, x, y } };
+  }
+  return { ...seg, end: { ...seg.end, x, y } };
+}
+
+interface SharedCornerMatch {
+  segAEnd: 'start' | 'end';
+  segBEnd: 'start' | 'end';
+  cornerX: number;
+  cornerY: number;
+}
+
+function findSharedCorner(
+  segA: LineSegment | ArcSegment,
+  segB: LineSegment | ArcSegment,
+): SharedCornerMatch | null {
+  // Prefer canonical A.end -> B.start first
+  if (ptsNear2D(segA.end, segB.start)) {
+    return {
+      segAEnd: 'end',
+      segBEnd: 'start',
+      cornerX: (segA.end.x + segB.start.x) * 0.5,
+      cornerY: (segA.end.y + segB.start.y) * 0.5,
+    };
+  }
+  if (ptsNear2D(segA.start, segB.end)) {
+    return {
+      segAEnd: 'start',
+      segBEnd: 'end',
+      cornerX: (segA.start.x + segB.end.x) * 0.5,
+      cornerY: (segA.start.y + segB.end.y) * 0.5,
+    };
+  }
+  if (ptsNear2D(segA.end, segB.end)) {
+    return {
+      segAEnd: 'end',
+      segBEnd: 'end',
+      cornerX: (segA.end.x + segB.end.x) * 0.5,
+      cornerY: (segA.end.y + segB.end.y) * 0.5,
+    };
+  }
+  if (ptsNear2D(segA.start, segB.start)) {
+    return {
+      segAEnd: 'start',
+      segBEnd: 'start',
+      cornerX: (segA.start.x + segB.start.x) * 0.5,
+      cornerY: (segA.start.y + segB.start.y) * 0.5,
+    };
+  }
+  return null;
+}
+
+/**
+ * Applies a first-class tangential fillet (corner rounding arc) of `radius` mm
+ * between two meeting segments (Line↔Line, Arc↔Line, Line↔Arc, or Arc↔Arc) on the same layer.
+ */
+export function filletCorner(
+  doc: IgmDocument,
+  segIdA: string,
+  segIdB: string,
+  radius: number,
+): CornerOperationResult {
+  if (!Number.isFinite(radius) || radius <= 0 || segIdA === segIdB) {
+    return { doc, cornerSegmentId: null };
+  }
+
+  for (let lIdx = 0; lIdx < doc.layers.length; lIdx++) {
+    const layer = doc.layers[lIdx]!;
+    const idxA = layer.segments.findIndex((s) => s.id === segIdA);
+    const idxB = layer.segments.findIndex((s) => s.id === segIdB);
+    if (idxA === -1 || idxB === -1) continue;
+
+    const rawA = layer.segments[idxA]!;
+    const rawB = layer.segments[idxB]!;
+    if (
+      (rawA.type !== 'line' && rawA.type !== 'arc') ||
+      (rawB.type !== 'line' && rawB.type !== 'arc')
+    ) {
+      return { doc, cornerSegmentId: null };
+    }
+
+    const match = findSharedCorner(rawA, rawB);
+    if (!match) return { doc, cornerSegmentId: null };
+
+    // Orient el1 so el1.end == corner, el2 so el2.start == corner
+    const el1 = toContourElement2D(rawA, match.segAEnd === 'start');
+    const el2 = toContourElement2D(rawB, match.segBEnd === 'end');
+    const sol = solveCornerFillet(el1, el2, radius);
+    if (!sol) return { doc, cornerSegmentId: null };
+
+    const trimmedA = trimSegmentEndpoint(rawA, match.segAEnd, sol.trimEndX, sol.trimEndY);
+    const trimmedB = trimSegmentEndpoint(rawB, match.segBEnd, sol.trimStartX, sol.trimStartY);
+
+    const z = rawA.end.z;
+    const filletId = createSegmentId('fillet');
+    const filletArc: ArcSegment = {
+      id: filletId,
+      type: 'arc',
+      kind: 'geometry',
+      start: { x: sol.trimEndX, y: sol.trimEndY, z },
+      end: { x: sol.trimStartX, y: sol.trimStartY, z },
+      center: { x: sol.centerX, y: sol.centerY, z },
+      clockwise: sol.clockwise,
+      plane: 'G17',
+      layer: layer.id,
+      cornerFeature: {
+        kind: 'fillet',
+        radius: sol.radius,
+        cornerX: match.cornerX,
+        cornerY: match.cornerY,
+      },
+      sourceRef: { kind: 'cad', id: filletId },
+    };
+
+    const nextSegs = layer.segments.map((s, idx) =>
+      idx === idxA ? trimmedA : idx === idxB ? trimmedB : s,
+    );
+    // Insert right after A when B follows A, otherwise at end of layer
+    if (idxB === idxA + 1) {
+      nextSegs.splice(idxA + 1, 0, filletArc);
+    } else if (idxA === idxB + 1) {
+      // Flip arc orientation so it flows B -> A if B precedes A in the array
+      nextSegs.splice(idxB + 1, 0, {
+        ...filletArc,
+        start: { ...filletArc.end },
+        end: { ...filletArc.start },
+        clockwise: !filletArc.clockwise,
+      });
+    } else {
+      nextSegs.push(filletArc);
+    }
+
+    const nextLayers = doc.layers.map((l, i) =>
+      i === lIdx ? { ...l, segments: nextSegs } : l,
+    );
+    return { doc: rebuildDoc(doc, nextLayers), cornerSegmentId: filletId };
+  }
+
+  return { doc, cornerSegmentId: null };
+}
+
+/**
+ * Applies a first-class symmetric corner chamfer of setback distance `size` mm
+ * between two meeting LineSegments on the same layer.
+ */
+export function chamferCorner(
+  doc: IgmDocument,
+  segIdA: string,
+  segIdB: string,
+  size: number,
+): CornerOperationResult {
+  if (!Number.isFinite(size) || size <= 0 || segIdA === segIdB) {
+    return { doc, cornerSegmentId: null };
+  }
+
+  for (let lIdx = 0; lIdx < doc.layers.length; lIdx++) {
+    const layer = doc.layers[lIdx]!;
+    const idxA = layer.segments.findIndex((s) => s.id === segIdA);
+    const idxB = layer.segments.findIndex((s) => s.id === segIdB);
+    if (idxA === -1 || idxB === -1) continue;
+
+    const rawA = layer.segments[idxA]!;
+    const rawB = layer.segments[idxB]!;
+    if (rawA.type !== 'line' || rawB.type !== 'line') {
+      return { doc, cornerSegmentId: null };
+    }
+
+    const match = findSharedCorner(rawA, rawB);
+    if (!match) return { doc, cornerSegmentId: null };
+
+    const el1 = toContourElement2D(rawA, match.segAEnd === 'start') as LineElement2D;
+    const el2 = toContourElement2D(rawB, match.segBEnd === 'end') as LineElement2D;
+    const sol = solveCornerChamfer(el1, el2, size);
+    if (!sol) return { doc, cornerSegmentId: null };
+
+    const trimmedA = trimSegmentEndpoint(rawA, match.segAEnd, sol.trimEndX, sol.trimEndY);
+    const trimmedB = trimSegmentEndpoint(rawB, match.segBEnd, sol.trimStartX, sol.trimStartY);
+
+    const z = rawA.end.z;
+    const chamferId = createSegmentId('chamfer');
+    const chamferLine: LineSegment = {
+      id: chamferId,
+      type: 'line',
+      kind: 'geometry',
+      start: { x: sol.trimEndX, y: sol.trimEndY, z },
+      end: { x: sol.trimStartX, y: sol.trimStartY, z },
+      layer: layer.id,
+      cornerFeature: {
+        kind: 'chamfer',
+        size: sol.size,
+        cornerX: match.cornerX,
+        cornerY: match.cornerY,
+      },
+      sourceRef: { kind: 'cad', id: chamferId },
+    };
+
+    const nextSegs = layer.segments.map((s, idx) =>
+      idx === idxA ? trimmedA : idx === idxB ? trimmedB : s,
+    );
+    if (idxB === idxA + 1) {
+      nextSegs.splice(idxA + 1, 0, chamferLine);
+    } else if (idxA === idxB + 1) {
+      nextSegs.splice(idxB + 1, 0, {
+        ...chamferLine,
+        start: { ...chamferLine.end },
+        end: { ...chamferLine.start },
+      });
+    } else {
+      nextSegs.push(chamferLine);
+    }
+
+    const nextLayers = doc.layers.map((l, i) =>
+      i === lIdx ? { ...l, segments: nextSegs } : l,
+    );
+    return { doc: rebuildDoc(doc, nextLayers), cornerSegmentId: chamferId };
+  }
+
+  return { doc, cornerSegmentId: null };
+}
+
+/**
+ * Parametrically updates the radius (fillet) or setback size (chamfer) of an existing
+ * first-class corner segment by restoring its two adjacent segments to `(cornerX, cornerY)`
+ * and re-solving with `newValue`.
+ */
+export function updateCornerFeature(
+  doc: IgmDocument,
+  cornerSegmentId: string,
+  newValue: number,
+): IgmDocument {
+  if (!Number.isFinite(newValue) || newValue <= 0) return doc;
+
+  for (let lIdx = 0; lIdx < doc.layers.length; lIdx++) {
+    const layer = doc.layers[lIdx]!;
+    const cIdx = layer.segments.findIndex((s) => s.id === cornerSegmentId);
+    if (cIdx === -1) continue;
+    const cornerSeg = layer.segments[cIdx]!;
+    if (
+      (cornerSeg.type !== 'line' && cornerSeg.type !== 'arc') ||
+      !cornerSeg.cornerFeature
+    ) {
+      return doc;
+    }
+
+    const cf = cornerSeg.cornerFeature;
+
+    // Locate the two neighbor segments meeting cornerSeg.start and cornerSeg.end
+    let idxA = -1;
+    let endA: 'start' | 'end' = 'end';
+    let idxB = -1;
+    let endB: 'start' | 'end' = 'start';
+
+    for (let i = 0; i < layer.segments.length; i++) {
+      if (i === cIdx) continue;
+      const cand = layer.segments[i]!;
+      if (cand.type !== 'line' && cand.type !== 'arc') continue;
+      if (idxA === -1 && ptsNear2D(cand.end, cornerSeg.start)) {
+        idxA = i;
+        endA = 'end';
+      } else if (idxA === -1 && ptsNear2D(cand.start, cornerSeg.start)) {
+        idxA = i;
+        endA = 'start';
+      } else if (idxB === -1 && ptsNear2D(cand.start, cornerSeg.end)) {
+        idxB = i;
+        endB = 'start';
+      } else if (idxB === -1 && ptsNear2D(cand.end, cornerSeg.end)) {
+        idxB = i;
+        endB = 'end';
+      }
+    }
+
+    if (idxA === -1 || idxB === -1) return doc;
+
+    const rawA = layer.segments[idxA] as LineSegment | ArcSegment;
+    const rawB = layer.segments[idxB] as LineSegment | ArcSegment;
+
+    // Restore both neighbors to the stored sharp corner vertex
+    const restoredA = trimSegmentEndpoint(rawA, endA, cf.cornerX, cf.cornerY);
+    const restoredB = trimSegmentEndpoint(rawB, endB, cf.cornerX, cf.cornerY);
+
+    if (cf.kind === 'fillet' && cornerSeg.type === 'arc') {
+      const el1 = toContourElement2D(restoredA, endA === 'start');
+      const el2 = toContourElement2D(restoredB, endB === 'end');
+      const sol = solveCornerFillet(el1, el2, newValue);
+      if (!sol) return doc;
+
+      const nextA = trimSegmentEndpoint(restoredA, endA, sol.trimEndX, sol.trimEndY);
+      const nextB = trimSegmentEndpoint(restoredB, endB, sol.trimStartX, sol.trimStartY);
+      const nextCorner: ArcSegment = {
+        ...cornerSeg,
+        start: { ...cornerSeg.start, x: sol.trimEndX, y: sol.trimEndY },
+        end: { ...cornerSeg.end, x: sol.trimStartX, y: sol.trimStartY },
+        center: { ...cornerSeg.center, x: sol.centerX, y: sol.centerY },
+        clockwise: sol.clockwise,
+        cornerFeature: { ...cf, radius: sol.radius },
+      };
+
+      const nextSegs = layer.segments.map((s, i) =>
+        i === idxA ? nextA : i === idxB ? nextB : i === cIdx ? nextCorner : s,
+      );
+      const nextLayers = doc.layers.map((l, i) =>
+        i === lIdx ? { ...l, segments: nextSegs } : l,
+      );
+      return rebuildDoc(doc, nextLayers);
+    }
+
+    if (
+      cf.kind === 'chamfer' &&
+      cornerSeg.type === 'line' &&
+      restoredA.type === 'line' &&
+      restoredB.type === 'line'
+    ) {
+      const el1 = toContourElement2D(restoredA, endA === 'start') as LineElement2D;
+      const el2 = toContourElement2D(restoredB, endB === 'end') as LineElement2D;
+      const sol = solveCornerChamfer(el1, el2, newValue);
+      if (!sol) return doc;
+
+      const nextA = trimSegmentEndpoint(restoredA, endA, sol.trimEndX, sol.trimEndY);
+      const nextB = trimSegmentEndpoint(restoredB, endB, sol.trimStartX, sol.trimStartY);
+      const nextCorner: LineSegment = {
+        ...cornerSeg,
+        start: { ...cornerSeg.start, x: sol.trimEndX, y: sol.trimEndY },
+        end: { ...cornerSeg.end, x: sol.trimStartX, y: sol.trimStartY },
+        cornerFeature: { ...cf, size: sol.size },
+      };
+
+      const nextSegs = layer.segments.map((s, i) =>
+        i === idxA ? nextA : i === idxB ? nextB : i === cIdx ? nextCorner : s,
+      );
+      const nextLayers = doc.layers.map((l, i) =>
+        i === lIdx ? { ...l, segments: nextSegs } : l,
+      );
+      return rebuildDoc(doc, nextLayers);
+    }
+  }
+
+  return doc;
 }
 
 // --- Selection Transforms (Move, Rotate, Scale, Duplicate) ---

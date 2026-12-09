@@ -35,6 +35,7 @@ export interface CadInspectorPanelProps {
   onSetBezierPoint?: (segmentId: string, handle: BezierHandleKey, point: Point2D) => void;
   onSetSplineControlPoint?: (segmentId: string, index: number, point: Point2D) => void;
   onToggleSplineClosed?: (segmentId: string) => void;
+  onUpdateCornerFeature?: (segmentId: string, newValue: number) => void;
   onMoveSelection: (dx: number, dy: number) => void;
   onRotateSelection: (angleDeg: number) => void;
   onScaleSelectionToSize: (widthMm?: number, heightMm?: number, uniform?: boolean) => void;
@@ -64,6 +65,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onSetBezierPoint,
   onSetSplineControlPoint,
   onToggleSplineClosed,
+  onUpdateCornerFeature,
   onMoveSelection,
   onRotateSelection,
   onScaleSelectionToSize,
@@ -416,6 +418,63 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Parametric Corner Feature (Fillet RND / Chamfer CHF) editor */}
+      {singleEntry &&
+        (singleEntry.segment.type === 'line' || singleEntry.segment.type === 'arc') &&
+        singleEntry.segment.cornerFeature &&
+        onUpdateCornerFeature && (
+          <div className="space-y-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2">
+            <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
+              <span>
+                {singleEntry.segment.cornerFeature.kind === 'fillet'
+                  ? 'Corner Fillet (RND)'
+                  : 'Corner Chamfer (CHF)'}
+              </span>
+              <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                ({fmt(singleEntry.segment.cornerFeature.cornerX)},{' '}
+                {fmt(singleEntry.segment.cornerFeature.cornerY)})
+              </span>
+            </div>
+            <label className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[var(--text-secondary)]">
+                {singleEntry.segment.cornerFeature.kind === 'fillet'
+                  ? 'Fillet Radius (mm)'
+                  : 'Chamfer Size (mm)'}
+              </span>
+              <input
+                type="number"
+                step="any"
+                min={0.05}
+                defaultValue={fmt(
+                  singleEntry.segment.cornerFeature.kind === 'fillet'
+                    ? singleEntry.segment.cornerFeature.radius
+                    : singleEntry.segment.cornerFeature.size,
+                )}
+                key={`${singleEntry.segment.id}-cf-${
+                  singleEntry.segment.cornerFeature.kind === 'fillet'
+                    ? singleEntry.segment.cornerFeature.radius
+                    : singleEntry.segment.cornerFeature.size
+                }`}
+                onBlur={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v) && v > 0) {
+                    onUpdateCornerFeature(singleEntry.segment.id!, v);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const v = Number((e.target as HTMLInputElement).value);
+                    if (Number.isFinite(v) && v > 0) {
+                      onUpdateCornerFeature(singleEntry.segment.id!, v);
+                    }
+                  }
+                }}
+                className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-0.5 font-mono-tabular text-xs"
+              />
+            </label>
+          </div>
+        )}
 
       {/* Single Line Inspector */}
       {singleEntry && singleMetrics?.type === 'line' && (
