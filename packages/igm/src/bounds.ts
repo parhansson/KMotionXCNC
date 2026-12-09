@@ -25,11 +25,11 @@ export interface PlaneAxes {
  */
 export function getArcPlaneAxes(plane: ArcPlane): PlaneAxes {
   switch (plane) {
-    case 'G17':
+    case 'XY':
       return { u: 'x', v: 'y', w: 'z' };
-    case 'G18':
+    case 'ZX':
       return { u: 'z', v: 'x', w: 'y' };
-    case 'G19':
+    case 'YZ':
       return { u: 'y', v: 'z', w: 'x' };
   }
 }

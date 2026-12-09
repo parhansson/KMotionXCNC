@@ -260,13 +260,13 @@ export interface ModalGroupOptions {
   suffix?: string;
   /** Always emit on every call even if unchanged (default: false). */
   force?: boolean;
-  /** Optional initial modal code already active on the controller (e.g. 17 or 'G17'). */
+  /** Optional initial modal code already active on the controller (e.g. 17 or 'XY'). */
   initial?: number | string;
 }
 
 export interface ModalGroup {
   /**
-   * Formats a modal group code (e.g. 0/1/2/3 for G0/G1/G2/G3, or 'G17'/'G18'/'G19')
+   * Formats a modal group code (e.g. 0/1/2/3 for G0/G1/G2/G3, or 'XY'/'ZX'/'YZ')
    * only when it differs from the last emitted value (unless `force` is true).
    * Returns `''` when suppressed by modal state.
    */

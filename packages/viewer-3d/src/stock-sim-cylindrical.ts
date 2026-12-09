@@ -113,9 +113,9 @@ function wrapAngleRad(angle: number): number {
 function sampleArcVec8(arc: ArcSegment, fraction: number, toleranceMm: number): Vec8[] {
   const { start, end, center, clockwise, plane } = arc;
   const getPrimary = (p: { x: number; y: number; z?: number }) =>
-    plane === 'G19' ? p.y : plane === 'G18' ? p.z ?? 0 : p.x;
+    plane === 'YZ' ? p.y : plane === 'ZX' ? p.z ?? 0 : p.x;
   const getSecondary = (p: { x: number; y: number; z?: number }) =>
-    plane === 'G19' ? p.z ?? 0 : plane === 'G18' ? p.x : p.y;
+    plane === 'YZ' ? p.z ?? 0 : plane === 'ZX' ? p.x : p.y;
 
   const cu = getPrimary(center);
   const cv = getSecondary(center);
@@ -168,11 +168,11 @@ function sampleArcVec8(arc: ArcSegment, fraction: number, toleranceMm: number): 
     let x: number;
     let y: number;
     let z: number;
-    if (plane === 'G17') {
+    if (plane === 'XY') {
       x = u;
       y = v;
       z = start.z + (end.z - start.z) * tFull;
-    } else if (plane === 'G18') {
+    } else if (plane === 'ZX') {
       z = u;
       x = v;
       y = start.y + (end.y - start.y) * tFull;

@@ -413,7 +413,7 @@ describe('@kmxcnc/cam-engine postprocessor & roundtrip', () => {
     const original = [
       'G21',
       'G90',
-      'G17',
+      'XY',
       'G0 X0 Y0 Z5',
       'G1 Z-1 F300',
       'G1 X20 Y0 F600',

@@ -238,7 +238,7 @@ function buildOffsetEntry(
   }
 
   // Arc segment (G17 XY plane)
-  if (seg.type !== 'arc' || seg.plane !== 'G17') {
+  if (seg.type !== 'arc' || seg.plane !== 'XY') {
     const s = cloneVec8(seg.start);
     const e = cloneVec8(seg.end);
     return {
@@ -372,7 +372,7 @@ function makeCornerArc(
     end: cloneVec8(to),
     center: { x: corner.x, y: corner.y },
     clockwise,
-    plane: 'G17',
+    plane: 'XY',
     layer: template.layer,
     ...(template.feedRate !== undefined ? { feedRate: template.feedRate } : {}),
     ...(template.toolNumber !== undefined ? { toolNumber: template.toolNumber } : {}),
@@ -687,7 +687,7 @@ export function applyRadiusCompensation(
             const cornerPt = curr.original.end;
             let candidates: Vec2[] = [];
 
-            if (curr.offset.type === 'line' && next.offset.type === 'arc' && next.offset.plane === 'G17') {
+            if (curr.offset.type === 'line' && next.offset.type === 'arc' && next.offset.plane === 'XY') {
               const rNext = Math.hypot(
                 next.rawStart.x - next.offset.center.x,
                 next.rawStart.y - next.offset.center.y,
@@ -698,7 +698,7 @@ export function applyRadiusCompensation(
                 next.offset.center,
                 rNext,
               );
-            } else if (curr.offset.type === 'arc' && curr.offset.plane === 'G17' && next.offset.type === 'line') {
+            } else if (curr.offset.type === 'arc' && curr.offset.plane === 'XY' && next.offset.type === 'line') {
               const rCurr = Math.hypot(
                 curr.rawStart.x - curr.offset.center.x,
                 curr.rawStart.y - curr.offset.center.y,
@@ -712,8 +712,8 @@ export function applyRadiusCompensation(
             } else if (
               curr.offset.type === 'arc' &&
               next.offset.type === 'arc' &&
-              curr.offset.plane === 'G17' &&
-              next.offset.plane === 'G17'
+              curr.offset.plane === 'XY' &&
+              next.offset.plane === 'XY'
             ) {
               const rCurr = Math.hypot(
                 curr.rawStart.x - curr.offset.center.x,

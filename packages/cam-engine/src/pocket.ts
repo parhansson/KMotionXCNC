@@ -221,7 +221,7 @@ export function buildPocketProgram(
     name: programName,
     main: [
       { type: 'units', unit: 'mm' },
-      { type: 'plane', plane: 'G17' },
+      { type: 'plane', plane: 'XY' },
       { type: 'distance_mode', mode: 'absolute' },
       ...(spec.toolNumber !== undefined
         ? [{ type: 'tool_change' as const, tool: spec.toolNumber }]
@@ -364,7 +364,7 @@ export function buildParametricPocketContour(
       end: { x: x1, y: y1, z: 0 },
       center: { x: cx, y: cy },
       clockwise,
-      plane: 'G17',
+      plane: 'XY',
       layer: layerId,
     });
   };

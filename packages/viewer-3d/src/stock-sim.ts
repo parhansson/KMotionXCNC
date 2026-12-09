@@ -380,7 +380,7 @@ function tessellateArcPoints(arc: ArcSegment, toleranceMm: number): Vec3[] {
   let c2: number;
 
   switch (plane) {
-    case 'G17':
+    case 'XY':
       s1 = start.x;
       s2 = start.y;
       e1 = end.x;
@@ -388,7 +388,7 @@ function tessellateArcPoints(arc: ArcSegment, toleranceMm: number): Vec3[] {
       c1 = center.x;
       c2 = center.y;
       break;
-    case 'G18':
+    case 'ZX':
       s1 = start.z;
       s2 = start.x;
       e1 = end.z;
@@ -396,7 +396,7 @@ function tessellateArcPoints(arc: ArcSegment, toleranceMm: number): Vec3[] {
       c1 = center.z ?? start.z;
       c2 = center.x;
       break;
-    case 'G19':
+    case 'YZ':
       s1 = start.y;
       s2 = start.z;
       e1 = end.y;
@@ -445,9 +445,9 @@ function tessellateArcPoints(arc: ArcSegment, toleranceMm: number): Vec3[] {
     const p1 = c1 + r * Math.cos(angle);
     const p2 = c2 + r * Math.sin(angle);
 
-    if (plane === 'G17') {
+    if (plane === 'XY') {
       points.push({ x: p1, y: p2, z: start.z + (end.z - start.z) * t });
-    } else if (plane === 'G18') {
+    } else if (plane === 'ZX') {
       points.push({ x: p2, y: start.y + (end.y - start.y) * t, z: p1 });
     } else {
       points.push({ x: start.x + (end.x - start.x) * t, y: p1, z: p2 });
@@ -910,7 +910,7 @@ export function simulateStockRemoval(
               }
             : { x: seg.end.x, y: seg.end.y, z: seg.end.z };
         carveLineSegment(grid, p0, p1, tool, radius, radialProfile);
-      } else if (seg.type === 'arc' && seg.plane === 'G17') {
+      } else if (seg.type === 'arc' && seg.plane === 'XY') {
         carveArcSegmentG17(grid, seg, segFraction, tool, radius, radialProfile);
       } else {
         let polyline =

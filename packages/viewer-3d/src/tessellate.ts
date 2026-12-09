@@ -130,7 +130,7 @@ function tessellateArc(arc: ArcSegment, toleranceMm: number): Vec8[] {
   let c2: number;
 
   switch (plane) {
-    case 'G17':
+    case 'XY':
       s1 = start.x;
       s2 = start.y;
       e1 = end.x;
@@ -138,7 +138,7 @@ function tessellateArc(arc: ArcSegment, toleranceMm: number): Vec8[] {
       c1 = center.x;
       c2 = center.y;
       break;
-    case 'G18':
+    case 'ZX':
       s1 = start.z;
       s2 = start.x;
       e1 = end.z;
@@ -146,7 +146,7 @@ function tessellateArc(arc: ArcSegment, toleranceMm: number): Vec8[] {
       c1 = center.z ?? start.z;
       c2 = center.x;
       break;
-    case 'G19':
+    case 'YZ':
       s1 = start.y;
       s2 = start.z;
       e1 = end.y;
@@ -193,17 +193,17 @@ function tessellateArc(arc: ArcSegment, toleranceMm: number): Vec8[] {
     let z: number;
 
     switch (plane) {
-      case 'G17':
+      case 'XY':
         x = p1;
         y = p2;
         z = lerp(start.z, end.z, t);
         break;
-      case 'G18':
+      case 'ZX':
         z = p1;
         x = p2;
         y = lerp(start.y, end.y, t);
         break;
-      case 'G19':
+      case 'YZ':
         y = p1;
         z = p2;
         x = lerp(start.x, end.x, t);

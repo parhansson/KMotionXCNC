@@ -596,7 +596,7 @@ export function filletCorner(
       end: { x: sol.trimStartX, y: sol.trimStartY, z },
       center: { x: sol.centerX, y: sol.centerY, z },
       clockwise: sol.clockwise,
-      plane: 'G17',
+      plane: 'XY',
       layer: layer.id,
       cornerFeature: {
         kind: 'fillet',

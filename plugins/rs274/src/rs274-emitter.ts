@@ -1,4 +1,5 @@
 import {
+  type ArcPlane,
   type AxisName,
   type IgmCycleSpec,
   type IgmExpr,
@@ -479,9 +480,11 @@ function emitLoweredRs274(
   const modals = new IgmModalTracker({
     units: program.units,
     distanceMode: 'absolute',
-    plane: 'G17',
+    plane: 'XY',
     radiusComp: 'none',
   });
+  const planeToGcode = (plane: ArcPlane): 'G17' | 'G18' | 'G19' =>
+    plane === 'XY' ? 'G17' : plane === 'ZX' ? 'G18' : 'G19';
   let curX = 0;
   let curY = 0;
   let curZ = 0;
@@ -544,7 +547,7 @@ function emitLoweredRs274(
           break;
         case 'plane':
           if (modals.trackPlane(op.plane)) {
-            writer.writeLine(op.plane, srcLine);
+            writer.writeLine(planeToGcode(op.plane), srcLine);
           }
           break;
         case 'distance_mode':
@@ -706,10 +709,10 @@ function emitLoweredRs274(
             const cx = op.center.x ? evalIgmExpr(op.center.x, staticParams) : curX;
             const cy = op.center.y ? evalIgmExpr(op.center.y, staticParams) : curY;
             const cz = op.center.z ? evalIgmExpr(op.center.z, staticParams) : curZ;
-            const plane = op.plane ?? 'G17';
-            if (plane === 'G17') {
+            const plane = op.plane ?? 'XY';
+            if (plane === 'XY') {
               parts.push(`I${fmt(cx - curX)}`, `J${fmt(cy - curY)}`);
-            } else if (plane === 'G18') {
+            } else if (plane === 'ZX') {
               parts.push(`I${fmt(cx - curX)}`, `K${fmt(cz - curZ)}`);
             } else {
               parts.push(`J${fmt(cy - curY)}`, `K${fmt(cz - curZ)}`);

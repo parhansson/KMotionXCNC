@@ -608,7 +608,7 @@ export function detectSemanticPocketCycle(
   // 1. Single full-circle arc -> circ_pocket
   if (segments.length === 1 && segments[0]!.type === 'arc') {
     const arc = segments[0]!;
-    if (arc.plane !== 'G17') return undefined;
+    if (arc.plane !== 'XY') return undefined;
     const isFull = Math.hypot(arc.start.x - arc.end.x, arc.start.y - arc.end.y) <= SHAPE_DETECT_TOL;
     if (!isFull) return undefined;
     const r = Math.hypot(arc.start.x - arc.center.x, arc.start.y - arc.center.y);
@@ -633,7 +633,7 @@ export function detectSemanticPocketCycle(
 
   if (lines.length === 2 && arcs.length === 2) {
     const [a0, a1] = [arcs[0]!, arcs[1]!];
-    if (a0.plane === 'G17' && a1.plane === 'G17') {
+    if (a0.plane === 'XY' && a1.plane === 'XY') {
       const g0 = getArcGeometry(a0);
       const g1 = getArcGeometry(a1);
       const r0 = g0.radius;
@@ -751,7 +751,7 @@ export function detectSemanticPocketCycle(
   if (arcs.length === 4) {
     const radii: number[] = [];
     for (const a of arcs) {
-      if (a.plane !== 'G17') return undefined;
+      if (a.plane !== 'XY') return undefined;
       const rStart = Math.hypot(a.start.x - a.center.x, a.start.y - a.center.y);
       const rEnd = Math.hypot(a.end.x - a.center.x, a.end.y - a.center.y);
       if (Math.abs(rStart - rEnd) > SHAPE_DETECT_TOL || rStart <= SHAPE_DETECT_TOL) {
@@ -852,7 +852,7 @@ function reverseSegment(seg: IgmSegment): IgmSegment {
 }
 
 function isFullCircleArc(seg: IgmSegment): seg is ArcSegment {
-  if (seg.type !== 'arc' || seg.plane !== 'G17') return false;
+  if (seg.type !== 'arc' || seg.plane !== 'XY') return false;
   return Math.hypot(seg.start.x - seg.end.x, seg.start.y - seg.end.y) <= 1e-3;
 }
 

@@ -295,7 +295,7 @@ export function createCircleSegment(
     end: { ...startPt },
     center: { x: center.x, y: center.y },
     clockwise: false,
-    plane: 'G17',
+    plane: 'XY',
     layer: layerId,
     sourceRef: { kind: 'cad', id },
   };
@@ -393,7 +393,7 @@ export function createArcFrom3Points(
     end: { x: end.x, y: end.y, z },
     center: { x: ux, y: uy },
     clockwise,
-    plane: 'G17',
+    plane: 'XY',
     layer: layerId,
     sourceRef: { kind: 'cad', id },
   };

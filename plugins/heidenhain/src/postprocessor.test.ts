@@ -42,7 +42,7 @@ function makeCadGeometryDoc(): IgmDocument {
         end: { x: 50, y: 10, z: 0 },
         center: { x: 40, y: 10 },
         clockwise: false,
-        plane: 'G17',
+        plane: 'XY',
         layer: 'layer-1',
       },
       // 90 deg CW arc from (50, 10) to (60, 20), center (60, 10)
@@ -53,7 +53,7 @@ function makeCadGeometryDoc(): IgmDocument {
         end: { x: 60, y: 20, z: 0 },
         center: { x: 60, y: 10 },
         clockwise: true,
-        plane: 'G17',
+        plane: 'XY',
         layer: 'layer-1',
       },
       {
@@ -289,7 +289,7 @@ describe('HeidenhainPostProcessor', () => {
           end: { x: 20, y: 0, z: 0 },
           center: { x: 15, y: 0, z: 0 },
           clockwise: true,
-          plane: 'G18',
+          plane: 'ZX',
           feedRate: 300,
           layer: 'main',
         },
@@ -300,7 +300,7 @@ describe('HeidenhainPostProcessor', () => {
     const pp = new HeidenhainPostProcessor();
     const res = pp.generateResult(doc);
     expect(res.code).toContain('L X+10 Y+0 Z+0 A+45 C-90 R0 F300');
-    expect(res.warnings.some((w) => w.includes('G18'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('ZX'))).toBe(true);
     const ast = parseHeidenhainToAst(res.code);
     expect(ast.warnings).toHaveLength(0);
   });
@@ -442,7 +442,7 @@ describe('HeidenhainPostProcessor', () => {
             end: { x: 76, y: 40, z: 0 },
             center: { x: 60, y: 40 },
             clockwise: false,
-            plane: 'G17',
+            plane: 'XY',
             layer: 'pocket-circ',
           },
         ],
@@ -579,7 +579,7 @@ describe('HeidenhainPostProcessor', () => {
           end: { x: 50, y: 5, z: 0 },
           center: { x: 45, y: 5, z: 0 },
           clockwise: false,
-          plane: 'G17',
+          plane: 'XY',
           layer: 'profile',
           cornerFeature: { kind: 'fillet', radius: 5, cornerX: 50, cornerY: 0 },
         },

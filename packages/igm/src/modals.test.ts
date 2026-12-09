@@ -158,9 +158,9 @@ describe('@kmxcnc/igm modals & M-code timing', () => {
       expect(tracker.trackUnits('mm')).toBe(false);
       expect(tracker.trackUnits('in')).toBe(true);
 
-      expect(tracker.trackPlane('G17')).toBe(true);
-      expect(tracker.trackPlane('G17')).toBe(false);
-      expect(tracker.trackPlane('G18')).toBe(true);
+      expect(tracker.trackPlane('XY')).toBe(true);
+      expect(tracker.trackPlane('XY')).toBe(false);
+      expect(tracker.trackPlane('ZX')).toBe(true);
 
       expect(tracker.trackDistanceMode('absolute')).toBe(true);
       expect(tracker.trackDistanceMode('absolute')).toBe(false);
@@ -202,7 +202,7 @@ describe('@kmxcnc/igm modals & M-code timing', () => {
     it('resetForSubroutine clears volatile modals while preserving units, and reset clears everything', () => {
       const tracker = new IgmModalTracker();
       tracker.commitUnits('mm');
-      tracker.commitPlane('G17');
+      tracker.commitPlane('XY');
       tracker.commitDistanceMode('absolute');
       tracker.commitMotion('linear');
       tracker.commitRadiusComp('right', 1);
@@ -218,7 +218,7 @@ describe('@kmxcnc/igm modals & M-code timing', () => {
       // Units preserved
       expect(tracker.shouldEmitUnits('mm')).toBe(false);
       // Volatile modals cleared so subroutine / post-call re-emits safely
-      expect(tracker.shouldEmitPlane('G17')).toBe(true);
+      expect(tracker.shouldEmitPlane('XY')).toBe(true);
       expect(tracker.shouldEmitDistanceMode('absolute')).toBe(true);
       expect(tracker.shouldEmitMotion('linear')).toBe(true);
       expect(tracker.shouldEmitRadiusComp('right', 1)).toBe(true);

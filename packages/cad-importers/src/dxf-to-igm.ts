@@ -155,7 +155,7 @@ function bulgeToArcSegment(
     end: p2,
     center: { x: cx, y: cy, z: p1.z },
     clockwise: bulge < 0,
-    plane: 'G17',
+    plane: 'XY',
     layer,
     sourceRef: { kind: 'dxf', handle },
   };
@@ -621,7 +621,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
                   end: { ...startEnd },
                   center,
                   clockwise: flipped,
-                  plane: 'G17',
+                  plane: 'XY',
                   layer: layer.id,
                   sourceRef: { kind: 'dxf', handle },
                 });
@@ -664,7 +664,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
                 end: pt(rawEnd),
                 center: pt(arc.center),
                 clockwise: flipped, // DXF arcs are CCW in local space; reflection flips to CW
-                plane: 'G17',
+                plane: 'XY',
                 layer: layer.id,
                 sourceRef: { kind: 'dxf', handle },
               });

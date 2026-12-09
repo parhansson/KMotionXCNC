@@ -71,7 +71,7 @@ describe('IGM project serialization & segment IDs', () => {
           end: { x: 0, y: 10, z: 0 },
           center: { x: 0, y: 0 },
           clockwise: false,
-          plane: 'G17',
+          plane: 'XY',
           layer: 'cuts',
           shapeId: 'shape-1',
         },

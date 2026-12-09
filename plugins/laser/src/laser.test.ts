@@ -159,7 +159,7 @@ describe('Laser materials & postprocessor', () => {
               end: { x: 20, y: 5, z: 0 },
               center: { x: 15, y: 5, z: 0 },
               clockwise: false,
-              plane: 'G17',
+              plane: 'XY',
               layer: 'cut',
               sourceRef: { kind: 'gcode', line: 15 },
             },

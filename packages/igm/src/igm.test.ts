@@ -56,7 +56,7 @@ describe('@kmxcnc/igm bounds', () => {
       end: { x: -10, y: 0, z: 0 },
       center: { x: 0, y: 0, z: 0 },
       clockwise: false,
-      plane: 'G17',
+      plane: 'XY',
       layer: 'l1',
     };
     const b1 = computeBounds([semiCcw]);
@@ -79,7 +79,7 @@ describe('@kmxcnc/igm bounds', () => {
       end: { x: 9, y: 5, z: 0 },
       center: { x: 5, y: 5, z: 0 },
       clockwise: false,
-      plane: 'G17',
+      plane: 'XY',
       layer: 'l1',
     };
     const b3 = computeBounds([fullCircle]);
@@ -96,7 +96,7 @@ describe('@kmxcnc/igm bounds', () => {
       end: { x: 10, y: 0, z: -6 },
       center: { x: 0, y: 0, z: 0 },
       clockwise: false,
-      plane: 'G17',
+      plane: 'XY',
       layer: 'l1',
     };
     expect(computeSegmentLength(helix)).toBeCloseTo(Math.hypot(20 * Math.PI, 6), 6);
@@ -220,7 +220,7 @@ describe('@kmxcnc/igm stock and tools', () => {
       end: { x: 40, y: 20, z: -2 },
       center: { x: 40, y: 10, z: -2 },
       clockwise: false,
-      plane: 'G17',
+      plane: 'XY',
       toolNumber: 2,
       layer: 'contour',
       sourceRef: { kind: 'heidenhain', line: 6 },

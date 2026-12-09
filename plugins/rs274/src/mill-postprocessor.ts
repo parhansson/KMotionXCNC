@@ -196,7 +196,8 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
         const kOff = (event.center.z ?? event.from.z) - event.from.z;
 
         if (ctx.preserveExecutable) {
-          const planeWord = planeModal.format(event.plane);
+          const gPlane = event.plane === 'XY' ? 'G17' : event.plane === 'ZX' ? 'G18' : 'G19';
+          const planeWord = planeModal.format(gPlane);
           if (planeWord) {
             writer.writeLine(planeWord, event.sourceLine);
           }
@@ -207,9 +208,9 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
             `Y${linearFmt.format(event.to.y)}`,
             `Z${linearFmt.format(event.to.z)}`,
           ];
-          if (event.plane === 'G17') {
+          if (event.plane === 'XY') {
             parts.push(`I${linearFmt.format(iOff)}`, `J${linearFmt.format(jOff)}`);
-          } else if (event.plane === 'G18') {
+          } else if (event.plane === 'ZX') {
             parts.push(`I${linearFmt.format(iOff)}`, `K${linearFmt.format(kOff)}`);
           } else {
             parts.push(`J${linearFmt.format(jOff)}`, `K${linearFmt.format(kOff)}`);

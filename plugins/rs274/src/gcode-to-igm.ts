@@ -17,7 +17,7 @@ import {
 export interface GcodeParseOptions {
   /** Initial unit mode before G20/G21 is seen (default: 'mm'). */
   defaultUnits?: 'mm' | 'in';
-  /** Initial arc plane before G17/G18/G19 is seen (default: 'G17'). */
+  /** Initial arc plane before G17/G18/G19 is seen (default: 'XY'). */
   defaultPlane?: ArcPlane;
   /** Skip lines starting with '/' (block delete). Default: false. */
   blockDelete?: boolean;
@@ -537,7 +537,7 @@ export function parseGcodeToIgm(
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
 
   let unitScale = options.defaultUnits === 'in' ? MM_PER_INCH : 1;
-  let plane: ArcPlane = options.defaultPlane ?? 'G17';
+  let plane: ArcPlane = options.defaultPlane ?? 'XY';
   let absoluteCoords = true; // G90
   let absoluteArcCenters = false; // G91.1 default
   let motionMode: 'G0' | 'G1' | 'G2' | 'G3' | null = 'G0';
@@ -695,13 +695,13 @@ export function parseGcodeToIgm(
             cycleInitialZ = null;
             break;
           case 17:
-            plane = 'G17';
+            plane = 'XY';
             break;
           case 18:
-            plane = 'G18';
+            plane = 'ZX';
             break;
           case 19:
-            plane = 'G19';
+            plane = 'YZ';
             break;
           case 20:
             unitScale = MM_PER_INCH;

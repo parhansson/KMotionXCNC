@@ -74,7 +74,7 @@ export interface StockBounds {
 
 export type MoveKind = 'geometry' | 'rapid' | 'cut';
 
-export type ArcPlane = 'G17' | 'G18' | 'G19';
+export type ArcPlane = 'XY' | 'ZX' | 'YZ';
 
 /** Cutter radius compensation mode (`G40`/`R0`, `G41`/`RL`, `G42`/`RR`). */
 export type RadiusCompMode = 'none' | 'left' | 'right';

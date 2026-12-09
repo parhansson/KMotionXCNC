@@ -90,7 +90,7 @@ function makeCircleArc(id: string, layer: string, radius: number): ArcSegment {
     end: { x: radius, y: 0, z: 0 },
     center: { x: 0, y: 0, z: 0 },
     clockwise: false,
-    plane: 'G17',
+    plane: 'XY',
     layer,
   };
 }
@@ -130,7 +130,7 @@ export function generateCipherWheel(
         end: { x: pOutEnd.x, y: pOutEnd.y, z: 0 },
         center: { x: 0, y: 0, z: 0 },
         clockwise: true,
-        plane: 'G17',
+        plane: 'XY',
         layer: 'cipher-key-cutout',
       },
       {
@@ -151,7 +151,7 @@ export function generateCipherWheel(
         end: { x: pInStart.x, y: pInStart.y, z: 0 },
         center: { x: 0, y: 0, z: 0 },
         clockwise: false,
-        plane: 'G17',
+        plane: 'XY',
         layer: 'cipher-key-cutout',
       },
       {

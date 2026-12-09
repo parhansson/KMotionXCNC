@@ -177,7 +177,7 @@ export class PrototrakPostProcessor {
       onCircular(event) {
         if (event.segment.comp !== undefined) activeComp = event.segment.comp;
         const feed = event.feedRate ?? params.feedRate ?? 600;
-        if (event.plane !== 'G17' || params.supportArcs === false) {
+        if (event.plane !== 'XY' || params.supportArcs === false) {
           const pts = linearizeArc(event.segment);
           for (const pt of pts) {
             writer.writeLine(

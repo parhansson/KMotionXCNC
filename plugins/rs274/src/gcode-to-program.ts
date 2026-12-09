@@ -331,7 +331,7 @@ export function parseGcodeToProgram(
   let stock: IgmStock | undefined;
 
   let motionMode: 'G0' | 'G1' | 'G2' | 'G3' = 'G0';
-  let activePlane: ArcPlane = options.defaultPlane ?? 'G17';
+  let activePlane: ArcPlane = options.defaultPlane ?? 'XY';
   let distanceMode: 'absolute' | 'incremental' = 'absolute';
   type Rs274CycleCode =
     | 'G81'
@@ -533,7 +533,7 @@ export function parseGcodeToProgram(
         }
         pushOp({ type: 'units', unit: 'mm', sourceRef });
       } else if (g === 17 || g === 18 || g === 19) {
-        activePlane = `G${g}` as ArcPlane;
+        activePlane = g === 17 ? 'XY' : g === 18 ? 'ZX' : 'YZ';
         pushOp({ type: 'plane', plane: activePlane, sourceRef });
       } else if (g === 90) {
         distanceMode = 'absolute';

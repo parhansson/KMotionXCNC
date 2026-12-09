@@ -389,7 +389,7 @@ function makeCircleArc(
     end: { ...start },
     center: { x: cx, y: cy, z: 0 },
     clockwise: false,
-    plane: 'G17',
+    plane: 'XY',
     layer,
   };
 }

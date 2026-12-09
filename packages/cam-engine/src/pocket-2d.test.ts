@@ -33,7 +33,7 @@ function makeCircleSegment(cx: number, cy: number, r: number, layer = 'pocket'):
     end: { x: cx + r, y: cy, z: 0 },
     center: { x: cx, y: cy },
     clockwise: false,
-    plane: 'G17',
+    plane: 'XY',
     layer,
   };
 }
@@ -165,13 +165,13 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     // Rounded rectangle 100x60 with cornerRadius 6 centered at (60, 40)
     const roundedRect: IgmSegment[] = [
       { type: 'line', kind: 'geometry', start: { x: 16, y: 70, z: 0 }, end: { x: 104, y: 70, z: 0 }, layer: 'rrect' },
-      { type: 'arc', kind: 'geometry', start: { x: 104, y: 70, z: 0 }, end: { x: 110, y: 64, z: 0 }, center: { x: 104, y: 64 }, clockwise: true, plane: 'G17', layer: 'rrect' },
+      { type: 'arc', kind: 'geometry', start: { x: 104, y: 70, z: 0 }, end: { x: 110, y: 64, z: 0 }, center: { x: 104, y: 64 }, clockwise: true, plane: 'XY', layer: 'rrect' },
       { type: 'line', kind: 'geometry', start: { x: 110, y: 64, z: 0 }, end: { x: 110, y: 16, z: 0 }, layer: 'rrect' },
-      { type: 'arc', kind: 'geometry', start: { x: 110, y: 16, z: 0 }, end: { x: 104, y: 10, z: 0 }, center: { x: 104, y: 16 }, clockwise: true, plane: 'G17', layer: 'rrect' },
+      { type: 'arc', kind: 'geometry', start: { x: 110, y: 16, z: 0 }, end: { x: 104, y: 10, z: 0 }, center: { x: 104, y: 16 }, clockwise: true, plane: 'XY', layer: 'rrect' },
       { type: 'line', kind: 'geometry', start: { x: 104, y: 10, z: 0 }, end: { x: 16, y: 10, z: 0 }, layer: 'rrect' },
-      { type: 'arc', kind: 'geometry', start: { x: 16, y: 10, z: 0 }, end: { x: 10, y: 16, z: 0 }, center: { x: 16, y: 16 }, clockwise: true, plane: 'G17', layer: 'rrect' },
+      { type: 'arc', kind: 'geometry', start: { x: 16, y: 10, z: 0 }, end: { x: 10, y: 16, z: 0 }, center: { x: 16, y: 16 }, clockwise: true, plane: 'XY', layer: 'rrect' },
       { type: 'line', kind: 'geometry', start: { x: 10, y: 16, z: 0 }, end: { x: 10, y: 64, z: 0 }, layer: 'rrect' },
-      { type: 'arc', kind: 'geometry', start: { x: 10, y: 64, z: 0 }, end: { x: 16, y: 70, z: 0 }, center: { x: 16, y: 64 }, clockwise: true, plane: 'G17', layer: 'rrect' },
+      { type: 'arc', kind: 'geometry', start: { x: 10, y: 64, z: 0 }, end: { x: 16, y: 70, z: 0 }, center: { x: 16, y: 64 }, clockwise: true, plane: 'XY', layer: 'rrect' },
     ];
     doc.layers.push(
       { id: 'rrect', name: 'Rounded', visible: true, segments: roundedRect },

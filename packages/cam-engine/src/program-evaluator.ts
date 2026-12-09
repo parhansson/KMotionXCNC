@@ -283,7 +283,7 @@ export function evaluateIgmProgram(
   }
 
   let unitScale = program.units === 'in' ? MM_PER_INCH : 1;
-  let plane: ArcPlane = 'G17';
+  let plane: ArcPlane = 'XY';
   let distanceMode: 'absolute' | 'incremental' = 'absolute';
   let activeFeedMm: number | undefined;
   let activeTool: number | undefined;
@@ -408,7 +408,7 @@ export function evaluateIgmProgram(
       end: transformVec8(to),
       center: transformCenter({ x: cx, y: cy, z: from.z }),
       clockwise: isMirroredOdd() ? !clockwise : clockwise,
-      plane: 'G17',
+      plane: 'XY',
       ...(feed !== undefined ? { feedRate: feed } : {}),
       ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
       ...(comp !== 'none' ? { comp } : {}),
@@ -1895,7 +1895,7 @@ function lowerCycleOpToMoves(
             centerMode: 'absolute',
             center: { x: numExpr(c2x), y: numExpr(c2y) },
             clockwise: true,
-            plane: 'G17',
+            plane: 'XY',
             feed: numExpr(feed),
             ...refPart,
           });
@@ -1919,7 +1919,7 @@ function lowerCycleOpToMoves(
             centerMode: 'absolute',
             center: { x: numExpr(c1x), y: numExpr(c1y) },
             clockwise: true,
-            plane: 'G17',
+            plane: 'XY',
             feed: numExpr(feed),
             ...refPart,
           });
@@ -1944,7 +1944,7 @@ function lowerCycleOpToMoves(
             centerMode: 'absolute',
             center: { x: numExpr(c2x), y: numExpr(c2y) },
             clockwise: false,
-            plane: 'G17',
+            plane: 'XY',
             feed: numExpr(feed),
             ...refPart,
           });
@@ -1968,7 +1968,7 @@ function lowerCycleOpToMoves(
             centerMode: 'absolute',
             center: { x: numExpr(c1x), y: numExpr(c1y) },
             clockwise: false,
-            plane: 'G17',
+            plane: 'XY',
             feed: numExpr(feed),
             ...refPart,
           });
@@ -2032,7 +2032,7 @@ function lowerCycleOpToMoves(
           centerMode: 'absolute',
           center: { x: numExpr(cx), y: numExpr(cy) },
           clockwise,
-          plane: 'G17',
+          plane: 'XY',
           feed: numExpr(feed),
           ...compPart,
           ...refPart,
@@ -2046,7 +2046,7 @@ function lowerCycleOpToMoves(
           centerMode: 'absolute',
           center: { x: numExpr(cx), y: numExpr(cy) },
           clockwise,
-          plane: 'G17',
+          plane: 'XY',
           feed: numExpr(feed),
           ...compPart,
           ...refPart,
@@ -2103,7 +2103,7 @@ function lowerCycleOpToMoves(
               centerMode: 'absolute',
               center: { x: numExpr(mv.cx), y: numExpr(mv.cy) },
               clockwise: mv.clockwise,
-              plane: 'G17',
+              plane: 'XY',
               feed: numExpr(feed),
               ...compPart,
               ...refPart,
@@ -2241,7 +2241,7 @@ function lowerCycleOpToMoves(
               centerMode: 'absolute',
               center: { x: numExpr(mv.cx), y: numExpr(mv.cy) },
               clockwise: mv.clockwise,
-              plane: 'G17',
+              plane: 'XY',
               feed: numExpr(feed),
               ...refPart,
             });
@@ -2325,7 +2325,7 @@ function lowerCycleOpToMoves(
           centerMode: 'absolute',
           center: { x: numExpr(cx), y: numExpr(cy) },
           clockwise,
-          plane: 'G17',
+          plane: 'XY',
           feed: numExpr(feed),
           ...refPart,
         });
@@ -2338,7 +2338,7 @@ function lowerCycleOpToMoves(
           centerMode: 'absolute',
           center: { x: numExpr(cx), y: numExpr(cy) },
           clockwise,
-          plane: 'G17',
+          plane: 'XY',
           feed: numExpr(feed),
           ...refPart,
         });

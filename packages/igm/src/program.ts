@@ -391,7 +391,7 @@ export function createEmptyProgram(
 export function documentToFlatProgram(doc: IgmDocument, name?: string): IgmProgram {
   const main: IgmOp[] = [];
   let activeTool: number | undefined;
-  let activePlane: ArcPlane = 'G17';
+  let activePlane: ArcPlane = 'XY';
 
   for (const layer of doc.layers) {
     if (!layer.visible) continue;

@@ -110,11 +110,11 @@ describe('post-sdk createModalGroup', () => {
   });
 
   it('tracks string modal codes with initial state', () => {
-    const plane = createModalGroup({ initial: 'G17' });
-    expect(plane.format('G17')).toBe('');
-    expect(plane.format('G18')).toBe('G18');
-    expect(plane.format('G18')).toBe('');
-    expect(plane.format('G17')).toBe('G17');
+    const plane = createModalGroup({ initial: 'XY' });
+    expect(plane.format('XY')).toBe('');
+    expect(plane.format('ZX')).toBe('ZX');
+    expect(plane.format('ZX')).toBe('');
+    expect(plane.format('XY')).toBe('XY');
   });
 });
 
@@ -189,7 +189,7 @@ describe('post-sdk walkIgmDocument & IgmPostWalker', () => {
               end: { x: -10, y: 0, z: -2 },
               center: { x: 0, y: 0, z: -2 },
               clockwise: false,
-              plane: 'G17',
+              plane: 'XY',
               feedRate: 600,
               toolNumber: 2,
               layer: 'default',
@@ -274,7 +274,7 @@ describe('post-sdk walkIgmDocument & IgmPostWalker', () => {
               end: { x: 10, y: 10, z: 0 },
               center: { x: 10, y: 5 },
               clockwise: false,
-              plane: 'G17',
+              plane: 'XY',
               layer: 'cut',
             },
             // Disconnected contour 2

@@ -496,7 +496,7 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
       end: { x: startPt.x, y: startPt.y, z: 0 },
       center: { x: center.x, y: center.y },
       clockwise: false,
-      plane: 'G17',
+      plane: 'XY',
       layer: layer.id,
       sourceRef: { kind: 'svg', elementId },
     };
@@ -684,7 +684,7 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
             end: { x: p1.x, y: p1.y, z: 0 },
             center: { x: c.x, y: c.y },
             clockwise,
-            plane: 'G17',
+            plane: 'XY',
             layer: layer.id,
             sourceRef: { kind: 'svg', elementId },
           };

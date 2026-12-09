@@ -101,7 +101,7 @@ describe('MillPostProcessor', () => {
             end: { x: 13, y: 15, z: 0 },
             center: { x: 10, y: 15 },
             clockwise: false,
-            plane: 'G17',
+            plane: 'XY',
             layer: 'mounting-holes',
           },
           {
@@ -111,7 +111,7 @@ describe('MillPostProcessor', () => {
             end: { x: 33, y: 15, z: 0 },
             center: { x: 30, y: 15 },
             clockwise: false,
-            plane: 'G17',
+            plane: 'XY',
             layer: 'mounting-holes',
           },
         ],

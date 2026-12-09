@@ -389,7 +389,7 @@ function emitMill(
               centerMode: 'absolute',
               center: { x: numExpr(cx), y: numExpr(cy) },
               clockwise: cw,
-              plane: 'G17',
+              plane: 'XY',
               feed: numExpr(pending.feed),
               ...(pending.comp !== 'none' ? { comp: pending.comp } : {}),
               sourceRef: pending.sourceRef,
@@ -534,7 +534,7 @@ function emitArc(
           y: numExpr(jVal),
         },
         clockwise,
-        plane: 'G17',
+        plane: 'XY',
         feed: numExpr(feed),
         ...(state.comp !== 'none' ? { comp: state.comp } : {}),
         sourceRef,
@@ -555,7 +555,7 @@ function emitArc(
           y: numExpr(cy),
         },
         clockwise,
-        plane: 'G17',
+        plane: 'XY',
         feed: numExpr(feed),
         ...(state.comp !== 'none' ? { comp: state.comp } : {}),
         sourceRef,
@@ -572,7 +572,7 @@ function emitArc(
       centerMode: 'radius',
       radius: numExpr(node.radius),
       clockwise,
-      plane: 'G17',
+      plane: 'XY',
       feed: numExpr(feed),
       ...(state.comp !== 'none' ? { comp: state.comp } : {}),
       sourceRef,
@@ -1154,7 +1154,7 @@ export function emitPrototrakFromProgram(
         break;
 
       case 'plane':
-        if (op.plane !== 'G17') {
+        if (op.plane !== 'XY') {
           warnings.push(`ProtoTRAK MX3 only supports XY (G17) arcs; ignoring ${op.plane}.`);
         }
         break;

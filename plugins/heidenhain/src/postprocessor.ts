@@ -404,7 +404,7 @@ export class HeidenhainPostProcessor {
             : event.segment.comp === 'right'
               ? 'RR'
               : 'R0';
-        if (event.plane !== 'G17') {
+        if (event.plane !== 'XY') {
           writer.warn(
             `Non-G17 arc (${event.plane}) linearized to L blocks for Heidenhain Klartext`,
           );
