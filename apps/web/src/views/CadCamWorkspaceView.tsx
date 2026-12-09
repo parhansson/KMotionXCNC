@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
+  applyRadiusCompensation,
   compileCamOperations,
   buildParametricPocketContour,
   DEFAULT_MILL_PRESETS,
@@ -19,6 +20,7 @@ import {
   formatParametricShapeLabel,
   millCuttingPresetListSchema,
   optimizeIgm,
+  PROGRAMMED_CONTOUR_LAYER_ID,
   resolveOperationSegments,
   type MillCuttingPreset,
   type PostParamField,
@@ -1003,8 +1005,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     flashNotice('Removed cutting preset');
   };
 
-  const { optimizedIgm, warningsByOpId } = useMemo<{
+  const { optimizedIgm, positionedIgm, warningsByOpId } = useMemo<{
     optimizedIgm: IgmDocument;
+    positionedIgm: IgmDocument;
     warningsByOpId: Record<string, string[]>;
   }>(() => {
     const useNativeHeidenhainMirror =
@@ -1015,17 +1018,19 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     const applyCamMirrorY = camMirrorY && !useNativeHeidenhainMirror;
 
     if (operations.length === 0) {
+      const opt = optimizeIgm(workingIgm, {
+        filterVisibleLayers: true,
+        scale: 1,
+        mirrorX: applyCamMirrorX,
+        mirrorY: applyCamMirrorY,
+        translateToOrigin,
+        removeSingularities: true,
+        joinAdjacent,
+        shortestPath,
+      });
       return {
-        optimizedIgm: optimizeIgm(workingIgm, {
-          filterVisibleLayers: true,
-          scale: 1,
-          mirrorX: applyCamMirrorX,
-          mirrorY: applyCamMirrorY,
-          translateToOrigin,
-          removeSingularities: true,
-          joinAdjacent,
-          shortestPath,
-        }),
+        optimizedIgm: opt,
+        positionedIgm: opt,
         warningsByOpId: {},
       };
     }
@@ -1044,6 +1049,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     const res = compileCamOperations(positioned, operations, jobDefaults);
     return {
       optimizedIgm: res.document,
+      positionedIgm: positioned,
       warningsByOpId: res.warningsByOpId,
     };
   }, [
@@ -1132,19 +1138,82 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       selectedPost?.dialect && selectedPost.dialect !== 'rs274'
         ? pluginRegistry.getDialect(selectedPost.dialect)
         : undefined;
-    if (outputDialect) {
-      try {
-        return outputDialect.parseToIgm(generatedCode).document;
-      } catch {
-        return optimizedIgm;
-      }
-    }
+
+    let parsed: IgmDocument;
     try {
-      return parseGcodeToIgm(generatedCode);
+      parsed = outputDialect
+        ? outputDialect.parseToIgm(generatedCode).document
+        : parseGcodeToIgm(generatedCode);
     } catch {
       return optimizedIgm;
     }
-  }, [generatedCode, optimizedIgm, selectedPost?.dialect, pluginRegistry]);
+
+    // Merge machine tool table + program tools so Controller G41/G42 / RL/RR preview matches CNC Control
+    const mergedToolMap = new Map(toolTable.map((t) => [t.number, t]));
+    for (const tool of parsed.tools ?? []) {
+      mergedToolMap.set(tool.number, tool);
+    }
+    const mergedTools = Array.from(mergedToolMap.values()).sort((a, b) => a.number - b.number);
+    const mergedDoc: IgmDocument =
+      mergedTools.length > 0 ? { ...parsed, tools: mergedTools } : parsed;
+
+    const compRes = applyRadiusCompensation(mergedDoc, {
+      tools: mergedTools,
+      includeProgrammedContourLayer: true,
+    });
+    const effective = compRes.document;
+
+    // For CAM-offset contour ops (no G41/G42 in G-code), overlay the uncompensated CAD contour
+    // so the user can visually verify which side of the geometry the toolpath cuts on.
+    const hasProgrammedLayer = effective.layers.some((l) => l.id === PROGRAMMED_CONTOUR_LAYER_ID);
+    if (!hasProgrammedLayer) {
+      const camOffsetOps = operations.filter(
+        (op) =>
+          op.enabled &&
+          op.kind === 'contour' &&
+          op.contour?.cutSide &&
+          op.contour.cutSide !== 'on' &&
+          (op.contour.compMode ?? 'cam') === 'cam',
+      );
+      if (camOffsetOps.length > 0) {
+        const refSegments = camOffsetOps.flatMap((op) => {
+          const z = op.contour?.cutZ ?? jobDefaults.cutZ;
+          return resolveOperationSegments(positionedIgm, op.target).map((seg) => ({
+            ...seg,
+            kind: 'geometry' as const,
+            layer: PROGRAMMED_CONTOUR_LAYER_ID,
+            start: { ...seg.start, z },
+            end: { ...seg.end, z },
+          }));
+        });
+        if (refSegments.length > 0) {
+          return {
+            ...effective,
+            layers: [
+              ...effective.layers,
+              {
+                id: PROGRAMMED_CONTOUR_LAYER_ID,
+                name: 'Programmed Contour',
+                visible: true,
+                segments: refSegments,
+              },
+            ],
+          };
+        }
+      }
+    }
+
+    return effective;
+  }, [
+    generatedCode,
+    optimizedIgm,
+    positionedIgm,
+    operations,
+    jobDefaults.cutZ,
+    toolTable,
+    selectedPost?.dialect,
+    pluginRegistry,
+  ]);
 
   const preflight = useMemo(() => {
     if (!previewIgm) return null;

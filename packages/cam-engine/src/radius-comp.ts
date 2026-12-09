@@ -22,6 +22,11 @@ export interface RadiusCompOptions {
    * containing the uncompensated programmed contour so the 3D viewer can overlay both paths.
    */
   includeProgrammedContourLayer?: boolean;
+  /**
+   * When true (default), inserts a G41/G42 lead-in ramp from the uncompensated start point
+   * to the first offset segment. Set false for pure CAM geometry offsetting.
+   */
+  includeLeadInOut?: boolean;
 }
 
 export interface RadiusCompResult {
@@ -483,19 +488,21 @@ export function applyRadiusCompensation(
       anyCompensated = true;
 
       // Lead-in: connect uncompensated start of chain to first offset segment's start
-      const firstEntry = entries[0]!;
-      const leadInDist = Math.hypot(
-        firstEntry.offset.start.x - firstEntry.original.start.x,
-        firstEntry.offset.start.y - firstEntry.original.start.y,
-      );
-      if (leadInDist > EPS) {
-        outSegments.push(
-          makeConnectorLine(
-            firstEntry.original.start,
-            firstEntry.offset.start,
-            firstEntry.original,
-          ),
+      if (options.includeLeadInOut !== false) {
+        const firstEntry = entries[0]!;
+        const leadInDist = Math.hypot(
+          firstEntry.offset.start.x - firstEntry.original.start.x,
+          firstEntry.offset.start.y - firstEntry.original.start.y,
         );
+        if (leadInDist > EPS) {
+          outSegments.push(
+            makeConnectorLine(
+              firstEntry.original.start,
+              firstEntry.offset.start,
+              firstEntry.original,
+            ),
+          );
+        }
       }
 
       // Stitch consecutive entries using a stack-based trimmer so tight inside corners

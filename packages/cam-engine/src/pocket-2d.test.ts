@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createEmptyDocument, type IgmSegment } from '@kmxcnc/igm';
+import { createEmptyDocument, type IgmDocument, type IgmSegment } from '@kmxcnc/igm';
 import {
   compileCamOperations,
   extractClosedLoops,
@@ -398,5 +398,84 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       expect(a.end.x).toBeCloseTo(b.start.x, 4);
       expect(a.end.y).toBeCloseTo(b.start.y, 4);
     }
+  });
+
+  it('supports Left/Right radius compensation and Reverse on open contours in CAM & Controller modes', () => {
+    const openDoc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: false,
+      layers: [
+        {
+          id: 'edge',
+          name: 'Edge',
+          visible: true,
+          segments: [
+            {
+              id: 'l1',
+              type: 'line',
+              kind: 'geometry',
+              start: { x: 0, y: 0, z: 0 },
+              end: { x: 40, y: 0, z: 0 },
+              layer: 'edge',
+            },
+          ],
+        },
+      ],
+      bounds: { empty: false, min: { x: 0, y: 0, z: 0 }, max: { x: 40, y: 0, z: 0 } },
+    };
+
+    // 1. Left CAM offset of +X line with Ø6 mm tool -> shifted to y = +3
+    const leftCam = compileCamOperations(openDoc, [
+      {
+        id: 'op-left',
+        name: 'Left CAM',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'edge' },
+        contour: { cutSide: 'left', compMode: 'cam', toolDiameter: 6 },
+      },
+    ]);
+    expect(leftCam.warnings).toHaveLength(0);
+    const leftSeg = leftCam.document.layers[0]!.segments[0]!;
+    expect(leftSeg.start.x).toBeCloseTo(0, 4);
+    expect(leftSeg.start.y).toBeCloseTo(3, 4);
+    expect(leftSeg.end.x).toBeCloseTo(40, 4);
+    expect(leftSeg.end.y).toBeCloseTo(3, 4);
+    expect(leftSeg.comp).toBe('none');
+
+    // 2. Left CAM offset with reverse: true -> runs (40,0)->(0,0), left of -X is y = -3
+    const leftRev = compileCamOperations(openDoc, [
+      {
+        id: 'op-left-rev',
+        name: 'Left Rev',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'edge' },
+        contour: { cutSide: 'left', compMode: 'cam', toolDiameter: 6, reverse: true },
+      },
+    ]);
+    expect(leftRev.warnings).toHaveLength(0);
+    const revSeg = leftRev.document.layers[0]!.segments[0]!;
+    expect(revSeg.start.x).toBeCloseTo(40, 4);
+    expect(revSeg.start.y).toBeCloseTo(-3, 4);
+    expect(revSeg.end.x).toBeCloseTo(0, 4);
+    expect(revSeg.end.y).toBeCloseTo(-3, 4);
+
+    // 3. Right Controller compensation -> stamps comp: 'right' without warning
+    const rightCtrl = compileCamOperations(openDoc, [
+      {
+        id: 'op-right-ctrl',
+        name: 'Right Ctrl',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'edge' },
+        contour: { cutSide: 'right', compMode: 'controller', toolDiameter: 6 },
+      },
+    ]);
+    expect(rightCtrl.warnings).toHaveLength(0);
+    const ctrlSeg = rightCtrl.document.layers[0]!.segments[0]!;
+    expect(ctrlSeg.comp).toBe('right');
+    expect(ctrlSeg.start.y).toBeCloseTo(0, 4);
   });
 });

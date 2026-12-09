@@ -827,4 +827,37 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(g0Z50Idx).toBeGreaterThan(-1);
     expect(m30Idx).toBeGreaterThan(g0Z50Idx);
   });
+
+  it('parses legacy TNC 155 CYCL DEF 3.0 SLOT MILLING (3.4 X, 3.5 Y, 3.6 F) and lowers cleanly to RS274', () => {
+    const src = [
+      '0 BEGIN PGM PROGRAM MM',
+      '1 TOOL CALL 1 Z',
+      '2 L X+72.5 Y+130 R0 FMAX',
+      '3 CYCL DEF 3.0 SLOT MILLING',
+      '4 CYCL DEF 3.1 SET UP -10',
+      '5 CYCL DEF 3.2 DEPTH -4',
+      '6 CYCL DEF 3.3 PLNGNG -2 F120',
+      '7 CYCL DEF 3.4 X 45',
+      '8 CYCL DEF 3.5 Y 10',
+      '9 CYCL DEF 3.6 F600',
+      '10 CYCL CALL',
+      '11 END PGM PROGRAM MM',
+    ].join('\n');
+
+    const prog = heidenhainAstToProgram(parseHeidenhainToAst(src));
+    const slotOp = prog.main.find((op) => op.type === 'cycle' && op.cycle.kind === 'slot');
+    expect(slotOp).toBeDefined();
+    if (slotOp && slotOp.type === 'cycle' && slotOp.cycle.kind === 'slot') {
+      expect(slotOp.cycle.length).toEqual({ type: 'number', value: 45 });
+      expect(slotOp.cycle.width).toEqual({ type: 'number', value: 10 });
+      expect(slotOp.cycle.plungeFeed).toEqual({ type: 'number', value: 120 });
+      expect(slotOp.cycle.feed).toEqual({ type: 'number', value: 600 });
+    }
+
+    const compiled = heidenhainDialect.compileToRs274(src, 'structured');
+    expect(compiled.gcode).toContain('G1 Z-2 F120');
+    expect(compiled.gcode).toContain('G3 X90 Y132 I0 J2');
+    expect(compiled.gcode).toContain('G3 X55 Y128 I0 J-2');
+    expect(compiled.gcode).not.toContain('J297');
+  });
 });

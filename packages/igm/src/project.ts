@@ -19,8 +19,10 @@ export interface CamOperationContourParams {
   toolDiameter?: number;
   feed?: number;
   clockwise?: boolean;
-  cutSide?: 'on' | 'inside' | 'outside';
+  cutSide?: 'on' | 'inside' | 'outside' | 'left' | 'right';
   compMode?: 'cam' | 'controller';
+  /** Reverses cut direction for open paths (useful to switch climb vs. conventional milling). */
+  reverse?: boolean;
   cutZ?: number;
   passCount?: number;
 }

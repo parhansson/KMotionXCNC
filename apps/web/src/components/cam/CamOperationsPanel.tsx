@@ -465,8 +465,10 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
                   >
                     <option value="on">On Center</option>
-                    <option value="outside">Outside</option>
-                    <option value="inside">Inside</option>
+                    <option value="outside">Outside (Closed)</option>
+                    <option value="inside">Inside (Closed)</option>
+                    <option value="left">Left of Path (G41/RL)</option>
+                    <option value="right">Right of Path (G42/RR)</option>
                   </select>
                 </label>
 
@@ -484,9 +486,28 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px] disabled:opacity-40"
                   >
                     <option value="cam">CAM Offset</option>
-                    <option value="controller">Controller (G41/RL)</option>
+                    <option value="controller">Controller (G41/G42 · RL/RR)</option>
                   </select>
                 </label>
+
+                {((c.cutSide ?? 'on') === 'on' ||
+                  c.cutSide === 'left' ||
+                  c.cutSide === 'right') && (
+                  <label className="col-span-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(c.reverse)}
+                      onChange={(e) =>
+                        onUpdateOperation(op.id, (cur) => ({
+                          ...cur,
+                          contour: { ...c, reverse: e.target.checked },
+                        }))
+                      }
+                      className="accent-cyan-500"
+                    />
+                    <span>Reverse path direction (switch climb / conventional on open paths)</span>
+                  </label>
+                )}
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>

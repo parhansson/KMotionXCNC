@@ -1354,18 +1354,25 @@ function applyLegacyCycleSubLine(
     return;
   }
 
-  // CYCL DEF 4: Rectangular Pocket (4.1 SET UP, 4.2 DEPTH, 4.3 PLNGNG, 4.4 X, 4.5 Y, 4.6 F)
+  // CYCL DEF 4: Rectangular Pocket (4.1 SET UP, 4.2 DEPTH, 4.3 PLNGNG <z> [F<plunge>], 4.4 X, 4.5 Y, 4.6 F)
   if (cycle.cycleNumber === 4) {
+    const trimmed = rest.trim();
     const valMatch = /([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(
-      rest.replace(/^(?:SET\s*UP|DEPTH|PLNGNG|X|Y|F)\s*/i, '').trim(),
+      trimmed.replace(/^(?:SET\s*UP|DEPTH|PLNGNG|X|Y|F)\s*/i, '').trim(),
     );
     if (valMatch) {
       const expr = tryParseExpr(valMatch[1]!, line, warnings);
       if (expr) {
         if (subNum === 1) cycle.params[200] = expr;
         else if (subNum === 2) cycle.params[201] = expr;
-        else if (subNum === 3) cycle.params[202] = expr;
-        else if (subNum === 4) cycle.params[218] = expr;
+        else if (subNum === 3) {
+          cycle.params[202] = expr;
+          const fMatch = /\bF\s*([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(trimmed);
+          if (fMatch) {
+            const fExpr = tryParseExpr(fMatch[1]!, line, warnings);
+            if (fExpr) cycle.params[206] = fExpr;
+          }
+        } else if (subNum === 4) cycle.params[218] = expr;
         else if (subNum === 5) cycle.params[219] = expr;
         else if (subNum === 6) cycle.params[207] = expr;
       }
@@ -1373,18 +1380,25 @@ function applyLegacyCycleSubLine(
     return;
   }
 
-  // CYCL DEF 5: Circular Pocket (5.1 SET UP, 5.2 DEPTH, 5.3 PLNGNG, 5.4 RADIUS, 5.5 F)
+  // CYCL DEF 5: Circular Pocket (5.1 SET UP, 5.2 DEPTH, 5.3 PLNGNG <z> [F<plunge>], 5.4 RADIUS, 5.5 F)
   if (cycle.cycleNumber === 5) {
+    const trimmed = rest.trim();
     const valMatch = /([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(
-      rest.replace(/^(?:SET\s*UP|DEPTH|PLNGNG|RADIUS|R|F)\s*/i, '').trim(),
+      trimmed.replace(/^(?:SET\s*UP|DEPTH|PLNGNG|RADIUS|R|F)\s*/i, '').trim(),
     );
     if (valMatch) {
       const expr = tryParseExpr(valMatch[1]!, line, warnings);
       if (expr) {
         if (subNum === 1) cycle.params[200] = expr;
         else if (subNum === 2) cycle.params[201] = expr;
-        else if (subNum === 3) cycle.params[202] = expr;
-        else if (subNum === 4) {
+        else if (subNum === 3) {
+          cycle.params[202] = expr;
+          const fMatch = /\bF\s*([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(trimmed);
+          if (fMatch) {
+            const fExpr = tryParseExpr(fMatch[1]!, line, warnings);
+            if (fExpr) cycle.params[206] = fExpr;
+          }
+        } else if (subNum === 4) {
           // Store diameter in Q223 = 2 * radius
           cycle.params[223] = {
             type: 'binary',
@@ -1413,20 +1427,31 @@ function applyLegacyCycleSubLine(
     return;
   }
 
-  // CYCL DEF 3: Slot Milling (3.1 SET UP, 3.2 DEPTH, 3.3 PLNGNG, 3.4 F, 3.5 X, 3.6 Y)
+  // CYCL DEF 3: Slot Milling (3.1 SET UP, 3.2 DEPTH, 3.3 PLNGNG <z> [F<plunge>], 3.4 X, 3.5 Y, 3.6 F)
+  // Also tolerates alternative keyword order (e.g. 3.4 F, 3.5 X, 3.6 Y) by inspecting leading letter.
   if (cycle.cycleNumber === 3) {
+    const trimmed = rest.trim();
     const valMatch = /([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(
-      rest.replace(/^(?:SET\s*UP|DEPTH|PLNGNG|F|X|Y)\s*/i, '').trim(),
+      trimmed.replace(/^(?:SET\s*UP|DEPTH|PLNGNG|F|X|Y)\s*/i, '').trim(),
     );
     if (valMatch) {
       const expr = tryParseExpr(valMatch[1]!, line, warnings);
       if (expr) {
         if (subNum === 1) cycle.params[200] = expr;
         else if (subNum === 2) cycle.params[201] = expr;
-        else if (subNum === 3) cycle.params[202] = expr;
-        else if (subNum === 4) cycle.params[207] = expr;
-        else if (subNum === 5) cycle.params[218] = expr;
-        else if (subNum === 6) cycle.params[219] = expr;
+        else if (subNum === 3) {
+          cycle.params[202] = expr;
+          const fMatch = /\bF\s*([+-]?(?:Q\d+|\d+(?:\.\d+)?))/i.exec(trimmed);
+          if (fMatch) {
+            const fExpr = tryParseExpr(fMatch[1]!, line, warnings);
+            if (fExpr) cycle.params[206] = fExpr;
+          }
+        } else if (/^X\b/i.test(trimmed)) cycle.params[218] = expr;
+        else if (/^Y\b/i.test(trimmed)) cycle.params[219] = expr;
+        else if (/^F\b/i.test(trimmed) || /^F\d/i.test(trimmed)) cycle.params[207] = expr;
+        else if (subNum === 4) cycle.params[218] = expr;
+        else if (subNum === 5) cycle.params[219] = expr;
+        else if (subNum === 6) cycle.params[207] = expr;
       }
     }
     return;
