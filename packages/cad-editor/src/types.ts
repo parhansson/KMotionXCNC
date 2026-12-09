@@ -16,10 +16,12 @@ export type CadToolId =
   | 'rect'
   | 'fillet'
   | 'chamfer'
+  | 'trim'
+  | 'extend'
   | 'measure'
   | 'pan';
 
-export type SnapKind = 'endpoint' | 'midpoint' | 'center' | 'grid' | 'none';
+export type SnapKind = 'endpoint' | 'intersection' | 'midpoint' | 'center' | 'grid' | 'none';
 
 export interface SnapResult {
   point: Point2D;
@@ -30,6 +32,7 @@ export interface SnapResult {
 export interface SnapOptions {
   enabled: boolean;
   endpoint: boolean;
+  intersection?: boolean;
   midpoint: boolean;
   center: boolean;
   grid: boolean;

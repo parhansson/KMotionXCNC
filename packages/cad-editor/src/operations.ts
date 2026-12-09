@@ -15,6 +15,11 @@ import {
   type LineElement2D,
   type LineSegment,
 } from '@kmxcnc/igm';
+import {
+  arcProgressForPoint,
+  intersectRaySegment2D,
+  intersectSegments2D,
+} from './intersections';
 import type { LineLengthAnchor, Point2D } from './types';
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -1260,6 +1265,453 @@ export function mirrorSegments(
   });
 
   return { doc: rebuildDoc(doc, layers), mirroredIds };
+}
+
+// --- Grouping (`shapeId`), Collinear Join, Trim & Extend ---
+
+/**
+ * Assigns a shared `shapeId` to all selected segments so single-click in 2D CAD
+ * treats them as one cohesive object/contour.
+ */
+export function groupSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+): { doc: IgmDocument; shapeId: string | null } {
+  if (segmentIds.size < 2) return { doc, shapeId: null };
+  const shapeId = createSegmentId('group');
+  let grouped = 0;
+
+  const layers = doc.layers.map((layer) => {
+    let changed = false;
+    const segments = layer.segments.map((seg) => {
+      if (!seg.id || !segmentIds.has(seg.id)) return seg;
+      changed = true;
+      grouped++;
+      return { ...seg, shapeId };
+    });
+    return changed ? { ...layer, segments } : layer;
+  });
+
+  if (grouped < 2) return { doc, shapeId: null };
+  return { doc: rebuildDoc(doc, layers), shapeId };
+}
+
+/**
+ * Removes `shapeId` grouping from selected segments so each segment can be edited independently.
+ */
+export function ungroupSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+): IgmDocument {
+  if (segmentIds.size === 0) return doc;
+  const detachedShapeIds = new Set<string>();
+
+  const layers = doc.layers.map((layer) => {
+    let changed = false;
+    const segments = layer.segments.map((seg) => {
+      if (!seg.id || !segmentIds.has(seg.id) || !seg.shapeId) return seg;
+      changed = true;
+      detachedShapeIds.add(seg.shapeId);
+      const { shapeId: _drop, ...rest } = seg;
+      return rest as IgmSegment;
+    });
+    if (!changed) return layer;
+    const remainingShapes = layer.shapes?.filter((s) => !detachedShapeIds.has(s.id));
+    return {
+      ...layer,
+      segments,
+      ...(remainingShapes && remainingShapes.length > 0
+        ? { shapes: remainingShapes }
+        : { shapes: undefined }),
+    };
+  });
+
+  return rebuildDoc(doc, layers);
+}
+
+/**
+ * Merges collinear adjacent `LineSegment`s within the selected set into fewer clean lines.
+ * Preserves shared `shapeId` when merged lines belonged to the same group.
+ */
+export function joinAdjacentSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+  toleranceMm = 1e-3,
+): { doc: IgmDocument; resultIds: string[]; mergedCount: number } {
+  if (segmentIds.size < 2) {
+    return { doc, resultIds: Array.from(segmentIds), mergedCount: 0 };
+  }
+
+  let mergedCount = 0;
+  const resultIds: string[] = [];
+
+  const near3 = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) =>
+    Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= toleranceMm;
+
+  const canMergeCollinear = (a: LineSegment, b: LineSegment): boolean => {
+    if (a.kind !== b.kind || a.layer !== b.layer) return false;
+    if (a.cornerFeature || b.cornerFeature) return false;
+    const ax = a.end.x - a.start.x;
+    const ay = a.end.y - a.start.y;
+    const az = a.end.z - a.start.z;
+    const bx = b.end.x - b.start.x;
+    const by = b.end.y - b.start.y;
+    const bz = b.end.z - b.start.z;
+    const lenA = Math.hypot(ax, ay, az);
+    const lenB = Math.hypot(bx, by, bz);
+    if (lenA < EPS || lenB < EPS) return true;
+    const dot = (ax * bx + ay * by + az * bz) / (lenA * lenB);
+    return Math.abs(dot) > 1 - 1e-5;
+  };
+
+  const tryMergeTwo = (a: LineSegment, b: LineSegment): LineSegment | null => {
+    if (!canMergeCollinear(a, b)) return null;
+    const sharedShapeId = a.shapeId && a.shapeId === b.shapeId ? a.shapeId : undefined;
+    const base = { ...a, ...(sharedShapeId ? { shapeId: sharedShapeId } : { shapeId: undefined }) };
+
+    if (near3(a.end, b.start)) {
+      return { ...base, end: { ...b.end } };
+    }
+    if (near3(b.end, a.start)) {
+      return { ...base, start: { ...b.start } };
+    }
+    if (near3(a.end, b.end)) {
+      return { ...base, end: { ...b.start } };
+    }
+    if (near3(a.start, b.start)) {
+      return { ...base, start: { ...b.end } };
+    }
+    return null;
+  };
+
+  const layers = doc.layers.map((layer) => {
+    const unselected: IgmSegment[] = [];
+    const selectedLines: LineSegment[] = [];
+    const selectedOther: IgmSegment[] = [];
+
+    for (const seg of layer.segments) {
+      if (seg.id && segmentIds.has(seg.id)) {
+        if (seg.type === 'line') selectedLines.push(seg);
+        else selectedOther.push(seg);
+      } else {
+        unselected.push(seg);
+      }
+    }
+
+    if (selectedLines.length < 2) {
+      for (const s of [...selectedLines, ...selectedOther]) {
+        if (s.id) resultIds.push(s.id);
+      }
+      return layer;
+    }
+
+    // Iteratively merge any pair of collinear touching lines in the selection
+    const pool = [...selectedLines];
+    let didMerge = true;
+    while (didMerge) {
+      didMerge = false;
+      for (let i = 0; i < pool.length && !didMerge; i++) {
+        for (let j = i + 1; j < pool.length; j++) {
+          const merged = tryMergeTwo(pool[i]!, pool[j]!);
+          if (merged) {
+            pool[i] = merged;
+            pool.splice(j, 1);
+            mergedCount++;
+            didMerge = true;
+            break;
+          }
+        }
+      }
+    }
+
+    for (const s of [...pool, ...selectedOther]) {
+      if (s.id) resultIds.push(s.id);
+    }
+
+    return {
+      ...layer,
+      segments: [...unselected, ...pool, ...selectedOther],
+    };
+  });
+
+  if (mergedCount === 0) {
+    return { doc, resultIds, mergedCount: 0 };
+  }
+  return { doc: rebuildDoc(doc, layers), resultIds, mergedCount };
+}
+
+/**
+ * Trims (or splits, removing the clicked span) a line or arc segment at its
+ * nearest intersection(s) with any other visible segment in the document.
+ */
+export function trimSegmentAtPoint(
+  doc: IgmDocument,
+  segmentId: string,
+  clickPoint: Point2D,
+): { doc: IgmDocument; trimmed: boolean } {
+  let targetLayerIdx = -1;
+  let targetSegIdx = -1;
+  for (let lIdx = 0; lIdx < doc.layers.length; lIdx++) {
+    const idx = doc.layers[lIdx]!.segments.findIndex((s) => s.id === segmentId);
+    if (idx !== -1) {
+      targetLayerIdx = lIdx;
+      targetSegIdx = idx;
+      break;
+    }
+  }
+  if (targetLayerIdx === -1) return { doc, trimmed: false };
+
+  const targetSeg = doc.layers[targetLayerIdx]!.segments[targetSegIdx]!;
+  if (targetSeg.type !== 'line' && targetSeg.type !== 'arc') {
+    return { doc, trimmed: false };
+  }
+
+  // Gather all strict interior intersection points with every other visible segment
+  const otherSegs: IgmSegment[] = [];
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    for (const seg of layer.segments) {
+      if (seg.id === segmentId) continue;
+      if (seg.type === 'line' || seg.type === 'arc') otherSegs.push(seg);
+    }
+  }
+
+  if (targetSeg.type === 'line') {
+    const dx = targetSeg.end.x - targetSeg.start.x;
+    const dy = targetSeg.end.y - targetSeg.start.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < EPS) return { doc, trimmed: false };
+
+    const tList: number[] = [];
+    for (const other of otherSegs) {
+      for (const pt of intersectSegments2D(targetSeg, other)) {
+        const t = ((pt.x - targetSeg.start.x) * dx + (pt.y - targetSeg.start.y) * dy) / lenSq;
+        if (t > 1e-4 && t < 1 - 1e-4) {
+          tList.push(t);
+        }
+      }
+    }
+    if (tList.length === 0) return { doc, trimmed: false };
+
+    tList.sort((a, b) => a - b);
+    const uniqueT: number[] = [tList[0]!];
+    for (let i = 1; i < tList.length; i++) {
+      if (tList[i]! - uniqueT[uniqueT.length - 1]! > 1e-4) uniqueT.push(tList[i]!);
+    }
+
+    const clickT = Math.max(
+      0,
+      Math.min(1, ((clickPoint.x - targetSeg.start.x) * dx + (clickPoint.y - targetSeg.start.y) * dy) / lenSq),
+    );
+    const knots = [0, ...uniqueT, 1];
+    let spanIdx = 0;
+    for (let i = 0; i < knots.length - 1; i++) {
+      if (clickT >= knots[i]! - 1e-6 && clickT <= knots[i + 1]! + 1e-6) {
+        spanIdx = i;
+        break;
+      }
+    }
+
+    const ptAt = (t: number) => ({
+      ...targetSeg.start,
+      x: targetSeg.start.x + t * dx,
+      y: targetSeg.start.y + t * dy,
+    });
+
+    const replacements: LineSegment[] = [];
+    if (spanIdx === 0) {
+      replacements.push({ ...targetSeg, start: ptAt(knots[1]!) });
+    } else if (spanIdx === knots.length - 2) {
+      replacements.push({ ...targetSeg, end: ptAt(knots[knots.length - 2]!) });
+    } else {
+      const id2 = createSegmentId('line');
+      replacements.push(
+        { ...targetSeg, end: ptAt(knots[spanIdx]!) },
+        {
+          ...targetSeg,
+          id: id2,
+          sourceRef: { kind: 'cad', id: id2 },
+          start: ptAt(knots[spanIdx + 1]!),
+        },
+      );
+    }
+
+    const nextLayers = doc.layers.map((l, i) => {
+      if (i !== targetLayerIdx) return l;
+      const segs = [...l.segments];
+      segs.splice(targetSegIdx, 1, ...replacements);
+      return { ...l, segments: segs };
+    });
+    return { doc: rebuildDoc(doc, nextLayers), trimmed: true };
+  }
+
+  // Arc trim
+  const progList: Array<{ delta: number; pt: Point2D }> = [];
+  let absSweep = Math.PI * 2;
+  for (const other of otherSegs) {
+    for (const pt of intersectSegments2D(targetSeg, other)) {
+      const p = arcProgressForPoint(targetSeg, pt);
+      if (!p) continue;
+      absSweep = p.absSweep;
+      if (p.delta > 1e-4 && p.delta < p.absSweep - 1e-4) {
+        progList.push({ delta: p.delta, pt });
+      }
+    }
+  }
+  if (progList.length === 0) return { doc, trimmed: false };
+
+  progList.sort((a, b) => a.delta - b.delta);
+  const uniqueP: Array<{ delta: number; pt: Point2D }> = [progList[0]!];
+  for (let i = 1; i < progList.length; i++) {
+    if (progList[i]!.delta - uniqueP[uniqueP.length - 1]!.delta > 1e-4) {
+      uniqueP.push(progList[i]!);
+    }
+  }
+
+  const clickProg = arcProgressForPoint(targetSeg, clickPoint, Math.PI);
+  const clickDelta = clickProg?.delta ?? 0;
+
+  // Full circle needs >= 2 intersections to remove an arc span cleanly
+  const isFullCircle = absSweep >= Math.PI * 2 - 1e-4;
+  if (isFullCircle) {
+    if (uniqueP.length < 2) return { doc, trimmed: false };
+    // Find which cyclic interval contains clickDelta and keep the complement arc
+    let idx = uniqueP.length - 1;
+    for (let i = 0; i < uniqueP.length; i++) {
+      const a = uniqueP[i]!.delta;
+      const b = i + 1 < uniqueP.length ? uniqueP[i + 1]!.delta : uniqueP[0]!.delta + Math.PI * 2;
+      const cd = clickDelta < a ? clickDelta + Math.PI * 2 : clickDelta;
+      if (cd >= a && cd <= b) {
+        idx = i;
+        break;
+      }
+    }
+    const nextIdx = (idx + 1) % uniqueP.length;
+    const keepStart = uniqueP[nextIdx]!.pt;
+    const keepEnd = uniqueP[idx]!.pt;
+    const trimmedArc: ArcSegment = {
+      ...targetSeg,
+      start: { ...targetSeg.start, x: keepStart.x, y: keepStart.y },
+      end: { ...targetSeg.end, x: keepEnd.x, y: keepEnd.y },
+    };
+    const nextLayers = doc.layers.map((l, i) => {
+      if (i !== targetLayerIdx) return l;
+      const segs = [...l.segments];
+      segs.splice(targetSegIdx, 1, trimmedArc);
+      return { ...l, segments: segs };
+    });
+    return { doc: rebuildDoc(doc, nextLayers), trimmed: true };
+  }
+
+  const knots: Array<{ delta: number; pt: Point2D }> = [
+    { delta: 0, pt: targetSeg.start },
+    ...uniqueP,
+    { delta: absSweep, pt: targetSeg.end },
+  ];
+  let spanIdx = 0;
+  for (let i = 0; i < knots.length - 1; i++) {
+    if (clickDelta >= knots[i]!.delta - 1e-5 && clickDelta <= knots[i + 1]!.delta + 1e-5) {
+      spanIdx = i;
+      break;
+    }
+  }
+
+  const replacements: ArcSegment[] = [];
+  if (spanIdx === 0) {
+    const p = knots[1]!.pt;
+    replacements.push({ ...targetSeg, start: { ...targetSeg.start, x: p.x, y: p.y } });
+  } else if (spanIdx === knots.length - 2) {
+    const p = knots[knots.length - 2]!.pt;
+    replacements.push({ ...targetSeg, end: { ...targetSeg.end, x: p.x, y: p.y } });
+  } else {
+    const p1 = knots[spanIdx]!.pt;
+    const p2 = knots[spanIdx + 1]!.pt;
+    const id2 = createSegmentId('arc');
+    replacements.push(
+      { ...targetSeg, end: { ...targetSeg.end, x: p1.x, y: p1.y } },
+      {
+        ...targetSeg,
+        id: id2,
+        sourceRef: { kind: 'cad', id: id2 },
+        start: { ...targetSeg.start, x: p2.x, y: p2.y },
+      },
+    );
+  }
+
+  const nextLayers = doc.layers.map((l, i) => {
+    if (i !== targetLayerIdx) return l;
+    const segs = [...l.segments];
+    segs.splice(targetSegIdx, 1, ...replacements);
+    return { ...l, segments: segs };
+  });
+  return { doc: rebuildDoc(doc, nextLayers), trimmed: true };
+}
+
+/**
+ * Extends the clicked end of a `LineSegment` outward along its direction until it
+ * meets the nearest other visible line or arc segment in the document.
+ */
+export function extendSegmentToBoundary(
+  doc: IgmDocument,
+  segmentId: string,
+  clickPoint: Point2D,
+): { doc: IgmDocument; extended: boolean } {
+  let targetLayerIdx = -1;
+  let targetSegIdx = -1;
+  for (let lIdx = 0; lIdx < doc.layers.length; lIdx++) {
+    const idx = doc.layers[lIdx]!.segments.findIndex((s) => s.id === segmentId);
+    if (idx !== -1) {
+      targetLayerIdx = lIdx;
+      targetSegIdx = idx;
+      break;
+    }
+  }
+  if (targetLayerIdx === -1) return { doc, extended: false };
+
+  const seg = doc.layers[targetLayerIdx]!.segments[targetSegIdx]!;
+  if (seg.type !== 'line') return { doc, extended: false };
+
+  const dx = seg.end.x - seg.start.x;
+  const dy = seg.end.y - seg.start.y;
+  const len = Math.hypot(dx, dy);
+  if (len < EPS) return { doc, extended: false };
+
+  const dStart = Math.hypot(clickPoint.x - seg.start.x, clickPoint.y - seg.start.y);
+  const dEnd = Math.hypot(clickPoint.x - seg.end.x, clickPoint.y - seg.end.y);
+  const extendStart = dStart < dEnd;
+
+  const origin = extendStart ? seg.start : seg.end;
+  const ux = extendStart ? -dx / len : dx / len;
+  const uy = extendStart ? -dy / len : dy / len;
+
+  let bestDist = Infinity;
+  let bestPt: Point2D | null = null;
+
+  for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    for (const other of layer.segments) {
+      if (other.id === segmentId) continue;
+      for (const hit of intersectRaySegment2D(origin, ux, uy, other)) {
+        if (hit.dist < bestDist) {
+          bestDist = hit.dist;
+          bestPt = hit.point;
+        }
+      }
+    }
+  }
+
+  if (!bestPt) return { doc, extended: false };
+
+  const updated: LineSegment = extendStart
+    ? { ...seg, start: { ...seg.start, x: bestPt.x, y: bestPt.y } }
+    : { ...seg, end: { ...seg.end, x: bestPt.x, y: bestPt.y } };
+
+  const nextLayers = doc.layers.map((l, i) => {
+    if (i !== targetLayerIdx) return l;
+    const segs = l.segments.map((s, j) => (j === targetSegIdx ? updated : s));
+    return { ...l, segments: segs };
+  });
+  return { doc: rebuildDoc(doc, nextLayers), extended: true };
 }
 
 export function duplicateSegments(

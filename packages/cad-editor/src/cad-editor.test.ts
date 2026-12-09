@@ -19,13 +19,16 @@ import {
   deleteShapeObject,
   detachShapeObject,
   duplicateSegments,
+  extendSegmentToBoundary,
   filletCorner,
   findConnectedContourIds,
   findSegmentById,
   findSnapPoint,
   getSegmentMetrics,
+  groupSegments,
   hitTestDocument,
   hitTestMarquee,
+  joinAdjacentSegments,
   mergeDocumentInto,
   mirrorSegments,
   moveSegments,
@@ -41,7 +44,9 @@ import {
   setLineLength,
   setSplineControlPoint,
   toggleSplineClosed,
+  trimSegmentAtPoint,
   undoHistory,
+  ungroupSegments,
   updateCornerFeature,
   updateShapeObject,
 } from './index';
@@ -403,5 +408,56 @@ describe('@kmxcnc/cad-editor', () => {
     expect(diagLine.start.y).toBeCloseTo(10, 5);
     expect(diagLine.end.x).toBeCloseTo(10, 5);
     expect(diagLine.end.y).toBeCloseTo(20, 5);
+  });
+
+  it('groups/ungroups via shapeId, joins collinear lines, trims/extends, and snaps to intersections', () => {
+    // 1. Group & Ungroup
+    const l1 = createLineSegment({ x: 0, y: 0 }, { x: 10, y: 0 }, 'g');
+    const l2 = createLineSegment({ x: 10, y: 0 }, { x: 25, y: 0 }, 'g');
+    const l3 = createLineSegment({ x: 25, y: 0 }, { x: 25, y: 15 }, 'g');
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'g', [l1, l2, l3], 'G');
+
+    const grouped = groupSegments(doc, new Set([l1.id!, l2.id!, l3.id!]));
+    expect(grouped.shapeId).not.toBeNull();
+    doc = grouped.doc;
+    expect(doc.layers[0]!.segments.every((s) => s.shapeId === grouped.shapeId)).toBe(true);
+
+    // 2. Join collinear adjacent lines (l1 + l2 -> single 25 mm line, preserving shared shapeId)
+    const joined = joinAdjacentSegments(doc, new Set([l1.id!, l2.id!, l3.id!]));
+    expect(joined.mergedCount).toBe(1);
+    doc = joined.doc;
+    expect(doc.layers[0]!.segments).toHaveLength(2);
+    expect(doc.layers[0]!.segments.every((s) => s.shapeId === grouped.shapeId)).toBe(true);
+
+    // Ungroup clears shapeId
+    doc = ungroupSegments(doc, new Set(joined.resultIds));
+    expect(doc.layers[0]!.segments.every((s) => s.shapeId === undefined)).toBe(true);
+
+    // 3. Intersection Osnap + Trim + Extend
+    const horiz = createLineSegment({ x: 0, y: 10 }, { x: 30, y: 10 }, 'te');
+    const vert = createLineSegment({ x: 15, y: 0 }, { x: 15, y: 20 }, 'te');
+    const shortLine = createLineSegment({ x: 5, y: 5 }, { x: 10, y: 5 }, 'te');
+    let teDoc = addSegmentsToLayer(createEmptyDocument(false), 'te', [horiz, vert, shortLine], 'TE');
+
+    // Intersection Osnap at (15, 10)
+    const ixSnap = findSnapPoint(teDoc, { x: 15.3, y: 9.7 }, { ...DEFAULT_SNAP_OPTIONS, snapRadiusMm: 2 });
+    expect(ixSnap.kind).toBe('intersection');
+    expect(ixSnap.point.x).toBeCloseTo(15, 5);
+    expect(ixSnap.point.y).toBeCloseTo(10, 5);
+
+    // Trim right tail of horiz at click (25, 10) -> trims end to x = 15
+    const trimRes = trimSegmentAtPoint(teDoc, horiz.id!, { x: 25, y: 10 });
+    expect(trimRes.trimmed).toBe(true);
+    teDoc = trimRes.doc;
+    const trimmedHoriz = findSegmentById(teDoc, horiz.id!)!.segment;
+    expect(trimmedHoriz.end.x).toBeCloseTo(15, 5);
+
+    // Extend right end of shortLine (5,5)->(10,5) to meet vert at x = 15
+    const extRes = extendSegmentToBoundary(teDoc, shortLine.id!, { x: 9.5, y: 5 });
+    expect(extRes.extended).toBe(true);
+    teDoc = extRes.doc;
+    const extendedShort = findSegmentById(teDoc, shortLine.id!)!.segment;
+    expect(extendedShort.end.x).toBeCloseTo(15, 5);
+    expect(extendedShort.end.y).toBeCloseTo(5, 5);
   });
 });

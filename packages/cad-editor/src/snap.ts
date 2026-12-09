@@ -1,10 +1,12 @@
-import type { IgmDocument } from '@kmxcnc/igm';
+import { computeSegmentBounds, type IgmDocument, type IgmSegment } from '@kmxcnc/igm';
 import { getArcMetrics, getCurveMetrics } from './geometry';
+import { intersectSegments2D } from './intersections';
 import type { Point2D, SnapOptions, SnapResult } from './types';
 
 export const DEFAULT_SNAP_OPTIONS: SnapOptions = {
   enabled: true,
   endpoint: true,
+  intersection: true,
   midpoint: true,
   center: true,
   grid: true,
@@ -29,7 +31,7 @@ export function findSnapPoint(
 
   const tryCandidate = (
     pt: Point2D,
-    kind: 'endpoint' | 'midpoint' | 'center',
+    kind: 'endpoint' | 'intersection' | 'midpoint' | 'center',
     priorityBias: number,
     segmentId?: string,
   ) => {
@@ -43,11 +45,28 @@ export function findSnapPoint(
     }
   };
 
-  if (options.endpoint || options.midpoint || options.center) {
+  const nearbyForIntersection: IgmSegment[] = [];
+  const checkIntersection = options.intersection !== false;
+
+  if (options.endpoint || options.midpoint || options.center || checkIntersection) {
     for (const layer of doc.layers) {
       if (!layer.visible) continue;
       for (const seg of layer.segments) {
         if (seg.id && options.excludeSegmentIds?.has(seg.id)) continue;
+
+        if (checkIntersection && (seg.type === 'line' || seg.type === 'arc')) {
+          const b = computeSegmentBounds(seg);
+          const pad = options.snapRadiusMm;
+          if (
+            !b.empty &&
+            worldPt.x >= b.min.x - pad &&
+            worldPt.x <= b.max.x + pad &&
+            worldPt.y >= b.min.y - pad &&
+            worldPt.y <= b.max.y + pad
+          ) {
+            nearbyForIntersection.push(seg);
+          }
+        }
 
         if (options.endpoint) {
           tryCandidate({ x: seg.start.x, y: seg.start.y }, 'endpoint', 0, seg.id);
@@ -78,6 +97,18 @@ export function findSnapPoint(
           if (options.midpoint) {
             const m = getCurveMetrics(seg);
             tryCandidate(m.midpoint, 'midpoint', 0.05, seg.id);
+          }
+        }
+      }
+    }
+
+    if (checkIntersection && nearbyForIntersection.length >= 2) {
+      const cap = Math.min(nearbyForIntersection.length, 32);
+      for (let i = 0; i < cap; i++) {
+        for (let j = i + 1; j < cap; j++) {
+          const pts = intersectSegments2D(nearbyForIntersection[i]!, nearbyForIntersection[j]!);
+          for (const pt of pts) {
+            tryCandidate(pt, 'intersection', 0.01, nearbyForIntersection[i]!.id);
           }
         }
       }

@@ -64,7 +64,10 @@ import {
   deleteShapeObject,
   detachShapeObject,
   duplicateSegments,
+  extendSegmentToBoundary,
   filletCorner,
+  groupSegments,
+  joinAdjacentSegments,
   mergeDocumentInto,
   mirrorSegments,
   moveSegments,
@@ -83,7 +86,9 @@ import {
   toggleArcDirection,
   toggleLayerVisibility,
   toggleSplineClosed,
+  trimSegmentAtPoint,
   undoHistory,
+  ungroupSegments,
   updateCornerFeature,
   updateShapeObject,
   type HistoryState,
@@ -1753,6 +1758,27 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                     setSelectedIds(new Set(res.mirroredIds));
                   }
                 }}
+                onGroupSelection={() => {
+                  const res = groupSegments(workingIgm, selectedIds);
+                  if (res.shapeId) {
+                    commitDoc(res.doc);
+                    flashNotice(`Grouped ${selectedIds.size} segments`);
+                  }
+                }}
+                onUngroupSelection={() => {
+                  commitDoc(ungroupSegments(workingIgm, selectedIds));
+                  flashNotice('Ungrouped selection');
+                }}
+                onJoinCollinear={() => {
+                  const res = joinAdjacentSegments(workingIgm, selectedIds);
+                  if (res.mergedCount > 0) {
+                    commitDoc(res.doc);
+                    setSelectedIds(new Set(res.resultIds));
+                    flashNotice(`Joined ${res.mergedCount} collinear line segment(s)`);
+                  } else {
+                    flashNotice('No collinear adjacent lines found in selection');
+                  }
+                }}
                 onScaleSelectionToSize={(w, h, u) =>
                   commitDoc(scaleSelectionToSize(workingIgm, selectedIds, w, h, u))
                 }
@@ -2404,6 +2430,22 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                   setSelectedIds(new Set([res.cornerSegmentId]));
                 } else {
                   flashNotice('Could not chamfer those two segments (must be meeting lines)');
+                }
+              }}
+              onTrimSegment={(segmentId, clickPt) => {
+                const res = trimSegmentAtPoint(workingIgm, segmentId, clickPt);
+                if (res.trimmed) {
+                  commitDoc(res.doc);
+                } else {
+                  flashNotice('No intersecting segment found to trim against');
+                }
+              }}
+              onExtendSegment={(segmentId, clickPt) => {
+                const res = extendSegmentToBoundary(workingIgm, segmentId, clickPt);
+                if (res.extended) {
+                  commitDoc(res.doc);
+                } else {
+                  flashNotice('No boundary segment ahead to extend to');
                 }
               }}
               onDeleteSelection={() => {

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowUpRight,
   Box,
   ChevronDown,
   Circle,
@@ -15,6 +16,7 @@ import {
   Redo2,
   Ruler,
   Scissors,
+  Slash,
   Sparkles,
   Spline,
   Square,
@@ -104,6 +106,8 @@ export interface CadCanvas2DProps {
   onSetSplineControlPoint?: (segmentId: string, index: number, point: Point2D) => void;
   onFilletCorner?: (segIdA: string, segIdB: string, radius: number) => void;
   onChamferCorner?: (segIdA: string, segIdB: string, size: number) => void;
+  onTrimSegment?: (segmentId: string, clickPoint: Point2D) => void;
+  onExtendSegment?: (segmentId: string, clickPoint: Point2D) => void;
   onDeleteSelection: () => void;
 }
 
@@ -132,7 +136,9 @@ const DRAW_TOOLS: Array<{
   { id: 'circle', label: 'Circle', shortcut: 'C', icon: Circle },
   { id: 'rect', label: 'Rect', shortcut: 'R', icon: Square },
   { id: 'fillet', label: 'Fillet', shortcut: 'F', icon: CornerUpRight },
-  { id: 'chamfer', label: 'Chamfer', shortcut: 'K', icon: Scissors },
+  { id: 'chamfer', label: 'Chamfer', shortcut: 'K', icon: Slash },
+  { id: 'trim', label: 'Trim', shortcut: 'T', icon: Scissors },
+  { id: 'extend', label: 'Extend', shortcut: 'E', icon: ArrowUpRight },
 ];
 
 const NAV_TOOLS: Array<{
@@ -207,6 +213,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   onSetSplineControlPoint,
   onFilletCorner,
   onChamferCorner,
+  onTrimSegment,
+  onExtendSegment,
   onDeleteSelection,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -601,10 +609,10 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       const tol = Math.max(0.5, 8 / camera.zoom);
       const hit = hitTestDocument(doc, rawWorld, tol);
       if (hit) {
-        // If the clicked segment belongs to an editable parametric shape object,
-        // select all segments of that shape as one cohesive unit.
+        // If the clicked segment belongs to a grouped shape (`shapeId`), plain click
+        // selects the whole group; Alt+click isolates the individual sub-segment.
         const hitLayer = doc.layers.find((l) => l.id === hit.layerId);
-        const shapeId = hit.segment.shapeId;
+        const shapeId = !e.altKey ? hit.segment.shapeId : undefined;
         const unitIds =
           shapeId && hitLayer
             ? hitLayer.segments
@@ -653,6 +661,19 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           onChamferCorner?.(cornerFirstSegId, hit.segmentId, Math.max(0.1, chamferSize));
         }
         setCornerFirstSegId(null);
+      }
+      return;
+    }
+
+    if (tool === 'trim' || tool === 'extend') {
+      const tol = Math.max(0.5, 8 / camera.zoom);
+      const hit = hitTestDocument(doc, rawWorld, tol);
+      if (hit) {
+        if (tool === 'trim') {
+          onTrimSegment?.(hit.segmentId, rawWorld);
+        } else {
+          onExtendSegment?.(hit.segmentId, rawWorld);
+        }
       }
       return;
     }
@@ -1680,6 +1701,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       ctx.lineWidth = 1.5;
       if (activeSnap.kind === 'endpoint') {
         ctx.strokeRect(sp.x - 5, sp.y - 5, 10, 10);
+      } else if (activeSnap.kind === 'intersection') {
+        ctx.beginPath();
+        ctx.moveTo(sp.x - 5, sp.y - 5);
+        ctx.lineTo(sp.x + 5, sp.y + 5);
+        ctx.moveTo(sp.x + 5, sp.y - 5);
+        ctx.lineTo(sp.x - 5, sp.y + 5);
+        ctx.stroke();
       } else if (activeSnap.kind === 'center') {
         ctx.beginPath();
         ctx.arc(sp.x, sp.y, 5, 0, Math.PI * 2);
