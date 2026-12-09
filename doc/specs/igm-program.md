@@ -220,7 +220,7 @@ export interface PluginDialect {
 }
 ```
 
-Den generiska motorn `convertProgramBetweenDialects` (`apps/web/src/lib/dialect-converter.ts`) hanterar konvertering mellan RS274 och *vilka* registrerade dialektplugins som helst (`Källa → IgmProgram → lowerIgmProgram → Måldialekt`), direkt via **`Convert`**-menyn i CNC-editorn (`GcodeEditorPanel`) och i `ImportCamView`.
+Den generiska motorn `convertProgramBetweenDialects` (`apps/web/src/lib/dialect-converter.ts`) hanterar konvertering mellan RS274 och *vilka* registrerade dialektplugins som helst (`Källa → IgmProgram → lowerIgmProgram → Måldialekt`), direkt via **`Convert`**-menyn i CNC-editorn (`GcodeEditorPanel`) och i `CadCamWorkspaceView`.
 
 ---
 
@@ -241,7 +241,7 @@ Den generiska motorn `convertProgramBetweenDialects` (`apps/web/src/lib/dialect-
    - Kopplat till `prototrakDialect` i `plugins/prototrak/src/plugin.ts` (bevarar `drill`/`peck_drill` som `G100` och rullar automatiskt ut subrutiner/parametrar vid export till MX3)
 5. **Generisk N-till-N-konvertering i webbappen:**
    - `apps/web/src/lib/dialect-converter.ts` (`listConvertTargets`, `convertProgramBetweenDialects`)
-   - **`Convert`**-meny i `GcodeEditorPanel` / `CncWorkspaceView` samt strukturerad `.ngc → .h` i `ImportCamView`
+   - **`Convert`**-meny i `GcodeEditorPanel` / `CncWorkspaceView` samt strukturerad `.ngc → .h` i `CadCamWorkspaceView`
 
 ### Fas 2 & 3 — Klart ✅
 6. **Generisk RS274-kompilering & borttagna dialekt-transpilers:**

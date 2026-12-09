@@ -67,7 +67,7 @@ export interface CamOperation {
 }
 ```
 
-* **Arbetsflöde i CAD-fliken**: I [ImportCamView.tsx](../../apps/web/src/views/ImportCamView.tsx) och [CamOperationsPanel.tsx](../../apps/web/src/components/cam/CamOperationsPanel.tsx) styrs exakt körordning (`▲ / ▼`), verktyg, skärdata och **Mill Cutting Presets** ([packages/cam-engine/src/mill-presets.ts](../../packages/cam-engine/src/mill-presets.ts)) per operation.
+* **Arbetsflöde i CAD-fliken**: I [CadCamWorkspaceView.tsx](../../apps/web/src/views/CadCamWorkspaceView.tsx) och [CamOperationsPanel.tsx](../../apps/web/src/components/cam/CamOperationsPanel.tsx) styrs exakt körordning (`▲ / ▼`), verktyg, skärdata och **Mill Cutting Presets** ([packages/cam-engine/src/mill-presets.ts](../../packages/cam-engine/src/mill-presets.ts)) per operation.
 * **Exempel på flerstegsjobb**:
   1. `Pocket · Center Pocket` (target: `layer: center-pocket` eller `shape: rect-pocket-40-25`) → `T1 Ø6`, djup `4 mm`, `stepDown 2 mm`
   2. `Contour · Mounting Holes` (target: `layer: mounting-holes`) → `T2 Ø3`, `inside`
@@ -81,7 +81,7 @@ export interface CamOperation {
 * **`packages/cam-engine/src/pocket-2d.ts` + `pocket-2d.test.ts`**: Nivå 2 godtycklig 2.5D-fickfräsning med `clipper2-ts`, ö-detektion, `detectSemanticPocketCycle` (inkl. `slot`) och `compileCamOperations`.
 * **`packages/cam-engine/src/mill-presets.ts` + `mill-presets.test.ts`**: Zod-validerade skärdata-presets för fräsning (`DEFAULT_MILL_PRESETS`).
 * **`packages/cam-engine/src/post-sdk.ts`**: Stöd i `walkIgmDocument` för blandade 3D-pocketlager och 2D-konturlager.
-* **`apps/web`**: Per-lager bearbetning + Cutting Presets i **CAD**-fliken i [ImportCamView.tsx](../../apps/web/src/views/ImportCamView.tsx), parametriska fickor i [CadPocketPanel.tsx](../../apps/web/src/components/cad/CadPocketPanel.tsx), samt dubbelklick-slingmarkering och pocket/ignore-visualisering i [CadCanvas2D.tsx](../../apps/web/src/components/cad/CadCanvas2D.tsx).
+* **`apps/web`**: Per-lager bearbetning + Cutting Presets i **CAD**-fliken i [CadCamWorkspaceView.tsx](../../apps/web/src/views/CadCamWorkspaceView.tsx), parametriska fickor i [CadPocketPanel.tsx](../../apps/web/src/components/cad/CadPocketPanel.tsx), samt dubbelklick-slingmarkering och pocket/ignore-visualisering i [CadCanvas2D.tsx](../../apps/web/src/components/cad/CadCanvas2D.tsx).
 
 ---
 

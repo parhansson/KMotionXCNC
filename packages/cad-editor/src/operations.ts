@@ -1297,6 +1297,30 @@ export function groupSegments(
 }
 
 /**
+ * Renames a `shapeId` group within a layer (updates `shapeId` on all matching segments).
+ */
+export function renameShapeGroup(
+  doc: IgmDocument,
+  layerId: string,
+  oldShapeId: string,
+  newShapeId: string,
+): IgmDocument {
+  const trimmed = newShapeId.trim();
+  if (!trimmed || trimmed === oldShapeId) return doc;
+  let changed = false;
+  const layers = doc.layers.map((layer) => {
+    if (layer.id !== layerId) return layer;
+    const segments = layer.segments.map((seg) => {
+      if (seg.shapeId !== oldShapeId) return seg;
+      changed = true;
+      return { ...seg, shapeId: trimmed };
+    });
+    return changed ? { ...layer, segments } : layer;
+  });
+  return changed ? rebuildDoc(doc, layers) : doc;
+}
+
+/**
  * Removes `shapeId` grouping from selected segments so each segment can be edited independently.
  */
 export function ungroupSegments(

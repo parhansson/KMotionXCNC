@@ -14,7 +14,7 @@ import { UI_PROFILES, type UiProfileId } from './profiles/ui-profiles';
 import type { MachineConfigEditable } from './views/KflopConfigView';
 
 // Lazy-loaded secondary views
-const ImportCamView = lazy(() => import('./views/ImportCamView'));
+const CadCamWorkspaceView = lazy(() => import('./views/CadCamWorkspaceView'));
 const KflopConfigView = lazy(() => import('./views/KflopConfigView'));
 
 const VALID_VIEWS = new Set<AppViewId>(['cnc', 'cad', 'cam', 'kflop']);
@@ -301,7 +301,7 @@ const AppShell: React.FC = () => {
             aria-hidden={activeView !== 'cad' && activeView !== 'cam'}
           >
             <Suspense fallback={<ViewFallback />}>
-              <ImportCamView
+              <CadCamWorkspaceView
                 isActive={activeView === 'cad' || activeView === 'cam'}
                 workspaceMode={activeView === 'cam' ? 'cam' : 'cad'}
                 theme={theme}

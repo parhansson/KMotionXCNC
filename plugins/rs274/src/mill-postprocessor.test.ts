@@ -150,7 +150,7 @@ describe('MillPostProcessor', () => {
     expect(processed.executable).toBe(true);
 
     const pp = new MillPostProcessor();
-    // Omit cutZ/safeZ just like ImportCamView does when preserveExecutableZ is active for pocket layers
+    // Omit cutZ/safeZ just like CadCamWorkspaceView does when preserveExecutableZ is active for pocket layers
     const gcode = pp.generate(processed, { feedRate: 600 });
 
     // Pocket layer preserves its multi-step Z depths (-2, -4)
