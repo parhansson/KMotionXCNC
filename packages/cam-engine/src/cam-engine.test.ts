@@ -445,6 +445,24 @@ describe('@kmxcnc/cam-engine postprocessor & roundtrip', () => {
     const out = igmToGcode(parseGcodeToIgm(''), {}, 'laser', registry);
     expect(out).toContain('M100 P250 Q100');
   });
+
+  it('CAM mirrorX preserves climb/conventional contour winding direction by reversing mirrored contours', () => {
+    // CCW square: (0,0) -> (10,0) -> (10,10) -> (0,10) -> (0,0)
+    const doc = parseGcodeToIgm(
+      ['G0 X0 Y0', 'G1 X10 Y0 F400', 'G1 X10 Y10', 'G1 X0 Y10', 'G1 X0 Y0'].join('\n'),
+    );
+    const mirrored = optimizeIgm(doc, { mirrorX: true, preserveCutDirection: true });
+    const cutSegs = mirrored.layers[0]!.segments.filter((s) => s.kind !== 'rapid');
+    expect(cutSegs).toHaveLength(4);
+    // Compute signed area of mirrored contour — must stay positive (CCW) to preserve climb milling!
+    let area2 = 0;
+    for (const s of cutSegs) {
+      area2 += s.start.x * s.end.y - s.end.x * s.start.y;
+    }
+    expect(area2).toBeGreaterThan(0);
+    expect(mirrored.bounds.min.x).toBeCloseTo(-10, 5);
+    expect(mirrored.bounds.max.x).toBeCloseTo(0, 5);
+  });
 });
 
 describe('@kmxcnc/cam-engine job-schema', () => {

@@ -75,6 +75,8 @@ export interface IgmProjectCamSettings {
     translateToOrigin?: boolean;
     joinAdjacent?: boolean;
     shortestPath?: boolean;
+    mirrorX?: boolean;
+    mirrorY?: boolean;
   };
 }
 

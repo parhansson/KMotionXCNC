@@ -65,6 +65,14 @@ export const HEIDENHAIN_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
     description: 'Emit native Heidenhain RND / CHF blocks for first-class fillet and chamfer features.',
     order: 4,
   },
+  {
+    name: 'nativeMirroring',
+    label: 'Native CYCL DEF 8 Mirroring',
+    type: 'boolean',
+    defaultValue: true,
+    description: 'Emit native Heidenhain CYCL DEF 8.0 MIRRORING when CAM mirroring is active.',
+    order: 5,
+  },
 ] as const;
 
 function prepareNativeCornerLayers(
@@ -211,6 +219,15 @@ export class HeidenhainPostProcessor {
         walkedLayers.push(layer);
       }
     }
+    const nativeMirroringParam =
+      params.custom?.nativeMirroring ?? (params as Record<string, unknown>).nativeMirroring;
+    const nativeMirroringEnabled = nativeMirroringParam !== false;
+    const mirrorX = Boolean(params.custom?.mirrorX ?? (params as Record<string, unknown>).mirrorX);
+    const mirrorY = Boolean(params.custom?.mirrorY ?? (params as Record<string, unknown>).mirrorY);
+    const mirrorAxes: string[] = [];
+    if (nativeMirroringEnabled && mirrorX) mirrorAxes.push('X');
+    if (nativeMirroringEnabled && mirrorY) mirrorAxes.push('Y');
+
     const nativeCornersParam =
       params.custom?.nativeCorners ?? (params as Record<string, unknown>).nativeCorners;
     const nativeCornersEnabled = nativeCornersParam !== false;
@@ -268,6 +285,10 @@ export class HeidenhainPostProcessor {
         const hasWork = ctx.totalSegments > 0 || nativeCycleLayers.length > 0;
         if (hasWork && (paramToolNumber !== undefined || spindleSpeed !== undefined)) {
           emitToolCall(paramToolNumber ?? 0);
+        }
+        if (hasWork && mirrorAxes.length > 0) {
+          writer.writeLine('CYCL DEF 8.0 MIRRORING');
+          writer.writeLine(`CYCL DEF 8.1 ${mirrorAxes.join(' ')}`);
         }
       },
 
@@ -461,6 +482,10 @@ export class HeidenhainPostProcessor {
             }
             writer.writeLine(stripped);
           }
+        }
+        if (mirrorAxes.length > 0) {
+          writer.writeLine('CYCL DEF 8.0 MIRRORING');
+          writer.writeLine('CYCL DEF 8.1');
         }
         if (params.endCode && params.endCode.length > 0) {
           for (const line of params.endCode) {

@@ -1114,6 +1114,154 @@ export function scaleSelectionToSize(
   return scaleSegments(doc, segmentIds, sx, sy, { x: bounds.min.x, y: bounds.min.y });
 }
 
+export type MirrorAxis = 'x' | 'y' | { p1: Point2D; p2: Point2D };
+
+export interface MirrorSegmentsOptions {
+  /** Axis to reflect across: 'x' (vertical line x = pivot.x), 'y' (horizontal line y = pivot.y), or an arbitrary line { p1, p2 }. */
+  axis: MirrorAxis;
+  /** Pivot for 'x' or 'y' reflection (defaults to selection bounding-box center). */
+  pivot?: Point2D;
+  /** When true, keeps original segments and appends mirrored copies with fresh IDs (default: false). */
+  keepOriginal?: boolean;
+}
+
+/**
+ * CAD geometry mirroring of selected segments across X, Y, or an arbitrary 2D line.
+ * Reverses arc handedness (`clockwise`), reflects Bezier/Spline control points and
+ * `cornerFeature` vertices, and optionally keeps the originals as a symmetry copy.
+ */
+export function mirrorSegments(
+  doc: IgmDocument,
+  segmentIds: ReadonlySet<string>,
+  options: MirrorSegmentsOptions,
+): { doc: IgmDocument; mirroredIds: string[] } {
+  if (segmentIds.size === 0) return { doc, mirroredIds: [] };
+  const bounds = getSelectionBounds(doc, segmentIds);
+  if (bounds.empty) return { doc, mirroredIds: [] };
+
+  const pivot = options.pivot ?? {
+    x: (bounds.min.x + bounds.max.x) / 2,
+    y: (bounds.min.y + bounds.max.y) / 2,
+  };
+  const keepOriginal = Boolean(options.keepOriginal);
+
+  let reflect2D: (x: number, y: number) => Point2D;
+  if (options.axis === 'x') {
+    reflect2D = (x, y) => ({ x: 2 * pivot.x - x, y });
+  } else if (options.axis === 'y') {
+    reflect2D = (x, y) => ({ x, y: 2 * pivot.y - y });
+  } else {
+    const { p1, p2 } = options.axis;
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy);
+    if (len < EPS) return { doc, mirroredIds: [] };
+    const ux = dx / len;
+    const uy = dy / len;
+    reflect2D = (x, y) => {
+      const rx = x - p1.x;
+      const ry = y - p1.y;
+      const proj = rx * ux + ry * uy;
+      return {
+        x: p1.x + 2 * proj * ux - rx,
+        y: p1.y + 2 * proj * uy - ry,
+      };
+    };
+  }
+
+  const mirrorSegment = (seg: IgmSegment, newId?: string): IgmSegment => {
+    const s = reflect2D(seg.start.x, seg.start.y);
+    const e = reflect2D(seg.end.x, seg.end.y);
+    const idPatch = newId ? { id: newId, sourceRef: { kind: 'cad' as const, id: newId } } : {};
+
+    if (seg.type === 'line') {
+      const cf = seg.cornerFeature
+        ? (() => {
+            const c = reflect2D(seg.cornerFeature.cornerX, seg.cornerFeature.cornerY);
+            return { ...seg.cornerFeature, cornerX: c.x, cornerY: c.y };
+          })()
+        : undefined;
+      return {
+        ...seg,
+        ...idPatch,
+        start: { ...seg.start, x: s.x, y: s.y },
+        end: { ...seg.end, x: e.x, y: e.y },
+        ...(cf ? { cornerFeature: cf } : {}),
+      };
+    }
+
+    if (seg.type === 'bezier') {
+      const c1 = reflect2D(seg.cp1.x, seg.cp1.y);
+      const c2 = reflect2D(seg.cp2.x, seg.cp2.y);
+      return {
+        ...seg,
+        ...idPatch,
+        start: { ...seg.start, x: s.x, y: s.y },
+        cp1: { ...seg.cp1, x: c1.x, y: c1.y },
+        cp2: { ...seg.cp2, x: c2.x, y: c2.y },
+        end: { ...seg.end, x: e.x, y: e.y },
+      };
+    }
+
+    if (seg.type === 'spline') {
+      return {
+        ...seg,
+        ...idPatch,
+        start: { ...seg.start, x: s.x, y: s.y },
+        end: { ...seg.end, x: e.x, y: e.y },
+        controlPoints: seg.controlPoints.map((cp) => {
+          const r = reflect2D(cp.x, cp.y);
+          return { ...cp, x: r.x, y: r.y };
+        }),
+        ...(seg.knots ? { knots: [...seg.knots] } : {}),
+        ...(seg.weights ? { weights: [...seg.weights] } : {}),
+      };
+    }
+
+    const c = reflect2D(seg.center.x, seg.center.y);
+    const cf = seg.cornerFeature
+      ? (() => {
+          const rc = reflect2D(seg.cornerFeature.cornerX, seg.cornerFeature.cornerY);
+          return { ...seg.cornerFeature, cornerX: rc.x, cornerY: rc.y };
+        })()
+      : undefined;
+    return {
+      ...seg,
+      ...idPatch,
+      start: { ...seg.start, x: s.x, y: s.y },
+      end: { ...seg.end, x: e.x, y: e.y },
+      center: { ...seg.center, x: c.x, y: c.y },
+      clockwise: !seg.clockwise,
+      ...(cf ? { cornerFeature: cf } : {}),
+    };
+  };
+
+  const mirroredIds: string[] = [];
+  const layers = doc.layers.map((layer) => {
+    if (keepOriginal) {
+      const copies: IgmSegment[] = [];
+      for (const seg of layer.segments) {
+        if (!seg.id || !segmentIds.has(seg.id)) continue;
+        const id = createSegmentId('mir');
+        mirroredIds.push(id);
+        copies.push(mirrorSegment(seg, id));
+      }
+      return copies.length > 0 ? { ...layer, segments: [...layer.segments, ...copies] } : layer;
+    }
+
+    let changed = false;
+    const segments = layer.segments.map((seg) => {
+      if (!seg.id || !segmentIds.has(seg.id)) return seg;
+      changed = true;
+      mirroredIds.push(seg.id);
+      return mirrorSegment(seg);
+    });
+    return changed ? { ...layer, segments } : layer;
+  });
+
+  return { doc: rebuildDoc(doc, layers), mirroredIds };
+}
+
 export function duplicateSegments(
   doc: IgmDocument,
   segmentIds: ReadonlySet<string>,

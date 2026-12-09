@@ -38,6 +38,7 @@ export interface CadInspectorPanelProps {
   onUpdateCornerFeature?: (segmentId: string, newValue: number) => void;
   onMoveSelection: (dx: number, dy: number) => void;
   onRotateSelection: (angleDeg: number) => void;
+  onMirrorSelection?: (axis: 'x' | 'y', keepOriginal: boolean) => void;
   onScaleSelectionToSize: (widthMm?: number, heightMm?: number, uniform?: boolean) => void;
   onDuplicateSelection: () => void;
   onMoveToLayer: (targetLayerId: string) => void;
@@ -68,6 +69,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onUpdateCornerFeature,
   onMoveSelection,
   onRotateSelection,
+  onMirrorSelection,
   onScaleSelectionToSize,
   onDuplicateSelection,
   onMoveToLayer,
@@ -140,6 +142,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   const [moveDx, setMoveDx] = useState('0');
   const [moveDy, setMoveDy] = useState('0');
   const [rotDeg, setRotDeg] = useState('90');
+  const [mirrorKeepOrig, setMirrorKeepOrig] = useState(false);
 
   useEffect(() => {
     if (singleEntry && singleMetrics?.type === 'line') {
@@ -963,6 +966,40 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             Rotate
           </button>
         </div>
+
+        {onMirrorSelection && (
+          <div className="flex items-center justify-between gap-1.5">
+            <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={mirrorKeepOrig}
+                onChange={(e) => setMirrorKeepOrig(e.target.checked)}
+                className="accent-amber-500"
+              />
+              <span>Copy</span>
+            </label>
+            <div className="flex flex-1 gap-1">
+              <button
+                type="button"
+                onClick={() => onMirrorSelection('x', mirrorKeepOrig)}
+                title="Mirror horizontally (flip X)"
+                className="btn-workshop flex-1 !min-h-7 !px-2 !text-[11px]"
+              >
+                <FlipHorizontal2 className="h-3 w-3" />
+                Mirror X
+              </button>
+              <button
+                type="button"
+                onClick={() => onMirrorSelection('y', mirrorKeepOrig)}
+                title="Mirror vertically (flip Y)"
+                className="btn-workshop flex-1 !min-h-7 !px-2 !text-[11px]"
+              >
+                <FlipHorizontal2 className="h-3 w-3 rotate-90" />
+                Mirror Y
+              </button>
+            </div>
+          </div>
+        )}
 
         {doc.layers.length > 1 && (
           <label className="flex items-center justify-between gap-2 text-[11px]">

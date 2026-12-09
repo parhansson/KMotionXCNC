@@ -27,6 +27,7 @@ import {
   hitTestDocument,
   hitTestMarquee,
   mergeDocumentInto,
+  mirrorSegments,
   moveSegments,
   pointAtDistance,
   pushHistory,
@@ -368,5 +369,39 @@ describe('@kmxcnc/cad-editor', () => {
       expect(updatedChamfer.start.y).toBeCloseTo(24, 5);
       expect(updatedChamfer.end.x).toBeCloseTo(34, 5);
     }
+  });
+
+  it('mirrors CAD geometry across X, Y, and arbitrary lines with optional keepOriginal', () => {
+    const line = createLineSegment({ x: 10, y: 0 }, { x: 20, y: 10 }, 'sym');
+    const arc = createArcFrom3Points({ x: 20, y: 10 }, { x: 25, y: 5 }, { x: 20, y: 0 }, 'sym');
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'sym', [line, arc], 'Sym');
+
+    // Mirror copy across x = 0 (creates symmetric left half)
+    const { doc: mirroredDoc, mirroredIds } = mirrorSegments(
+      doc,
+      new Set([line.id!, arc.id!]),
+      { axis: 'x', pivot: { x: 0, y: 0 }, keepOriginal: true },
+    );
+    expect(mirroredIds).toHaveLength(2);
+    expect(mirroredDoc.layers[0]!.segments).toHaveLength(4);
+    const mirLine = findSegmentById(mirroredDoc, mirroredIds[0]!)!.segment;
+    expect(mirLine.start.x).toBeCloseTo(-10, 5);
+    expect(mirLine.end.x).toBeCloseTo(-20, 5);
+    const mirArc = findSegmentById(mirroredDoc, mirroredIds[1]!)!.segment;
+    expect(mirArc.type).toBe('arc');
+    if (mirArc.type === 'arc' && arc.type === 'arc') {
+      expect(mirArc.clockwise).toBe(!arc.clockwise);
+    }
+
+    // In-place mirror across y = x diagonal line
+    const { doc: diagDoc } = mirrorSegments(doc, new Set([line.id!]), {
+      axis: { p1: { x: 0, y: 0 }, p2: { x: 10, y: 10 } },
+      keepOriginal: false,
+    });
+    const diagLine = findSegmentById(diagDoc, line.id!)!.segment;
+    expect(diagLine.start.x).toBeCloseTo(0, 5);
+    expect(diagLine.start.y).toBeCloseTo(10, 5);
+    expect(diagLine.end.x).toBeCloseTo(10, 5);
+    expect(diagLine.end.y).toBeCloseTo(20, 5);
   });
 });

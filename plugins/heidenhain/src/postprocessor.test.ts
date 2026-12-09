@@ -79,7 +79,13 @@ describe('HeidenhainPostProcessor', () => {
     expect(pp.paramsSchema).toBe(HEIDENHAIN_POSTPROCESSOR_FIELDS);
 
     const fieldNames = HEIDENHAIN_POSTPROCESSOR_FIELDS.map((f) => f.name);
-    expect(fieldNames).toEqual(['controllerFlavour', 'toolNumber', 'unit', 'nativeCorners']);
+    expect(fieldNames).toEqual([
+      'controllerFlavour',
+      'toolNumber',
+      'unit',
+      'nativeCorners',
+      'nativeMirroring',
+    ]);
   });
 
   it('posts CAD/SVG geometry IGM with multipass, safeZ, cutZ, lines & arcs and round-trips through parser+evaluator', () => {
@@ -615,5 +621,21 @@ describe('HeidenhainPostProcessor', () => {
     expect(loweredCode).not.toContain('RND ');
     expect(loweredCode).not.toContain('CHF ');
     expect(loweredCode).toContain('CC X+45 Y+5');
+  });
+
+  it('emits native CYCL DEF 8.0 MIRRORING when CAM mirroring is enabled', () => {
+    const doc = makeCadGeometryDoc();
+    const pp = new HeidenhainPostProcessor();
+    const code = pp.generate(doc, {
+      feedRate: 500,
+      cutZ: -2,
+      safeZ: 5,
+      custom: { mirrorX: true, mirrorY: false },
+    });
+    expect(code).toContain('CYCL DEF 8.0 MIRRORING');
+    expect(code).toContain('CYCL DEF 8.1 X');
+    // Cancels mirroring cleanly before END PGM
+    expect(code).toMatch(/CYCL DEF 8\.1\n\d+ END PGM/);
+    expect(parseHeidenhainToAst(code).warnings).toHaveLength(0);
   });
 });

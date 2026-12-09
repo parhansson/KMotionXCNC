@@ -66,6 +66,7 @@ import {
   duplicateSegments,
   filletCorner,
   mergeDocumentInto,
+  mirrorSegments,
   moveSegments,
   moveSegmentsToLayer,
   pushHistory,
@@ -421,6 +422,8 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
   const [translateToOrigin, setTranslateToOrigin] = useState(false);
   const [joinAdjacent, setJoinAdjacent] = useState(true);
   const [shortestPath, setShortestPath] = useState(true);
+  const [camMirrorX, setCamMirrorX] = useState(false);
+  const [camMirrorY, setCamMirrorY] = useState(false);
   const [selectedPostId, setSelectedPostId] = useState<string>('mill');
   const [preserveExecutableZ, setPreserveExecutableZ] = useState(true);
   const [postParamsById, setPostParamsById] = useState<
@@ -476,6 +479,12 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
             if (project.cam.optimize.shortestPath !== undefined) {
               setShortestPath(project.cam.optimize.shortestPath);
             }
+            if (project.cam.optimize.mirrorX !== undefined) {
+              setCamMirrorX(project.cam.optimize.mirrorX);
+            }
+            if (project.cam.optimize.mirrorY !== undefined) {
+              setCamMirrorY(project.cam.optimize.mirrorY);
+            }
           }
         }
         if (ui?.sidebarTab) {
@@ -513,6 +522,8 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           translateToOrigin,
           joinAdjacent,
           shortestPath,
+          mirrorX: camMirrorX,
+          mirrorY: camMirrorY,
         },
       },
       ui: {
@@ -564,6 +575,8 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     translateToOrigin,
     joinAdjacent,
     shortestPath,
+    camMirrorX,
+    camMirrorY,
     sidebarTab,
     viewportMode,
     activeLayerId,
@@ -647,6 +660,8 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
           translateToOrigin,
           joinAdjacent,
           shortestPath,
+          mirrorX: camMirrorX,
+          mirrorY: camMirrorY,
         },
       },
     });
@@ -1137,11 +1152,20 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
     optimizedIgm: IgmDocument;
     warningsByOpId: Record<string, string[]>;
   }>(() => {
+    const useNativeHeidenhainMirror =
+      selectedPost?.dialect === 'heidenhain' &&
+      activePostParams.nativeMirroring !== false &&
+      (camMirrorX || camMirrorY);
+    const applyCamMirrorX = camMirrorX && !useNativeHeidenhainMirror;
+    const applyCamMirrorY = camMirrorY && !useNativeHeidenhainMirror;
+
     if (operations.length === 0) {
       return {
         optimizedIgm: optimizeIgm(workingIgm, {
           filterVisibleLayers: true,
           scale: 1,
+          mirrorX: applyCamMirrorX,
+          mirrorY: applyCamMirrorY,
           translateToOrigin,
           removeSingularities: true,
           joinAdjacent,
@@ -1151,10 +1175,12 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       };
     }
 
-    // Apply origin translation first, then compile ordered CAM operations
+    // Apply mirroring & origin translation first, then compile ordered CAM operations
     const positioned = optimizeIgm(workingIgm, {
       filterVisibleLayers: true,
       scale: 1,
+      mirrorX: applyCamMirrorX,
+      mirrorY: applyCamMirrorY,
       translateToOrigin,
       removeSingularities: true,
       joinAdjacent: false,
@@ -1165,14 +1191,30 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
       optimizedIgm: res.document,
       warningsByOpId: res.warningsByOpId,
     };
-  }, [workingIgm, operations, jobDefaults, translateToOrigin, joinAdjacent, shortestPath]);
+  }, [
+    workingIgm,
+    operations,
+    jobDefaults,
+    translateToOrigin,
+    joinAdjacent,
+    shortestPath,
+    camMirrorX,
+    camMirrorY,
+    selectedPost?.dialect,
+    activePostParams.nativeMirroring,
+  ]);
 
   const generatedCode = useMemo(() => {
     if (!selectedPost) return '';
     const hasAnySeg = optimizedIgm.layers.some((l) => l.segments.length > 0);
     if (!hasAnySeg) return '';
 
-    const params: Record<string, unknown> = { ...activePostParams };
+    const params: Record<string, unknown> = {
+      ...activePostParams,
+      ...(selectedPost.dialect === 'heidenhain' && (camMirrorX || camMirrorY)
+        ? { mirrorX: camMirrorX, mirrorY: camMirrorY }
+        : {}),
+    };
     if (isLaserPost) {
       const overrides: Record<string, LaserLayerOverride> = {};
       for (const [layerId, presetId] of Object.entries(layerPresetIds)) {
@@ -1704,6 +1746,13 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                 }
                 onMoveSelection={(dx, dy) => commitDoc(moveSegments(workingIgm, selectedIds, dx, dy))}
                 onRotateSelection={(deg) => commitDoc(rotateSegments(workingIgm, selectedIds, deg))}
+                onMirrorSelection={(axis, keepOriginal) => {
+                  const res = mirrorSegments(workingIgm, selectedIds, { axis, keepOriginal });
+                  commitDoc(res.doc);
+                  if (res.mirroredIds.length > 0) {
+                    setSelectedIds(new Set(res.mirroredIds));
+                  }
+                }}
                 onScaleSelectionToSize={(w, h, u) =>
                   commitDoc(scaleSelectionToSize(workingIgm, selectedIds, w, h, u))
                 }
@@ -1875,6 +1924,24 @@ export const ImportCamView: React.FC<ImportCamViewProps> = ({
                       className="accent-amber-500"
                     />
                     <span>Shortest Path</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1" title="CAM Mirror X (flips X on output)">
+                    <input
+                      type="checkbox"
+                      checked={camMirrorX}
+                      onChange={(e) => setCamMirrorX(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    <span>CAM Mirror X</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1" title="CAM Mirror Y (flips Y on output)">
+                    <input
+                      type="checkbox"
+                      checked={camMirrorY}
+                      onChange={(e) => setCamMirrorY(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    <span>CAM Mirror Y</span>
                   </label>
                 </div>
               </section>

@@ -17,6 +17,16 @@ export interface OptimizeOptions {
   includeLayerIds?: string[];
   /** Scale factor (uniform number or per-axis { x, y, z }). */
   scale?: number | { x?: number; y?: number; z?: number };
+  /** CAM mirroring across Y axis (negates X). */
+  mirrorX?: boolean;
+  /** CAM mirroring across X axis (negates Y). */
+  mirrorY?: boolean;
+  /**
+   * When mirroring an odd number of axes (`mirrorX !== mirrorY`), automatically
+   * reverses contour traversal order so climb vs. conventional milling and G41/G42
+   * cut side are preserved (default: true).
+   */
+  preserveCutDirection?: boolean;
   /** Rotation around Z axis in degrees (CCW). */
   rotateDeg?: number;
   /** Translate bounding box min to origin (0,0) or per-axis. */
@@ -83,7 +93,14 @@ function transformSegment(
   const end = transformPoint(seg.end, sx, sy, sz, cosR, sinR, dx, dy, dz);
 
   if (seg.type === 'line') {
-    return { ...seg, start, end };
+    const cf = seg.cornerFeature
+      ? {
+          ...seg.cornerFeature,
+          cornerX: seg.cornerFeature.cornerX * sx * cosR - seg.cornerFeature.cornerY * sy * sinR + dx,
+          cornerY: seg.cornerFeature.cornerX * sx * sinR + seg.cornerFeature.cornerY * sy * cosR + dy,
+        }
+      : undefined;
+    return { ...seg, start, end, ...(cf ? { cornerFeature: cf } : {}) };
   }
 
   if (seg.type === 'bezier') {
@@ -134,12 +151,20 @@ function transformSegment(
 
   // Flip arc direction if mirrored (odd number of negative scales in XY)
   const flipped = sx * sy < 0;
+  const cf = seg.cornerFeature
+    ? {
+        ...seg.cornerFeature,
+        cornerX: seg.cornerFeature.cornerX * sx * cosR - seg.cornerFeature.cornerY * sy * sinR + dx,
+        cornerY: seg.cornerFeature.cornerX * sx * sinR + seg.cornerFeature.cornerY * sy * cosR + dy,
+      }
+    : undefined;
   return {
     ...seg,
     start,
     end,
     center,
     clockwise: flipped ? !seg.clockwise : seg.clockwise,
+    ...(cf ? { cornerFeature: cf } : {}),
   };
 }
 
@@ -363,21 +388,59 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
       }),
     }));
 
-  // 2. Scale & Rotate
-  const sx = typeof options.scale === 'number' ? options.scale : (options.scale?.x ?? 1);
-  const sy = typeof options.scale === 'number' ? options.scale : (options.scale?.y ?? 1);
+  // 2. Scale, Mirror & Rotate
+  const rawSx = typeof options.scale === 'number' ? options.scale : (options.scale?.x ?? 1);
+  const rawSy = typeof options.scale === 'number' ? options.scale : (options.scale?.y ?? 1);
+  const sx = rawSx * (options.mirrorX ? -1 : 1);
+  const sy = rawSy * (options.mirrorY ? -1 : 1);
   const sz = typeof options.scale === 'number' ? options.scale : (options.scale?.z ?? 1);
   const rad = ((options.rotateDeg ?? 0) * Math.PI) / 180;
   const cosR = Math.cos(rad);
   const sinR = Math.sin(rad);
 
   const needsScaleOrRotate = sx !== 1 || sy !== 1 || sz !== 1 || rad !== 0;
+  const mirroredOddAxes = sx * sy < 0;
+  const preserveCutDirection = options.preserveCutDirection !== false;
+  const contourTol = options.contourToleranceMm ?? 1e-3;
+
   if (needsScaleOrRotate) {
     layers = layers.map((l) => {
       const { semanticCycle: _drop, ...rest } = l;
+      let nextSegs = l.segments.map((s) => transformSegment(s, sx, sy, sz, cosR, sinR, 0, 0, 0));
+
+      // Preserve climb/conventional milling and G41/G42 side on odd-axis reflection
+      if (mirroredOddAxes && preserveCutDirection && nextSegs.length > 0) {
+        const reversed: IgmSegment[] = [];
+        let chain: IgmSegment[] = [nextSegs[0]!];
+        for (let i = 1; i < nextSegs.length; i++) {
+          const prev = chain[chain.length - 1]!;
+          const curr = nextSegs[i]!;
+          if (curr.kind !== 'rapid' && prev.kind !== 'rapid' && dist3D(prev.end, curr.start) <= contourTol) {
+            chain.push(curr);
+          } else {
+            if (chain[0]!.kind === 'rapid') {
+              reversed.push(...chain);
+            } else {
+              for (let k = chain.length - 1; k >= 0; k--) {
+                reversed.push(reverseSegment(chain[k]!));
+              }
+            }
+            chain = [curr];
+          }
+        }
+        if (chain[0]!.kind === 'rapid') {
+          reversed.push(...chain);
+        } else {
+          for (let k = chain.length - 1; k >= 0; k--) {
+            reversed.push(reverseSegment(chain[k]!));
+          }
+        }
+        nextSegs = reversed;
+      }
+
       return {
         ...rest,
-        segments: l.segments.map((s) => transformSegment(s, sx, sy, sz, cosR, sinR, 0, 0, 0)),
+        segments: nextSegs,
       };
     });
   }
