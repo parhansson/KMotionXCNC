@@ -124,6 +124,12 @@ describe('@kmxcnc/cad-editor', () => {
 
     const marquee = hitTestMarquee(doc, { x: 14, y: 4 }, { x: 26, y: 16 });
     expect(marquee).toContain(circle.id);
+    // Window (L->R) excludes rect edges that extend outside the marquee
+    expect(marquee).not.toContain(rectSegs[0]!.id);
+    // Crossing (R->L) includes partially overlapping rect edges
+    const crossing = hitTestMarquee(doc, { x: 26, y: 16 }, { x: 14, y: -1 });
+    expect(crossing).toContain(circle.id);
+    expect(crossing).toContain(rectSegs[0]!.id);
 
     // Double-click loop select on one edge of rectangle selects all 4 edges (and not the separate circle)
     const connected = findConnectedContourIds(doc, rectSegs[0]!.id!);

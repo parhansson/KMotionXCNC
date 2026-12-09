@@ -1697,7 +1697,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       );
     }
 
-    // 6. Marquee box
+    // 6. Marquee box (Left->Right: blue solid Window; Right->Left: green dashed Crossing)
     if (marqueeBox) {
       const s1 = worldToScreen(marqueeBox.start);
       const s2 = worldToScreen(marqueeBox.current);
@@ -1705,11 +1705,15 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       const y = Math.min(s1.y, s2.y);
       const w = Math.abs(s2.x - s1.x);
       const h = Math.abs(s2.y - s1.y);
-      ctx.fillStyle = 'rgba(56,189,248,0.14)';
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1;
+      const isCrossing = marqueeBox.current.x < marqueeBox.start.x;
+      ctx.save();
+      ctx.fillStyle = isCrossing ? 'rgba(52,211,153,0.14)' : 'rgba(56,189,248,0.14)';
+      ctx.strokeStyle = isCrossing ? '#34d399' : '#38bdf8';
+      ctx.lineWidth = 1.25;
+      if (isCrossing) ctx.setLineDash([5, 4]);
       ctx.fillRect(x, y, w, h);
       ctx.strokeRect(x, y, w, h);
+      ctx.restore();
     }
 
     // 7. Snap marker (hidden in CAM select mode where snapping is unused)

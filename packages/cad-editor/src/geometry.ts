@@ -13,6 +13,7 @@ import {
   type LineSegment,
   type SplineSegment,
 } from '@kmxcnc/igm';
+import { intersectLineLine } from './intersections';
 import type {
   ArcMetrics,
   CurveMetrics,
@@ -185,27 +186,94 @@ export function hitTestDocument(
   return best;
 }
 
+export type MarqueeMode = 'window' | 'crossing';
+
+function lineIntersectsBox(
+  a: Point2D,
+  b: Point2D,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  const inside = (p: Point2D) =>
+    p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+  if (inside(a) || inside(b)) return true;
+
+  const tl = { x: minX, y: maxY };
+  const tr = { x: maxX, y: maxY };
+  const br = { x: maxX, y: minY };
+  const bl = { x: minX, y: minY };
+  return (
+    intersectLineLine(a, b, bl, br).length > 0 ||
+    intersectLineLine(a, b, br, tr).length > 0 ||
+    intersectLineLine(a, b, tr, tl).length > 0 ||
+    intersectLineLine(a, b, tl, bl).length > 0
+  );
+}
+
+/**
+ * CAD marquee hit-test supporting both Window (left-to-right: completely enclosed)
+ * and Crossing (right-to-left: intersecting or enclosed) selection modes,
+ * respecting `shapeId` object groups.
+ */
 export function hitTestMarquee(
   doc: IgmDocument,
   p1: Point2D,
   p2: Point2D,
+  mode?: MarqueeMode,
 ): string[] {
+  const effectiveMode: MarqueeMode = mode ?? (p2.x < p1.x ? 'crossing' : 'window');
   const minX = Math.min(p1.x, p2.x);
   const maxX = Math.max(p1.x, p2.x);
   const minY = Math.min(p1.y, p2.y);
   const maxY = Math.max(p1.y, p2.y);
 
+  const isSegEnclosed = (seg: IgmSegment): boolean => {
+    const b = computeSegmentBounds(seg);
+    if (b.empty) return false;
+    return b.min.x >= minX && b.max.x <= maxX && b.min.y >= minY && b.max.y <= maxY;
+  };
+
+  const isSegCrossing = (seg: IgmSegment): boolean => {
+    const b = computeSegmentBounds(seg);
+    if (b.empty) return false;
+    if (b.max.x < minX || b.min.x > maxX || b.max.y < minY || b.min.y > maxY) {
+      return false;
+    }
+    if (seg.type === 'line') {
+      return lineIntersectsBox(seg.start, seg.end, minX, minY, maxX, maxY);
+    }
+    return true;
+  };
+
   const ids: string[] = [];
   for (const layer of doc.layers) {
     if (!layer.visible) continue;
+
+    // Partition segments into ungrouped vs grouped by shapeId
+    const groups = new Map<string, IgmSegment[]>();
     for (const seg of layer.segments) {
       if (!seg.id) continue;
-      const b = computeSegmentBounds(seg);
-      if (b.empty) continue;
-      const overlaps =
-        b.max.x >= minX && b.min.x <= maxX && b.max.y >= minY && b.min.y <= maxY;
-      if (overlaps) {
-        ids.push(seg.id);
+      if (seg.shapeId) {
+        const list = groups.get(seg.shapeId) ?? [];
+        list.push(seg);
+        groups.set(seg.shapeId, list);
+      } else {
+        const hit = effectiveMode === 'window' ? isSegEnclosed(seg) : isSegCrossing(seg);
+        if (hit) ids.push(seg.id);
+      }
+    }
+
+    for (const segs of groups.values()) {
+      const hit =
+        effectiveMode === 'window'
+          ? segs.every(isSegEnclosed)
+          : segs.some(isSegCrossing);
+      if (hit) {
+        for (const s of segs) {
+          if (s.id) ids.push(s.id);
+        }
       }
     }
   }
