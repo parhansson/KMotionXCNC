@@ -212,7 +212,7 @@ export type IgmSegment = LineSegment | ArcSegment | BezierSegment | SplineSegmen
 
 export type IgmParametricShape =
   | {
-      kind: 'rect_pocket';
+      kind: 'rect';
       centerX: number;
       centerY: number;
       lengthX: number;
@@ -220,7 +220,7 @@ export type IgmParametricShape =
       cornerRadius: number;
     }
   | {
-      kind: 'circ_pocket';
+      kind: 'circle';
       centerX: number;
       centerY: number;
       diameter: number;
@@ -232,6 +232,19 @@ export type IgmParametricShape =
       length: number;
       width: number;
       angleDeg: number;
+    }
+  | {
+      kind: 'polygon';
+      centerX: number;
+      centerY: number;
+      /** Number of sides (>= 3, e.g. 5 = pentagon, 6 = hexagon, 8 = octagon). */
+      sides: number;
+      /** Circumradius (center to vertex, mm). Flat-to-flat = 2 * radius * cos(pi / sides). */
+      radius: number;
+      /** Rotation angle of the first vertex in degrees. */
+      angleDeg: number;
+      /** Corner fillet radius applied to all vertices (0 = sharp corners). */
+      cornerRadius: number;
     };
 
 export interface IgmShapeObject {

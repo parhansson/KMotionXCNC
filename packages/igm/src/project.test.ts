@@ -52,9 +52,9 @@ describe('IGM project serialization & segment IDs', () => {
       shapes: [
         {
           id: 'shape-1',
-          name: 'Rect Pocket 40×25',
+          name: 'Rect 40×25',
           shape: {
-            kind: 'rect_pocket',
+            kind: 'rect',
             centerX: 50,
             centerY: 40,
             lengthX: 40,
@@ -106,7 +106,7 @@ describe('IGM project serialization & segment IDs', () => {
     expect(loaded.document.layers[0]!.segments[0]!.shapeId).toBe('shape-1');
     expect(loaded.document.layers[0]!.shapes).toHaveLength(1);
     expect(loaded.document.layers[0]!.shapes![0]!.shape).toEqual({
-      kind: 'rect_pocket',
+      kind: 'rect',
       centerX: 50,
       centerY: 40,
       lengthX: 40,

@@ -9,6 +9,7 @@ import {
   Crosshair,
   Grid3x3,
   Hand,
+  Hexagon,
   Maximize2,
   Minus,
   MousePointer2,
@@ -30,6 +31,7 @@ import {
   type BezierSegment,
   type CamOperation,
   type IgmDocument,
+  type IgmParametricShape,
   type IgmSegment,
   type SplineSegment,
 } from '@kmxcnc/igm';
@@ -103,6 +105,8 @@ export interface CadCanvas2DProps {
   onRedo: () => void;
   onSelectIds: (ids: Set<string>) => void;
   onAddSegments: (segments: IgmSegment[]) => void;
+  /** Optional handler for creating first-class parametric 2D shapes (e.g. from the R Rect tool). */
+  onAddParametricShape?: (shape: IgmParametricShape) => void;
   onMoveSelection: (dx: number, dy: number) => void;
   onSetBezierPoint?: (segmentId: string, handle: BezierHandleKey, point: Point2D) => void;
   onSetSplineControlPoint?: (segmentId: string, index: number, point: Point2D) => void;
@@ -137,6 +141,7 @@ const DRAW_TOOLS: Array<{
   { id: 'spline', label: 'Spline', shortcut: 'S', icon: Activity },
   { id: 'circle', label: 'Circle', shortcut: 'C', icon: Circle },
   { id: 'rect', label: 'Rect', shortcut: 'R', icon: Square },
+  { id: 'polygon', label: 'Polygon', shortcut: 'G', icon: Hexagon },
   { id: 'fillet', label: 'Fillet', shortcut: 'F', icon: CornerUpRight },
   { id: 'chamfer', label: 'Chamfer', shortcut: 'K', icon: Slash },
   { id: 'trim', label: 'Trim', shortcut: 'T', icon: Scissors },
@@ -211,6 +216,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   onRedo,
   onSelectIds,
   onAddSegments,
+  onAddParametricShape,
   onMoveSelection,
   onSetBezierPoint,
   onSetSplineControlPoint,
@@ -248,6 +254,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   const [cornerFirstSegId, setCornerFirstSegId] = useState<string | null>(null);
   const [filletRadius, setFilletRadius] = useState(5);
   const [chamferSize, setChamferSize] = useState(3);
+  const [polygonSides, setPolygonSides] = useState(6);
   const [measurePts, setMeasurePts] = useState<[Point2D, Point2D] | null>(null);
   const [cursorWorld, setCursorWorld] = useState<Point2D>({ x: 0, y: 0 });
   const [activeSnap, setActiveSnap] = useState<SnapResult>({ point: { x: 0, y: 0 }, kind: 'none' });
@@ -761,10 +768,49 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       if (draftPoints.length === 0) {
         setDraftPoints([pt]);
       } else {
-        const segs = createRectSegments(draftPoints[0]!, pt, activeLayerId);
-        if (segs.length > 0) {
-          onAddSegments(segs);
-          onSelectIds(new Set(segs.map((s) => s.id!)));
+        const p0 = draftPoints[0]!;
+        const lengthX = Math.abs(pt.x - p0.x);
+        const widthY = Math.abs(pt.y - p0.y);
+        if (lengthX > 1e-4 && widthY > 1e-4) {
+          if (onAddParametricShape) {
+            onAddParametricShape({
+              kind: 'rect',
+              centerX: (p0.x + pt.x) / 2,
+              centerY: (p0.y + pt.y) / 2,
+              lengthX: Math.round(lengthX * 1000) / 1000,
+              widthY: Math.round(widthY * 1000) / 1000,
+              cornerRadius: 0,
+            });
+          } else {
+            const segs = createRectSegments(p0, pt, activeLayerId);
+            if (segs.length > 0) {
+              onAddSegments(segs);
+              onSelectIds(new Set(segs.map((s) => s.id!)));
+            }
+          }
+        }
+        setDraftPoints([]);
+      }
+      return;
+    }
+
+    if (tool === 'polygon') {
+      if (draftPoints.length === 0) {
+        setDraftPoints([pt]);
+      } else {
+        const c = draftPoints[0]!;
+        const r = Math.hypot(pt.x - c.x, pt.y - c.y);
+        if (r > 1e-4 && onAddParametricShape) {
+          const angleDeg = Math.round(((Math.atan2(pt.y - c.y, pt.x - c.x) * 180) / Math.PI) * 100) / 100;
+          onAddParametricShape({
+            kind: 'polygon',
+            centerX: c.x,
+            centerY: c.y,
+            sides: Math.max(3, Math.round(polygonSides)),
+            radius: Math.round(r * 1000) / 1000,
+            angleDeg,
+            cornerRadius: 0,
+          });
         }
         setDraftPoints([]);
       }
@@ -1528,6 +1574,38 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           '#0f172a',
           '#38bdf8',
         );
+      } else if (tool === 'polygon') {
+        const c = draftPoints[0]!;
+        const p2 = activeSnap.point;
+        const r = Math.hypot(p2.x - c.x, p2.y - c.y);
+        if (r > 1e-4) {
+          const n = Math.max(3, Math.round(polygonSides));
+          const baseRad = Math.atan2(p2.y - c.y, p2.x - c.x);
+          const step = (Math.PI * 2) / n;
+          ctx.save();
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1.75;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          for (let i = 0; i <= n; i++) {
+            const a = baseRad + i * step;
+            const sp = worldToScreen({ x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) });
+            if (i === 0) ctx.moveTo(sp.x, sp.y);
+            else ctx.lineTo(sp.x, sp.y);
+          }
+          ctx.stroke();
+          ctx.restore();
+          const sc = worldToScreen(c);
+          const af = 2 * r * Math.cos(Math.PI / n);
+          drawBadge(
+            ctx,
+            `${n}-gon · R ${r.toFixed(2)} · AF ${af.toFixed(2)} mm`,
+            sc.x,
+            sc.y - 14,
+            '#0f172a',
+            '#38bdf8',
+          );
+        }
       } else if (tool === 'arc') {
         if (draftPoints.length === 1) {
           const s1 = worldToScreen(draftPoints[0]!);
@@ -1772,6 +1850,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     draftPoints,
     activeSnap,
     tool,
+    polygonSides,
     typedLength,
     activeLayerId,
     measurePts,
@@ -1799,7 +1878,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             ? 'Click center → radius (or type radius + Enter)'
             : tool === 'rect'
               ? 'Click opposite corners'
-              : tool === 'measure'
+              : tool === 'polygon'
+                ? `Click center → vertex (${polygonSides} sides)`
+                : tool === 'measure'
                 ? 'Click point A → point B to measure'
                 : tool === 'pan'
                   ? 'Drag to pan; scroll or pinch to zoom'
@@ -1840,6 +1921,24 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         <div ref={toolbarMenuRef} className="flex flex-wrap items-center gap-1">
           {(isCamMode ? DRAW_TOOLS.filter((t) => t.id === 'select') : DRAW_TOOLS).map(
             renderToolButton,
+          )}
+
+          {!isCamMode && tool === 'polygon' && (
+            <label className="ml-1 flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-200">
+              <span>Sides</span>
+              <input
+                type="number"
+                step={1}
+                min={3}
+                max={64}
+                value={polygonSides}
+                onChange={(e) => {
+                  const v = Math.round(Number(e.target.value));
+                  if (Number.isFinite(v) && v >= 3 && v <= 64) setPolygonSides(v);
+                }}
+                className="w-12 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0 text-right font-mono-tabular text-[11px] text-[var(--text-primary)]"
+              />
+            </label>
           )}
 
           {!isCamMode && (tool === 'fillet' || tool === 'chamfer') && (

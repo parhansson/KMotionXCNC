@@ -2,6 +2,8 @@
 
 KMotionXCNC is a modular, browser-based CNC control, CAM, 3D toolpath visualization, and diagnostics Progressive Web App (PWA) for [KMotionX](https://github.com/parhansson/KMotionX) (Dynomotion KFLOP/Kogna controllers) on macOS and Linux.
 
+**Try it online (no hardware required):** [https://parhansson.github.io/KMotionXCNC/](https://parhansson.github.io/KMotionXCNC/) — runs directly in your browser with the built-in 8-axis simulator, 2D CAD/CAM workbench, and 3D cut simulation.
+
 ![KMotionXCNC interface](doc/images/main.png)
 
 ## Quick start

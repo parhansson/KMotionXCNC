@@ -14,6 +14,7 @@ export type CadToolId =
   | 'spline'
   | 'circle'
   | 'rect'
+  | 'polygon'
   | 'fillet'
   | 'chamfer'
   | 'trim'

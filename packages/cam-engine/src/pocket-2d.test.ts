@@ -300,7 +300,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     });
     expect(rectDoc.executable).toBe(false);
     const rectShapeId = rectDoc.layers[0]!.shapes![0]!.id;
-    expect(rectDoc.layers[0]!.shapes![0]!.shape.kind).toBe('rect_pocket');
+    expect(rectDoc.layers[0]!.shapes![0]!.shape.kind).toBe('rect');
     expect(rectDoc.layers[0]!.segments).toHaveLength(8); // 4 lines + 4 corner arcs
 
     const circDoc = buildEditablePocketDocument({
@@ -309,7 +309,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       diameter: 30,
     });
     const circShapeId = circDoc.layers[0]!.shapes![0]!.id;
-    expect(circDoc.layers[0]!.shapes![0]!.shape.kind).toBe('circ_pocket');
+    expect(circDoc.layers[0]!.shapes![0]!.shape.kind).toBe('circle');
     expect(circDoc.layers[0]!.segments).toHaveLength(1);
 
     const slotSegs = buildParametricPocketContour(
@@ -370,6 +370,33 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       expect(sLayer.semanticCycle.length.type === 'number' && sLayer.semanticCycle.length.value).toBeCloseTo(35, 3);
       expect(sLayer.semanticCycle.width.type === 'number' && sLayer.semanticCycle.width.value).toBeCloseTo(12, 3);
       expect(sLayer.semanticCycle.angleDeg?.type === 'number' && sLayer.semanticCycle.angleDeg.value).toBeCloseTo(30, 3);
+    }
+  });
+
+  it('builds sharp and rounded parametric polygon contours (hexagon, octagon)', () => {
+    const sharpHex = buildParametricPocketContour(
+      { kind: 'polygon', centerX: 50, centerY: 40, sides: 6, radius: 20, angleDeg: 0, cornerRadius: 0 },
+      'poly',
+    );
+    expect(sharpHex).toHaveLength(6);
+    expect(sharpHex.every((s) => s.type === 'line')).toBe(true);
+    // Closed loop: last end meets first start
+    expect(sharpHex[5]!.end.x).toBeCloseTo(sharpHex[0]!.start.x, 5);
+    expect(sharpHex[5]!.end.y).toBeCloseTo(sharpHex[0]!.start.y, 5);
+
+    const roundedOct = buildParametricPocketContour(
+      { kind: 'polygon', centerX: 0, centerY: 0, sides: 8, radius: 25, angleDeg: 22.5, cornerRadius: 3 },
+      'poly',
+    );
+    expect(roundedOct).toHaveLength(16); // 8 lines + 8 corner arcs
+    expect(roundedOct.filter((s) => s.type === 'line')).toHaveLength(8);
+    expect(roundedOct.filter((s) => s.type === 'arc')).toHaveLength(8);
+    // Continuous closed loop
+    for (let i = 0; i < roundedOct.length; i++) {
+      const a = roundedOct[i]!;
+      const b = roundedOct[(i + 1) % roundedOct.length]!;
+      expect(a.end.x).toBeCloseTo(b.start.x, 4);
+      expect(a.end.y).toBeCloseTo(b.start.y, 4);
     }
   });
 });

@@ -35,7 +35,7 @@ Segment kan valfritt tillhöra ett namngivet objekt via `shapeId`:
 export interface IgmShapeObject {
   id: string;
   name: string;
-  shape: IgmParametricShape; // 'rect_pocket' | 'circ_pocket' | 'slot'
+  shape: IgmParametricShape; // 'rect' | 'circle' | 'slot'
 }
 
 export interface IgmLayer {

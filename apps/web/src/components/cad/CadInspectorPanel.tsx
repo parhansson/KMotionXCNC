@@ -187,11 +187,13 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
         <div className="flex items-center justify-between gap-1.5">
           <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-cyan-300">
             <Box className="h-3.5 w-3.5" />
-            {shape.kind === 'rect_pocket'
+            {shape.kind === 'rect'
               ? 'Editable Rect Shape'
-              : shape.kind === 'circ_pocket'
+              : shape.kind === 'circle'
                 ? 'Editable Circle Shape'
-                : 'Editable Slot Shape'}
+                : shape.kind === 'polygon'
+                  ? 'Editable Polygon Shape'
+                  : 'Editable Slot Shape'}
           </span>
           <div className="flex items-center gap-1">
             {onSelectShapeSegments && !allShapeSelected && (
@@ -245,7 +247,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             />
           </label>
 
-          {shape.kind === 'rect_pocket' && (
+          {shape.kind === 'rect' && (
             <>
               <label className="flex flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-secondary)]">Length X (mm)</span>
@@ -310,7 +312,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             </>
           )}
 
-          {shape.kind === 'circ_pocket' && (
+          {shape.kind === 'circle' && (
             <label className="col-span-2 flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--text-secondary)]">Diameter (mm)</span>
               <input
@@ -326,6 +328,135 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
               />
             </label>
           )}
+
+          {shape.kind === 'polygon' && (() => {
+            const n = Math.max(3, Math.round(shape.sides));
+            const cosHalf = Math.cos(Math.PI / n);
+            const flatToFlat = 2 * shape.radius * cosHalf;
+            const maxCr = shape.radius * cosHalf;
+            return (
+              <>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)]">Sides</span>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      step={1}
+                      min={3}
+                      max={64}
+                      value={n}
+                      onChange={(e) => {
+                        const v = Math.round(Number(e.target.value));
+                        if (Number.isFinite(v) && v >= 3 && v <= 64) {
+                          const nextMaxCr = shape.radius * Math.cos(Math.PI / v);
+                          update({
+                            ...shape,
+                            sides: v,
+                            cornerRadius: Math.min(shape.cornerRadius, nextMaxCr),
+                          });
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                    />
+                    {[5, 6, 8].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          const nextMaxCr = shape.radius * Math.cos(Math.PI / preset);
+                          update({
+                            ...shape,
+                            sides: preset,
+                            cornerRadius: Math.min(shape.cornerRadius, nextMaxCr),
+                          });
+                        }}
+                        className={`rounded px-1 py-0.5 font-mono text-[10px] ${
+                          n === preset
+                            ? 'bg-cyan-500/30 text-cyan-200'
+                            : 'bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)]">Angle (°)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={Number(shape.angleDeg.toFixed(2))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v)) update({ ...shape, angleDeg: v });
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)]">Radius (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    value={Number(shape.radius.toFixed(3))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v > 0.05) {
+                        const nextMaxCr = v * cosHalf;
+                        update({
+                          ...shape,
+                          radius: v,
+                          cornerRadius: Math.min(shape.cornerRadius, nextMaxCr),
+                        });
+                      }
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)]">Flat-to-Flat (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0.1}
+                    value={Number(flatToFlat.toFixed(3))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v > 0.05) {
+                        const nextR = v / (2 * cosHalf);
+                        const nextMaxCr = nextR * cosHalf;
+                        update({
+                          ...shape,
+                          radius: nextR,
+                          cornerRadius: Math.min(shape.cornerRadius, nextMaxCr),
+                        });
+                      }
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                  />
+                </label>
+                <label className="col-span-2 flex flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)]">Corner Radius (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0}
+                    max={maxCr}
+                    value={Number(shape.cornerRadius.toFixed(3))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0) {
+                        update({ ...shape, cornerRadius: Math.min(v, maxCr) });
+                      }
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
+                  />
+                </label>
+              </>
+            );
+          })()}
 
           {shape.kind === 'slot' && (
             <>

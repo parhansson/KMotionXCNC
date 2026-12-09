@@ -167,19 +167,45 @@ export function addSegmentsToLayer(
   return rebuildDoc(withLayer, layers);
 }
 
+/**
+ * Removes parametric `IgmShapeObject` recipes from a layer when any of their
+ * owned segments are individually edited, while keeping `shapeId` on segments
+ * so they remain a coherent CAD group.
+ */
+function dropParametricShapes(layer: IgmLayer, touchedShapeIds: ReadonlySet<string>): IgmLayer {
+  if (touchedShapeIds.size === 0 || !layer.shapes || layer.shapes.length === 0) return layer;
+  const nextShapes = layer.shapes.filter((sh) => !touchedShapeIds.has(sh.id));
+  if (nextShapes.length === layer.shapes.length) return layer;
+  const { shapes: _old, ...rest } = layer;
+  return {
+    ...rest,
+    ...(nextShapes.length > 0 ? { shapes: nextShapes } : {}),
+  };
+}
+
 export function deleteSegments(
   doc: IgmDocument,
   segmentIds: ReadonlySet<string>,
 ): IgmDocument {
   if (segmentIds.size === 0) return doc;
   const layers = doc.layers.map((layer) => {
-    const remaining = layer.segments.filter((seg) => !(seg.id && segmentIds.has(seg.id)));
+    const deletedShapeIds = new Set<string>();
+    const remaining: IgmSegment[] = [];
+    for (const seg of layer.segments) {
+      if (seg.id && segmentIds.has(seg.id)) {
+        if (seg.shapeId) deletedShapeIds.add(seg.shapeId);
+      } else {
+        remaining.push(seg);
+      }
+    }
     if (remaining.length === layer.segments.length) return layer;
     if (!layer.shapes || layer.shapes.length === 0) {
       return { ...layer, segments: remaining };
     }
     const remainingShapeIds = new Set(remaining.map((s) => s.shapeId).filter(Boolean));
-    const nextShapes = layer.shapes.filter((sh) => remainingShapeIds.has(sh.id));
+    const nextShapes = layer.shapes.filter(
+      (sh) => remainingShapeIds.has(sh.id) && !deletedShapeIds.has(sh.id),
+    );
     const { shapes: _old, ...rest } = layer;
     return {
       ...rest,
@@ -586,6 +612,12 @@ export function filletCorner(
     const trimmedA = trimSegmentEndpoint(rawA, match.segAEnd, sol.trimEndX, sol.trimEndY);
     const trimmedB = trimSegmentEndpoint(rawB, match.segBEnd, sol.trimStartX, sol.trimStartY);
 
+    const inheritedShapeId =
+      rawA.shapeId && rawA.shapeId === rawB.shapeId ? rawA.shapeId : undefined;
+    const touchedShapeIds = new Set<string>();
+    if (rawA.shapeId) touchedShapeIds.add(rawA.shapeId);
+    if (rawB.shapeId) touchedShapeIds.add(rawB.shapeId);
+
     const z = rawA.end.z;
     const filletId = createSegmentId('fillet');
     const filletArc: ArcSegment = {
@@ -598,6 +630,7 @@ export function filletCorner(
       clockwise: sol.clockwise,
       plane: 'XY',
       layer: layer.id,
+      ...(inheritedShapeId ? { shapeId: inheritedShapeId } : {}),
       cornerFeature: {
         kind: 'fillet',
         radius: sol.radius,
@@ -626,7 +659,7 @@ export function filletCorner(
     }
 
     const nextLayers = doc.layers.map((l, i) =>
-      i === lIdx ? { ...l, segments: nextSegs } : l,
+      i === lIdx ? dropParametricShapes({ ...l, segments: nextSegs }, touchedShapeIds) : l,
     );
     return { doc: rebuildDoc(doc, nextLayers), cornerSegmentId: filletId };
   }
@@ -671,6 +704,12 @@ export function chamferCorner(
     const trimmedA = trimSegmentEndpoint(rawA, match.segAEnd, sol.trimEndX, sol.trimEndY);
     const trimmedB = trimSegmentEndpoint(rawB, match.segBEnd, sol.trimStartX, sol.trimStartY);
 
+    const inheritedShapeId =
+      rawA.shapeId && rawA.shapeId === rawB.shapeId ? rawA.shapeId : undefined;
+    const touchedShapeIds = new Set<string>();
+    if (rawA.shapeId) touchedShapeIds.add(rawA.shapeId);
+    if (rawB.shapeId) touchedShapeIds.add(rawB.shapeId);
+
     const z = rawA.end.z;
     const chamferId = createSegmentId('chamfer');
     const chamferLine: LineSegment = {
@@ -680,6 +719,7 @@ export function chamferCorner(
       start: { x: sol.trimEndX, y: sol.trimEndY, z },
       end: { x: sol.trimStartX, y: sol.trimStartY, z },
       layer: layer.id,
+      ...(inheritedShapeId ? { shapeId: inheritedShapeId } : {}),
       cornerFeature: {
         kind: 'chamfer',
         size: sol.size,
@@ -705,7 +745,7 @@ export function chamferCorner(
     }
 
     const nextLayers = doc.layers.map((l, i) =>
-      i === lIdx ? { ...l, segments: nextSegs } : l,
+      i === lIdx ? dropParametricShapes({ ...l, segments: nextSegs }, touchedShapeIds) : l,
     );
     return { doc: rebuildDoc(doc, nextLayers), cornerSegmentId: chamferId };
   }
@@ -852,6 +892,15 @@ export function moveSegments(
           ...seg,
           start: { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz },
           end: { ...seg.end, x: seg.end.x + dx, y: seg.end.y + dy, z: seg.end.z + dz },
+          ...(seg.cornerFeature
+            ? {
+                cornerFeature: {
+                  ...seg.cornerFeature,
+                  cornerX: seg.cornerFeature.cornerX + dx,
+                  cornerY: seg.cornerFeature.cornerY + dy,
+                },
+              }
+            : {}),
         };
       }
       if (seg.type === 'bezier') {
@@ -885,6 +934,15 @@ export function moveSegments(
           y: seg.center.y + dy,
           ...(seg.center.z !== undefined ? { z: seg.center.z + dz } : {}),
         },
+        ...(seg.cornerFeature
+          ? {
+              cornerFeature: {
+                ...seg.cornerFeature,
+                cornerX: seg.cornerFeature.cornerX + dx,
+                cornerY: seg.cornerFeature.cornerY + dy,
+              },
+            }
+          : {}),
       };
     });
 
@@ -914,9 +972,7 @@ export function moveSegments(
       }
     }
     let nextShapes = layer.shapes;
-    let finalSegments = segments;
     if (nextShapes && nextShapes.length > 0) {
-      const detachedIds = new Set<string>();
       const updatedShapes: IgmShapeObject[] = [];
       for (const sh of nextShapes) {
         let total = 0;
@@ -937,26 +993,17 @@ export function moveSegments(
               centerY: sh.shape.centerY + dy,
             },
           });
-        } else {
-          // Partial move breaks parametric shape correspondence; detach shape
-          detachedIds.add(sh.id);
         }
+        // Partial move: drop parametric recipe while keeping shapeId on segments as a CAD group
       }
       nextShapes = updatedShapes.length > 0 ? updatedShapes : undefined;
-      if (detachedIds.size > 0) {
-        finalSegments = segments.map((s) => {
-          if (!s.shapeId || !detachedIds.has(s.shapeId)) return s;
-          const { shapeId: _drop, ...segRest } = s;
-          return segRest;
-        });
-      }
     }
     const { semanticCycle: _old, shapes: _oldShapes, ...rest } = layer;
     return {
       ...rest,
       ...(nextCycle ? { semanticCycle: nextCycle } : {}),
       ...(nextShapes ? { shapes: nextShapes } : {}),
-      segments: finalSegments,
+      segments,
     };
   });
   return rebuildDoc(doc, layers);
@@ -989,47 +1036,138 @@ export function rotateSegments(
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
 
-  return mapSegments(doc, (seg) => {
-    if (!seg.id || !segmentIds.has(seg.id)) return seg;
-    const s = rotatePoint(seg.start, p, cos, sin);
-    const e = rotatePoint(seg.end, p, cos, sin);
-    if (seg.type === 'line') {
+  const normMod180 = ((angleDeg % 180) + 180) % 180;
+  const isMultipleOf180 = normMod180 < 1e-4 || Math.abs(normMod180 - 180) < 1e-4;
+  const isOddMultipleOf90 = Math.abs(normMod180 - 90) < 1e-4;
+
+  const layers = doc.layers.map((layer) => {
+    let rotatedCount = 0;
+    const segments = layer.segments.map((seg) => {
+      if (!seg.id || !segmentIds.has(seg.id)) return seg;
+      rotatedCount++;
+      const s = rotatePoint(seg.start, p, cos, sin);
+      const e = rotatePoint(seg.end, p, cos, sin);
+      if (seg.type === 'line') {
+        const cf = seg.cornerFeature
+          ? (() => {
+              const rc = rotatePoint(
+                { x: seg.cornerFeature.cornerX, y: seg.cornerFeature.cornerY },
+                p,
+                cos,
+                sin,
+              );
+              return { ...seg.cornerFeature, cornerX: rc.x, cornerY: rc.y };
+            })()
+          : undefined;
+        return {
+          ...seg,
+          start: { ...seg.start, x: s.x, y: s.y },
+          end: { ...seg.end, x: e.x, y: e.y },
+          ...(cf ? { cornerFeature: cf } : {}),
+        };
+      }
+      if (seg.type === 'bezier') {
+        const c1 = rotatePoint(seg.cp1, p, cos, sin);
+        const c2 = rotatePoint(seg.cp2, p, cos, sin);
+        return {
+          ...seg,
+          start: { ...seg.start, x: s.x, y: s.y },
+          cp1: { ...seg.cp1, x: c1.x, y: c1.y },
+          cp2: { ...seg.cp2, x: c2.x, y: c2.y },
+          end: { ...seg.end, x: e.x, y: e.y },
+        };
+      }
+      if (seg.type === 'spline') {
+        return {
+          ...seg,
+          start: { ...seg.start, x: s.x, y: s.y },
+          end: { ...seg.end, x: e.x, y: e.y },
+          controlPoints: seg.controlPoints.map((cp) => {
+            const r = rotatePoint(cp, p, cos, sin);
+            return { ...cp, x: r.x, y: r.y };
+          }),
+        };
+      }
+      const c = rotatePoint(seg.center, p, cos, sin);
+      const cf = seg.cornerFeature
+        ? (() => {
+            const rc = rotatePoint(
+              { x: seg.cornerFeature.cornerX, y: seg.cornerFeature.cornerY },
+              p,
+              cos,
+              sin,
+            );
+            return { ...seg.cornerFeature, cornerX: rc.x, cornerY: rc.y };
+          })()
+        : undefined;
       return {
         ...seg,
         start: { ...seg.start, x: s.x, y: s.y },
         end: { ...seg.end, x: e.x, y: e.y },
+        center: { ...seg.center, x: c.x, y: c.y },
+        ...(cf ? { cornerFeature: cf } : {}),
       };
+    });
+
+    if (rotatedCount === 0) return layer;
+
+    let nextShapes = layer.shapes;
+    if (nextShapes && nextShapes.length > 0) {
+      const updatedShapes: IgmShapeObject[] = [];
+      for (const sh of nextShapes) {
+        let total = 0;
+        let rotated = 0;
+        for (const seg of layer.segments) {
+          if (seg.shapeId !== sh.id) continue;
+          total++;
+          if (seg.id && segmentIds.has(seg.id)) rotated++;
+        }
+        if (rotated === 0) {
+          updatedShapes.push(sh);
+        } else if (rotated === total) {
+          const rc = rotatePoint({ x: sh.shape.centerX, y: sh.shape.centerY }, p, cos, sin);
+          if (sh.shape.kind === 'circle') {
+            updatedShapes.push({
+              ...sh,
+              shape: { ...sh.shape, centerX: rc.x, centerY: rc.y },
+            });
+          } else if (sh.shape.kind === 'slot' || sh.shape.kind === 'polygon') {
+            updatedShapes.push({
+              ...sh,
+              shape: {
+                ...sh.shape,
+                centerX: rc.x,
+                centerY: rc.y,
+                angleDeg: sh.shape.angleDeg + angleDeg,
+              },
+            });
+          } else if (sh.shape.kind === 'rect' && (isMultipleOf180 || isOddMultipleOf90)) {
+            updatedShapes.push({
+              ...sh,
+              shape: {
+                ...sh.shape,
+                centerX: rc.x,
+                centerY: rc.y,
+                ...(isOddMultipleOf90
+                  ? { lengthX: sh.shape.widthY, widthY: sh.shape.lengthX }
+                  : {}),
+              },
+            });
+          }
+          // Non-axis-aligned rotation of rect: auto-detach to shapeId group
+        }
+      }
+      nextShapes = updatedShapes.length > 0 ? updatedShapes : undefined;
     }
-    if (seg.type === 'bezier') {
-      const c1 = rotatePoint(seg.cp1, p, cos, sin);
-      const c2 = rotatePoint(seg.cp2, p, cos, sin);
-      return {
-        ...seg,
-        start: { ...seg.start, x: s.x, y: s.y },
-        cp1: { ...seg.cp1, x: c1.x, y: c1.y },
-        cp2: { ...seg.cp2, x: c2.x, y: c2.y },
-        end: { ...seg.end, x: e.x, y: e.y },
-      };
-    }
-    if (seg.type === 'spline') {
-      return {
-        ...seg,
-        start: { ...seg.start, x: s.x, y: s.y },
-        end: { ...seg.end, x: e.x, y: e.y },
-        controlPoints: seg.controlPoints.map((cp) => {
-          const r = rotatePoint(cp, p, cos, sin);
-          return { ...cp, x: r.x, y: r.y };
-        }),
-      };
-    }
-    const c = rotatePoint(seg.center, p, cos, sin);
+
+    const { shapes: _oldShapes, ...rest } = layer;
     return {
-      ...seg,
-      start: { ...seg.start, x: s.x, y: s.y },
-      end: { ...seg.end, x: e.x, y: e.y },
-      center: { ...seg.center, x: c.x, y: c.y },
+      ...rest,
+      ...(nextShapes ? { shapes: nextShapes } : {}),
+      segments,
     };
   });
+  return rebuildDoc(doc, layers);
 }
 
 export function scaleSegments(
@@ -1047,49 +1185,128 @@ export function scaleSegments(
 
   const p = pivot ?? { x: bounds.min.x, y: bounds.min.y };
   const flipHandedness = sx * sy < 0;
+  const absSx = Math.abs(sx);
+  const absSy = Math.abs(sy);
+  const isUniform = Math.abs(absSx - absSy) < 1e-6;
+  const sxPt = (x: number) => p.x + (x - p.x) * sx;
+  const syPt = (y: number) => p.y + (y - p.y) * sy;
 
-  return mapSegments(doc, (seg) => {
-    if (!seg.id || !segmentIds.has(seg.id)) return seg;
-    const sxPt = (x: number) => p.x + (x - p.x) * sx;
-    const syPt = (y: number) => p.y + (y - p.y) * sy;
+  const layers = doc.layers.map((layer) => {
+    let scaledCount = 0;
+    const segments = layer.segments.map((seg) => {
+      if (!seg.id || !segmentIds.has(seg.id)) return seg;
+      scaledCount++;
 
-    if (seg.type === 'line') {
+      if (seg.type === 'line') {
+        return {
+          ...seg,
+          start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
+          end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+        };
+      }
+      if (seg.type === 'bezier') {
+        return {
+          ...seg,
+          start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
+          cp1: { ...seg.cp1, x: sxPt(seg.cp1.x), y: syPt(seg.cp1.y) },
+          cp2: { ...seg.cp2, x: sxPt(seg.cp2.x), y: syPt(seg.cp2.y) },
+          end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+        };
+      }
+      if (seg.type === 'spline') {
+        return {
+          ...seg,
+          start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
+          end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+          controlPoints: seg.controlPoints.map((cp) => ({
+            ...cp,
+            x: sxPt(cp.x),
+            y: syPt(cp.y),
+          })),
+        };
+      }
+      // For circular arcs under uniform scaling, scale center + start + end.
       return {
         ...seg,
         start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
         end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
+        center: { ...seg.center, x: sxPt(seg.center.x), y: syPt(seg.center.y) },
+        clockwise: flipHandedness ? !seg.clockwise : seg.clockwise,
       };
+    });
+
+    if (scaledCount === 0) return layer;
+
+    let nextShapes = layer.shapes;
+    if (nextShapes && nextShapes.length > 0) {
+      const updatedShapes: IgmShapeObject[] = [];
+      for (const sh of nextShapes) {
+        let total = 0;
+        let scaled = 0;
+        for (const seg of layer.segments) {
+          if (seg.shapeId !== sh.id) continue;
+          total++;
+          if (seg.id && segmentIds.has(seg.id)) scaled++;
+        }
+        if (scaled === 0) {
+          updatedShapes.push(sh);
+        } else if (scaled === total) {
+          const cx = sxPt(sh.shape.centerX);
+          const cy = syPt(sh.shape.centerY);
+          if (sh.shape.kind === 'circle' && isUniform) {
+            updatedShapes.push({
+              ...sh,
+              shape: { ...sh.shape, centerX: cx, centerY: cy, diameter: sh.shape.diameter * absSx },
+            });
+          } else if (sh.shape.kind === 'rect' && (isUniform || sh.shape.cornerRadius <= 1e-4)) {
+            updatedShapes.push({
+              ...sh,
+              shape: {
+                ...sh.shape,
+                centerX: cx,
+                centerY: cy,
+                lengthX: sh.shape.lengthX * absSx,
+                widthY: sh.shape.widthY * absSy,
+                cornerRadius: isUniform ? sh.shape.cornerRadius * absSx : 0,
+              },
+            });
+          } else if (sh.shape.kind === 'slot' && isUniform && sx > 0 && sy > 0) {
+            updatedShapes.push({
+              ...sh,
+              shape: {
+                ...sh.shape,
+                centerX: cx,
+                centerY: cy,
+                length: sh.shape.length * absSx,
+                width: sh.shape.width * absSx,
+              },
+            });
+          } else if (sh.shape.kind === 'polygon' && isUniform && sx > 0 && sy > 0) {
+            updatedShapes.push({
+              ...sh,
+              shape: {
+                ...sh.shape,
+                centerX: cx,
+                centerY: cy,
+                radius: sh.shape.radius * absSx,
+                cornerRadius: sh.shape.cornerRadius * absSx,
+              },
+            });
+          }
+          // Non-preserving scale: auto-detach to shapeId group
+        }
+      }
+      nextShapes = updatedShapes.length > 0 ? updatedShapes : undefined;
     }
-    if (seg.type === 'bezier') {
-      return {
-        ...seg,
-        start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
-        cp1: { ...seg.cp1, x: sxPt(seg.cp1.x), y: syPt(seg.cp1.y) },
-        cp2: { ...seg.cp2, x: sxPt(seg.cp2.x), y: syPt(seg.cp2.y) },
-        end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
-      };
-    }
-    if (seg.type === 'spline') {
-      return {
-        ...seg,
-        start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
-        end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
-        controlPoints: seg.controlPoints.map((cp) => ({
-          ...cp,
-          x: sxPt(cp.x),
-          y: syPt(cp.y),
-        })),
-      };
-    }
-    // For circular arcs under uniform scaling, scale center + start + end.
+
+    const { shapes: _oldShapes, ...rest } = layer;
     return {
-      ...seg,
-      start: { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) },
-      end: { ...seg.end, x: sxPt(seg.end.x), y: syPt(seg.end.y) },
-      center: { ...seg.center, x: sxPt(seg.center.x), y: syPt(seg.center.y) },
-      clockwise: flipHandedness ? !seg.clockwise : seg.clockwise,
+      ...rest,
+      ...(nextShapes ? { shapes: nextShapes } : {}),
+      segments,
     };
   });
+  return rebuildDoc(doc, layers);
 }
 
 export function scaleSelectionToSize(
@@ -1245,11 +1462,22 @@ export function mirrorSegments(
   const layers = doc.layers.map((layer) => {
     if (keepOriginal) {
       const copies: IgmSegment[] = [];
+      const copyShapeIdMap = new Map<string, string>();
       for (const seg of layer.segments) {
         if (!seg.id || !segmentIds.has(seg.id)) continue;
         const id = createSegmentId('mir');
         mirroredIds.push(id);
-        copies.push(mirrorSegment(seg, id));
+        const mirrored = mirrorSegment(seg, id);
+        if (seg.shapeId) {
+          let nextGroupId = copyShapeIdMap.get(seg.shapeId);
+          if (!nextGroupId) {
+            nextGroupId = createSegmentId('group');
+            copyShapeIdMap.set(seg.shapeId, nextGroupId);
+          }
+          copies.push({ ...mirrored, shapeId: nextGroupId });
+        } else {
+          copies.push(mirrored);
+        }
       }
       return copies.length > 0 ? { ...layer, segments: [...layer.segments, ...copies] } : layer;
     }
@@ -1261,7 +1489,59 @@ export function mirrorSegments(
       mirroredIds.push(seg.id);
       return mirrorSegment(seg);
     });
-    return changed ? { ...layer, segments } : layer;
+    if (!changed) return layer;
+
+    let nextShapes = layer.shapes;
+    if (nextShapes && nextShapes.length > 0) {
+      const updatedShapes: IgmShapeObject[] = [];
+      for (const sh of nextShapes) {
+        let total = 0;
+        let mirrored = 0;
+        for (const seg of layer.segments) {
+          if (seg.shapeId !== sh.id) continue;
+          total++;
+          if (seg.id && segmentIds.has(seg.id)) mirrored++;
+        }
+        if (mirrored === 0) {
+          updatedShapes.push(sh);
+        } else if (mirrored === total) {
+          const mc = reflect2D(sh.shape.centerX, sh.shape.centerY);
+          if (sh.shape.kind === 'circle') {
+            updatedShapes.push({
+              ...sh,
+              shape: { ...sh.shape, centerX: mc.x, centerY: mc.y },
+            });
+          } else if (sh.shape.kind === 'rect' && (options.axis === 'x' || options.axis === 'y')) {
+            updatedShapes.push({
+              ...sh,
+              shape: { ...sh.shape, centerX: mc.x, centerY: mc.y },
+            });
+          } else if (
+            (sh.shape.kind === 'slot' || sh.shape.kind === 'polygon') &&
+            (options.axis === 'x' || options.axis === 'y')
+          ) {
+            updatedShapes.push({
+              ...sh,
+              shape: {
+                ...sh.shape,
+                centerX: mc.x,
+                centerY: mc.y,
+                angleDeg: options.axis === 'x' ? 180 - sh.shape.angleDeg : -sh.shape.angleDeg,
+              },
+            });
+          }
+          // Mirror across arbitrary diagonal line for rect/slot: auto-detach to shapeId group
+        }
+      }
+      nextShapes = updatedShapes.length > 0 ? updatedShapes : undefined;
+    }
+
+    const { shapes: _oldShapes, ...rest } = layer;
+    return {
+      ...rest,
+      ...(nextShapes ? { shapes: nextShapes } : {}),
+      segments,
+    };
   });
 
   return { doc: rebuildDoc(doc, layers), mirroredIds };
@@ -1560,11 +1840,12 @@ export function trimSegmentAtPoint(
       );
     }
 
+    const touchedShapeIds = targetSeg.shapeId ? new Set([targetSeg.shapeId]) : new Set<string>();
     const nextLayers = doc.layers.map((l, i) => {
       if (i !== targetLayerIdx) return l;
       const segs = [...l.segments];
       segs.splice(targetSegIdx, 1, ...replacements);
-      return { ...l, segments: segs };
+      return dropParametricShapes({ ...l, segments: segs }, touchedShapeIds);
     });
     return { doc: rebuildDoc(doc, nextLayers), trimmed: true };
   }
@@ -1618,11 +1899,12 @@ export function trimSegmentAtPoint(
       start: { ...targetSeg.start, x: keepStart.x, y: keepStart.y },
       end: { ...targetSeg.end, x: keepEnd.x, y: keepEnd.y },
     };
+    const touchedShapeIds = targetSeg.shapeId ? new Set([targetSeg.shapeId]) : new Set<string>();
     const nextLayers = doc.layers.map((l, i) => {
       if (i !== targetLayerIdx) return l;
       const segs = [...l.segments];
       segs.splice(targetSegIdx, 1, trimmedArc);
-      return { ...l, segments: segs };
+      return dropParametricShapes({ ...l, segments: segs }, touchedShapeIds);
     });
     return { doc: rebuildDoc(doc, nextLayers), trimmed: true };
   }
@@ -1662,11 +1944,12 @@ export function trimSegmentAtPoint(
     );
   }
 
+  const touchedShapeIds = targetSeg.shapeId ? new Set([targetSeg.shapeId]) : new Set<string>();
   const nextLayers = doc.layers.map((l, i) => {
     if (i !== targetLayerIdx) return l;
     const segs = [...l.segments];
     segs.splice(targetSegIdx, 1, ...replacements);
-    return { ...l, segments: segs };
+    return dropParametricShapes({ ...l, segments: segs }, touchedShapeIds);
   });
   return { doc: rebuildDoc(doc, nextLayers), trimmed: true };
 }
@@ -1730,10 +2013,11 @@ export function extendSegmentToBoundary(
     ? { ...seg, start: { ...seg.start, x: bestPt.x, y: bestPt.y } }
     : { ...seg, end: { ...seg.end, x: bestPt.x, y: bestPt.y } };
 
+  const touchedShapeIds = seg.shapeId ? new Set([seg.shapeId]) : new Set<string>();
   const nextLayers = doc.layers.map((l, i) => {
     if (i !== targetLayerIdx) return l;
     const segs = l.segments.map((s, j) => (j === targetSegIdx ? updated : s));
-    return { ...l, segments: segs };
+    return dropParametricShapes({ ...l, segments: segs }, touchedShapeIds);
   });
   return { doc: rebuildDoc(doc, nextLayers), extended: true };
 }

@@ -36,6 +36,7 @@ import {
   pushHistory,
   redoHistory,
   rotateSegments,
+  scaleSegments,
   scaleSelectionToSize,
   setArcCenter,
   setArcRadius,
@@ -219,8 +220,8 @@ describe('@kmxcnc/cad-editor', () => {
       'features',
       {
         id: 'shape-1',
-        name: 'Circ Pocket Ø20',
-        shape: { kind: 'circ_pocket', centerX: 20, centerY: 30, diameter: 20 },
+        name: 'Circle Ø20',
+        shape: { kind: 'circle', centerX: 20, centerY: 30, diameter: 20 },
       },
       [circle],
       'Features',
@@ -232,7 +233,7 @@ describe('@kmxcnc/cad-editor', () => {
     // Moving all segments of shape-1 shifts its shape center
     doc = moveSegments(doc, new Set(added.segmentIds), 15, -5);
     expect(doc.layers[0]!.shapes![0]!.shape).toEqual({
-      kind: 'circ_pocket',
+      kind: 'circle',
       centerX: 35,
       centerY: 25,
       diameter: 20,
@@ -243,14 +244,14 @@ describe('@kmxcnc/cad-editor', () => {
     const updated = updateShapeObject(
       doc,
       'shape-1',
-      { kind: 'circ_pocket', centerX: 35, centerY: 25, diameter: 40 },
+      { kind: 'circle', centerX: 35, centerY: 25, diameter: 40 },
       [bigger],
-      'Circ Pocket Ø40',
+      'Circle Ø40',
     );
     expect(updated.segmentIds).toHaveLength(1);
-    expect(updated.doc.layers[0]!.shapes![0]!.name).toBe('Circ Pocket Ø40');
+    expect(updated.doc.layers[0]!.shapes![0]!.name).toBe('Circle Ø40');
     expect(updated.doc.layers[0]!.shapes![0]!.shape).toEqual({
-      kind: 'circ_pocket',
+      kind: 'circle',
       centerX: 35,
       centerY: 25,
       diameter: 40,
@@ -465,5 +466,148 @@ describe('@kmxcnc/cad-editor', () => {
     const extendedShort = findSegmentById(teDoc, shortLine.id!)!.segment;
     expect(extendedShort.end.x).toBeCloseTo(15, 5);
     expect(extendedShort.end.y).toBeCloseTo(5, 5);
+  });
+
+  it('inherits shapeId in filletCorner/chamferCorner and auto-detaches IgmShapeObject into a group on individual edits', () => {
+    // 1. Rect group (4 lines sharing shapeId) -> fillet & chamfer inherit that shapeId
+    const rectSegs = createRectSegments({ x: 0, y: 0 }, { x: 40, y: 20 }, 'sketch');
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'sketch', rectSegs, 'Sketch');
+    const grouped = groupSegments(doc, new Set(rectSegs.map((s) => s.id!)));
+    const sharedGroupId = grouped.shapeId!;
+    expect(sharedGroupId).toBeTruthy();
+    doc = grouped.doc;
+    const fRes = filletCorner(doc, rectSegs[0]!.id!, rectSegs[1]!.id!, 4);
+    expect(fRes.cornerSegmentId).toBeTruthy();
+    doc = fRes.doc;
+    const filletSeg = findSegmentById(doc, fRes.cornerSegmentId!)!.segment;
+    expect(filletSeg.shapeId).toBe(sharedGroupId);
+
+    const cRes = chamferCorner(doc, rectSegs[2]!.id!, rectSegs[3]!.id!, 3);
+    expect(cRes.cornerSegmentId).toBeTruthy();
+    doc = cRes.doc;
+    const chamferSeg = findSegmentById(doc, cRes.cornerSegmentId!)!.segment;
+    expect(chamferSeg.shapeId).toBe(sharedGroupId);
+    expect(doc.layers[0]!.segments.every((s) => s.shapeId === sharedGroupId)).toBe(true);
+
+    // 2. Parametric IgmShapeObject -> filleting one corner drops the parametric recipe while keeping shapeId group
+    const rectLines = [
+      createLineSegment({ x: 0, y: 0 }, { x: 40, y: 0 }, 'p'),
+      createLineSegment({ x: 40, y: 0 }, { x: 40, y: 20 }, 'p'),
+      createLineSegment({ x: 40, y: 20 }, { x: 0, y: 20 }, 'p'),
+      createLineSegment({ x: 0, y: 20 }, { x: 0, y: 0 }, 'p'),
+    ];
+    const added = addShapeToLayer(
+      createEmptyDocument(false),
+      'p',
+      {
+        id: 'rect-param-1',
+        name: 'Rect 40×20',
+        shape: { kind: 'rect', centerX: 20, centerY: 10, lengthX: 40, widthY: 20, cornerRadius: 0 },
+      },
+      rectLines,
+      'P',
+    );
+    expect(added.doc.layers[0]!.shapes).toHaveLength(1);
+
+    const paramFillet = filletCorner(added.doc, added.segmentIds[0]!, added.segmentIds[1]!, 5);
+    expect(paramFillet.cornerSegmentId).toBeTruthy();
+    expect(paramFillet.doc.layers[0]!.shapes).toBeUndefined();
+    expect(paramFillet.doc.layers[0]!.segments).toHaveLength(5);
+    expect(paramFillet.doc.layers[0]!.segments.every((s) => s.shapeId === 'rect-param-1')).toBe(true);
+
+    // 3. Deleting a single edge of an IgmShapeObject drops the parametric recipe while keeping remaining lines grouped
+    const afterDelete = deleteSegments(added.doc, new Set([added.segmentIds[0]!]));
+    expect(afterDelete.layers[0]!.shapes).toBeUndefined();
+    expect(afterDelete.layers[0]!.segments).toHaveLength(3);
+    expect(afterDelete.layers[0]!.segments.every((s) => s.shapeId === 'rect-param-1')).toBe(true);
+  });
+
+  it('syncs IgmShapeObject on preserving transforms and auto-detaches to group on non-preserving transforms', () => {
+    const rectLines = [
+      createLineSegment({ x: 0, y: 0 }, { x: 40, y: 0 }, 't'),
+      createLineSegment({ x: 40, y: 0 }, { x: 40, y: 20 }, 't'),
+      createLineSegment({ x: 40, y: 20 }, { x: 0, y: 20 }, 't'),
+      createLineSegment({ x: 0, y: 20 }, { x: 0, y: 0 }, 't'),
+    ];
+    const added = addShapeToLayer(
+      createEmptyDocument(false),
+      't',
+      {
+        id: 'rect-t',
+        name: 'Rect 40×20',
+        shape: { kind: 'rect', centerX: 20, centerY: 10, lengthX: 40, widthY: 20, cornerRadius: 0 },
+      },
+      rectLines,
+      'T',
+    );
+    const allIds = new Set(added.segmentIds);
+
+    // 1. 90° rotation preserves axis-aligned rect by swapping lengthX & widthY
+    const rot90 = rotateSegments(added.doc, allIds, 90, { x: 20, y: 10 });
+    expect(rot90.layers[0]!.shapes).toHaveLength(1);
+    expect(rot90.layers[0]!.shapes![0]!.shape).toEqual({
+      kind: 'rect',
+      centerX: 20,
+      centerY: 10,
+      lengthX: 20,
+      widthY: 40,
+      cornerRadius: 0,
+    });
+
+    // 2. 30° rotation auto-detaches rect to shapeId group
+    const rot30 = rotateSegments(added.doc, allIds, 30, { x: 20, y: 10 });
+    expect(rot30.layers[0]!.shapes).toBeUndefined();
+    expect(rot30.layers[0]!.segments.every((s) => s.shapeId === 'rect-t')).toBe(true);
+
+    // 3. Non-uniform scale of sharp rect updates lengthX & widthY
+    const scaled = scaleSegments(added.doc, allIds, 2, 1.5, { x: 0, y: 0 });
+    expect(scaled.layers[0]!.shapes).toHaveLength(1);
+    expect(scaled.layers[0]!.shapes![0]!.shape).toEqual({
+      kind: 'rect',
+      centerX: 40,
+      centerY: 15,
+      lengthX: 80,
+      widthY: 30,
+      cornerRadius: 0,
+    });
+
+    // 4. Mirror across X updates centerX; keepOriginal gives copy a fresh group shapeId
+    const mirInPlace = mirrorSegments(added.doc, allIds, { axis: 'x', pivot: { x: 0, y: 0 } });
+    expect(mirInPlace.doc.layers[0]!.shapes).toHaveLength(1);
+    expect(mirInPlace.doc.layers[0]!.shapes![0]!.shape.centerX).toBeCloseTo(-20, 5);
+
+    const mirCopy = mirrorSegments(added.doc, allIds, {
+      axis: 'x',
+      pivot: { x: 0, y: 0 },
+      keepOriginal: true,
+    });
+    expect(mirCopy.doc.layers[0]!.shapes).toHaveLength(1);
+    const copyShapeIds = new Set(
+      mirCopy.mirroredIds.map((id) => findSegmentById(mirCopy.doc, id)!.segment.shapeId),
+    );
+    expect(copyShapeIds.size).toBe(1);
+    expect(copyShapeIds.has('rect-t')).toBe(false);
+
+    // 5. Polygon preserves angleDeg on rotate and radius on uniform scale
+    const hexAdded = addShapeToLayer(
+      createEmptyDocument(false),
+      'h',
+      {
+        id: 'hex-1',
+        name: 'Hexagon R10',
+        shape: { kind: 'polygon', centerX: 0, centerY: 0, sides: 6, radius: 10, angleDeg: 0, cornerRadius: 2 },
+      },
+      [createLineSegment({ x: 10, y: 0 }, { x: 5, y: 8.66 }, 'h')],
+      'H',
+    );
+    const hexIds = new Set(hexAdded.segmentIds);
+    const hexRot = rotateSegments(hexAdded.doc, hexIds, 30, { x: 0, y: 0 });
+    expect(hexRot.layers[0]!.shapes![0]!.shape).toMatchObject({ kind: 'polygon', angleDeg: 30 });
+    const hexScale = scaleSegments(hexRot, hexIds, 2, 2, { x: 0, y: 0 });
+    expect(hexScale.layers[0]!.shapes![0]!.shape).toMatchObject({
+      kind: 'polygon',
+      radius: 20,
+      cornerRadius: 4,
+    });
   });
 });

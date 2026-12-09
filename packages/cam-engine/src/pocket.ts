@@ -300,7 +300,7 @@ export function generatePocketIgm(
 export function pocketSpecToShape(spec: ParametricPocketSpec): IgmParametricShape {
   if (spec.kind === 'rect_pocket') {
     return {
-      kind: 'rect_pocket',
+      kind: 'rect',
       centerX: spec.centerX,
       centerY: spec.centerY,
       lengthX: spec.lengthX,
@@ -310,7 +310,7 @@ export function pocketSpecToShape(spec: ParametricPocketSpec): IgmParametricShap
   }
   if (spec.kind === 'circ_pocket') {
     return {
-      kind: 'circ_pocket',
+      kind: 'circle',
       centerX: spec.centerX,
       centerY: spec.centerY,
       diameter: spec.diameter,
@@ -328,7 +328,7 @@ export function pocketSpecToShape(spec: ParametricPocketSpec): IgmParametricShap
 
 /**
  * Builds an editable 2D closed contour (`kind: 'geometry'`) for a parametric
- * pocket shape (`rect_pocket`, `circ_pocket`, or `slot`).
+ * 2D shape (`rect`, `circle`, or `slot`).
  *
  * The resulting contour is standard 2D CAD geometry that works seamlessly with
  * Level 2 `applyLayerCamOperations` (including automatic `semanticCycle` detection
@@ -369,13 +369,13 @@ export function buildParametricPocketContour(
     });
   };
 
-  if (shape.kind === 'circ_pocket') {
+  if (shape.kind === 'circle') {
     const r = Math.max(0.05, shape.diameter / 2);
     arc(shape.centerX + r, shape.centerY, shape.centerX + r, shape.centerY, shape.centerX, shape.centerY, false);
     return segs;
   }
 
-  if (shape.kind === 'rect_pocket') {
+  if (shape.kind === 'rect') {
     const hx = Math.max(0.05, shape.lengthX / 2);
     const hy = Math.max(0.05, shape.widthY / 2);
     const x0 = shape.centerX - hx;
@@ -402,6 +402,70 @@ export function buildParametricPocketContour(
     arc(x0 + r, y1, x0, y1 - r, x0 + r, y1 - r, false);
     if (hasVert) line(x0, y1 - r, x0, y0 + r);
     arc(x0, y0 + r, x0 + r, y0, x0 + r, y0 + r, false);
+    return segs;
+  }
+
+  if (shape.kind === 'polygon') {
+    const n = Math.max(3, Math.round(shape.sides));
+    const R = Math.max(0.05, shape.radius);
+    const baseRad = (shape.angleDeg * Math.PI) / 180;
+    const step = (Math.PI * 2) / n;
+    const verts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < n; i++) {
+      const a = baseRad + i * step;
+      verts.push({ x: shape.centerX + R * Math.cos(a), y: shape.centerY + R * Math.sin(a) });
+    }
+
+    const halfAngle = Math.PI / n;
+    const maxCr = R * Math.cos(halfAngle);
+    const cr = Math.max(0, Math.min(shape.cornerRadius, maxCr * 0.999));
+
+    if (cr <= 1e-4) {
+      for (let i = 0; i < n; i++) {
+        const a = verts[i]!;
+        const b = verts[(i + 1) % n]!;
+        line(a.x, a.y, b.x, b.y);
+      }
+      return segs;
+    }
+
+    // Distance from vertex along each adjacent edge to the fillet tangency point
+    const setback = cr * Math.tan(halfAngle);
+    // Distance from polygon center to each corner fillet arc center
+    const centerDist = Math.max(0, R - cr / Math.cos(halfAngle));
+
+    for (let i = 0; i < n; i++) {
+      const v0 = verts[i]!;
+      const v1 = verts[(i + 1) % n]!;
+      const v2 = verts[(i + 2) % n]!;
+
+      const dx01 = v1.x - v0.x;
+      const dy01 = v1.y - v0.y;
+      const len01 = Math.hypot(dx01, dy01);
+      const ux01 = dx01 / len01;
+      const uy01 = dy01 / len01;
+
+      const dx12 = v2.x - v1.x;
+      const dy12 = v2.y - v1.y;
+      const len12 = Math.hypot(dx12, dy12);
+      const ux12 = dx12 / len12;
+      const uy12 = dy12 / len12;
+
+      const edgeStartX = v0.x + ux01 * setback;
+      const edgeStartY = v0.y + uy01 * setback;
+      const edgeEndX = v1.x - ux01 * setback;
+      const edgeEndY = v1.y - uy01 * setback;
+      if (Math.hypot(edgeEndX - edgeStartX, edgeEndY - edgeStartY) > 1e-5) {
+        line(edgeStartX, edgeStartY, edgeEndX, edgeEndY);
+      }
+
+      const arcEndX = v1.x + ux12 * setback;
+      const arcEndY = v1.y + uy12 * setback;
+      const a1 = baseRad + ((i + 1) % n) * step;
+      const cx = shape.centerX + centerDist * Math.cos(a1);
+      const cy = shape.centerY + centerDist * Math.sin(a1);
+      arc(edgeEndX, edgeEndY, arcEndX, arcEndY, cx, cy, false);
+    }
     return segs;
   }
 
@@ -444,11 +508,24 @@ export function buildParametricPocketContour(
  * Formats a concise human-readable label for a parametric pocket shape.
  */
 export function formatParametricShapeLabel(shape: IgmParametricShape): string {
-  if (shape.kind === 'rect_pocket') {
-    return `Rect Pocket ${shape.lengthX}×${shape.widthY}`;
+  if (shape.kind === 'rect') {
+    return `Rect ${shape.lengthX}×${shape.widthY}`;
   }
-  if (shape.kind === 'circ_pocket') {
-    return `Circ Pocket Ø${shape.diameter}`;
+  if (shape.kind === 'circle') {
+    return `Circle Ø${shape.diameter}`;
+  }
+  if (shape.kind === 'polygon') {
+    const n = Math.max(3, Math.round(shape.sides));
+    const names: Record<number, string> = {
+      3: 'Triangle',
+      4: 'Square',
+      5: 'Pentagon',
+      6: 'Hexagon',
+      7: 'Heptagon',
+      8: 'Octagon',
+    };
+    const r = Math.round(shape.radius * 100) / 100;
+    return `${names[n] ?? `${n}-gon`} R${r}`;
   }
   return `Slot ${shape.length}×${shape.width}`;
 }

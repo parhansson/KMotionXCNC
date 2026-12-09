@@ -28,6 +28,7 @@ import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
 import {
   analyzePreflight,
   createEmptyDocument,
+  createSegmentId,
   ensureSegmentIds,
   parseIgmProject,
   serializeIgmProject,
@@ -1943,6 +1944,19 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               onRedo={handleRedo}
               onSelectIds={setSelectedIds}
               onAddSegments={handleAddSegments}
+              onAddParametricShape={(shape) => {
+                const id = createSegmentId(shape.kind);
+                const name = formatParametricShapeLabel(shape);
+                const segs = buildParametricPocketContour(shape, activeLayerId);
+                const { doc: nextDoc, segmentIds } = addShapeToLayer(
+                  workingIgm,
+                  activeLayerId,
+                  { id, name, shape },
+                  segs,
+                );
+                commitDoc(nextDoc);
+                setSelectedIds(new Set(segmentIds));
+              }}
               onMoveSelection={(dx, dy) =>
                 commitDoc(moveSegments(workingIgm, selectedIds, dx, dy))
               }
