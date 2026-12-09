@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   ArrowUpRight,
-  Box,
   ChevronDown,
   Circle,
   CornerUpRight,
@@ -14,6 +13,7 @@ import {
   Minus,
   MousePointer2,
   PenTool,
+  RectangleHorizontal,
   Redo2,
   Ruler,
   Scissors,
@@ -59,15 +59,12 @@ import {
 import {
   extractClosedLoops,
   resolveOperationSegments,
-  type ParametricPocketKind,
 } from '@kmxcnc/cam-engine';
 import type { PluginGenerator } from '@kmxcnc/plugin-sdk';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
 import { wheelCamera, zoomCamera, type Camera2D } from './cad-camera';
 
-export type ParametricToolSelection =
-  | { kind: 'pocket'; pocketKind: ParametricPocketKind }
-  | { kind: 'generator'; generatorId: string };
+export type ParametricToolSelection = { kind: 'generator'; generatorId: string };
 
 export interface GhostPreviewState {
   doc: IgmDocument;
@@ -142,6 +139,7 @@ const DRAW_TOOLS: Array<{
   { id: 'circle', label: 'Circle', shortcut: 'C', icon: Circle },
   { id: 'rect', label: 'Rect', shortcut: 'R', icon: Square },
   { id: 'polygon', label: 'Polygon', shortcut: 'G', icon: Hexagon },
+  { id: 'slot', label: 'Slot', shortcut: 'O', icon: RectangleHorizontal },
   { id: 'fillet', label: 'Fillet', shortcut: 'F', icon: CornerUpRight },
   { id: 'chamfer', label: 'Chamfer', shortcut: 'K', icon: Slash },
   { id: 'trim', label: 'Trim', shortcut: 'T', icon: Scissors },
@@ -159,16 +157,6 @@ const NAV_TOOLS: Array<{
 ];
 
 const TOOLS = [...DRAW_TOOLS, ...NAV_TOOLS];
-
-const POCKET_MENU_ITEMS: Array<{
-  kind: ParametricPocketKind;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { kind: 'rect_pocket', label: 'Rect Pocket', icon: Square },
-  { kind: 'circ_pocket', label: 'Circle Pocket', icon: Circle },
-  { kind: 'slot', label: 'Slot', icon: Minus },
-];
 
 function drawBadge(
   ctx: CanvasRenderingContext2D,
@@ -230,7 +218,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const toolbarMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const [openMenu, setOpenMenu] = useState<'pocket' | 'generators' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'generators' | null>(null);
   const [size, setSize] = useState({ width: 640, height: 420 });
   const [camera, setCamera] = useState<Camera2D>({ cx: 60, cy: 40, zoom: 4 });
   const [tool, setTool] = useState<CadToolId>('select');
@@ -255,6 +243,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   const [filletRadius, setFilletRadius] = useState(5);
   const [chamferSize, setChamferSize] = useState(3);
   const [polygonSides, setPolygonSides] = useState(6);
+  const [slotWidth, setSlotWidth] = useState(10);
   const [measurePts, setMeasurePts] = useState<[Point2D, Point2D] | null>(null);
   const [cursorWorld, setCursorWorld] = useState<Point2D>({ x: 0, y: 0 });
   const [activeSnap, setActiveSnap] = useState<SnapResult>({ point: { x: 0, y: 0 }, kind: 'none' });
@@ -485,9 +474,18 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           if (Number.isFinite(val) && val > 0) {
             const anchor = draftPoints[draftPoints.length - 1]!;
             if (tool === 'circle') {
-              const seg = createCircleSegment(anchor, val, activeLayerId);
-              onAddSegments([seg]);
-              onSelectIds(new Set([seg.id!]));
+              if (onAddParametricShape) {
+                onAddParametricShape({
+                  kind: 'circle',
+                  centerX: anchor.x,
+                  centerY: anchor.y,
+                  diameter: Math.round(val * 2 * 1000) / 1000,
+                });
+              } else {
+                const seg = createCircleSegment(anchor, val, activeLayerId);
+                onAddSegments([seg]);
+                onSelectIds(new Set([seg.id!]));
+              }
               setDraftPoints([]);
             } else {
               const endPt = pointAtDistance(anchor, activeSnap.point, val);
@@ -754,9 +752,18 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         const center = draftPoints[0]!;
         const r = Math.hypot(pt.x - center.x, pt.y - center.y);
         if (r > 0.05) {
-          const seg = createCircleSegment(center, r, activeLayerId);
-          onAddSegments([seg]);
-          onSelectIds(new Set([seg.id!]));
+          if (onAddParametricShape) {
+            onAddParametricShape({
+              kind: 'circle',
+              centerX: center.x,
+              centerY: center.y,
+              diameter: Math.round(r * 2 * 1000) / 1000,
+            });
+          } else {
+            const seg = createCircleSegment(center, r, activeLayerId);
+            onAddSegments([seg]);
+            onSelectIds(new Set([seg.id!]));
+          }
         }
         setDraftPoints([]);
         setTypedLength('');
@@ -810,6 +817,32 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             radius: Math.round(r * 1000) / 1000,
             angleDeg,
             cornerRadius: 0,
+          });
+        }
+        setDraftPoints([]);
+      }
+      return;
+    }
+
+    if (tool === 'slot') {
+      if (draftPoints.length === 0) {
+        setDraftPoints([pt]);
+      } else {
+        const a = draftPoints[0]!;
+        const w = Math.max(0.1, slotWidth);
+        const c2c = Math.hypot(pt.x - a.x, pt.y - a.y);
+        const angleDeg =
+          c2c > 1e-4
+            ? Math.round(((Math.atan2(pt.y - a.y, pt.x - a.x) * 180) / Math.PI) * 100) / 100
+            : 0;
+        if (onAddParametricShape) {
+          onAddParametricShape({
+            kind: 'slot',
+            centerX: (a.x + pt.x) / 2,
+            centerY: (a.y + pt.y) / 2,
+            length: Math.round((c2c + w) * 1000) / 1000,
+            width: Math.round(w * 1000) / 1000,
+            angleDeg,
           });
         }
         setDraftPoints([]);
@@ -1606,6 +1639,43 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             '#38bdf8',
           );
         }
+      } else if (tool === 'slot') {
+        const a = draftPoints[0]!;
+        const b = activeSnap.point;
+        const r = Math.max(0.05, slotWidth / 2);
+        const c2c = Math.hypot(b.x - a.x, b.y - a.y);
+        const angle = c2c > 1e-4 ? Math.atan2(b.y - a.y, b.x - a.x) : 0;
+        const nx = -Math.sin(angle);
+        const ny = Math.cos(angle);
+        const p1 = worldToScreen({ x: a.x - nx * r, y: a.y - ny * r });
+        const p2 = worldToScreen({ x: b.x - nx * r, y: b.y - ny * r });
+        const p4 = worldToScreen({ x: a.x + nx * r, y: a.y + ny * r });
+        const sa = worldToScreen(a);
+        const sb = worldToScreen(b);
+        const rPx = r * camera.zoom;
+        ctx.save();
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 1.75;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        // Canvas Y is flipped relative to world Y, so world CCW is screen CW (anticlockwise=true for screen)
+        ctx.arc(sb.x, sb.y, rPx, -(angle - Math.PI / 2), -(angle + Math.PI / 2), true);
+        ctx.lineTo(p4.x, p4.y);
+        ctx.arc(sa.x, sa.y, rPx, -(angle + Math.PI / 2), -(angle - Math.PI / 2), true);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+        const mid = worldToScreen({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+        drawBadge(
+          ctx,
+          `Slot ${(c2c + slotWidth).toFixed(2)} × ${slotWidth.toFixed(2)} mm`,
+          mid.x,
+          mid.y - rPx - 14,
+          '#0f172a',
+          '#38bdf8',
+        );
       } else if (tool === 'arc') {
         if (draftPoints.length === 1) {
           const s1 = worldToScreen(draftPoints[0]!);
@@ -1851,6 +1921,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     activeSnap,
     tool,
     polygonSides,
+    slotWidth,
     typedLength,
     activeLayerId,
     measurePts,
@@ -1865,9 +1936,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       : null;
 
   const toolHint = activeParametricTool
-    ? activeParametricTool.kind === 'pocket'
-      ? 'Click on canvas to set pocket center (with snap) · Configure & Insert in sidebar · Esc to exit'
-      : `Click on canvas to set ${activeGeneratorName} insert point (with snap) · Configure & Insert in sidebar · Esc to exit`
+    ? `Click on canvas to set ${activeGeneratorName} insert point (with snap) · Configure & Insert in sidebar · Esc to exit`
     : tool === 'line'
       ? 'Click start → end (type length + Enter, Shift = ortho)'
       : tool === 'polyline'
@@ -1880,7 +1949,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
               ? 'Click opposite corners'
               : tool === 'polygon'
                 ? `Click center → vertex (${polygonSides} sides)`
-                : tool === 'measure'
+                : tool === 'slot'
+                  ? `Click end center A → end center B (Width ${slotWidth} mm)`
+                  : tool === 'measure'
                 ? 'Click point A → point B to measure'
                 : tool === 'pan'
                   ? 'Drag to pan; scroll or pinch to zoom'
@@ -1941,6 +2012,24 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             </label>
           )}
 
+          {!isCamMode && tool === 'slot' && (
+            <label className="ml-1 flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-200">
+              <span>W</span>
+              <input
+                type="number"
+                step="any"
+                min={0.1}
+                value={slotWidth}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v) && v > 0) setSlotWidth(v);
+                }}
+                className="w-12 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0 text-right font-mono-tabular text-[11px] text-[var(--text-primary)]"
+              />
+              <span className="text-[10px] text-[var(--text-muted)]">mm</span>
+            </label>
+          )}
+
           {!isCamMode && (tool === 'fillet' || tool === 'chamfer') && (
             <label className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
               <span>{tool === 'fillet' ? 'R' : 'CHF'}</span>
@@ -1962,59 +2051,6 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
                 mm · {cornerFirstSegId ? 'click 2nd seg' : 'click 1st seg'}
               </span>
             </label>
-          )}
-
-          {/* Parametric Pocket dropdown tool */}
-          {!isCamMode && onSelectParametricTool && (
-            <div className="relative">
-              <button
-                type="button"
-                title="Parametric Pocket (2.5D)"
-                onClick={() => setOpenMenu((m) => (m === 'pocket' ? null : 'pocket'))}
-                className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition ${
-                  activeParametricTool?.kind === 'pocket'
-                    ? 'bg-[var(--accent-primary)] text-slate-950'
-                    : 'bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Box className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">Pocket</span>
-                <ChevronDown className="h-3 w-3 opacity-75" />
-              </button>
-              {openMenu === 'pocket' && (
-                <div className="absolute left-0 top-full z-30 mt-1 w-44 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 shadow-lg">
-                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                    Parametric Pocket
-                  </div>
-                  {POCKET_MENU_ITEMS.map((item) => {
-                    const ItemIcon = item.icon;
-                    const isItemActive =
-                      activeParametricTool?.kind === 'pocket' &&
-                      activeParametricTool.pocketKind === item.kind;
-                    return (
-                      <button
-                        key={item.kind}
-                        type="button"
-                        onClick={() => {
-                          setDraftPoints([]);
-                          setTypedLength('');
-                          onSelectParametricTool({ kind: 'pocket', pocketKind: item.kind });
-                          setOpenMenu(null);
-                        }}
-                        className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] font-medium transition ${
-                          isItemActive
-                            ? 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
-                            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                        }`}
-                      >
-                        <ItemIcon className="h-3.5 w-3.5 shrink-0" />
-                        <span>{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           )}
 
           {/* Dynamic Plugin Generators dropdown tool */}

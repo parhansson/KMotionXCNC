@@ -99,7 +99,6 @@ import { CadInspectorPanel } from '../components/cad/CadInspectorPanel';
 import { CadGeneratorsPanel } from '../components/cad/CadGeneratorsPanel';
 import { CadGeometryTree } from '../components/cad/CadGeometryTree';
 import { CadImportModal } from '../components/cad/CadImportModal';
-import { CadPocketPanel } from '../components/cad/CadPocketPanel';
 import { resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
@@ -324,13 +323,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const handlePickPlacementPoint = useCallback((pt: { x: number; y: number }) => {
     setPickedPlacement((prev) => ({ x: pt.x, y: pt.y, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
-
-  const handlePocketPreviewChange = useCallback(
-    (doc: IgmDocument | null, center: { x: number; y: number }) => {
-      setGhostPreview(doc ? { doc, offset: { x: 0, y: 0 }, marker: center } : null);
-    },
-    [],
-  );
 
   const handleGeneratorPreviewChange = useCallback(
     (doc: IgmDocument | null, offset: { x: number; y: number }) => {
@@ -1277,50 +1269,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         {/* TAB 1: DESIGN (Contextual Tool Options + Import + Layers + Geometry Inspector) */}
         {sidebarTab === 'design' && (
           <>
-            {/* Contextual Tool Panel for Pocket or Plugin Generator selected in 2D Toolbar */}
-            {activeParametricTool?.kind === 'pocket' && (
-              <CadPocketPanel
-                kind={activeParametricTool.pocketKind}
-                onKindChange={(pocketKind) =>
-                  setActiveParametricTool({ kind: 'pocket', pocketKind })
-                }
-                pickedCenter={pickedPlacement}
-                onPreviewChange={handlePocketPreviewChange}
-                onClose={() => handleSelectParametricTool(null)}
-                onInsertPocket={(pocketDoc, label, pocketOp) => {
-                  const srcLayer = pocketDoc.layers[0];
-                  const srcShape = srcLayer?.shapes?.[0];
-                  if (!srcLayer || !srcShape) return;
-                  const targetLayerId = 'features';
-                  const { doc: updatedDoc, shapeId, segmentIds } = addShapeToLayer(
-                    workingIgm,
-                    targetLayerId,
-                    srcShape,
-                    srcLayer.segments,
-                    'Features',
-                  );
-                  commitDoc(updatedDoc);
-                  setActiveLayerId(targetLayerId);
-                  setSelectedIds(new Set(segmentIds));
-                  const opId = `op-${shapeId}-${Date.now().toString(36)}`;
-                  setOperations((prev) => [
-                    ...prev,
-                    {
-                      id: opId,
-                      name: label,
-                      enabled: true,
-                      kind: 'pocket',
-                      target: { type: 'shapes', shapeIds: [shapeId] },
-                      pocket: pocketOp,
-                    },
-                  ]);
-                  setSelectedOpId(opId);
-                  handleSelectParametricTool(null);
-                  flashNotice(`Created editable ${label} + Pocket operation`);
-                }}
-              />
-            )}
-
+            {/* Contextual Tool Panel for Plugin Generator selected in 2D Toolbar */}
             {activeParametricTool?.kind === 'generator' && (
               <CadGeneratorsPanel
                 generators={pluginGenerators}

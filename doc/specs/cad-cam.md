@@ -67,8 +67,9 @@ flowchart LR
 ## 3. Datamodell & Projektformat (`.igm.json`)
 
 ### 3.1 Redigerbar IGM (`@kmxcnc/igm`)
-- **First-class primitiv**: `LineSegment`, `ArcSegment`, `BezierSegment` (kubisk) och `SplineSegment` (B-spline/NURBS med `degree`, `controlPoints`, `knots`, `weights`, `closed`).
-- **Spårbarhet & gruppering**: Varje segment har ett valfritt stabilt `id?: string`, `shapeId?: string` för objekt-/konturgruppering, och `SourceRef` inkl. `{ kind: 'cad'; id: string }`. `ensureSegmentIds()` garanterar unika ID:n och uppdaterade yttergränser (`bounds`).
+- **First-class primitiv**: `LineSegment`, `ArcSegment` (med dialektneutralt `ArcPlane`: `'XY' | 'ZX' | 'YZ'`), `BezierSegment` (kubisk) och `SplineSegment` (B-spline/NURBS med `degree`, `controlPoints`, `knots`, `weights`, `closed`).
+- **Parametriska 2D-former (`IgmShapeObject`)**: Neutrala 2D-former (`rect`, `circle`, `slot`, `polygon`) som ritas direkt i `CadCanvas2D` (`R`, `C`, `O`, `G`), visas i det utfällbara geometriträdet (`CadGeometryTree`), redigeras parametriskt i `CadInspectorPanel`, synkas vid transform och automatiskt bryts ner till en vanlig `shapeId`-grupp vid individuell hörn-/kantredigering.
+- **Spårbarhet & gruppering**: Varje segment har ett valfritt stabilt `id?: string`, `shapeId?: string` för objekt-/konturgruppering (som ärvs vid Fillet/Chamfer), och `SourceRef` inkl. `{ kind: 'cad'; id: string }`. `ensureSegmentIds()` garanterar unika ID:n och uppdaterade yttergränser (`bounds`).
 - **First-class hörnmetadata (`cornerFeature`)**: `LineSegment` (chamfer) och `ArcSegment` (fillet) kan bära `IgmCornerFeature` (`{ kind: 'fillet', radius, cornerX, cornerY }` eller `{ kind: 'chamfer', size, cornerX, cornerY }`) för parametrisk omredigering i CAD och native `RND`/`CHF`-emittering i Heidenhain.
 - **Kurvor & SVG-export**: Kurvor bevaras förlustfritt i CAD-modellen och vid DXF-import (`preserveSplines: true`), och plattas adaptivt via `flattenCurves(doc, { toleranceMm })` vid ingången till CAM-motorn och postprocessorer. `igmToSvg(doc)` renderar hela IGM-modellen (inkl. exakta `<circle>` och nativa `C`-Bézier-kommandon) 1:1 i mm.
 - **Delad hörnlösare (`corner-fillet.ts`)**: Exakt analytisk `solveCornerFillet` (Line↔Line, Arc↔Line, Line↔Arc, Arc↔Arc) och `solveCornerChamfer` delas mellan `@kmxcnc/cad-editor` och `plugins/heidenhain`.
