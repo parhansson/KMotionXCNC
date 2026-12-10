@@ -6,6 +6,7 @@ Detta dokument beskriver separationen mellan **CAD-geometri (lager & objekt)** o
 
 Relaterade dokument:
 - [cad-cam.md](./cad-cam.md) — övergripande CAD & CAM-arbetsbänk
+- [cam-leadin-heights.md](./cam-leadin-heights.md) — Lead-in/Lead-out, Z-höjdstack, lagerhöjder & `Move`-operationer
 - [pocketing.md](./pocketing.md) — 2.5D-fickfräsning och cykeldetektion
 - [igm-program.md](./igm-program.md) — semantiska cykler i `IgmProgram`
 
