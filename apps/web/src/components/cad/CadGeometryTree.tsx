@@ -26,6 +26,8 @@ export interface CadGeometryTreeProps {
   onAddLayer: () => void;
   onToggleLayerVisibility: (layerId: string) => void;
   onRenameLayer: (layerId: string, name: string) => void;
+  onSetLayerElevation?: (layerId: string, elevationZ: number | undefined) => void;
+  onToggleLayerRole?: (layerId: string) => void;
   onDeleteLayer: (layerId: string) => void;
   onRenameGroup: (layerId: string, oldShapeId: string, newShapeId: string) => void;
   onDeleteShapeObject: (shapeId: string) => void;
@@ -175,6 +177,8 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
   onAddLayer,
   onToggleLayerVisibility,
   onRenameLayer,
+  onSetLayerElevation,
+  onToggleLayerRole,
   onDeleteLayer,
   onRenameGroup,
   onDeleteShapeObject,
@@ -190,6 +194,9 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
   // Inline rename state (either a layer or a shapeId group)
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
+  // Inline Z elevation edit state per layer
+  const [editingZLayerId, setEditingZLayerId] = useState<string | null>(null);
+  const [editingZValue, setEditingZValue] = useState('');
 
   const breakdowns = useMemo(() => {
     const map = new Map<string, LayerBreakdown>();
@@ -426,6 +433,76 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
                     className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]"
                   />
                 )}
+
+                {/* Reference / Construction layer role badge */}
+                {onToggleLayerRole && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleLayerRole(layer.id)}
+                    title={
+                      layer.role === 'reference'
+                        ? 'Reference / Construction layer (never machined) — click to make machinable Geometry'
+                        : 'Machinable Geometry layer — click to mark as Reference / Construction'
+                    }
+                    className={`shrink-0 rounded px-1 py-0.5 font-mono-tabular text-[9px] uppercase transition ${
+                      layer.role === 'reference'
+                        ? 'bg-slate-500/25 text-slate-300 ring-1 ring-slate-400/40'
+                        : 'opacity-0 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] group-hover:opacity-100'
+                    }`}
+                  >
+                    {layer.role === 'reference' ? 'REF' : 'GEO'}
+                  </button>
+                )}
+
+                {/* Optional 2.5D Layer Elevation Z */}
+                {onSetLayerElevation &&
+                  (editingZLayerId === layer.id ? (
+                    <input
+                      autoFocus
+                      type="number"
+                      step="any"
+                      value={editingZValue}
+                      onChange={(e) => setEditingZValue(e.target.value)}
+                      onBlur={() => {
+                        const trimmed = editingZValue.trim();
+                        const parsed = trimmed === '' ? undefined : Number(trimmed);
+                        setEditingZLayerId(null);
+                        if (parsed === undefined || Number.isFinite(parsed)) {
+                          onSetLayerElevation(layer.id, parsed);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const trimmed = editingZValue.trim();
+                          const parsed = trimmed === '' ? undefined : Number(trimmed);
+                          setEditingZLayerId(null);
+                          if (parsed === undefined || Number.isFinite(parsed)) {
+                            onSetLayerElevation(layer.id, parsed);
+                          }
+                        }
+                        if (e.key === 'Escape') setEditingZLayerId(null);
+                      }}
+                      className="w-12 shrink-0 rounded border border-[var(--accent-primary)] bg-[var(--bg-input)] px-1 py-0 font-mono-tabular text-[10px] text-[var(--text-primary)] outline-none"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingZLayerId(layer.id);
+                        setEditingZValue(
+                          layer.elevationZ !== undefined ? String(layer.elevationZ) : '',
+                        );
+                      }}
+                      title="2.5D reference elevation Z (mm) — click to set/clear (used as default CAM Top Z & 3D preview height)"
+                      className={`shrink-0 rounded px-1 py-0.5 font-mono-tabular text-[9px] transition ${
+                        layer.elevationZ !== undefined
+                          ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
+                          : 'opacity-0 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] group-hover:opacity-100'
+                      }`}
+                    >
+                      Z{layer.elevationZ !== undefined ? fmtMm(layer.elevationZ) : '0'}
+                    </button>
+                  ))}
 
                 <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
                   {layer.segments.length}

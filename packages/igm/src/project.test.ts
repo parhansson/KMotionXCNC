@@ -162,4 +162,18 @@ describe('IGM project serialization & segment IDs', () => {
     copy.layers[0]!.segments[0]!.end.x = 999;
     expect(doc.layers[0]!.segments[0]!.end.x).toBe(3);
   });
+
+  it('preserves optional layer elevationZ and reference role on project roundtrip', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      { id: 'step', name: 'Step', visible: true, elevationZ: -6, segments: [] },
+      { id: 'clamps', name: 'Clamps', visible: true, elevationZ: 15, role: 'reference', segments: [] },
+    );
+    const json = serializeIgmProject({ name: 'elev-test', document: doc });
+    const parsed = parseIgmProject(json);
+    expect(parsed.document.layers[0]!.elevationZ).toBe(-6);
+    expect(parsed.document.layers[0]!.role).toBeUndefined();
+    expect(parsed.document.layers[1]!.elevationZ).toBe(15);
+    expect(parsed.document.layers[1]!.role).toBe('reference');
+  });
 });

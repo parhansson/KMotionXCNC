@@ -605,4 +605,19 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     const leadArcs = arcSegs.filter((s) => s.type === 'arc' && s.comp === 'left');
     expect(leadArcs.length).toBe(2); // 1 lead-in arc + 1 lead-out arc
   });
+
+  it('excludes reference layers from CAM compilation so fixtures/construction lines are never cut', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      { id: 'part', name: 'Part', visible: true, elevationZ: 0, segments: makeRectSegments(0, 0, 30, 20, 'part') },
+      { id: 'clamps', name: 'Clamps', visible: true, elevationZ: 15, role: 'reference', segments: makeRectSegments(5, 5, 10, 10, 'clamps') },
+    );
+
+    const res = compileCamOperations(doc, [
+      { id: 'op-part', name: 'Part', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'part' } },
+      { id: 'op-clamps', name: 'Clamps', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'clamps' } },
+    ]);
+    expect(res.document.layers.map((l) => l.id)).toEqual(['op-part']);
+    expect(res.warningsByOpId['op-clamps']?.length).toBeGreaterThan(0);
+  });
 });

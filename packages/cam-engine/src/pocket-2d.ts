@@ -545,8 +545,9 @@ export function resolveOperationSegments(
   doc: IgmDocument,
   target: CamOperationTarget,
 ): IgmSegment[] {
+  const isMachinableLayer = (l: IgmLayer) => l.visible && l.role !== 'reference';
   if (target.type === 'layer') {
-    const layer = doc.layers.find((l) => l.id === target.layerId && l.visible);
+    const layer = doc.layers.find((l) => l.id === target.layerId && isMachinableLayer(l));
     return layer ? [...layer.segments] : [];
   }
   if (target.type === 'shapes') {
@@ -554,7 +555,7 @@ export function resolveOperationSegments(
     if (idSet.size === 0) return [];
     const out: IgmSegment[] = [];
     for (const layer of doc.layers) {
-      if (!layer.visible) continue;
+      if (!isMachinableLayer(layer)) continue;
       for (const seg of layer.segments) {
         if (seg.shapeId && idSet.has(seg.shapeId)) out.push(seg);
       }
@@ -565,7 +566,7 @@ export function resolveOperationSegments(
   if (segSet.size === 0) return [];
   const out: IgmSegment[] = [];
   for (const layer of doc.layers) {
-    if (!layer.visible) continue;
+    if (!isMachinableLayer(layer)) continue;
     for (const seg of layer.segments) {
       if (seg.id && segSet.has(seg.id)) out.push(seg);
     }

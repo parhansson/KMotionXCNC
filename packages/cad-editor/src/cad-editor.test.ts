@@ -38,6 +38,8 @@ import {
   rotateSegments,
   scaleSegments,
   scaleSelectionToSize,
+  setLayerElevation,
+  setLayerRole,
   setArcCenter,
   setArcRadius,
   setBezierPoint,
@@ -609,5 +611,22 @@ describe('@kmxcnc/cad-editor', () => {
       radius: 20,
       cornerRadius: 4,
     });
+  });
+
+  it('updates layer elevationZ and toggles reference/geometry layer role', () => {
+    let doc = addSegmentsToLayer(
+      createEmptyDocument(false),
+      'clamps',
+      [createLineSegment({ x: 0, y: 0 }, { x: 20, y: 0 }, 'clamps')],
+      'Clamps',
+    );
+    doc = setLayerElevation(doc, 'clamps', 15);
+    expect(doc.layers[0]!.elevationZ).toBe(15);
+    doc = setLayerRole(doc, 'clamps', 'reference');
+    expect(doc.layers[0]!.role).toBe('reference');
+    doc = setLayerRole(doc, 'clamps', 'geometry');
+    expect(doc.layers[0]!.role).toBeUndefined();
+    doc = setLayerElevation(doc, 'clamps', undefined);
+    expect(doc.layers[0]!.elevationZ).toBeUndefined();
   });
 });

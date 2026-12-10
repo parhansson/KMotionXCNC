@@ -253,11 +253,17 @@ export interface IgmShapeObject {
   shape: IgmParametricShape;
 }
 
+export type IgmLayerRole = 'geometry' | 'reference';
+
 export interface IgmLayer {
   id: string;
   name: string;
   visible: boolean;
   color?: string;
+  /** Optional 2.5D reference plane elevation in mm (used for 3D preview & default CAM topZ/surfaceZ). */
+  elevationZ?: number;
+  /** Layer role: `'geometry'` (default, machinable) or `'reference'` (construction/fixture lines, never cut). */
+  role?: IgmLayerRole;
   segments: IgmSegment[];
   /** Optional per-layer target cut Z (mm) emitted on compiled CAM output layers. */
   cutZ?: number;

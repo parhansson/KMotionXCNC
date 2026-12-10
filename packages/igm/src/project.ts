@@ -272,6 +272,9 @@ function validateIgmDocument(raw: unknown): IgmDocument {
     const name = typeof l.name === 'string' ? l.name : id;
     const visible = typeof l.visible === 'boolean' ? l.visible : true;
     const color = typeof l.color === 'string' ? l.color : undefined;
+    const elevationZ =
+      typeof l.elevationZ === 'number' && Number.isFinite(l.elevationZ) ? l.elevationZ : undefined;
+    const role = l.role === 'reference' || l.role === 'geometry' ? l.role : undefined;
     const cutZ = typeof l.cutZ === 'number' && Number.isFinite(l.cutZ) ? l.cutZ : undefined;
     const passCount =
       typeof l.passCount === 'number' && Number.isFinite(l.passCount) && l.passCount >= 1
@@ -295,6 +298,8 @@ function validateIgmDocument(raw: unknown): IgmDocument {
       name,
       visible,
       ...(color ? { color } : {}),
+      ...(elevationZ !== undefined ? { elevationZ } : {}),
+      ...(role ? { role } : {}),
       ...(cutZ !== undefined ? { cutZ } : {}),
       ...(passCount !== undefined ? { passCount } : {}),
       ...(shapes && shapes.length > 0 ? { shapes } : {}),

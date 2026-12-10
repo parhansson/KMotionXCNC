@@ -71,6 +71,8 @@ import {
   setArcCenter,
   setArcRadius,
   setBezierPoint,
+  setLayerElevation,
+  setLayerRole,
   setLineAngle,
   setLineEndpoints,
   setLineLength,
@@ -650,16 +652,17 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       setProjectName(base);
       setSelectedIds(new Set());
       if (normalized.layers[0]) setActiveLayerId(normalized.layers[0].id);
-      // Create default contour operations in layer order for freshly imported models
+      // Create default contour operations in layer order for freshly imported machinable layers
       setOperations(
         normalized.layers
-          .filter((l) => l.segments.length > 0)
+          .filter((l) => l.segments.length > 0 && l.role !== 'reference')
           .map((l, idx) => ({
             id: `op-${l.id}-${idx + 1}`,
             name: l.name || l.id,
             enabled: true,
             kind: 'contour' as const,
             target: { type: 'layer' as const, layerId: l.id },
+            ...(l.elevationZ !== undefined ? { contour: { topZ: l.elevationZ } } : {}),
           })),
       );
       setSelectedOpId(null);
@@ -842,8 +845,31 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     };
   };
 
+  const resolveTargetElevationZ = (target: CamOperationTarget): number | undefined => {
+    if (target.type === 'layer') {
+      return workingIgm.layers.find((l) => l.id === target.layerId)?.elevationZ;
+    }
+    if (target.type === 'shapes') {
+      const idSet = new Set(target.shapeIds);
+      for (const l of workingIgm.layers) {
+        if (l.elevationZ !== undefined && l.segments.some((s) => s.shapeId && idSet.has(s.shapeId))) {
+          return l.elevationZ;
+        }
+      }
+      return undefined;
+    }
+    const segSet = new Set(target.segmentIds);
+    for (const l of workingIgm.layers) {
+      if (l.elevationZ !== undefined && l.segments.some((s) => s.id && segSet.has(s.id))) {
+        return l.elevationZ;
+      }
+    }
+    return undefined;
+  };
+
   const handleAddOperation = (kind: 'pocket' | 'contour') => {
     const { target, label } = buildTargetFromSelectionOrLayer();
+    const elevationZ = resolveTargetElevationZ(target);
     const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const newOp: CamOperation =
       kind === 'pocket'
@@ -853,7 +879,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             enabled: true,
             kind: 'pocket',
             target,
-            pocket: makeDefaultPocketConfig(),
+            pocket: {
+              ...makeDefaultPocketConfig(),
+              ...(elevationZ !== undefined ? { surfaceZ: elevationZ } : {}),
+            },
           }
         : {
             id,
@@ -861,7 +890,16 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             enabled: true,
             kind: 'contour',
             target,
-            contour: { cutSide: 'on', compMode: 'cam' },
+            contour: {
+              cutSide: 'on',
+              compMode: 'cam',
+              ...(elevationZ !== undefined
+                ? {
+                    topZ: elevationZ,
+                    ...(jobDefaults.cutZ >= elevationZ ? { cutZ: elevationZ - 2 } : {}),
+                  }
+                : {}),
+            },
           };
     setOperations((prev) => [...prev, newOp]);
     setSelectedOpId(id);
@@ -1018,7 +1056,21 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     const applyCamMirrorY = camMirrorY && !useNativeHeidenhainMirror;
 
     if (operations.length === 0) {
-      const opt = optimizeIgm(workingIgm, {
+      const positionedAll = optimizeIgm(workingIgm, {
+        filterVisibleLayers: true,
+        scale: 1,
+        mirrorX: applyCamMirrorX,
+        mirrorY: applyCamMirrorY,
+        translateToOrigin,
+        removeSingularities: true,
+        joinAdjacent: false,
+        shortestPath: false,
+      });
+      const machinableDoc: IgmDocument = {
+        ...workingIgm,
+        layers: workingIgm.layers.filter((l) => l.role !== 'reference'),
+      };
+      const opt = optimizeIgm(machinableDoc, {
         filterVisibleLayers: true,
         scale: 1,
         mirrorX: applyCamMirrorX,
@@ -1030,7 +1082,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       });
       return {
         optimizedIgm: opt,
-        positionedIgm: opt,
+        positionedIgm: positionedAll,
         warningsByOpId: {},
       };
     }
@@ -1163,6 +1215,31 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     });
     const effective = compRes.document;
 
+    const extraLayers: IgmDocument['layers'] = [];
+
+    // Overlay visible reference/construction layers at their 2.5D elevationZ (e.g. fixtures, clamps, Z planes)
+    for (const refLayer of positionedIgm.layers) {
+      if (!refLayer.visible || refLayer.role !== 'reference' || refLayer.segments.length === 0) {
+        continue;
+      }
+      const z = refLayer.elevationZ ?? 0;
+      extraLayers.push({
+        id: `ref:${refLayer.id}`,
+        name: `${refLayer.name || refLayer.id} (Ref Z${z})`,
+        visible: true,
+        role: 'reference',
+        elevationZ: z,
+        segments: refLayer.segments.map((seg) => ({
+          ...seg,
+          kind: 'geometry' as const,
+          layer: `ref:${refLayer.id}`,
+          start: { ...seg.start, z },
+          end: { ...seg.end, z },
+          ...(seg.type === 'arc' ? { center: { ...seg.center, z } } : {}),
+        })),
+      });
+    }
+
     // For CAM-offset contour ops (no G41/G42 in G-code), overlay the uncompensated CAD contour
     // so the user can visually verify which side of the geometry the toolpath cuts on.
     const hasProgrammedLayer = effective.layers.some((l) => l.id === PROGRAMMED_CONTOUR_LAYER_ID);
@@ -1187,20 +1264,21 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           }));
         });
         if (refSegments.length > 0) {
-          return {
-            ...effective,
-            layers: [
-              ...effective.layers,
-              {
-                id: PROGRAMMED_CONTOUR_LAYER_ID,
-                name: 'Programmed Contour',
-                visible: true,
-                segments: refSegments,
-              },
-            ],
-          };
+          extraLayers.push({
+            id: PROGRAMMED_CONTOUR_LAYER_ID,
+            name: 'Programmed Contour',
+            visible: true,
+            segments: refSegments,
+          });
         }
       }
+    }
+
+    if (extraLayers.length > 0) {
+      return {
+        ...effective,
+        layers: [...effective.layers, ...extraLayers],
+      };
     }
 
     return effective;
@@ -1378,6 +1456,20 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               onRenameLayer={(layerId, name) =>
                 commitDoc(renameLayer(workingIgm, layerId, name))
               }
+              onSetLayerElevation={(layerId, z) =>
+                commitDoc(setLayerElevation(workingIgm, layerId, z))
+              }
+              onToggleLayerRole={(layerId) => {
+                const cur = workingIgm.layers.find((l) => l.id === layerId);
+                if (!cur) return;
+                commitDoc(
+                  setLayerRole(
+                    workingIgm,
+                    layerId,
+                    cur.role === 'reference' ? 'geometry' : 'reference',
+                  ),
+                );
+              }}
               onDeleteLayer={(layerId) => commitDoc(deleteLayer(workingIgm, layerId))}
               onRenameGroup={(layerId, oldShapeId, newShapeId) =>
                 commitDoc(renameShapeGroup(workingIgm, layerId, oldShapeId, newShapeId))

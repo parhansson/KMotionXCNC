@@ -147,6 +147,41 @@ export function toggleLayerVisibility(doc: IgmDocument, layerId: string): IgmDoc
   return { ...doc, layers };
 }
 
+export function setLayerElevation(
+  doc: IgmDocument,
+  layerId: string,
+  elevationZ: number | undefined,
+): IgmDocument {
+  const layers = doc.layers.map((l) => {
+    if (l.id !== layerId) return l;
+    const next = { ...l };
+    if (elevationZ !== undefined && Number.isFinite(elevationZ)) {
+      next.elevationZ = elevationZ;
+    } else {
+      delete next.elevationZ;
+    }
+    return next;
+  });
+  return { ...doc, layers };
+}
+
+export function setLayerRole(
+  doc: IgmDocument,
+  layerId: string,
+  role: 'geometry' | 'reference',
+): IgmDocument {
+  const layers = doc.layers.map((l) => {
+    if (l.id !== layerId) return l;
+    if (role === 'geometry') {
+      const next = { ...l };
+      delete next.role;
+      return next;
+    }
+    return { ...l, role };
+  });
+  return { ...doc, layers };
+}
+
 // --- Segment add / delete / layer move ---
 
 export function addSegmentsToLayer(

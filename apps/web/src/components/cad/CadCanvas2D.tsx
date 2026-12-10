@@ -1301,7 +1301,12 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     const selectedSegs: IgmSegment[] = [];
     for (const layer of doc.layers) {
       if (!layer.visible) continue;
-      const baseColor = layerColorMap.get(layer.id) ?? '#38bdf8';
+      const isRefLayer = layer.role === 'reference';
+      const baseColor = isRefLayer
+        ? isDark
+          ? 'rgba(148,163,184,0.72)'
+          : 'rgba(100,116,139,0.75)'
+        : (layerColorMap.get(layer.id) ?? '#38bdf8');
       for (const seg of layer.segments) {
         const isSel = Boolean(seg.id && selectedIds.has(seg.id));
         const isHov = Boolean(seg.id && hoveredId === seg.id);
@@ -1320,7 +1325,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
                   ? 'rgba(148,163,184,0.35)'
                   : 'rgba(100,116,139,0.4)'
                 : baseColor;
-        const width = isSel ? 2.5 : isHighlighted ? 2.6 : isHov ? 2.2 : isRapid ? 1 : 1.5;
+        const width = isSel ? 2.5 : isHighlighted ? 2.6 : isHov ? 2.2 : isRapid ? 1 : isRefLayer ? 1.25 : 1.5;
         let renderSeg: IgmSegment = seg;
         if (dragHandlePreview && seg.id === dragHandlePreview.segmentId) {
           if (dragHandlePreview.kind === 'bezier' && seg.type === 'bezier') {
@@ -1349,7 +1354,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             };
           }
         }
-        drawSegment(renderSeg, color, width, isSel ? dragDelta : null, isRapid);
+        drawSegment(renderSeg, color, width, isSel ? dragDelta : null, isRapid || isRefLayer);
       }
     }
 
