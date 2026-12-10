@@ -1220,6 +1220,18 @@ export function compileCamOperations(
   const previewsByOpId: Record<string, ContourLeadPreview[]> = {};
   let anyExecutable = false;
   const outLayers: IgmLayer[] = [];
+  let lastPos: { x: number; y: number; z: number } = {
+    x: 0,
+    y: 0,
+    z: jobDefaults?.safeZ ?? 5,
+  };
+
+  const trackLastPos = (segs: readonly IgmSegment[]) => {
+    const last = segs[segs.length - 1];
+    if (last) {
+      lastPos = { x: last.end.x, y: last.end.y, z: last.end.z };
+    }
+  };
 
   const pushWarning = (opId: string, opName: string, msg: string) => {
     const formatted = `[${opName}] ${msg}`;
@@ -1230,6 +1242,51 @@ export function compileCamOperations(
   for (const op of operations) {
     if (!op.enabled) continue;
     const opName = op.name || op.id;
+
+    // Explicit Move / Safe Transfer operation (does not require CAD target geometry)
+    if (op.kind === 'move') {
+      const waypoints = op.move?.waypoints ?? [];
+      if (waypoints.length === 0) {
+        pushWarning(op.id, opName, 'Move operation has no waypoints.');
+        continue;
+      }
+      const moveSegs: IgmSegment[] = [];
+      let cur = { ...lastPos };
+      for (const wp of waypoints) {
+        const next = {
+          x: wp.x !== undefined && Number.isFinite(wp.x) ? wp.x : cur.x,
+          y: wp.y !== undefined && Number.isFinite(wp.y) ? wp.y : cur.y,
+          z: wp.z !== undefined && Number.isFinite(wp.z) ? wp.z : cur.z,
+        };
+        const feedRate = !wp.rapid
+          ? wp.feed && wp.feed > 0
+            ? wp.feed
+            : jobDefaults?.feedRate
+          : undefined;
+        moveSegs.push({
+          type: 'line',
+          kind: wp.rapid ? 'rapid' : 'cut',
+          start: { ...cur },
+          end: { ...next },
+          comp: 'none',
+          layer: op.id,
+          ...(feedRate !== undefined ? { feedRate } : {}),
+        });
+        cur = next;
+      }
+      if (moveSegs.length > 0) {
+        anyExecutable = true;
+        trackLastPos(moveSegs);
+        outLayers.push({
+          id: op.id,
+          name: opName,
+          visible: true,
+          segments: moveSegs,
+        });
+      }
+      continue;
+    }
+
     const targetSegments = resolveOperationSegments(doc, op.target);
 
     if (targetSegments.length === 0) {
@@ -1250,6 +1307,7 @@ export function compileCamOperations(
       }
       if (res.segments.length > 0) {
         anyExecutable = true;
+        trackLastPos(res.segments);
         const detectedCycle =
           res.islandCount === 0 && res.loopCount === 1
             ? detectSemanticPocketCycle(targetSegments, pocketOpts)
@@ -1282,10 +1340,12 @@ export function compileCamOperations(
       if (res.previews.length > 0) {
         previewsByOpId[op.id] = res.previews;
       }
+      trackLastPos(res.layer.segments);
       outLayers.push(res.layer);
       continue;
     }
 
+    trackLastPos(baseLayer.segments);
     outLayers.push(baseLayer);
   }
 

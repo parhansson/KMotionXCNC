@@ -790,7 +790,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const highlightedOpSegmentIds = useMemo(() => {
     if (!selectedOpId) return undefined;
     const op = operations.find((o) => o.id === selectedOpId);
-    if (!op) return undefined;
+    if (!op || op.kind === 'move') return undefined;
     const segs = resolveOperationSegments(workingIgm, op.target);
     const ids = segs.map((s) => s.id!).filter(Boolean);
     return ids.length > 0 ? new Set(ids) : undefined;
@@ -869,10 +869,28 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     return undefined;
   };
 
-  const handleAddOperation = (kind: 'pocket' | 'contour') => {
+  const handleAddOperation = (kind: 'pocket' | 'contour' | 'move') => {
+    const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    if (kind === 'move') {
+      const safeLiftZ = Math.max(jobDefaults.safeZ, 15);
+      const newOp: CamOperation = {
+        id,
+        name: 'Safe Transfer',
+        enabled: true,
+        kind: 'move',
+        target: { type: 'segments', segmentIds: [] },
+        move: {
+          waypoints: [{ z: safeLiftZ, rapid: true }],
+        },
+      };
+      setOperations((prev) => [...prev, newOp]);
+      setSelectedOpId(id);
+      flashNotice(`Added Move / Safe Transfer operation (Z+${safeLiftZ})`);
+      return;
+    }
+
     const { target, label } = buildTargetFromSelectionOrLayer();
     const elevationZ = resolveTargetElevationZ(target);
-    const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const newOp: CamOperation =
       kind === 'pocket'
         ? {

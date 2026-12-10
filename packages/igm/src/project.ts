@@ -85,7 +85,21 @@ export interface CamOperationPocketParams {
   plungeFeed?: number;
 }
 
-export type CamOperationKind = 'contour' | 'pocket' | 'drill';
+export interface CamMoveWaypoint {
+  x?: number;
+  y?: number;
+  z?: number;
+  /** True for rapid positioning (`G0` / `FMAX`), false for linear feed (`G1` / `F...`). */
+  rapid: boolean;
+  /** Optional feed rate in mm/min when `rapid === false`. */
+  feed?: number;
+}
+
+export interface CamOperationMoveParams {
+  waypoints: CamMoveWaypoint[];
+}
+
+export type CamOperationKind = 'contour' | 'pocket' | 'drill' | 'move';
 
 export interface CamOperation {
   id: string;
@@ -96,6 +110,7 @@ export interface CamOperation {
   presetId?: string;
   contour?: CamOperationContourParams;
   pocket?: CamOperationPocketParams;
+  move?: CamOperationMoveParams;
 }
 
 export interface IgmProjectJobDefaults {

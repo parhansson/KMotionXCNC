@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  CamMoveWaypoint,
   CamOperation,
   CamOperationKind,
   CamOperationTarget,
@@ -43,7 +44,7 @@ export interface CamOperationsPanelProps {
     plungeFeedRate: number;
   };
   onSelectOp: (opId: string | null) => void;
-  onAddOperation: (kind: 'pocket' | 'contour') => void;
+  onAddOperation: (kind: 'pocket' | 'contour' | 'move') => void;
   onUpdateOperation: (opId: string, updater: (op: CamOperation) => CamOperation) => void;
   onMoveOperation: (opId: string, direction: 'up' | 'down') => void;
   onDuplicateOperation: (opId: string) => void;
@@ -128,6 +129,15 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             <Plus className="h-3 w-3" />
             Contour
           </button>
+          <button
+            type="button"
+            onClick={() => onAddOperation('move')}
+            title="Add explicit Move / Safe Transfer operation (waypoints across Z planes / around fixtures)"
+            className="btn-workshop !min-h-6 !px-1.5 !text-[10px] !border-emerald-500/40 !text-emerald-300"
+          >
+            <Plus className="h-3 w-3" />
+            Move
+          </button>
         </div>
       </div>
 
@@ -141,15 +151,26 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             const isSelected = op.id === selectedOpId;
             const opWarnings = warningsByOpId[op.id] ?? [];
             const toolNum =
-              op.kind === 'pocket' ? op.pocket?.toolNumber : op.contour?.toolNumber;
-            const toolDia =
-              op.kind === 'pocket' ? op.pocket?.toolDiameter : op.contour?.toolDiameter;
-            const depthBadge =
               op.kind === 'pocket'
-                ? `-${op.pocket?.depth ?? 4}`
-                : op.contour?.cutZ !== undefined
-                  ? `${op.contour.cutZ}`
-                  : `${jobDefaults.cutZ}`;
+                ? op.pocket?.toolNumber
+                : op.kind === 'contour'
+                  ? op.contour?.toolNumber
+                  : undefined;
+            const toolDia =
+              op.kind === 'pocket'
+                ? op.pocket?.toolDiameter
+                : op.kind === 'contour'
+                  ? op.contour?.toolDiameter
+                  : undefined;
+            const movePts = op.move?.waypoints ?? [];
+            const depthBadge =
+              op.kind === 'move'
+                ? `${movePts.length}pt`
+                : op.kind === 'pocket'
+                  ? `Z-${op.pocket?.depth ?? 4}`
+                  : op.contour?.cutZ !== undefined
+                    ? `Z${op.contour.cutZ}`
+                    : `Z${jobDefaults.cutZ}`;
 
             return (
               <div
@@ -188,10 +209,12 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     className={`shrink-0 rounded px-1 py-0.5 font-mono-tabular text-[9px] font-bold uppercase ${
                       op.kind === 'pocket'
                         ? 'bg-cyan-500/20 text-cyan-300'
-                        : 'bg-amber-500/20 text-amber-300'
+                        : op.kind === 'move'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
                     }`}
                   >
-                    {op.kind === 'pocket' ? 'PKT' : 'CNT'}
+                    {op.kind === 'pocket' ? 'PKT' : op.kind === 'move' ? 'MOV' : 'CNT'}
                   </span>
                   <span
                     className={`min-w-0 flex-1 truncate ${
@@ -212,9 +235,9 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 )}
                 <span
                   className="shrink-0 font-mono-tabular text-[9px] text-[var(--text-muted)]"
-                  title="Cut depth (mm)"
+                  title={op.kind === 'move' ? 'Waypoint count' : 'Cut depth (mm)'}
                 >
-                  Z{depthBadge}
+                  {depthBadge}
                 </span>
 
                 {opWarnings.length > 0 && (
@@ -318,18 +341,24 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                       kind: nextKind,
                       ...(nextKind === 'pocket' && !cur.pocket ? { pocket: p } : {}),
                       ...(nextKind === 'contour' && !cur.contour ? { contour: c } : {}),
+                      ...(nextKind === 'move' && !cur.move
+                        ? { move: { waypoints: [{ z: Math.max(jobDefaults.safeZ, 15), rapid: true }] } }
+                        : {}),
                     }));
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
                 >
                   <option value="pocket">Pocket</option>
                   <option value="contour">Contour</option>
+                  <option value="move">Move / Transfer</option>
                 </select>
               </label>
             </div>
 
-            {/* Target Geometry */}
-            <div className="flex items-end gap-1.5">
+            {/* Target Geometry & Cutting Preset (not needed for Move ops) */}
+            {op.kind !== 'move' && (
+              <>
+                <div className="flex items-end gap-1.5">
               <label className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-muted)]">
                   Target ({formatTargetSummary(doc, op.target)})
@@ -421,6 +450,114 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 </button>
               )}
             </div>
+              </>
+            )}
+
+            {/* Move / Safe Transfer Waypoints */}
+            {op.kind === 'move' && (() => {
+              const waypoints: CamMoveWaypoint[] = op.move?.waypoints ?? [];
+              const setWaypoints = (next: CamMoveWaypoint[]) =>
+                onUpdateOperation(op.id, (cur) => ({
+                  ...cur,
+                  move: { waypoints: next },
+                }));
+
+              return (
+                <div className="space-y-1.5 text-[10px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[var(--text-muted)]">
+                      Waypoints (blank axis = keep current)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWaypoints([...waypoints, { rapid: true }])
+                      }
+                      className="btn-workshop !min-h-5 !px-1.5 !text-[10px]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Waypoint
+                    </button>
+                  </div>
+
+                  {waypoints.length === 0 ? (
+                    <div className="rounded border border-dashed border-[var(--border-default)] p-2 text-[var(--text-muted)]">
+                      Add waypoints to route the tool across Z planes or around clamps/fixtures.
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {waypoints.map((wp, wpIdx) => (
+                        <div
+                          key={wpIdx}
+                          className="grid grid-cols-[44px_1fr_1fr_1fr_auto] items-center gap-1"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = waypoints.map((w, i) =>
+                                i === wpIdx ? { ...w, rapid: !w.rapid } : w,
+                              );
+                              setWaypoints(next);
+                            }}
+                            title="Toggle Rapid (G0 / FMAX) vs Linear Feed (G1)"
+                            className={`rounded border px-1 py-0.5 font-mono-tabular text-[10px] font-bold ${
+                              wp.rapid
+                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                            }`}
+                          >
+                            {wp.rapid ? 'G0' : 'G1'}
+                          </button>
+                          {(['x', 'y', 'z'] as const).map((axis) => (
+                            <input
+                              key={axis}
+                              type="number"
+                              step="any"
+                              placeholder={axis.toUpperCase()}
+                              value={wp[axis] ?? ''}
+                              onChange={(e) => {
+                                const val =
+                                  e.target.value === '' ? undefined : Number(e.target.value);
+                                const next = waypoints.map((w, i) =>
+                                  i === wpIdx ? { ...w, [axis]: val } : w,
+                                );
+                                setWaypoints(next);
+                              }}
+                              className="min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 font-mono-tabular text-[10px]"
+                            />
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setWaypoints(waypoints.filter((_, i) => i !== wpIdx))}
+                            title="Remove waypoint"
+                            className="rounded p-0.5 text-[var(--text-muted)] hover:text-red-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                          {!wp.rapid && (
+                            <input
+                              type="number"
+                              min={1}
+                              placeholder={`Feed (${jobDefaults.feedRate})`}
+                              value={wp.feed ?? ''}
+                              onChange={(e) => {
+                                const val =
+                                  e.target.value === '' ? undefined : Number(e.target.value);
+                                const next = waypoints.map((w, i) =>
+                                  i === wpIdx ? { ...w, feed: val } : w,
+                                );
+                                setWaypoints(next);
+                              }}
+                              className="col-span-4 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 font-mono-tabular text-[10px]"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Contour Parameters */}
             {op.kind === 'contour' && (

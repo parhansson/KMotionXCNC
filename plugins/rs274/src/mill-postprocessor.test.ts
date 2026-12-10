@@ -348,4 +348,52 @@ describe('MillPostProcessor', () => {
     expect(plungeSeg!.start.y).toBeCloseTo(23, 2);
     expect(plungeSeg!.end.y).toBeCloseTo(23, 2);
   });
+
+  it('emits Move / Safe Transfer waypoints in RS274 between operations on different Z planes', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'edge',
+      name: 'Edge',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 20, y: 0, z: 0 }, layer: 'edge' },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const { document: processed } = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-cut',
+          name: 'Cut',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'edge' },
+          contour: { topZ: 0, cutZ: -2, clearanceZ: 5 },
+        },
+        {
+          id: 'op-transfer',
+          name: 'Avoid Clamp',
+          enabled: true,
+          kind: 'move',
+          target: { type: 'segments', segmentIds: [] },
+          move: {
+            waypoints: [
+              { z: 25, rapid: true },
+              { x: 80, y: 50, rapid: true },
+              { z: 10, rapid: false, feed: 300 },
+            ],
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 100 },
+    );
+
+    const pp = new MillPostProcessor();
+    const gcode = pp.generate(processed, { feedRate: 400, safeZ: 5, preserveExecutableZ: true });
+    expect(gcode).toContain('G0 X20 Y0 Z25');
+    expect(gcode).toContain('G0 X80 Y50 Z25');
+    expect(gcode).toContain('G1 X80 Y50 Z10 F300');
+  });
 });

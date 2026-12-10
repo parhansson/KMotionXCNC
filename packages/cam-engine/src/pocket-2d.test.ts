@@ -698,4 +698,76 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     ]);
     expect(warnRes.warningsByOpId['op-close']?.some((w) => w.includes('Manual approach point'))).toBe(true);
   });
+
+  it('compiles explicit Move / Safe Transfer operations in exact order with partial-axis inheritance', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      { id: 'left', name: 'Left', visible: true, segments: makeRectSegments(0, 0, 20, 20, 'left') },
+      { id: 'right', name: 'Right', visible: true, segments: makeRectSegments(100, 0, 120, 20, 'right') },
+    );
+
+    const res = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-1',
+          name: 'Left Contour',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'left' },
+          contour: { topZ: 0, cutZ: -2, clearanceZ: 5 },
+        },
+        {
+          id: 'op-move',
+          name: 'Clear Clamp',
+          enabled: true,
+          kind: 'move',
+          target: { type: 'segments', segmentIds: [] },
+          move: {
+            waypoints: [
+              { z: 25, rapid: true },
+              { x: 60, y: 40, rapid: true },
+              { x: 100, y: 40, z: 15, rapid: false, feed: 800 },
+            ],
+          },
+        },
+        {
+          id: 'op-2',
+          name: 'Right Contour',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'right' },
+          contour: { topZ: -5, cutZ: -8, clearanceZ: 5 },
+        },
+        {
+          id: 'op-empty-move',
+          name: 'Empty Move',
+          enabled: true,
+          kind: 'move',
+          target: { type: 'segments', segmentIds: [] },
+          move: { waypoints: [] },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    expect(res.document.executable).toBe(true);
+    expect(res.document.layers.map((l) => l.id)).toEqual(['op-1', 'op-move', 'op-2']);
+    expect(res.warningsByOpId['op-empty-move']?.some((w) => w.includes('no waypoints'))).toBe(true);
+
+    const moveSegs = res.document.layers[1]!.segments;
+    expect(moveSegs).toHaveLength(3);
+    // Waypoint 1: rapid lift to Z+25 preserving previous XY
+    expect(moveSegs[0]!.kind).toBe('rapid');
+    expect(moveSegs[0]!.end.z).toBe(25);
+    expect(moveSegs[0]!.end.x).toBeCloseTo(moveSegs[0]!.start.x, 4);
+    // Waypoint 2: rapid XY to (60, 40) preserving Z=25
+    expect(moveSegs[1]!.kind).toBe('rapid');
+    expect(moveSegs[1]!.end).toMatchObject({ x: 60, y: 40, z: 25 });
+    // Waypoint 3: linear feed F800 to (100, 40, 15) with comp='none'
+    expect(moveSegs[2]!.kind).toBe('cut');
+    expect(moveSegs[2]!.feedRate).toBe(800);
+    expect(moveSegs[2]!.comp).toBe('none');
+    expect(moveSegs[2]!.end).toMatchObject({ x: 100, y: 40, z: 15 });
+  });
 });

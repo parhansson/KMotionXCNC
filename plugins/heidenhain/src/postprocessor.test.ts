@@ -730,4 +730,58 @@ describe('HeidenhainPostProcessor', () => {
     expect(plungeSeg!.start.y).toBeCloseTo(-3, 2);
     expect(plungeSeg!.end.y).toBeCloseTo(-3, 2);
   });
+
+  it('emits TNC 155 Move / Safe Transfer waypoints cleanly in Klartext', () => {
+    const doc = createEmptyDocument(false, { programName: 'TNC155_MOVE' });
+    doc.layers.push({
+      id: 'edge',
+      name: 'Edge',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 20, y: 0, z: 0 }, layer: 'edge' },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const { document: processed } = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-cut',
+          name: 'Cut',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'edge' },
+          contour: { topZ: 0, cutZ: -2, clearanceZ: 5 },
+        },
+        {
+          id: 'op-transfer',
+          name: 'Avoid Clamp',
+          enabled: true,
+          kind: 'move',
+          target: { type: 'segments', segmentIds: [] },
+          move: {
+            waypoints: [
+              { z: 25, rapid: true },
+              { x: 80, y: 50, rapid: true },
+              { z: 10, rapid: false, feed: 300 },
+            ],
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 100 },
+    );
+
+    const pp = new HeidenhainPostProcessor();
+    const res = pp.generateResult(processed, {
+      feedRate: 400,
+      safeZ: 5,
+      preserveExecutableZ: true,
+      custom: { controllerFlavour: 'tnc155' },
+    });
+    expect(res.code).toContain('L X+20 Y+0 Z+25 R0 FMAX');
+    expect(res.code).toContain('L X+80 Y+50 Z+25 R0 FMAX');
+    expect(res.code).toContain('L X+80 Y+50 Z+10 R0 F300');
+    expect(parseHeidenhainToAst(res.code).warnings).toHaveLength(0);
+  });
 });
