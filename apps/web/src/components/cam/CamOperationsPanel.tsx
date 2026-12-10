@@ -52,6 +52,8 @@ export interface CamOperationsPanelProps {
   onSavePresetFromOp: (opId: string) => void;
   onDeletePreset: (presetId: string) => void;
   onAssignSelectionAsTarget: (opId: string) => void;
+  camPickMode?: 'none' | 'start' | 'approach';
+  onStartCamPick?: (mode: 'start' | 'approach') => void;
 }
 
 function formatTargetSummary(doc: IgmDocument, target: CamOperationTarget): string {
@@ -89,6 +91,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
   onSavePresetFromOp,
   onDeletePreset,
   onAssignSelectionAsTarget,
+  camPickMode = 'none',
+  onStartCamPick,
 }) => {
   const selectedOp = operations.find((o) => o.id === selectedOpId) ?? null;
   const allShapes = doc.layers.flatMap((l) =>
@@ -752,6 +756,71 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                               />
                             </label>
+                          )}
+
+                          {/* Interactive Start & Approach Point picking in 2D Target Picker */}
+                          {onStartCamPick && (
+                            <div className="col-span-2 flex flex-wrap items-center gap-1 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => onStartCamPick('start')}
+                                title="Click on the contour in 2D Target Picker to choose the exact Start Point"
+                                className={`btn-workshop !min-h-6 !px-1.5 !text-[10px] ${
+                                  camPickMode === 'start'
+                                    ? '!border-amber-400 !bg-amber-500/20 !text-amber-200'
+                                    : ''
+                                }`}
+                              >
+                                {c.startHint
+                                  ? `Start (${c.startHint.x.toFixed(1)}, ${c.startHint.y.toFixed(1)})`
+                                  : 'Pick Start'}
+                              </button>
+                              {c.startHint && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateOperation(op.id, (cur) => ({
+                                      ...cur,
+                                      contour: { ...c, startHint: undefined },
+                                    }))
+                                  }
+                                  title="Reset start point to smart automatic midpoint"
+                                  className="rounded px-1 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-red-400"
+                                >
+                                  ×
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => onStartCamPick('approach')}
+                                title="Click in 2D Target Picker to set a manual Approach Point (P_pre)"
+                                className={`btn-workshop !min-h-6 !px-1.5 !text-[10px] ${
+                                  camPickMode === 'approach'
+                                    ? '!border-emerald-400 !bg-emerald-500/20 !text-emerald-200'
+                                    : ''
+                                }`}
+                              >
+                                {c.approachPoint
+                                  ? `P_pre (${c.approachPoint.x.toFixed(1)}, ${c.approachPoint.y.toFixed(1)})`
+                                  : 'Pick Approach'}
+                              </button>
+                              {c.approachPoint && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateOperation(op.id, (cur) => ({
+                                      ...cur,
+                                      contour: { ...c, approachPoint: undefined },
+                                    }))
+                                  }
+                                  title="Reset approach point to automatic"
+                                  className="rounded px-1 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-red-400"
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </div>
                           )}
                         </>
                       )}

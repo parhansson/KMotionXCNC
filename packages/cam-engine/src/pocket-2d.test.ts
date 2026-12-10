@@ -620,4 +620,82 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     expect(res.document.layers.map((l) => l.id)).toEqual(['op-part']);
     expect(res.warningsByOpId['op-clamps']?.length).toBeGreaterThan(0);
   });
+
+  it('supports interactive startHint (rotates/splits closed loops & circles) and manual approachPoint', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      { id: 'box', name: 'Box', visible: true, segments: makeRectSegments(0, 0, 40, 20, 'box') },
+      { id: 'ring', name: 'Ring', visible: true, segments: [makeCircleSegment(20, 10, 10, 'ring')] },
+    );
+
+    // 1. Pick startHint on the right edge (40, 14) of the rectangle + custom approachPoint in cut-plane
+    const boxRes = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-box',
+          name: 'Box',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'box' },
+          contour: {
+            cutSide: 'outside',
+            compMode: 'controller',
+            toolDiameter: 6,
+            cutZ: -2,
+            entryPlane: 'cut-plane',
+            leadIn: { mode: 'normal-line', lengthMm: 5 },
+            startHint: { x: 42, y: 14 },
+            approachPoint: { x: 50, y: 14 },
+          },
+        },
+        {
+          id: 'op-ring',
+          name: 'Ring',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'ring' },
+          contour: {
+            cutSide: 'outside',
+            compMode: 'controller',
+            toolDiameter: 6,
+            cutZ: -2,
+            entryPlane: 'above-part',
+            startHint: { x: 20, y: 25 }, // top of circle -> projects to (20, 20)
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+    expect(boxRes.warnings).toHaveLength(0);
+    const boxPrev = boxRes.previewsByOpId['op-box']?.[0]!;
+    expect(boxPrev.startPoint.x).toBeCloseTo(40, 2);
+    expect(boxPrev.startPoint.y).toBeCloseTo(14, 2);
+    expect(boxPrev.prePoint.x).toBeCloseTo(50, 2);
+    expect(boxPrev.prePoint.y).toBeCloseTo(14, 2);
+
+    const ringPrev = boxRes.previewsByOpId['op-ring']?.[0]!;
+    expect(ringPrev.startPoint.x).toBeCloseTo(20, 2);
+    expect(ringPrev.startPoint.y).toBeCloseTo(20, 2);
+
+    // 2. Too-close approachPoint warns when <= toolRadius in controller mode
+    const warnRes = compileCamOperations(doc, [
+      {
+        id: 'op-close',
+        name: 'Close',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'box' },
+        contour: {
+          cutSide: 'outside',
+          compMode: 'controller',
+          toolDiameter: 8, // R = 4 mm
+          entryPlane: 'cut-plane',
+          startHint: { x: 40, y: 10 },
+          approachPoint: { x: 42, y: 10 }, // distance 2 <= R=4
+        },
+      },
+    ]);
+    expect(warnRes.warningsByOpId['op-close']?.some((w) => w.includes('Manual approach point'))).toBe(true);
+  });
 });

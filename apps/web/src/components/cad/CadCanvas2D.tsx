@@ -59,6 +59,7 @@ import {
 import {
   extractClosedLoops,
   resolveOperationSegments,
+  type ContourLeadPreview,
 } from '@kmxcnc/cam-engine';
 import type { PluginGenerator } from '@kmxcnc/plugin-sdk';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
@@ -85,6 +86,14 @@ export interface CadCanvas2DProps {
   operations?: readonly CamOperation[];
   /** Optional segment IDs to highlight (e.g. target geometry of the currently selected CAM operation). */
   highlightedIds?: ReadonlySet<string>;
+  /** Optional CAM contour lead-in/lead-out previews rendered in `mode="cam"`. */
+  camLeadPreviews?: readonly ContourLeadPreview[];
+  /** Interactive CAM point-picking mode in `mode="cam"`. */
+  camPickMode?: 'none' | 'start' | 'approach';
+  /** Called when the user clicks a point in CAM pick mode. */
+  onCamPickPoint?: (mode: 'start' | 'approach', point: Point2D) => void;
+  /** Called when the user presses Esc to cancel CAM pick mode. */
+  onCancelCamPick?: () => void;
   /** Plugin generators available in the toolbar menu. */
   generators?: readonly PluginGenerator[];
   /** Currently active parametric/plugin tool (Pocket or Generator). */
@@ -191,6 +200,10 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   selectedIds,
   operations,
   highlightedIds,
+  camLeadPreviews,
+  camPickMode = 'none',
+  onCamPickPoint,
+  onCancelCamPick,
   generators = [],
   activeParametricTool = null,
   onSelectParametricTool,
@@ -425,7 +438,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         setCornerFirstSegId(null);
         setTypedLength('');
         setMeasurePts(null);
-        if (activeParametricTool) {
+        if (isCamMode && camPickMode !== 'none') {
+          onCancelCamPick?.();
+        } else if (activeParametricTool) {
           onSelectParametricTool?.(null);
         } else if (tool !== 'select') {
           setTool('select');
@@ -545,6 +560,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     onSelectIds,
     onSelectParametricTool,
     onUndo,
+    isCamMode,
+    camPickMode,
+    onCancelCamPick,
   ]);
 
   // Pointer handlers
@@ -573,6 +591,12 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     // Click-to-place for active parametric tool (Pocket or Plugin Generator)
     if (activeParametricTool && onPickPlacementPoint) {
       onPickPlacementPoint(pt);
+      return;
+    }
+
+    // Interactive CAM Start / Approach point picking in CAM 2D Target Picker
+    if (isCamMode && camPickMode !== 'none' && onCamPickPoint) {
+      onCamPickPoint(camPickMode, rawWorld);
       return;
     }
 
@@ -1869,6 +1893,87 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       ctx.restore();
     }
 
+    // 2.6. CAM Contour Lead-In / Lead-Out & Tool-Diameter live overlay (CAM mode)
+    if (isCamMode && camLeadPreviews && camLeadPreviews.length > 0) {
+      const drawArrowHead = (tip: Point2D, dir: Point2D, color: string) => {
+        const len = Math.hypot(dir.x, dir.y);
+        if (len < 1e-6) return;
+        const ux = dir.x / len;
+        const uy = dir.y / len;
+        // Convert direction to screen space (Y is inverted!)
+        const sx = ux;
+        const sy = -uy;
+        const tipSc = worldToScreen(tip);
+        const sizePx = 7;
+        ctx.save();
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(tipSc.x, tipSc.y);
+        ctx.lineTo(tipSc.x - sx * sizePx - sy * (sizePx * 0.5), tipSc.y - sy * sizePx + sx * (sizePx * 0.5));
+        ctx.lineTo(tipSc.x - sx * sizePx + sy * (sizePx * 0.5), tipSc.y - sy * sizePx - sx * (sizePx * 0.5));
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      };
+
+      for (const prev of camLeadPreviews) {
+        const toolRpx = Math.max(3, (prev.toolDiameterMm / 2) * camera.zoom);
+        const preSc = worldToScreen(prev.prePoint);
+        const startSc = worldToScreen(prev.startPoint);
+
+        // Tool-diameter circle at P_pre (approach / plunge point)
+        ctx.save();
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.14)';
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.75)';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(preSc.x, preSc.y, toolRpx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        // Lead-in segments (emerald)
+        for (const seg of prev.leadInSegments) {
+          drawSegment(seg, '#34d399', 2.2, null, prev.entryPlane === 'above-part');
+        }
+        // Lead-out segments (rose)
+        for (const seg of prev.leadOutSegments) {
+          drawSegment(seg, '#fb7185', 2, null, prev.entryPlane === 'above-part');
+        }
+
+        // Start point marker & cut direction arrow
+        ctx.save();
+        ctx.fillStyle = '#fbbf24';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(startSc.x, startSc.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        // Direction arrow slightly ahead of startPoint along startTangent
+        const arrowDist = Math.max(2, 16 / camera.zoom);
+        drawArrowHead(
+          {
+            x: prev.startPoint.x + prev.startTangent.x * arrowDist,
+            y: prev.startPoint.y + prev.startTangent.y * arrowDist,
+          },
+          prev.startTangent,
+          '#fbbf24',
+        );
+
+        // Pre-point dot
+        ctx.save();
+        ctx.fillStyle = '#34d399';
+        ctx.beginPath();
+        ctx.arc(preSc.x, preSc.y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
     // 7. Snap marker (hidden in CAM select mode where snapping is unused)
     if (activeSnap.kind !== 'none' && tool !== 'pan' && !(isCamMode && tool === 'select')) {
       const sp = worldToScreen(activeSnap.point);
@@ -1915,6 +2020,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     layerColorMap,
     pocketOpLoops,
     highlightedIds,
+    camLeadPreviews,
     selectedIds,
     hoveredId,
     dragDelta,
@@ -1940,7 +2046,12 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       ? (generators.find((g) => g.id === activeParametricTool.generatorId)?.name ?? 'Generator')
       : null;
 
-  const toolHint = activeParametricTool
+  const toolHint =
+    isCamMode && camPickMode === 'start'
+      ? 'Click on the contour to set Start Point · Esc to cancel'
+      : isCamMode && camPickMode === 'approach'
+        ? 'Click anywhere in XY to set Approach Point (P_pre) · Esc to cancel'
+        : activeParametricTool
     ? `Click on canvas to set ${activeGeneratorName} insert point (with snap) · Configure & Insert in sidebar · Esc to exit`
     : tool === 'line'
       ? 'Click start → end (type length + Enter, Shift = ortho)'
@@ -2220,7 +2331,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           title="Middle/right-button drag to pan; scroll or pinch to zoom"
           onContextMenu={(event) => event.preventDefault()}
           className={`h-full w-full block ${
-            activeParametricTool
+            activeParametricTool || (isCamMode && camPickMode !== 'none')
               ? 'cursor-crosshair'
               : tool === 'pan'
                 ? 'cursor-grab active:cursor-grabbing'

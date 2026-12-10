@@ -22,6 +22,7 @@ import {
   optimizeIgm,
   PROGRAMMED_CONTOUR_LAYER_ID,
   resolveOperationSegments,
+  type ContourLeadPreview,
   type MillCuttingPreset,
   type PostParamField,
   type PostProcessorParams,
@@ -380,6 +381,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     },
   ]);
   const [selectedOpId, setSelectedOpId] = useState<string | null>(null);
+  const [camPickMode, setCamPickMode] = useState<'none' | 'start' | 'approach'>('none');
   const [jobDefaults, setJobDefaults] = useState(DEFAULT_JOB_DEFAULTS);
   const [translateToOrigin, setTranslateToOrigin] = useState(false);
   const [joinAdjacent, setJoinAdjacent] = useState(true);
@@ -1043,10 +1045,11 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     flashNotice('Removed cutting preset');
   };
 
-  const { optimizedIgm, positionedIgm, warningsByOpId } = useMemo<{
+  const { optimizedIgm, positionedIgm, warningsByOpId, previewsByOpId } = useMemo<{
     optimizedIgm: IgmDocument;
     positionedIgm: IgmDocument;
     warningsByOpId: Record<string, string[]>;
+    previewsByOpId: Record<string, ContourLeadPreview[]>;
   }>(() => {
     const useNativeHeidenhainMirror =
       selectedPost?.dialect === 'heidenhain' &&
@@ -1084,6 +1087,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         optimizedIgm: opt,
         positionedIgm: positionedAll,
         warningsByOpId: {},
+        previewsByOpId: {},
       };
     }
 
@@ -1103,6 +1107,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       optimizedIgm: res.document,
       positionedIgm: positioned,
       warningsByOpId: res.warningsByOpId,
+      previewsByOpId: res.previewsByOpId,
     };
   }, [
     workingIgm,
@@ -1748,7 +1753,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 toolTable={toolTable}
                 millPresets={millPresets}
                 jobDefaults={jobDefaults}
-                onSelectOp={setSelectedOpId}
+                onSelectOp={(id) => {
+                  setSelectedOpId(id);
+                  setCamPickMode('none');
+                }}
                 onAddOperation={handleAddOperation}
                 onUpdateOperation={handleUpdateOperation}
                 onMoveOperation={handleMoveOperation}
@@ -1758,6 +1766,20 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 onSavePresetFromOp={handleSavePresetFromOp}
                 onDeletePreset={handleDeleteMillPreset}
                 onAssignSelectionAsTarget={handleAssignSelectionAsTarget}
+                camPickMode={camPickMode}
+                onStartCamPick={(mode) => {
+                  if (camPickMode === mode) {
+                    setCamPickMode('none');
+                    return;
+                  }
+                  setViewportMode('2d');
+                  setCamPickMode(mode);
+                  flashNotice(
+                    mode === 'start'
+                      ? 'Click on the contour in 2D Target Picker to set Start Point'
+                      : 'Click in 2D Target Picker to set Approach Point (P_pre)',
+                  );
+                }}
               />
             )}
 
@@ -2036,11 +2058,34 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             <CadCanvas2D
               isActive={isActive}
               mode={workspaceMode}
-              doc={workingIgm}
+              doc={workspaceMode === 'cam' ? positionedIgm : workingIgm}
               activeLayerId={activeLayerId}
               selectedIds={selectedIds}
               operations={operations}
               highlightedIds={highlightedOpSegmentIds}
+              camLeadPreviews={
+                workspaceMode === 'cam' && selectedOpId ? previewsByOpId[selectedOpId] : undefined
+              }
+              camPickMode={workspaceMode === 'cam' ? camPickMode : 'none'}
+              onCamPickPoint={(mode, pt) => {
+                if (!selectedOpId) return;
+                const rounded = {
+                  x: Math.round(pt.x * 100) / 100,
+                  y: Math.round(pt.y * 100) / 100,
+                };
+                handleUpdateOperation(selectedOpId, (cur) => ({
+                  ...cur,
+                  contour: {
+                    ...cur.contour,
+                    ...(mode === 'start' ? { startHint: rounded } : { approachPoint: rounded }),
+                  },
+                }));
+                setCamPickMode('none');
+                flashNotice(
+                  `${mode === 'start' ? 'Start' : 'Approach'} point set to (${rounded.x}, ${rounded.y})`,
+                );
+              }}
+              onCancelCamPick={() => setCamPickMode('none')}
               generators={pluginGenerators}
               activeParametricTool={activeParametricTool}
               onSelectParametricTool={handleSelectParametricTool}
