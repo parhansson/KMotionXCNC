@@ -27,6 +27,7 @@ import { pocketSpecToCycle } from './pocket';
 import { applyRadiusCompensation } from './radius-comp';
 import {
   buildContour3DToolpath,
+  chainContourSegments,
   shouldCompileContour3D,
   type ContourLeadPreview,
 } from './contour-lead';
@@ -863,6 +864,65 @@ function isFullCircleArc(seg: IgmSegment): seg is ArcSegment {
   return Math.hypot(seg.start.x - seg.end.x, seg.start.y - seg.end.y) <= 1e-3;
 }
 
+function segmentsProperlyIntersect2D(a: Pt2, b: Pt2, c: Pt2, d: Pt2): boolean {
+  const cross = (p: Pt2, q: Pt2, r: Pt2) =>
+    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const d1 = cross(a, b, c);
+  const d2 = cross(a, b, d);
+  const d3 = cross(c, d, a);
+  const d4 = cross(c, d, b);
+  return ((d1 > 1e-6 && d2 < -1e-6) || (d1 < -1e-6 && d2 > 1e-6)) &&
+    ((d3 > 1e-6 && d4 < -1e-6) || (d3 < -1e-6 && d4 > 1e-6));
+}
+
+function hasPolygonSelfIntersection(pts: readonly Pt2[]): boolean {
+  const n = pts.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i]!;
+    const b = pts[(i + 1) % n]!;
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue; // adjacent wrap-around edge
+      const c = pts[j]!;
+      const d = pts[(j + 1) % n]!;
+      if (segmentsProperlyIntersect2D(a, b, c, d)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function computePointsBBox(pts: readonly Pt2[]): {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+} {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function sampleClosedChainPolygon(segments: readonly IgmSegment[], arcTolMm = 0.05): Pt2[] {
+  const pts: Pt2[] = [];
+  for (const seg of segments) {
+    const sPts = sampleSegmentPoints(seg, arcTolMm);
+    for (let k = 0; k < sPts.length - 1; k++) {
+      pts.push(sPts[k]!);
+    }
+  }
+  return pts;
+}
+
 function signedPolygonArea(pts: readonly Pt2[]): number {
   let area = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -1072,24 +1132,31 @@ function applyContourLayerOp(
       return finalize(ordered, 'none', sideSign);
     }
 
-    const stampedForComp = ordered.map((s) => stampSegment(s, cutSide));
-    const tempLayers: IgmLayer[] = [{ ...layer, segments: stampedForComp }];
-    const tempDoc: IgmDocument = {
-      version: 1,
-      units: 'mm',
-      executable: false,
-      layers: tempLayers,
-      bounds: computeBounds(tempLayers),
-    };
-    const compRes = applyRadiusCompensation(tempDoc, {
-      defaultToolDiameterMm: toolD,
-      includeProgrammedContourLayer: false,
-      includeLeadInOut: false,
-    });
-    for (const w of compRes.warnings) warnings.push(w);
-    const compensatedSegs = (compRes.document.layers[0]?.segments ?? stampedForComp).map((s) =>
-      stampSegment({ ...s, kind: 'geometry' }, 'none'),
-    );
+    // Offset each independent connected contour chain separately so disconnected shapes
+    // on the same layer are never bridged with stray cut lines or corner arcs!
+    const chains = chainContourSegments(ordered);
+    const compensatedSegs: IgmSegment[] = [];
+    for (const ch of chains) {
+      const stampedForComp = ch.segments.map((s) => stampSegment(s, cutSide));
+      const tempLayers: IgmLayer[] = [{ ...layer, segments: stampedForComp }];
+      const tempDoc: IgmDocument = {
+        version: 1,
+        units: 'mm',
+        executable: false,
+        layers: tempLayers,
+        bounds: computeBounds(tempLayers),
+      };
+      const compRes = applyRadiusCompensation(tempDoc, {
+        defaultToolDiameterMm: toolD,
+        includeProgrammedContourLayer: false,
+        includeLeadInOut: false,
+      });
+      for (const w of compRes.warnings) warnings.push(w);
+      const outChain = (compRes.document.layers[0]?.segments ?? stampedForComp).map((s) =>
+        stampSegment({ ...s, kind: 'geometry' }, 'none'),
+      );
+      compensatedSegs.push(...outChain);
+    }
     return finalize(compensatedSegs, 'none', sideSign);
   }
 
@@ -1144,14 +1211,24 @@ function applyContourLayerOp(
   }
 
   if (nonCircleSegs.length > 0) {
-    const { loops, openCount } = extractClosedLoops(nonCircleSegs);
+    const oriented = orientContourSegments(nonCircleSegs, wantCCW);
+    const chains = chainContourSegments(oriented);
+    const openCount = chains.filter((ch) => !ch.closed).length;
     if (openCount > 0) {
       warnings.push(
         `[${layer.name || layer.id}] ${openCount} open contour(s) cannot be offset in CAM; kept on center.`,
       );
     }
-    for (const loop of loops) {
-      const cPath = toClipperPath(loop);
+
+    const compForExact: RadiusCompMode = clockwise ? 'right' : 'left';
+
+    for (const ch of chains) {
+      if (!ch.closed) continue;
+
+      const sampledInput = sampleClosedChainPolygon(ch.segments, 0.025);
+      if (sampledInput.length < 3) continue;
+
+      const cPath = toClipperPath(sampledInput);
       const normPath = Clipper.areaD(cPath) < 0 ? [...cPath].reverse() : cPath;
       const inflated = inflateRegion([normPath], delta);
       if (inflated.length === 0) {
@@ -1160,25 +1237,86 @@ function applyContourLayerOp(
         );
         continue;
       }
-      for (const p of inflated) {
-        const isCCW = Clipper.areaD(p) > 0;
-        const pts = fromClipperPath(isCCW === wantCCW ? p : [...p].reverse());
-        if (pts.length < 3) continue;
-        for (let i = 0; i < pts.length; i++) {
-          const a = pts[i]!;
-          const b = pts[(i + 1) % pts.length]!;
-          outSegs.push(
-            stampSegment(
-              {
-                type: 'line',
-                kind: 'geometry',
-                start: { x: a.x, y: a.y, z: 0 },
-                end: { x: b.x, y: b.y, z: 0 },
-                layer: layer.id,
-              },
-              'none',
-            ),
-          );
+
+      // Prefer exact Line + Arc offset via applyRadiusCompensation whenever the offset
+      // remains a single, non-self-intersecting closed loop matching Clipper2 topology.
+      // Automatically falls back to Clipper2 on split loops, pinched notches, or tight inner arcs.
+      let usedExactArcs = false;
+      if (inflated.length === 1) {
+        const stampedForComp = ch.segments.map((s) => stampSegment(s, compForExact));
+        const tempLayers: IgmLayer[] = [{ ...layer, segments: stampedForComp }];
+        const tempDoc: IgmDocument = {
+          version: 1,
+          units: 'mm',
+          executable: false,
+          layers: tempLayers,
+          bounds: computeBounds(tempLayers),
+        };
+        const compRes = applyRadiusCompensation(tempDoc, {
+          defaultToolDiameterMm: toolD,
+          includeProgrammedContourLayer: false,
+          includeLeadInOut: false,
+        });
+        const exactSegs = compRes.document.layers[0]?.segments ?? [];
+        const isClosedExact =
+          exactSegs.length >= 2 &&
+          Math.hypot(
+            exactSegs[0]!.start.x - exactSegs[exactSegs.length - 1]!.end.x,
+            exactSegs[0]!.start.y - exactSegs[exactSegs.length - 1]!.end.y,
+          ) <= 0.05;
+
+        if (compRes.warnings.length === 0 && isClosedExact) {
+          const exactPts = sampleClosedChainPolygon(exactSegs, 0.05);
+          const exactArea = signedPolygonArea(exactPts);
+          const clipperPts = fromClipperPath(inflated[0]!);
+          const clipperArea = Math.abs(Clipper.areaD(inflated[0]!));
+          const areaTol = Math.max(0.5, clipperArea * 0.02);
+
+          if (
+            exactPts.length >= 3 &&
+            Math.abs(exactArea) > 1e-3 &&
+            (exactArea > 0) === wantCCW &&
+            Math.abs(Math.abs(exactArea) - clipperArea) <= areaTol &&
+            !hasPolygonSelfIntersection(exactPts)
+          ) {
+            const eb = computePointsBBox(exactPts);
+            const cb = computePointsBBox(clipperPts);
+            const bboxMatch =
+              Math.abs(eb.minX - cb.minX) <= 0.25 &&
+              Math.abs(eb.maxX - cb.maxX) <= 0.25 &&
+              Math.abs(eb.minY - cb.minY) <= 0.25 &&
+              Math.abs(eb.maxY - cb.maxY) <= 0.25;
+            if (bboxMatch) {
+              for (const s of exactSegs) {
+                outSegs.push(stampSegment({ ...s, kind: 'geometry' }, 'none'));
+              }
+              usedExactArcs = true;
+            }
+          }
+        }
+      }
+
+      if (!usedExactArcs) {
+        for (const p of inflated) {
+          const isCCW = Clipper.areaD(p) > 0;
+          const pts = fromClipperPath(isCCW === wantCCW ? p : [...p].reverse());
+          if (pts.length < 3) continue;
+          for (let i = 0; i < pts.length; i++) {
+            const a = pts[i]!;
+            const b = pts[(i + 1) % pts.length]!;
+            outSegs.push(
+              stampSegment(
+                {
+                  type: 'line',
+                  kind: 'geometry',
+                  start: { x: a.x, y: a.y, z: 0 },
+                  end: { x: b.x, y: b.y, z: 0 },
+                  layer: layer.id,
+                },
+                'none',
+              ),
+            );
+          }
         }
       }
     }

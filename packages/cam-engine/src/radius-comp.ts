@@ -229,9 +229,10 @@ function buildOffsetEntry(
       y: seg.end.y + oy,
     };
 
+    const { cornerFeature: _dropLineCorner, ...segWithoutCorner } = seg;
     return {
       original: seg,
-      offset: { ...seg, start: offStart, end: offEnd },
+      offset: { ...segWithoutCorner, start: offStart, end: offEnd },
       rawStart: cloneVec8(offStart),
       rawEnd: cloneVec8(offEnd),
       comp,
@@ -328,10 +329,11 @@ function buildOffsetEntry(
   const tStart: Vec2 = seg.clockwise ? { x: usy, y: -usx } : { x: -usy, y: usx };
   const tEnd: Vec2 = seg.clockwise ? { x: uey, y: -uex } : { x: -uey, y: uex };
 
+  const { cornerFeature: _dropArcCorner, ...arcWithoutCorner } = seg;
   return {
     original: seg,
     offset: {
-      ...seg,
+      ...arcWithoutCorner,
       start: offStart,
       end: offEnd,
       center: { ...seg.center },
@@ -448,12 +450,28 @@ export function applyRadiusCompensation(
         continue;
       }
 
-      // Collect contiguous compensated chain
+      // Collect contiguous compensated chain (also split on XY discontinuity when offsetting pure CAM geometry)
       const chainStartIdx = i;
+      i++;
       while (
         i < segs.length &&
         (segs[i]!.comp === 'left' || segs[i]!.comp === 'right')
       ) {
+        if (options.includeLeadInOut === false) {
+          const prevSeg = segs[i - 1]!;
+          const nextSeg = segs[i]!;
+          const isPrevFullCircle =
+            prevSeg.type === 'arc' &&
+            Math.hypot(prevSeg.start.x - prevSeg.end.x, prevSeg.start.y - prevSeg.end.y) <= 1e-3;
+          const isNextFullCircle =
+            nextSeg.type === 'arc' &&
+            Math.hypot(nextSeg.start.x - nextSeg.end.x, nextSeg.start.y - nextSeg.end.y) <= 1e-3;
+          const disconnected =
+            Math.hypot(nextSeg.start.x - prevSeg.end.x, nextSeg.start.y - prevSeg.end.y) > 0.05;
+          if (isPrevFullCircle || isNextFullCircle || disconnected) {
+            break;
+          }
+        }
         i++;
       }
       const chain = segs.slice(chainStartIdx, i);
@@ -795,18 +813,25 @@ export function applyRadiusCompensation(
 
           if (side * cross < -1e-4) {
             // Outside corner: roll smoothly around programmed corner with a G17 arc of radius r
+            // ONLY when the two original segments actually share the corner vertex!
+            const origConnected =
+              Math.hypot(
+                next.original.start.x - curr.original.end.x,
+                next.original.start.y - curr.original.end.y,
+              ) <= 0.05;
             if (gap >= 1e-4) {
               stack.push({
                 kind: 'bridge',
-                seg: isAdjacent
-                  ? makeCornerArc(
-                      curr.offset.end,
-                      next.offset.start,
-                      curr.original.end,
-                      side > 0, // Left comp turning right rolls CW; right comp turning left rolls CCW
-                      next.original,
-                    )
-                  : makeConnectorLine(curr.offset.end, next.offset.start, next.original),
+                seg:
+                  isAdjacent && origConnected
+                    ? makeCornerArc(
+                        curr.offset.end,
+                        next.offset.start,
+                        curr.original.end,
+                        side > 0, // Left comp turning right rolls CW; right comp turning left rolls CCW
+                        next.original,
+                      )
+                    : makeConnectorLine(curr.offset.end, next.offset.start, next.original),
               });
             }
             stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
@@ -831,6 +856,99 @@ export function applyRadiusCompensation(
         }
       }
 
+      // When offsetting pure CAM geometry (includeLeadInOut === false), close the wrap-around
+      // corner of a closed 2D loop so the resulting offset contour stays a complete closed loop
+      // (with all outside rolling arcs or exact trimmed inside corners).
+      if (options.includeLeadInOut === false && chain.length >= 2) {
+        const isClosedInput =
+          Math.hypot(
+            chain[0]!.start.x - chain[chain.length - 1]!.end.x,
+            chain[0]!.start.y - chain[chain.length - 1]!.end.y,
+          ) <= 0.05;
+        if (isClosedInput) {
+          const firstItem = stack.find(
+            (it): it is { kind: 'entry'; entry: OffsetEntry; origIndex: number } =>
+              it.kind === 'entry',
+          );
+          let lastItem: { kind: 'entry'; entry: OffsetEntry; origIndex: number } | undefined;
+          for (let k = stack.length - 1; k >= 0; k--) {
+            const it = stack[k]!;
+            if (it.kind === 'entry') {
+              lastItem = it;
+              break;
+            }
+          }
+          if (
+            firstItem &&
+            lastItem &&
+            firstItem !== lastItem &&
+            !firstItem.entry.isVerticalOnly &&
+            !lastItem.entry.isVerticalOnly &&
+            firstItem.entry.original.kind !== 'rapid' &&
+            lastItem.entry.original.kind !== 'rapid'
+          ) {
+            const curr = lastItem.entry;
+            const next = firstItem.entry;
+            const gap = Math.hypot(
+              next.offset.start.x - curr.offset.end.x,
+              next.offset.start.y - curr.offset.end.y,
+            );
+            if (gap >= 1e-4) {
+              const side = curr.comp === 'left' ? 1 : -1;
+              const cross = curr.tEnd.x * next.tStart.y - curr.tEnd.y * next.tStart.x;
+              const dot = curr.tEnd.x * next.tStart.x + curr.tEnd.y * next.tStart.y;
+              let closedCleanly = false;
+
+              if (
+                side * cross > 1e-4 &&
+                dot > -0.98 &&
+                curr.offset.type === 'line' &&
+                next.offset.type === 'line'
+              ) {
+                const ix = intersectLines2D(
+                  curr.rawStart,
+                  curr.rawEnd,
+                  next.rawStart,
+                  next.rawEnd,
+                );
+                if (ix) {
+                  const currLen =
+                    (ix.x - curr.offset.start.x) * curr.tStart.x +
+                    (ix.y - curr.offset.start.y) * curr.tStart.y;
+                  const nextLen =
+                    (next.offset.end.x - ix.x) * next.tStart.x +
+                    (next.offset.end.y - ix.y) * next.tStart.y;
+                  if (currLen > EPS && nextLen > EPS) {
+                    curr.offset.end = { ...curr.offset.end, x: ix.x, y: ix.y };
+                    next.offset.start = { ...next.offset.start, x: ix.x, y: ix.y };
+                    closedCleanly = true;
+                  }
+                }
+              } else if (side * cross < -1e-4) {
+                stack.push({
+                  kind: 'bridge',
+                  seg: makeCornerArc(
+                    curr.offset.end,
+                    next.offset.start,
+                    curr.original.end,
+                    side > 0,
+                    next.original,
+                  ),
+                });
+                closedCleanly = true;
+              }
+
+              if (!closedCleanly) {
+                stack.push({
+                  kind: 'bridge',
+                  seg: makeConnectorLine(curr.offset.end, next.offset.start, next.original),
+                });
+              }
+            }
+          }
+        }
+      }
+
       // Emit stitched segments from stack
       let lastEmittedEntry: OffsetEntry | null = null;
       for (const item of stack) {
@@ -843,38 +961,41 @@ export function applyRadiusCompensation(
       }
 
       // Lead-out: if next segment is uncompensated, update its start to the last offset end
-      // (or emit a smooth ramp line if the chain ends the program)
-      const lastEntry = lastEmittedEntry ?? entries[entries.length - 1]!;
-      const afterSeg = i < segs.length ? segs[i]! : null;
-      if (afterSeg) {
-        const afterGap = Math.hypot(
-          afterSeg.start.x - lastEntry.offset.end.x,
-          afterSeg.start.y - lastEntry.offset.end.y,
-        );
-        if (afterGap > EPS) {
-          if (afterSeg.type === 'line') {
-            // Smooth G40 / R0 departure move from last compensated point to uncompensated target
-            outSegments.push({
-              ...afterSeg,
-              start: cloneVec8(lastEntry.offset.end),
-              end: cloneVec8(afterSeg.end),
-            });
-            i++;
-          } else {
+      // (or emit a smooth ramp line if the chain ends the program).
+      // Skipped when `includeLeadInOut === false` (pure CAM geometry offsetting).
+      if (options.includeLeadInOut !== false) {
+        const lastEntry = lastEmittedEntry ?? entries[entries.length - 1]!;
+        const afterSeg = i < segs.length ? segs[i]! : null;
+        if (afterSeg) {
+          const afterGap = Math.hypot(
+            afterSeg.start.x - lastEntry.offset.end.x,
+            afterSeg.start.y - lastEntry.offset.end.y,
+          );
+          if (afterGap > EPS) {
+            if (afterSeg.type === 'line') {
+              // Smooth G40 / R0 departure move from last compensated point to uncompensated target
+              outSegments.push({
+                ...afterSeg,
+                start: cloneVec8(lastEntry.offset.end),
+                end: cloneVec8(afterSeg.end),
+              });
+              i++;
+            } else {
+              outSegments.push(
+                makeConnectorLine(lastEntry.offset.end, afterSeg.start, lastEntry.original),
+              );
+            }
+          }
+        } else {
+          const endGap = Math.hypot(
+            lastEntry.original.end.x - lastEntry.offset.end.x,
+            lastEntry.original.end.y - lastEntry.offset.end.y,
+          );
+          if (endGap > EPS) {
             outSegments.push(
-              makeConnectorLine(lastEntry.offset.end, afterSeg.start, lastEntry.original),
+              makeConnectorLine(lastEntry.offset.end, lastEntry.original.end, lastEntry.original),
             );
           }
-        }
-      } else {
-        const endGap = Math.hypot(
-          lastEntry.original.end.x - lastEntry.offset.end.x,
-          lastEntry.original.end.y - lastEntry.offset.end.y,
-        );
-        if (endGap > EPS) {
-          outSegments.push(
-            makeConnectorLine(lastEntry.offset.end, lastEntry.original.end, lastEntry.original),
-          );
         }
       }
     }

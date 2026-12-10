@@ -462,6 +462,8 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       },
     ]);
     expect(leftCam.warnings).toHaveLength(0);
+    // Must not emit any stray uncompensated lead-out connector back to y=0!
+    expect(leftCam.document.layers[0]!.segments).toHaveLength(1);
     const leftSeg = leftCam.document.layers[0]!.segments[0]!;
     expect(leftSeg.start.x).toBeCloseTo(0, 4);
     expect(leftSeg.start.y).toBeCloseTo(3, 4);
@@ -769,5 +771,240 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     expect(moveSegs[2]!.feedRate).toBe(800);
     expect(moveSegs[2]!.comp).toBe('none');
     expect(moveSegs[2]!.end).toMatchObject({ x: 100, y: 40, z: 15 });
+  });
+
+  it('closes wrap-around corners and suppresses stray lead-out connector for Left/Right CAM offset on closed loops', () => {
+    // Reproduces sample-bracket.igm.json: CCW 125x55 rect with cutSide='right', compMode='cam', Ø2mm tool
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'features',
+      name: 'Features',
+      visible: true,
+      segments: makeRectSegments(115, 190, 240, 245, 'features'),
+    });
+
+    // 1. Right (outside) CAM offset with tangent lead-in/lead-out and startHint
+    const outsideRes = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-rect-right',
+          name: 'Rect Right CAM',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'features' },
+          contour: {
+            cutSide: 'right',
+            compMode: 'cam',
+            toolDiameter: 2,
+            topZ: 0,
+            cutZ: -1,
+            leadIn: { mode: 'tangent-line', lengthMm: 3 },
+            leadOut: { mode: 'tangent-line' },
+            startHint: { x: -34.8, y: 115.43 },
+          },
+        },
+      ],
+      { safeZ: 10, feedRate: 600, plungeFeedRate: 120 },
+    );
+
+    expect(outsideRes.warnings).toHaveLength(0);
+    const prev = outsideRes.previewsByOpId['op-rect-right']?.[0]!;
+    expect(prev).toBeDefined();
+    // Loop must be recognized as CLOSED (all 4 corner arcs stitched, no stray connector to (115, 190))
+    expect(prev.closed).toBe(true);
+    expect(prev.startPoint.x).toBeCloseTo(prev.endPoint.x, 3);
+    expect(prev.startPoint.y).toBeCloseTo(prev.endPoint.y, 3);
+    // Start & end tangents match smoothly on the 4th corner arc -> lead-in & lead-out are collinear
+    const dotTan =
+      prev.startTangent.x * prev.endTangent.x + prev.startTangent.y * prev.endTangent.y;
+    expect(dotTan).toBeCloseTo(1, 3);
+    // Lead-out must start at endPoint (offset path), never at uncompensated corner (115, 190)
+    expect(prev.leadOutSegments).toHaveLength(1);
+    expect(prev.leadOutSegments[0]!.start.x).toBeCloseTo(prev.endPoint.x, 3);
+    expect(prev.leadOutSegments[0]!.start.y).toBeCloseTo(prev.endPoint.y, 3);
+
+    // 2. Left (inside) CAM offset on closed CCW rect trims all 4 corners to [116..239] x [191..244]
+    const insideRes = compileCamOperations(doc, [
+      {
+        id: 'op-rect-left',
+        name: 'Rect Left CAM',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'features' },
+        contour: { cutSide: 'left', compMode: 'cam', toolDiameter: 2 },
+      },
+    ]);
+    expect(insideRes.warnings).toHaveLength(0);
+    const inSegs = insideRes.document.layers[0]!.segments;
+    expect(inSegs).toHaveLength(4);
+    // Closed: last segment end meets first segment start at (116, 191)
+    expect(inSegs[0]!.start.x).toBeCloseTo(116, 3);
+    expect(inSegs[0]!.start.y).toBeCloseTo(191, 3);
+    expect(inSegs[3]!.end.x).toBeCloseTo(116, 3);
+    expect(inSegs[3]!.end.y).toBeCloseTo(191, 3);
+  });
+
+  it('offsets disconnected shapes on the same layer independently without cross-shape arcs or stale cornerFeatures', () => {
+    const doc = createEmptyDocument(false);
+    // Two separate rectangles + a circle on one layer, plus a fillet cornerFeature on the second rect
+    const rectB: IgmSegment[] = [
+      { type: 'line', kind: 'geometry', start: { x: -185, y: 160, z: 0 }, end: { x: -30, y: 160, z: 0 }, layer: 'features' },
+      { type: 'line', kind: 'geometry', start: { x: -30, y: 160, z: 0 }, end: { x: -30, y: 235, z: 0 }, layer: 'features' },
+      {
+        type: 'arc',
+        kind: 'geometry',
+        start: { x: -30, y: 235, z: 0 },
+        end: { x: -50, y: 255, z: 0 },
+        center: { x: -50, y: 235 },
+        clockwise: false,
+        plane: 'XY',
+        layer: 'features',
+        cornerFeature: { kind: 'fillet', radius: 20, cornerX: -30, cornerY: 255 },
+      },
+      { type: 'line', kind: 'geometry', start: { x: -50, y: 255, z: 0 }, end: { x: -185, y: 255, z: 0 }, layer: 'features' },
+      { type: 'line', kind: 'geometry', start: { x: -185, y: 255, z: 0 }, end: { x: -185, y: 160, z: 0 }, layer: 'features' },
+    ];
+    doc.layers.push({
+      id: 'features',
+      name: 'Features',
+      visible: true,
+      segments: [
+        ...makeRectSegments(170, 215, 180, 225, 'features'),
+        makeCircleSegment(170, 220, 20, 'features'),
+        ...rectB,
+      ],
+    });
+
+    const res = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-features',
+          name: 'Features Right CAM',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'features' },
+          contour: {
+            cutSide: 'right',
+            compMode: 'cam',
+            toolDiameter: 2,
+            topZ: 11,
+            cutZ: -1,
+            entryPlane: 'cut-plane',
+            leadIn: { mode: 'arc' },
+          },
+        },
+      ],
+      { safeZ: 10, feedRate: 600, plungeFeedRate: 120 },
+    );
+
+    expect(res.warnings).toHaveLength(0);
+    // All 3 shapes produce 3 independent closed lead-in/lead-out previews
+    expect(res.previewsByOpId['op-features']).toHaveLength(3);
+    for (const p of res.previewsByOpId['op-features']!) {
+      expect(p.closed).toBe(true);
+    }
+
+    // Every emitted arc must have equal start & end radius (no corrupt cross-shape jump arc!)
+    // and no offset arc may carry stale un-offset cornerFeature metadata.
+    const arcs = res.document.layers[0]!.segments.filter((s) => s.type === 'arc');
+    expect(arcs.length).toBeGreaterThan(5);
+    for (const a of arcs) {
+      const rStart = Math.hypot(a.start.x - a.center.x, a.start.y - a.center.y);
+      const rEnd = Math.hypot(a.end.x - a.center.x, a.end.y - a.center.y);
+      expect(Math.abs(rStart - rEnd)).toBeLessThan(0.01);
+      expect(a.cornerFeature).toBeUndefined();
+    }
+  });
+
+  it('preserves exact ArcSegments for Outside & Inside CAM contour offset and falls back to Clipper2 on tight inner corners', () => {
+    // 1. Rounded rectangle 100x60 with R6 corner arcs (same shape as sample-bracket outer-frame)
+    const roundedSegs = buildParametricPocketContour(
+      { kind: 'rect', centerX: 60, centerY: 40, lengthX: 100, widthY: 60, cornerRadius: 6 },
+      'frame',
+    );
+    const doc = createEmptyDocument(false);
+    doc.layers.push({ id: 'frame', name: 'Frame', visible: true, segments: roundedSegs });
+
+    // Outside CAM offset with Ø6 mm tool (R=3) -> 4 lines + 4 exact R9 arcs (NOT ~100 Clipper2 lines!)
+    const outRes = compileCamOperations(doc, [
+      {
+        id: 'op-out',
+        name: 'Outer Exact',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'frame' },
+        contour: { cutSide: 'outside', compMode: 'cam', toolDiameter: 6, clockwise: false },
+      },
+    ]);
+    expect(outRes.warnings).toHaveLength(0);
+    const outSegs = outRes.document.layers[0]!.segments;
+    expect(outSegs).toHaveLength(8);
+    const outArcs = outSegs.filter((s) => s.type === 'arc');
+    expect(outArcs).toHaveLength(4);
+    for (const a of outArcs) {
+      const r = Math.hypot(a.start.x - a.center.x, a.start.y - a.center.y);
+      expect(r).toBeCloseTo(9, 2); // 6 + 3 = 9 mm exact arc!
+      expect(a.clockwise).toBe(true); // outside + climb -> CW
+    }
+
+    // Outside Conventional (clockwise: true) -> CCW exact R9 arcs in CAM, and G42/RR ('right') in Controller mode
+    const outConvCtrl = compileCamOperations(doc, [
+      {
+        id: 'op-out-conv',
+        name: 'Outer Conv Ctrl',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'frame' },
+        contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 6, clockwise: true },
+      },
+    ]);
+    expect(outConvCtrl.warnings).toHaveLength(0);
+    expect(outConvCtrl.document.layers[0]!.segments.some((s) => s.comp === 'right')).toBe(true);
+
+    // Inside CAM offset with Ø6 mm tool (R=3 < R6) -> 4 lines + 4 exact R3 arcs!
+    const inExactRes = compileCamOperations(doc, [
+      {
+        id: 'op-in-exact',
+        name: 'Inner Exact',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'frame' },
+        contour: { cutSide: 'inside', compMode: 'cam', toolDiameter: 6, clockwise: false },
+      },
+    ]);
+    expect(inExactRes.warnings).toHaveLength(0);
+    const inExactSegs = inExactRes.document.layers[0]!.segments;
+    expect(inExactSegs).toHaveLength(8);
+    const inExactArcs = inExactSegs.filter((s) => s.type === 'arc');
+    expect(inExactArcs).toHaveLength(4);
+    for (const a of inExactArcs) {
+      const r = Math.hypot(a.start.x - a.center.x, a.start.y - a.center.y);
+      expect(r).toBeCloseTo(3, 2); // 6 - 3 = 3 mm exact arc!
+      expect(a.clockwise).toBe(false); // inside + climb -> CCW
+    }
+
+    // Inside CAM offset with Ø16 mm tool (R=8 > R6 corner radius) -> safely falls back to Clipper2 without gouging
+    const inFallbackRes = compileCamOperations(doc, [
+      {
+        id: 'op-in-fb',
+        name: 'Inner Fallback',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'frame' },
+        contour: { cutSide: 'inside', compMode: 'cam', toolDiameter: 16, clockwise: false },
+      },
+    ]);
+    expect(inFallbackRes.warnings).toHaveLength(0);
+    const fbSegs = inFallbackRes.document.layers[0]!.segments;
+    expect(fbSegs.length).toBeGreaterThanOrEqual(4);
+    const fbXs = fbSegs.flatMap((s) => [s.start.x, s.end.x]);
+    const fbYs = fbSegs.flatMap((s) => [s.start.y, s.end.y]);
+    // Outer frame is [10..110] x [10..70]; inset by R=8 => [18..102] x [18..62]
+    expect(Math.min(...fbXs)).toBeCloseTo(18, 1);
+    expect(Math.max(...fbXs)).toBeCloseTo(102, 1);
+    expect(Math.min(...fbYs)).toBeCloseTo(18, 1);
+    expect(Math.max(...fbYs)).toBeCloseTo(62, 1);
   });
 });

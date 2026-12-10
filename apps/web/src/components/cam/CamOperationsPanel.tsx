@@ -22,10 +22,12 @@ import type {
   IgmDocument,
   IgmTool,
 } from '@kmxcnc/igm';
-import type {
-  ContourCompMode,
-  ContourCutSide,
-  MillCuttingPreset,
+import {
+  chainContourSegments,
+  resolveOperationSegments,
+  type ContourCompMode,
+  type ContourCutSide,
+  type MillCuttingPreset,
 } from '@kmxcnc/cam-engine';
 
 export interface CamOperationsPanelProps {
@@ -591,67 +593,136 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   </label>
                 )}
 
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Cut Side</span>
-                  <select
-                    value={c.cutSide ?? 'on'}
-                    onChange={(e) => {
-                      const side = e.target.value as ContourCutSide;
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: {
-                          ...c,
-                          cutSide: side,
-                          ...(side !== 'on' && !c.toolDiameter ? { toolDiameter: defaultToolDia } : {}),
-                        },
-                      }));
-                    }}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                  >
-                    <option value="on">On Center</option>
-                    <option value="outside">Outside (Closed)</option>
-                    <option value="inside">Inside (Closed)</option>
-                    <option value="left">Left of Path (G41/RL)</option>
-                    <option value="right">Right of Path (G42/RR)</option>
-                  </select>
-                </label>
+                {(() => {
+                  const targetSegs = resolveOperationSegments(doc, op.target);
+                  const chains = chainContourSegments(targetSegs);
+                  const hasClosed = chains.some((ch) => ch.closed);
+                  const hasOpen = chains.some((ch) => !ch.closed);
+                  const curSide = c.cutSide ?? 'on';
+                  const showClosedOpts =
+                    hasClosed ||
+                    (!hasOpen && chains.length === 0) ||
+                    curSide === 'outside' ||
+                    curSide === 'inside';
+                  const showOpenOpts =
+                    hasOpen || curSide === 'left' || curSide === 'right';
+                  const isMixed = showClosedOpts && showOpenOpts;
 
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Compensation</span>
-                  <select
-                    disabled={(c.cutSide ?? 'on') === 'on'}
-                    value={c.compMode ?? 'cam'}
-                    onChange={(e) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, compMode: e.target.value as ContourCompMode },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px] disabled:opacity-40"
-                  >
-                    <option value="cam">CAM Offset</option>
-                    <option value="controller">Controller (G41/G42 · RL/RR)</option>
-                  </select>
-                </label>
+                  return (
+                    <>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Cut Side</span>
+                        <select
+                          value={curSide}
+                          onChange={(e) => {
+                            const side = e.target.value as ContourCutSide;
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              contour: {
+                                ...c,
+                                cutSide: side,
+                                ...(side !== 'on' && !c.toolDiameter
+                                  ? { toolDiameter: defaultToolDia }
+                                  : {}),
+                              },
+                            }));
+                          }}
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                        >
+                          <option value="on">On Center</option>
+                          {isMixed ? (
+                            <>
+                              <optgroup label="Closed Contours">
+                                <option value="outside">Outside</option>
+                                <option value="inside">Inside</option>
+                              </optgroup>
+                              <optgroup label="Open Paths / Manual">
+                                <option value="left">Left of Path (G41/RL)</option>
+                                <option value="right">Right of Path (G42/RR)</option>
+                              </optgroup>
+                            </>
+                          ) : (
+                            <>
+                              {showClosedOpts && (
+                                <>
+                                  <option value="outside">Outside</option>
+                                  <option value="inside">Inside</option>
+                                </>
+                              )}
+                              {showOpenOpts && (
+                                <>
+                                  <option value="left">Left of Path (G41/RL)</option>
+                                  <option value="right">Right of Path (G42/RR)</option>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </select>
+                      </label>
 
-                {((c.cutSide ?? 'on') === 'on' ||
-                  c.cutSide === 'left' ||
-                  c.cutSide === 'right') && (
-                  <label className="col-span-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(c.reverse)}
-                      onChange={(e) =>
-                        onUpdateOperation(op.id, (cur) => ({
-                          ...cur,
-                          contour: { ...c, reverse: e.target.checked },
-                        }))
-                      }
-                      className="accent-cyan-500"
-                    />
-                    <span>Reverse path direction (switch climb / conventional on open paths)</span>
-                  </label>
-                )}
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Compensation</span>
+                        <select
+                          disabled={curSide === 'on'}
+                          value={c.compMode ?? 'cam'}
+                          onChange={(e) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              contour: { ...c, compMode: e.target.value as ContourCompMode },
+                            }))
+                          }
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px] disabled:opacity-40"
+                        >
+                          <option value="cam">CAM Offset</option>
+                          <option value="controller">Controller (G41/G42 · RL/RR)</option>
+                        </select>
+                      </label>
+
+                      {(curSide === 'outside' || curSide === 'inside') && (
+                        <label className="col-span-2 flex flex-col gap-0.5">
+                          <span className="text-[var(--text-muted)]">Cut Direction</span>
+                          <select
+                            value={c.clockwise ? 'conventional' : 'climb'}
+                            onChange={(e) =>
+                              onUpdateOperation(op.id, (cur) => ({
+                                ...cur,
+                                contour: {
+                                  ...c,
+                                  clockwise: e.target.value === 'conventional',
+                                },
+                              }))
+                            }
+                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                          >
+                            <option value="climb">
+                              Climb — Medfräsning (G41 / RL)
+                            </option>
+                            <option value="conventional">
+                              Conventional — Motfräsning (G42 / RR)
+                            </option>
+                          </select>
+                        </label>
+                      )}
+
+                      {(curSide === 'on' || curSide === 'left' || curSide === 'right') && (
+                        <label className="col-span-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(c.reverse)}
+                            onChange={(e) =>
+                              onUpdateOperation(op.id, (cur) => ({
+                                ...cur,
+                                contour: { ...c, reverse: e.target.checked },
+                              }))
+                            }
+                            className="accent-cyan-500"
+                          />
+                          <span>Reverse path direction (switch climb / conventional)</span>
+                        </label>
+                      )}
+                    </>
+                  );
+                })()}
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
