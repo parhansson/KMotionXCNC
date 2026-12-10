@@ -7,6 +7,7 @@ import {
 } from '@kmxcnc/igm';
 import {
   PostProcessorRegistry,
+  applyRadiusCompensation,
   compileCamOperations,
   generatePocketIgm,
   igmToGcode,
@@ -637,5 +638,96 @@ describe('HeidenhainPostProcessor', () => {
     // Cancels mirroring cleanly before END PGM
     expect(code).toMatch(/CYCL DEF 8\.1\n\d+ END PGM/);
     expect(parseHeidenhainToAst(code).warnings).toHaveLength(0);
+  });
+
+  it('emits TNC 155 above-part RL lead-in, compensated Z plunge, preserved RND corners, and R0 XY exit', () => {
+    const doc = createEmptyDocument(false, { programName: 'TNC155_LEADIN' });
+    // 50x30 rectangle with R5 fillet cornerFeature on top-right corner
+    doc.layers.push({
+      id: 'plate',
+      name: 'Plate',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 50, y: 0, z: 0 }, layer: 'plate' },
+        { type: 'line', kind: 'geometry', start: { x: 50, y: 0, z: 0 }, end: { x: 50, y: 25, z: 0 }, layer: 'plate' },
+        {
+          type: 'arc',
+          kind: 'geometry',
+          start: { x: 50, y: 25, z: 0 },
+          end: { x: 45, y: 30, z: 0 },
+          center: { x: 45, y: 25 },
+          clockwise: false,
+          plane: 'XY',
+          layer: 'plate',
+          cornerFeature: { kind: 'fillet', radius: 5, cornerX: 50, cornerY: 30 },
+        },
+        { type: 'line', kind: 'geometry', start: { x: 45, y: 30, z: 0 }, end: { x: 0, y: 30, z: 0 }, layer: 'plate' },
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 30, z: 0 }, end: { x: 0, y: 0, z: 0 }, layer: 'plate' },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const { document: processed, warnings } = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'plate',
+          name: 'Plate Outer',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'plate' },
+          contour: {
+            cutSide: 'outside',
+            compMode: 'controller',
+            toolNumber: 1,
+            toolDiameter: 6, // R = 3 mm
+            topZ: 0,
+            cutZ: -4,
+            retractZ: 2,
+            clearanceZ: 8,
+            passCount: 1,
+            entryPlane: 'above-part',
+          },
+        },
+      ],
+      { safeZ: 8, feedRate: 400, plungeFeedRate: 120 },
+    );
+    expect(warnings).toHaveLength(0);
+
+    const pp = new HeidenhainPostProcessor();
+    const res = pp.generateResult(processed, {
+      feedRate: 400,
+      plungeFeedRate: 120,
+      safeZ: 8,
+      preserveExecutableZ: true,
+      custom: { controllerFlavour: 'tnc155', nativeCorners: true },
+    });
+
+    expect(res.warnings).toHaveLength(0);
+    // Pure TNC 155 L/RND blocks (no APPR/DEP), RL engages in air at Z+2, plunge keeps RL at Z-4, R0 deactivates on XY exit at Z+2
+    expect(res.code).not.toContain('APPR');
+    expect(res.code).toContain('RND R5');
+    expect(res.code).toMatch(/L X\+25 Y\+0 Z\+2 RL F400/);
+    expect(res.code).toMatch(/L X\+25 Y\+0 Z-4 RL F120/);
+    expect(res.code).toMatch(/L X\+.* Y\+0 Z\+2 R0/);
+
+    // Roundtrip parse + evaluate + radius compensation simulation
+    const ast = parseHeidenhainToAst(res.code);
+    expect(ast.warnings).toHaveLength(0);
+    const evalRes = evaluateHeidenhainToIgm(ast);
+    const compRes = applyRadiusCompensation(evalRes.document, {
+      tools: [{ number: 1, type: 'flat', diameter: 6, length: 40 }],
+    });
+    expect(compRes.compensated).toBe(true);
+    expect(compRes.warnings).toHaveLength(0);
+
+    // Compensated plunge at bottom edge (CW outside = moving -X at y=0 => tool left is y = -3!)
+    const plungeSeg = compRes.document.layers[0]!.segments.find(
+      (s) => s.kind === 'cut' && Math.abs(s.start.z - 2) < 1e-3 && Math.abs(s.end.z - -4) < 1e-3,
+    );
+    expect(plungeSeg).toBeDefined();
+    expect(plungeSeg!.start.x).toBeCloseTo(25, 2);
+    expect(plungeSeg!.start.y).toBeCloseTo(-3, 2);
+    expect(plungeSeg!.end.y).toBeCloseTo(-3, 2);
   });
 });

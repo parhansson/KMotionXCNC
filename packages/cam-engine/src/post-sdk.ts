@@ -663,6 +663,35 @@ export function walkIgmDocument(
       const sourceLine = getSourceLine(seg.sourceRef);
       maybeEmitToolChange(seg, sourceLine);
 
+      // Never treat explicit rapid moves from a compiled 3D layer as cuts in geometry mode
+      if (seg.kind === 'rapid') {
+        if (state.isDown && emitZPlunge) {
+          hooks.onRapid?.(
+            {
+              from: { x: state.curX, y: state.curY, z: passZ },
+              to: { x: state.curX, y: state.curY, z: safeZ },
+              layer,
+              synthetic: true,
+              syntheticKind: 'retract',
+            },
+            ctx,
+          );
+          state.isDown = false;
+        }
+        state.curX = seg.end.x;
+        state.curY = seg.end.y;
+        continue;
+      }
+
+      // Skip pure vertical Z-only moves in 2D geometry mode (preserve zero-length XY corner markers for native RND/CHF)
+      if (
+        seg.type === 'line' &&
+        Math.hypot(seg.end.x - seg.start.x, seg.end.y - seg.start.y) <= 1e-6 &&
+        Math.abs(seg.end.z - seg.start.z) > 1e-6
+      ) {
+        continue;
+      }
+
       const connected =
         state.isDown &&
         Math.hypot(seg.start.x - state.curX, seg.start.y - state.curY) <= connectedTolerance;
@@ -864,11 +893,14 @@ export function walkIgmDocument(
                 ctx,
               );
             } else {
+              const isVerticalPlunge =
+                Math.hypot(seg.end.x - seg.start.x, seg.end.y - seg.start.y) <= 1e-6 &&
+                seg.end.z < seg.start.z - 1e-6;
               hooks.onLinear?.(
                 {
                   from: seg.start,
                   to: seg.end,
-                  feedRate: seg.feedRate ?? feedRate,
+                  feedRate: seg.feedRate ?? (isVerticalPlunge ? plungeFeedRate : feedRate),
                   segment: seg,
                   layer,
                   sourceLine,

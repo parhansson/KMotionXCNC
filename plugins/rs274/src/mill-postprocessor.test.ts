@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compileCamOperations } from '@kmxcnc/cam-engine';
+import { applyRadiusCompensation, compileCamOperations } from '@kmxcnc/cam-engine';
 import { computeBounds, createEmptyDocument } from '@kmxcnc/igm';
 import { parseGcodeToIgm } from './gcode-to-igm';
 import { MillPostProcessor } from './mill-postprocessor';
@@ -275,5 +275,77 @@ describe('MillPostProcessor', () => {
     // Contour uses its own per-layer cutZ (-6) across 2 passes (-3 and -6)
     expect(gcode).toContain('G1 X40 Y0 Z-3');
     expect(gcode).toContain('G1 X40 Y0 Z-6');
+  });
+
+  it('emits inline G41/G40 on above-part tangent lead-in and roundtrips cleanly through applyRadiusCompensation without gouge', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'outer',
+      name: 'Outer',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 40, y: 0, z: 0 }, layer: 'outer' },
+        { type: 'line', kind: 'geometry', start: { x: 40, y: 0, z: 0 }, end: { x: 40, y: 20, z: 0 }, layer: 'outer' },
+        { type: 'line', kind: 'geometry', start: { x: 40, y: 20, z: 0 }, end: { x: 0, y: 20, z: 0 }, layer: 'outer' },
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 20, z: 0 }, end: { x: 0, y: 0, z: 0 }, layer: 'outer' },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const { document: processed, warnings } = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'outer',
+          name: 'Outer',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'outer' },
+          contour: {
+            cutSide: 'outside',
+            compMode: 'controller',
+            toolNumber: 1,
+            toolDiameter: 6, // R = 3 mm
+            topZ: 0,
+            cutZ: -4,
+            retractZ: 2,
+            clearanceZ: 6,
+            passCount: 2,
+            entryPlane: 'above-part',
+          },
+        },
+      ],
+      { safeZ: 6, feedRate: 500, plungeFeedRate: 120 },
+    );
+    expect(warnings).toHaveLength(0);
+
+    const pp = new MillPostProcessor();
+    const gcode = pp.generate(processed, {
+      feedRate: 500,
+      plungeFeedRate: 120,
+      safeZ: 6,
+      preserveExecutableZ: true,
+    });
+
+    // Inline G41 D1 G1 at retractZ (+2) and inline G40 G1 exit at retractZ (+2)
+    expect(gcode).toMatch(/G41 D1 G1 X20 Y20 Z2/);
+    expect(gcode).toMatch(/G40 G1 X.* Y20 Z2/);
+
+    // Roundtrip parse + radius compensation simulation
+    const parsed = parseGcodeToIgm(gcode);
+    const compRes = applyRadiusCompensation(parsed, {
+      tools: [{ number: 1, type: 'flat', diameter: 6, length: 40 }],
+    });
+    expect(compRes.compensated).toBe(true);
+    expect(compRes.warnings).toHaveLength(0);
+
+    // The vertical plunge down to Z=-2 must happen at the ALREADY compensated Y = 23 (20 + R=3), not on the part wall Y=20!
+    const plungeSeg = compRes.document.layers[0]!.segments.find(
+      (s) => s.kind === 'cut' && Math.abs(s.start.z - 2) < 1e-3 && Math.abs(s.end.z - -2) < 1e-3,
+    );
+    expect(plungeSeg).toBeDefined();
+    expect(plungeSeg!.start.x).toBeCloseTo(20, 2);
+    expect(plungeSeg!.start.y).toBeCloseTo(23, 2);
+    expect(plungeSeg!.end.y).toBeCloseTo(23, 2);
   });
 });

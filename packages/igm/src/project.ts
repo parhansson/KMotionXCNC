@@ -14,17 +14,59 @@ export type CamOperationTarget =
   | { type: 'shapes'; shapeIds: string[] }
   | { type: 'segments'; segmentIds: string[] };
 
+export type ContourEntryPlane = 'above-part' | 'cut-plane';
+export type ContourLeadMode = 'none' | 'tangent-line' | 'normal-line' | 'arc';
+export type ContourLeadOutMode = 'same' | ContourLeadMode;
+
+export interface ContourLeadParams {
+  mode: ContourLeadMode;
+  /** Linear lead-in distance in mm (default: auto = max(toolRadius * 1.25, 2)). */
+  lengthMm?: number;
+  /** Lead-in arc radius in mm when `mode === 'arc'`. */
+  radiusMm?: number;
+  /** Optional contour overlap distance in mm on closed loops before departing. */
+  overlapMm?: number;
+}
+
+export interface ContourLeadOutParams {
+  mode: ContourLeadOutMode;
+  /** Linear lead-out distance in mm (defaults to lead-in length). */
+  lengthMm?: number;
+  /** Lead-out arc radius in mm when `mode === 'arc'`. */
+  radiusMm?: number;
+}
+
 export interface CamOperationContourParams {
   toolNumber?: number;
   toolDiameter?: number;
   feed?: number;
+  plungeFeed?: number;
   clockwise?: boolean;
   cutSide?: 'on' | 'inside' | 'outside' | 'left' | 'right';
   compMode?: 'cam' | 'controller';
   /** Reverses cut direction for open paths (useful to switch climb vs. conventional milling). */
   reverse?: boolean;
+  /** Material top surface Z in mm for this feature (default: 0). Passes are distributed from topZ to cutZ. */
+  topZ?: number;
+  /** Target final cut depth Z in mm (default: jobDefaults.cutZ). */
   cutZ?: number;
+  /** Local retract / approach plane Z in mm between passes & for `above-part` lead-in (default: topZ + 2). */
+  retractZ?: number;
+  /** Safe clearance Z in mm for operation entry/exit moves (default: jobDefaults.safeZ). */
+  clearanceZ?: number;
   passCount?: number;
+  /**
+   * Plane where cutter radius compensation / lead-in activates:
+   * - `'above-part'`: engage `RL`/`RR` (`G41`/`G42`) on a tangent XY line at `retractZ`, then plunge vertically on the compensated point.
+   * - `'cut-plane'`: plunge at a clear pre-position point with `R0`/`G40`, then lead into the contour at `passZ`.
+   */
+  entryPlane?: ContourEntryPlane;
+  leadIn?: ContourLeadParams;
+  leadOut?: ContourLeadOutParams;
+  /** Optional user-picked start point hint on the contour (rotates/splits closed loops). */
+  startHint?: { x: number; y: number };
+  /** Optional manual pre-positioning point P_pre in XY. */
+  approachPoint?: { x: number; y: number };
 }
 
 export interface CamOperationPocketParams {

@@ -15,6 +15,9 @@ import type {
   CamOperation,
   CamOperationKind,
   CamOperationTarget,
+  ContourEntryPlane,
+  ContourLeadMode,
+  ContourLeadOutMode,
   IgmDocument,
   IgmTool,
 } from '@kmxcnc/igm';
@@ -547,6 +550,24 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 </label>
 
                 <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Top Z (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="0"
+                    value={c.topZ ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, topZ: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Cut Z (mm)</span>
                   <input
                     type="number"
@@ -558,6 +579,24 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         contour: { ...c, cutZ: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder={String((c.topZ ?? 0) + 2)}
+                    value={c.retractZ ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, retractZ: v },
                       }));
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -584,6 +623,141 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
+
+                {/* Lead-in / Lead-out & Entry Plane */}
+                {(() => {
+                  const isCtrl = (c.cutSide ?? 'on') !== 'on' && (c.compMode ?? 'cam') === 'controller';
+                  const effectiveLeadIn: ContourLeadMode =
+                    c.leadIn?.mode ?? (isCtrl ? 'tangent-line' : 'none');
+                  const effectiveEntryPlane: ContourEntryPlane = c.entryPlane ?? 'above-part';
+                  const effectiveLeadOut: ContourLeadOutMode = c.leadOut?.mode ?? 'same';
+                  const toolR = (c.toolDiameter ?? defaultToolDia) / 2;
+                  const autoLen = Math.round(Math.max(toolR * 1.25, 2) * 100) / 100;
+                  return (
+                    <>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Lead-In</span>
+                        <select
+                          value={effectiveLeadIn}
+                          onChange={(e) => {
+                            const mode = e.target.value as ContourLeadMode;
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              contour: {
+                                ...c,
+                                leadIn: { ...c.leadIn, mode },
+                              },
+                            }));
+                          }}
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                        >
+                          <option value="none">None</option>
+                          <option value="tangent-line">Tangent Line</option>
+                          <option value="normal-line">Normal Line</option>
+                          <option value="arc">Tangent Arc</option>
+                        </select>
+                      </label>
+
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Entry Plane</span>
+                        <select
+                          disabled={effectiveLeadIn === 'none'}
+                          value={effectiveEntryPlane}
+                          onChange={(e) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              contour: {
+                                ...c,
+                                entryPlane: e.target.value as ContourEntryPlane,
+                              },
+                            }))
+                          }
+                          title="Above Part activates RL/RR (G41/G42) in the air at Retract Z before plunging vertically; Cut Plane plunges clear and leads in at cut depth."
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px] disabled:opacity-40"
+                        >
+                          <option value="above-part">Above Part (Retract Z)</option>
+                          <option value="cut-plane">Cut Plane (At Depth)</option>
+                        </select>
+                      </label>
+
+                      {effectiveLeadIn !== 'none' && (
+                        <>
+                          <label className="flex flex-col gap-0.5">
+                            <span className="text-[var(--text-muted)]">Lead Len (mm)</span>
+                            <input
+                              type="number"
+                              step="any"
+                              min={0.1}
+                              placeholder={`Auto (${autoLen})`}
+                              value={c.leadIn?.lengthMm ?? ''}
+                              onChange={(e) => {
+                                const v = e.target.value === '' ? undefined : Number(e.target.value);
+                                onUpdateOperation(op.id, (cur) => ({
+                                  ...cur,
+                                  contour: {
+                                    ...c,
+                                    leadIn: { ...c.leadIn, mode: effectiveLeadIn, lengthMm: v },
+                                  },
+                                }));
+                              }}
+                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                            />
+                          </label>
+
+                          <label className="flex flex-col gap-0.5">
+                            <span className="text-[var(--text-muted)]">Lead-Out</span>
+                            <select
+                              value={effectiveLeadOut}
+                              onChange={(e) =>
+                                onUpdateOperation(op.id, (cur) => ({
+                                  ...cur,
+                                  contour: {
+                                    ...c,
+                                    leadOut: {
+                                      ...c.leadOut,
+                                      mode: e.target.value as ContourLeadOutMode,
+                                    },
+                                  },
+                                }))
+                              }
+                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="same">Same as Lead-In</option>
+                              <option value="none">None</option>
+                              <option value="tangent-line">Tangent Line</option>
+                              <option value="normal-line">Normal Line</option>
+                              <option value="arc">Tangent Arc</option>
+                            </select>
+                          </label>
+
+                          {effectiveEntryPlane === 'cut-plane' && effectiveLeadIn === 'arc' && (
+                            <label className="flex flex-col gap-0.5">
+                              <span className="text-[var(--text-muted)]">Lead Arc R (mm)</span>
+                              <input
+                                type="number"
+                                step="any"
+                                min={0.5}
+                                placeholder="Auto"
+                                value={c.leadIn?.radiusMm ?? ''}
+                                onChange={(e) => {
+                                  const v = e.target.value === '' ? undefined : Number(e.target.value);
+                                  onUpdateOperation(op.id, (cur) => ({
+                                    ...cur,
+                                    contour: {
+                                      ...c,
+                                      leadIn: { ...c.leadIn, mode: effectiveLeadIn, radiusMm: v },
+                                    },
+                                  }));
+                                }}
+                                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                              />
+                            </label>
+                          )}
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             )}
 

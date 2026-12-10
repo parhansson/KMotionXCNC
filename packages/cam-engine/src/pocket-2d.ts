@@ -25,6 +25,11 @@ import {
 } from '@kmxcnc/igm';
 import { pocketSpecToCycle } from './pocket';
 import { applyRadiusCompensation } from './radius-comp';
+import {
+  buildContour3DToolpath,
+  shouldCompileContour3D,
+  type ContourLeadPreview,
+} from './contour-lead';
 
 export type Pocket2DStrategy = 'offset' | 'zigzag';
 export type Pocket2DEntry = 'plunge' | 'ramp';
@@ -974,7 +979,13 @@ function reverseContourSegments(segments: readonly IgmSegment[]): IgmSegment[] {
 function applyContourLayerOp(
   layer: IgmLayer,
   contour: CamOperationContourParams,
-): { layer: IgmLayer; warnings: string[] } {
+  jobDefaults?: CamJobDefaults,
+): {
+  layer: IgmLayer;
+  warnings: string[];
+  executable: boolean;
+  previews: ContourLeadPreview[];
+} {
   const warnings: string[] = [];
   const feedOverride = contour.feed && contour.feed > 0 ? contour.feed : undefined;
   const toolOverride = contour.toolNumber;
@@ -997,30 +1008,59 @@ function applyContourLayerOp(
       : {}),
   };
 
-  if (cutSide === 'on') {
-    const ordered = reverse ? reverseContourSegments(layer.segments) : layer.segments;
+  const finalize = (
+    preparedSegs: IgmSegment[],
+    activeComp: RadiusCompMode,
+    sideSign: 1 | -1,
+  ): {
+    layer: IgmLayer;
+    warnings: string[];
+    executable: boolean;
+    previews: ContourLeadPreview[];
+  } => {
+    if (shouldCompileContour3D(contour)) {
+      const res3d = buildContour3DToolpath(preparedSegs, {
+        contour,
+        layerId: layer.id,
+        activeComp,
+        sideSign,
+        jobDefaults,
+      });
+      for (const w of res3d.warnings) warnings.push(w);
+      return {
+        layer: {
+          ...layer,
+          segments: res3d.segments,
+        },
+        warnings,
+        executable: true,
+        previews: res3d.previews,
+      };
+    }
+
     return {
       layer: {
         ...layer,
         ...layerDepthMeta,
-        segments: ordered.map((s) => stampSegment(s, 'none')),
+        segments: preparedSegs.map((s) => stampSegment(s, activeComp)),
       },
       warnings,
+      executable: false,
+      previews: [],
     };
+  };
+
+  if (cutSide === 'on') {
+    const ordered = reverse ? reverseContourSegments(layer.segments) : layer.segments;
+    return finalize(ordered, 'none', 1);
   }
 
   // Open or closed path with explicit Left (G41/RL) or Right (G42/RR) compensation
   if (cutSide === 'left' || cutSide === 'right') {
     const ordered = reverse ? reverseContourSegments(layer.segments) : layer.segments;
+    const sideSign: 1 | -1 = cutSide === 'left' ? 1 : -1;
     if (compMode === 'controller') {
-      return {
-        layer: {
-          ...layer,
-          ...layerDepthMeta,
-          segments: ordered.map((s) => stampSegment(s, cutSide)),
-        },
-        warnings,
-      };
+      return finalize(ordered, cutSide, sideSign);
     }
 
     const toolD = contour.toolDiameter ?? 0;
@@ -1028,14 +1068,7 @@ function applyContourLayerOp(
       warnings.push(
         `[${layer.name || layer.id}] Tool diameter > 0 mm is required for CAM contour offset.`,
       );
-      return {
-        layer: {
-          ...layer,
-          ...layerDepthMeta,
-          segments: ordered.map((s) => stampSegment(s, 'none')),
-        },
-        warnings,
-      };
+      return finalize(ordered, 'none', sideSign);
     }
 
     const stampedForComp = ordered.map((s) => stampSegment(s, cutSide));
@@ -1056,45 +1089,25 @@ function applyContourLayerOp(
     const compensatedSegs = (compRes.document.layers[0]?.segments ?? stampedForComp).map((s) =>
       stampSegment({ ...s, kind: 'geometry' }, 'none'),
     );
-    return {
-      layer: {
-        ...layer,
-        ...layerDepthMeta,
-        segments: compensatedSegs,
-      },
-      warnings,
-    };
+    return finalize(compensatedSegs, 'none', sideSign);
   }
 
   // Climb (clockwise=false): inside->CCW, outside->CW; both place tool to LEFT of motion (G41/RL/TC1).
   // Conventional (clockwise=true): inside->CW, outside->CCW; both place tool to RIGHT of motion (G42/RR/TC2).
   const wantCCW = (cutSide === 'inside') !== clockwise;
+  const sideSign: 1 | -1 = clockwise ? -1 : 1;
 
   if (compMode === 'controller') {
     const comp: RadiusCompMode = clockwise ? 'right' : 'left';
     const oriented = orientContourSegments(layer.segments, wantCCW);
-    return {
-      layer: {
-        ...layer,
-        ...layerDepthMeta,
-        segments: oriented.map((s) => stampSegment(s, comp)),
-      },
-      warnings,
-    };
+    return finalize(oriented, comp, sideSign);
   }
 
   // compMode === 'cam': offset closed contours by +/- toolDiameter / 2
   const toolD = contour.toolDiameter ?? 0;
   if (!Number.isFinite(toolD) || toolD <= 0) {
     warnings.push(`[${layer.name || layer.id}] Tool diameter > 0 mm is required for CAM contour offset.`);
-    return {
-      layer: {
-        ...layer,
-        ...layerDepthMeta,
-        segments: layer.segments.map((s) => stampSegment(s, 'none')),
-      },
-      warnings,
-    };
+    return finalize(layer.segments, 'none', sideSign);
   }
 
   const delta = cutSide === 'outside' ? toolD / 2 : -toolD / 2;
@@ -1170,14 +1183,7 @@ function applyContourLayerOp(
     }
   }
 
-  return {
-    layer: {
-      ...layer,
-      ...layerDepthMeta,
-      segments: outSegs,
-    },
-    warnings,
-  };
+  return finalize(outSegs, 'none', sideSign);
 }
 
 export interface CamJobDefaults {
@@ -1193,6 +1199,7 @@ export interface CompileCamOperationsResult {
   document: IgmDocument;
   warnings: string[];
   warningsByOpId: Record<string, string[]>;
+  previewsByOpId: Record<string, ContourLeadPreview[]>;
 }
 
 /**
@@ -1209,7 +1216,8 @@ export function compileCamOperations(
 ): CompileCamOperationsResult {
   const warnings: string[] = [];
   const warningsByOpId: Record<string, string[]> = {};
-  let anyPocket = false;
+  const previewsByOpId: Record<string, ContourLeadPreview[]> = {};
+  let anyExecutable = false;
   const outLayers: IgmLayer[] = [];
 
   const pushWarning = (opId: string, opName: string, msg: string) => {
@@ -1240,7 +1248,7 @@ export function compileCamOperations(
         pushWarning(op.id, opName, w);
       }
       if (res.segments.length > 0) {
-        anyPocket = true;
+        anyExecutable = true;
         const detectedCycle =
           res.islandCount === 0 && res.loopCount === 1
             ? detectSemanticPocketCycle(targetSegments, pocketOpts)
@@ -1264,19 +1272,14 @@ export function compileCamOperations(
       segments: targetSegments.map((s) => ({ ...s, layer: op.id })),
     };
 
-    if (
-      op.contour &&
-      (op.contour.feed ||
-        op.contour.toolNumber ||
-        op.contour.cutZ !== undefined ||
-        op.contour.passCount !== undefined ||
-        op.contour.reverse ||
-        (op.contour.cutSide && op.contour.cutSide !== 'on'))
-    ) {
-      const res = applyContourLayerOp(baseLayer, op.contour);
+    if (op.contour) {
+      const res = applyContourLayerOp(baseLayer, op.contour, jobDefaults);
       for (const w of res.warnings) {
-        warnings.push(w);
-        (warningsByOpId[op.id] ??= []).push(w);
+        pushWarning(op.id, opName, w);
+      }
+      if (res.executable) anyExecutable = true;
+      if (res.previews.length > 0) {
+        previewsByOpId[op.id] = res.previews;
       }
       outLayers.push(res.layer);
       continue;
@@ -1287,7 +1290,7 @@ export function compileCamOperations(
 
   const nextDoc: IgmDocument = {
     ...doc,
-    executable: doc.executable || anyPocket,
+    executable: doc.executable || anyExecutable,
     layers: outLayers,
     bounds: computeBounds(outLayers),
   };
@@ -1296,5 +1299,6 @@ export function compileCamOperations(
     document: ensureSegmentIds(nextDoc),
     warnings,
     warningsByOpId,
+    previewsByOpId,
   };
 }

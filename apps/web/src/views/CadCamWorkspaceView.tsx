@@ -1108,7 +1108,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       }
     }
 
-    if ((workingIgm.executable || hasLayerPocketOps) && preserveExecutableZ) {
+    if ((workingIgm.executable || optimizedIgm.executable || hasLayerPocketOps) && preserveExecutableZ) {
       params.preserveExecutableZ = true;
     } else if (workingIgm.executable && !preserveExecutableZ) {
       params.preserveExecutableZ = false;

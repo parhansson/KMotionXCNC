@@ -252,7 +252,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       expect(holeArc.clockwise).toBe(false); // inside + climb -> CCW
     }
 
-    // 2. Controller mode: preserves original contour and sets comp='left' (climb) / 'right' (conventional)
+    // 2. Controller mode: preserves original contour and emits automatic above-part lead-in + compensated plunge + G40/R0 exit
     const ctrlRes = compileCamOperations(doc, [
       {
         id: 'outer',
@@ -260,7 +260,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
         enabled: true,
         kind: 'contour',
         target: { type: 'layer', layerId: 'outer' },
-        contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 2, clockwise: false },
+        contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 2, toolDiameter: 6, clockwise: false },
       },
       {
         id: 'hole',
@@ -268,12 +268,37 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
         enabled: true,
         kind: 'contour',
         target: { type: 'layer', layerId: 'hole' },
-        contour: { cutSide: 'inside', compMode: 'controller', toolNumber: 2, clockwise: true },
+        contour: { cutSide: 'inside', compMode: 'controller', toolNumber: 2, toolDiameter: 6, clockwise: true },
       },
     ]);
     expect(ctrlRes.warnings).toHaveLength(0);
-    expect(ctrlRes.document.layers.find((l) => l.id === 'outer')!.segments.every((s) => s.comp === 'left')).toBe(true);
-    expect(ctrlRes.document.layers.find((l) => l.id === 'hole')!.segments.every((s) => s.comp === 'right')).toBe(true);
+    expect(ctrlRes.document.executable).toBe(true);
+    const outerCtrlSegs = ctrlRes.document.layers.find((l) => l.id === 'outer')!.segments;
+    const holeCtrlSegs = ctrlRes.document.layers.find((l) => l.id === 'hole')!.segments;
+    expect(outerCtrlSegs.some((s) => s.kind === 'cut' && s.comp === 'left')).toBe(true);
+    expect(outerCtrlSegs.some((s) => s.kind === 'cut' && s.comp === 'none')).toBe(true); // lead-out deactivation
+    expect(holeCtrlSegs.some((s) => s.kind === 'cut' && s.comp === 'right')).toBe(true);
+    expect(holeCtrlSegs.some((s) => s.kind === 'cut' && s.comp === 'none')).toBe(true); // lead-out deactivation
+
+    // Explicitly disabling lead-in keeps pure 2D compensated segments
+    const ctrlNoLead = compileCamOperations(doc, [
+      {
+        id: 'outer',
+        name: 'Outer',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'outer' },
+        contour: {
+          cutSide: 'outside',
+          compMode: 'controller',
+          toolNumber: 2,
+          clockwise: false,
+          leadIn: { mode: 'none' },
+          leadOut: { mode: 'none' },
+        },
+      },
+    ]);
+    expect(ctrlNoLead.document.layers[0]!.segments.every((s) => s.comp === 'left')).toBe(true);
   });
 
   it('builds editable 2D pocket contours and detects semantic cycles for rect, circle, and angled slot', () => {
@@ -462,20 +487,122 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     expect(revSeg.end.x).toBeCloseTo(0, 4);
     expect(revSeg.end.y).toBeCloseTo(-3, 4);
 
-    // 3. Right Controller compensation -> stamps comp: 'right' without warning
-    const rightCtrl = compileCamOperations(openDoc, [
-      {
-        id: 'op-right-ctrl',
-        name: 'Right Ctrl',
-        enabled: true,
-        kind: 'contour',
-        target: { type: 'layer', layerId: 'edge' },
-        contour: { cutSide: 'right', compMode: 'controller', toolDiameter: 6 },
-      },
-    ]);
+    // 3. Right Controller compensation -> emits above-part tangent lead-in, compensated plunge, cut, and R0/G40 exit
+    const rightCtrl = compileCamOperations(
+      openDoc,
+      [
+        {
+          id: 'op-right-ctrl',
+          name: 'Right Ctrl',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'edge' },
+          contour: { cutSide: 'right', compMode: 'controller', toolDiameter: 6, cutZ: -3 },
+        },
+      ],
+      { safeZ: 5, feedRate: 500, plungeFeedRate: 120 },
+    );
     expect(rightCtrl.warnings).toHaveLength(0);
-    const ctrlSeg = rightCtrl.document.layers[0]!.segments[0]!;
-    expect(ctrlSeg.comp).toBe('right');
-    expect(ctrlSeg.start.y).toBeCloseTo(0, 4);
+    const ctrlSegs = rightCtrl.document.layers[0]!.segments;
+    // Lead-in segment in air at retractZ (+2): (-3.75, 0, +2) -> (0, 0, +2) with comp='right'
+    const leadIn = ctrlSegs.find((s) => s.kind === 'cut' && s.comp === 'right' && s.start.z === 2 && s.end.z === 2);
+    expect(leadIn).toBeDefined();
+    expect(leadIn!.start.x).toBeLessThan(0);
+    expect(leadIn!.end.x).toBeCloseTo(0, 4);
+    // Vertical plunge at (0, 0) keeping comp='right' from Z+2 down to Z-3
+    const plunge = ctrlSegs.find((s) => s.kind === 'cut' && s.comp === 'right' && s.start.z === 2 && s.end.z === -3);
+    expect(plunge).toBeDefined();
+    expect(plunge!.start.x).toBeCloseTo(0, 4);
+    expect(plunge!.start.y).toBeCloseTo(0, 4);
+    // Main contour cut at Z=-3 with comp='right'
+    const mainCut = ctrlSegs.find((s) => s.kind === 'cut' && s.comp === 'right' && s.start.z === -3 && s.end.z === -3);
+    expect(mainCut).toBeDefined();
+    expect(mainCut!.end.x).toBeCloseTo(40, 4);
+    // Deactivation exit move at retractZ with comp='none'
+    const exitMove = ctrlSegs.find((s) => s.kind === 'cut' && s.comp === 'none' && s.start.z === 2 && s.end.z === 2);
+    expect(exitMove).toBeDefined();
+    expect(exitMove!.end.x).toBeGreaterThan(40);
+  });
+
+  it('supports contour 4-level Z-stack (topZ, cutZ, retractZ, clearanceZ), smart midpoint start, cut-plane arc lead-in, and length warnings', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'step',
+      name: 'Step Feature',
+      visible: true,
+      segments: makeRectSegments(0, 0, 50, 20, 'step'),
+    });
+
+    // 1. Z-stack on a recessed feature: topZ = -6, cutZ = -12, passCount = 2 => passes at -9 and -12 (no air cutting!)
+    const zRes = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-step',
+          name: 'Recessed Contour',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'step' },
+          contour: {
+            cutSide: 'outside',
+            compMode: 'controller',
+            toolDiameter: 6,
+            topZ: -6,
+            cutZ: -12,
+            retractZ: -4,
+            clearanceZ: 10,
+            passCount: 2,
+          },
+        },
+      ],
+      { safeZ: 10, feedRate: 400, plungeFeedRate: 100 },
+    );
+    expect(zRes.warnings).toHaveLength(0);
+    const segs = zRes.document.layers[0]!.segments;
+    const cutZs = new Set(
+      segs
+        .filter((s) => s.kind === 'cut' && Math.abs(s.start.z - s.end.z) < 1e-6)
+        .map((s) => Number(s.start.z.toFixed(3))),
+    );
+    // Retract plane (-4) for above-part lead-in/out + exact pass depths (-9, -12) — never 0 or -3!
+    expect(cutZs.has(-4)).toBe(true);
+    expect(cutZs.has(-9)).toBe(true);
+    expect(cutZs.has(-12)).toBe(true);
+    expect(cutZs.has(-3)).toBe(false);
+
+    // Smart midpoint start: longest edge is length 50 -> starts at X=25 (midpoint), not at corner X=0!
+    const preview = zRes.previewsByOpId['op-step']?.[0];
+    expect(preview).toBeDefined();
+    expect(preview!.startPoint.x).toBeCloseTo(25, 3);
+
+    // 2. Cut-plane tangential arc lead-in + too-short lead-in warning
+    const arcRes = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-arc',
+          name: 'Arc Entry',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'step' },
+          contour: {
+            cutSide: 'outside',
+            compMode: 'controller',
+            toolDiameter: 8, // R = 4 mm
+            cutZ: -3,
+            entryPlane: 'cut-plane',
+            leadIn: { mode: 'arc', lengthMm: 3, radiusMm: 6 }, // 3 <= R=4 => warning!
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 100 },
+    );
+    expect(arcRes.warnings.some((w) => w.includes('exceed tool radius'))).toBe(true);
+    const arcSegs = arcRes.document.layers[0]!.segments;
+    // Plunge happens at P_pre with comp='none', followed by linear activation + tangent arc with comp='left'
+    const uncompPlunge = arcSegs.find((s) => s.kind === 'cut' && s.comp === 'none' && s.start.z > s.end.z);
+    expect(uncompPlunge).toBeDefined();
+    const leadArcs = arcSegs.filter((s) => s.type === 'arc' && s.comp === 'left');
+    expect(leadArcs.length).toBe(2); // 1 lead-in arc + 1 lead-out arc
   });
 });

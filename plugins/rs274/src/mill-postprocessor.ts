@@ -65,20 +65,29 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
     let lastEmittedTool: number | undefined;
     let activeComp: RadiusCompMode = 'none';
 
+    const consumeCompPrefix = (
+      target: RadiusCompMode,
+      toolNum?: number,
+    ): (string | false)[] => {
+      if (target === activeComp) return [];
+      activeComp = target;
+      if (target === 'none') {
+        return ['G40'];
+      }
+      const gCode = target === 'left' ? 'G41' : 'G42';
+      const dWord = toolNum !== undefined && toolNum > 0 ? `D${intFmt.format(toolNum)}` : false;
+      return [gCode, dWord];
+    };
+
     const syncComp = (
       target: RadiusCompMode,
       toolNum?: number,
       sourceLine?: number,
     ): void => {
-      if (target === activeComp) return;
-      if (target === 'none') {
-        writer.writeBlock(['G40'], sourceLine);
-      } else {
-        const gCode = target === 'left' ? 'G41' : 'G42';
-        const dWord = toolNum !== undefined && toolNum > 0 ? `D${intFmt.format(toolNum)}` : false;
-        writer.writeBlock([gCode, dWord], sourceLine);
+      const prefix = consumeCompPrefix(target, toolNum);
+      if (prefix.length > 0) {
+        writer.writeBlock(prefix, sourceLine);
       }
-      activeComp = target;
     };
 
     walkIgmDocument(doc, params, {
@@ -144,15 +153,16 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
 
       onLinear(event, ctx) {
         const f = event.feedRate ?? ctx.feedRate;
-        if (event.syntheticKind !== 'plunge') {
-          syncComp(
-            event.segment?.comp ?? 'none',
-            event.segment?.toolNumber ?? lastEmittedTool,
-            event.sourceLine,
-          );
-        }
+        const compPrefix =
+          event.syntheticKind !== 'plunge'
+            ? consumeCompPrefix(
+                event.segment?.comp ?? 'none',
+                event.segment?.toolNumber ?? lastEmittedTool,
+              )
+            : [];
         if (ctx.preserveExecutable) {
           const parts: (string | false)[] = [
+            ...compPrefix,
             'G1',
             `X${linearFmt.format(event.to.x)}`,
             `Y${linearFmt.format(event.to.y)}`,
@@ -173,6 +183,7 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
         } else {
           writer.writeBlock(
             [
+              ...compPrefix,
               'G1',
               `X${linearFmt.format(event.to.x)}`,
               `Y${linearFmt.format(event.to.y)}`,
