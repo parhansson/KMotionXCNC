@@ -170,6 +170,43 @@ describe('@kmxcnc/igm preflight', () => {
     expect(res.ok).toBe(true);
     expect(res.warnings.some((w) => w.code === 'EMPTY_DOCUMENT')).toBe(true);
   });
+
+  it('warns when rapid or cut moves intersect a reference/fixture layer below its elevationZ', () => {
+    const doc = createEmptyDocument(true);
+    doc.layers.push(
+      {
+        id: 'clamps',
+        name: 'Clamps',
+        visible: true,
+        role: 'reference',
+        elevationZ: 15,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 40, y: 10, z: 15 }, end: { x: 60, y: 10, z: 15 }, layer: 'clamps' },
+          { type: 'line', kind: 'geometry', start: { x: 60, y: 10, z: 15 }, end: { x: 60, y: 30, z: 15 }, layer: 'clamps' },
+          { type: 'line', kind: 'geometry', start: { x: 60, y: 30, z: 15 }, end: { x: 40, y: 30, z: 15 }, layer: 'clamps' },
+          { type: 'line', kind: 'geometry', start: { x: 40, y: 30, z: 15 }, end: { x: 40, y: 10, z: 15 }, layer: 'clamps' },
+        ],
+      },
+      {
+        id: 'op-1',
+        name: 'Toolpath',
+        visible: true,
+        segments: [
+          // Rapid at Z=5 passes straight through the clamp box at [40..60, 10..30]
+          { type: 'line', kind: 'rapid', start: { x: 0, y: 20, z: 5 }, end: { x: 100, y: 20, z: 5 }, layer: 'op-1' },
+        ],
+      },
+    );
+
+    const lowRes = analyzePreflight(doc, { dimX: 200, dimY: 200, dimZ: 100 });
+    expect(lowRes.warnings.some((w) => w.code === 'FIXTURE_COLLISION')).toBe(true);
+
+    // Raising the rapid to Z=20 clears the Z+15 clamp
+    doc.layers[1]!.segments[0]!.start.z = 20;
+    doc.layers[1]!.segments[0]!.end.z = 20;
+    const clearRes = analyzePreflight(doc, { dimX: 200, dimY: 200, dimZ: 100 });
+    expect(clearRes.warnings.some((w) => w.code === 'FIXTURE_COLLISION')).toBe(false);
+  });
 });
 
 describe('@kmxcnc/igm stock and tools', () => {

@@ -22,7 +22,8 @@ export type PreflightIssueCode =
   | 'SOFT_LIMIT_MAX_EXCEEDED'
   | 'ENVELOPE_EXCEEDED'
   | 'ENVELOPE_ORIGIN_WARNING'
-  | 'MISSING_FEED_RATE';
+  | 'MISSING_FEED_RATE'
+  | 'FIXTURE_COLLISION';
 
 export interface PreflightIssue {
   code: PreflightIssueCode;
@@ -49,6 +50,43 @@ export interface PreflightResult {
 const DEFAULT_RAPID_FEED_MM_PER_MIN = 3000;
 const DEFAULT_CUT_FEED_MM_PER_MIN = 600;
 
+/** Exact 2D segment-vs-AABB intersection test (Liang-Barsky slab method). */
+function segmentIntersectsBox2D(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) <= 1e-9) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+
+  return (
+    clip(-dx, x0 - minX) &&
+    clip(dx, maxX - x0) &&
+    clip(-dy, y0 - minY) &&
+    clip(dy, maxY - y0)
+  );
+}
+
 export function analyzePreflight(
   doc: IgmDocument,
   limits: MachineLimits = {},
@@ -74,7 +112,7 @@ export function analyzePreflight(
   let missingFeedCount = 0;
 
   for (const layer of doc.layers) {
-    if (!layer.visible) continue;
+    if (!layer.visible || layer.role === 'reference') continue;
     for (const seg of layer.segments) {
       segmentCount += 1;
       const dist = computeSegmentLength(seg);
@@ -179,6 +217,74 @@ export function analyzePreflight(
       severity: 'warning',
       message: `${missingFeedCount} cut segment(s) had no explicit feed rate; estimated using ${defaultCutFeed} mm/min.`,
     });
+  }
+
+  // Check rapid/cut moves against visible reference/fixture layers below their elevationZ
+  const fixtureBoxes = doc.layers
+    .filter((l) => l.visible && l.role === 'reference' && l.segments.length > 0)
+    .map((l) => {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const s of l.segments) {
+        minX = Math.min(minX, s.start.x, s.end.x);
+        minY = Math.min(minY, s.start.y, s.end.y);
+        maxX = Math.max(maxX, s.start.x, s.end.x);
+        maxY = Math.max(maxY, s.start.y, s.end.y);
+      }
+      return {
+        name: l.name || l.id,
+        topZ: l.elevationZ ?? 0,
+        minX,
+        minY,
+        maxX,
+        maxY,
+        rapidHits: 0,
+        cutHits: 0,
+      };
+    });
+
+  if (fixtureBoxes.length > 0) {
+    for (const layer of doc.layers) {
+      if (!layer.visible || layer.role === 'reference') continue;
+      for (const seg of layer.segments) {
+        if (seg.kind !== 'rapid' && seg.kind !== 'cut') continue;
+        const lowZ = Math.min(seg.start.z, seg.end.z);
+        for (const box of fixtureBoxes) {
+          if (lowZ >= box.topZ - 1e-3) continue;
+          if (
+            segmentIntersectsBox2D(
+              seg.start.x,
+              seg.start.y,
+              seg.end.x,
+              seg.end.y,
+              box.minX,
+              box.minY,
+              box.maxX,
+              box.maxY,
+            )
+          ) {
+            if (seg.kind === 'rapid') box.rapidHits += 1;
+            else box.cutHits += 1;
+          }
+        }
+      }
+    }
+
+    for (const box of fixtureBoxes) {
+      if (box.rapidHits === 0 && box.cutHits === 0) continue;
+      const parts: string[] = [];
+      if (box.rapidHits > 0) parts.push(`${box.rapidHits} rapid`);
+      if (box.cutHits > 0) parts.push(`${box.cutHits} cut`);
+      warnings.push({
+        code: 'FIXTURE_COLLISION',
+        severity: 'warning',
+        axis: 'z',
+        limit: box.topZ,
+        message: `Fixture collision risk with "${box.name}" (Z+${box.topZ} mm): ${parts.join(' and ')} move(s) pass below Z+${box.topZ} mm — add a Safe Transfer or raise Clearance Z.`,
+      });
+    }
   }
 
   return {
