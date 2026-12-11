@@ -561,7 +561,8 @@ export interface WalkCircularEvent {
 export interface IgmPostHooks {
   onOpen?(ctx: WalkContext): void;
   onPassStart?(event: WalkPassEvent, ctx: WalkContext): void;
-  onLayerStart?(event: WalkLayerEvent, ctx: WalkContext): void;
+  /** Return `false` to handle this layer natively (e.g. CYCL DEF / G105) and skip walking its segments. */
+  onLayerStart?(event: WalkLayerEvent, ctx: WalkContext): boolean | void;
   onToolChange?(event: WalkToolChangeEvent, ctx: WalkContext): void;
   onRapid?(event: WalkMoveEvent, ctx: WalkContext): void;
   onLinear?(event: WalkMoveEvent, ctx: WalkContext): void;
@@ -631,7 +632,7 @@ export function walkIgmDocument(
 
   hooks.onOpen?.(ctx);
 
-  if (totalSegments === 0) {
+  if (totalSegments === 0 && !visibleLayers.some((l) => l.semanticCycle !== undefined)) {
     hooks.onClose?.(ctx);
     return ctx;
   }
@@ -657,7 +658,7 @@ export function walkIgmDocument(
   const walkGeometryLayerPass = (
     layer: IgmLayer,
     passZ: number,
-    state: { curX: number; curY: number; isDown: boolean },
+    state: { curX: number; curY: number; curZ?: number; isDown: boolean },
   ): void => {
     for (const seg of layer.segments) {
       const sourceLine = getSourceLine(seg.sourceRef);
@@ -712,25 +713,60 @@ export function walkIgmDocument(
         const approachFrom: Vec8 = {
           x: Number.isNaN(state.curX) ? 0 : state.curX,
           y: Number.isNaN(state.curY) ? 0 : state.curY,
-          z: emitZPlunge ? safeZ : passZ,
+          z: emitZPlunge ? (state.curZ ?? safeZ) : passZ,
         };
-        const approachTo: Vec8 = {
-          x: seg.start.x,
-          y: seg.start.y,
-          z: emitZPlunge ? safeZ : passZ,
-        };
-        hooks.onRapid?.(
-          {
-            from: approachFrom,
-            to: approachTo,
-            segment: seg,
-            layer,
-            sourceLine,
-            synthetic: true,
-            syntheticKind: 'approach',
-          },
-          ctx,
-        );
+        if (emitZPlunge && state.curZ !== undefined && state.curZ > safeZ + 1e-6) {
+          const travelZ = state.curZ;
+          if (
+            Number.isNaN(state.curX) ||
+            Number.isNaN(state.curY) ||
+            Math.hypot(seg.start.x - state.curX, seg.start.y - state.curY) > 1e-6
+          ) {
+            hooks.onRapid?.(
+              {
+                from: approachFrom,
+                to: { x: seg.start.x, y: seg.start.y, z: travelZ },
+                segment: seg,
+                layer,
+                sourceLine,
+                synthetic: true,
+                syntheticKind: 'approach',
+              },
+              ctx,
+            );
+          }
+          hooks.onRapid?.(
+            {
+              from: { x: seg.start.x, y: seg.start.y, z: travelZ },
+              to: { x: seg.start.x, y: seg.start.y, z: safeZ },
+              segment: seg,
+              layer,
+              sourceLine,
+              synthetic: true,
+              syntheticKind: 'approach',
+            },
+            ctx,
+          );
+          state.curZ = safeZ;
+        } else {
+          const approachTo: Vec8 = {
+            x: seg.start.x,
+            y: seg.start.y,
+            z: emitZPlunge ? safeZ : passZ,
+          };
+          hooks.onRapid?.(
+            {
+              from: approachFrom,
+              to: approachTo,
+              segment: seg,
+              layer,
+              sourceLine,
+              synthetic: true,
+              syntheticKind: 'approach',
+            },
+            ctx,
+          );
+        }
         if (emitZPlunge) {
           hooks.onLinear?.(
             {
@@ -829,7 +865,18 @@ export function walkIgmDocument(
     for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
       const layer = visibleLayers[layerIndex]!;
       const layerEvent: WalkLayerEvent = { layer, layerIndex, passIndex: 0, passZ: 0 };
-      hooks.onLayerStart?.(layerEvent, ctx);
+      if (hooks.onLayerStart?.(layerEvent, ctx) === false) {
+        const lastSeg = layer.segments[layer.segments.length - 1];
+        if (lastSeg) {
+          lastPos = { x: lastSeg.end.x, y: lastSeg.end.y, z: lastSeg.end.z };
+        }
+        const skippedTool = layer.segments.find((s) => s.toolNumber !== undefined)?.toolNumber;
+        if (skippedTool !== undefined) {
+          currentTool = skippedTool;
+        }
+        hooks.onLayerEnd?.(layerEvent, ctx);
+        continue;
+      }
 
       const isGeometryOnlyLayer =
         layer.segments.length > 0 && layer.segments.every((s) => s.kind === 'geometry');
@@ -854,6 +901,7 @@ export function walkIgmDocument(
           const state = {
             curX: lastPos ? lastPos.x : Number.NaN,
             curY: lastPos ? lastPos.y : Number.NaN,
+            curZ: lastPos ? lastPos.z : safeZ,
             isDown: false,
           };
           walkGeometryLayerPass(layer, passZ, state);
@@ -986,9 +1034,15 @@ export function walkIgmDocument(
           };
           hooks.onPassStart?.(passEvent, ctx);
           const layerEvent: WalkLayerEvent = { layer, layerIndex, passIndex, passZ };
-          hooks.onLayerStart?.(layerEvent, ctx);
           const state = { curX: Number.NaN, curY: Number.NaN, isDown: false };
-          walkGeometryLayerPass(layer, passZ, state);
+          if (hooks.onLayerStart?.(layerEvent, ctx) !== false) {
+            walkGeometryLayerPass(layer, passZ, state);
+          } else {
+            const skippedTool = layer.segments.find((s) => s.toolNumber !== undefined)?.toolNumber;
+            if (skippedTool !== undefined) {
+              currentTool = skippedTool;
+            }
+          }
           hooks.onLayerEnd?.(layerEvent, ctx);
           if (state.isDown && emitZPlunge) {
             hooks.onRapid?.(
@@ -1020,10 +1074,14 @@ export function walkIgmDocument(
         for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
           const layer = visibleLayers[layerIndex]!;
           const layerEvent: WalkLayerEvent = { layer, layerIndex, passIndex, passZ };
-          hooks.onLayerStart?.(layerEvent, ctx);
-
-          walkGeometryLayerPass(layer, passZ, state);
-
+          if (hooks.onLayerStart?.(layerEvent, ctx) !== false) {
+            walkGeometryLayerPass(layer, passZ, state);
+          } else {
+            const skippedTool = layer.segments.find((s) => s.toolNumber !== undefined)?.toolNumber;
+            if (skippedTool !== undefined) {
+              currentTool = skippedTool;
+            }
+          }
           hooks.onLayerEnd?.(layerEvent, ctx);
         }
 

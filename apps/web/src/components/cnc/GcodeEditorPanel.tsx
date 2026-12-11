@@ -11,8 +11,7 @@ import {
 } from 'lucide-react';
 import type { Extension } from '@codemirror/state';
 import type { ProgramDialect, TranspileMode } from '@kmxcnc/cnc-core';
-import type { PluginDialect } from '@kmxcnc/plugin-sdk';
-import type { DialectConvertTarget } from '../../lib/dialect-converter';
+import type { DialectConvertTarget, PluginDialect } from '@kmxcnc/plugin-sdk';
 import { CodeMirrorEditor } from '../editor/CodeMirrorEditor';
 
 export interface GcodeEditorPanelProps {

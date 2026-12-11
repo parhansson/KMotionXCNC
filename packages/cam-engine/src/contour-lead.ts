@@ -62,6 +62,8 @@ export interface BuildContour3DOptions {
   activeComp: RadiusCompMode;
   /** +1 when tool sits to the left of travel direction, -1 when to the right. */
   sideSign: 1 | -1;
+  /** Optional starting tool position from a previous CAM operation (e.g., Safe Transfer). */
+  initialPos?: { x: number; y: number; z: number };
   jobDefaults?: {
     safeZ?: number;
     cutZ?: number;
@@ -750,7 +752,9 @@ export function buildContour3DToolpath(
   const out: IgmSegment[] = [];
   const previews: ContourLeadPreview[] = [];
 
-  let curPos: { x: number; y: number; z: number } | null = null;
+  let curPos: { x: number; y: number; z: number } | null = options.initialPos
+    ? { ...options.initialPos }
+    : null;
 
   const emitRapidTo = (to: { x: number; y: number; z: number }) => {
     if (curPos) {
@@ -1027,18 +1031,25 @@ export function buildContour3DToolpath(
     };
 
     const emitApproachToPre = (targetPre: Pt2) => {
-      if (curPos && curPos.z < zStack.clearanceZ - EPS) {
-        emitRapidTo({ x: curPos.x, y: curPos.y, z: zStack.clearanceZ });
+      const travelZ = curPos ? Math.max(curPos.z, zStack.clearanceZ) : zStack.clearanceZ;
+      if (curPos && curPos.z < travelZ - EPS) {
+        emitRapidTo({ x: curPos.x, y: curPos.y, z: travelZ });
       }
       if (manualApproach && !useDirectManualApproach) {
-        emitRapidTo({ x: manualApproach.x, y: manualApproach.y, z: zStack.clearanceZ });
+        emitRapidTo({ x: manualApproach.x, y: manualApproach.y, z: travelZ });
+        if (Math.abs(zStack.clearanceZ - travelZ) > EPS) {
+          emitRapidTo({ x: manualApproach.x, y: manualApproach.y, z: zStack.clearanceZ });
+        }
         if (Math.abs(zStack.retractZ - zStack.clearanceZ) > EPS) {
           emitRapidTo({ x: manualApproach.x, y: manualApproach.y, z: zStack.retractZ });
         }
         emitRapidTo({ x: targetPre.x, y: targetPre.y, z: zStack.retractZ });
         return;
       }
-      emitRapidTo({ x: targetPre.x, y: targetPre.y, z: zStack.clearanceZ });
+      emitRapidTo({ x: targetPre.x, y: targetPre.y, z: travelZ });
+      if (Math.abs(zStack.clearanceZ - travelZ) > EPS) {
+        emitRapidTo({ x: targetPre.x, y: targetPre.y, z: zStack.clearanceZ });
+      }
       if (Math.abs(zStack.retractZ - zStack.clearanceZ) > EPS) {
         emitRapidTo({ x: targetPre.x, y: targetPre.y, z: zStack.retractZ });
       }

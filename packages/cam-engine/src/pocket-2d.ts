@@ -20,6 +20,7 @@ import {
   type IgmDocument,
   type IgmLayer,
   type IgmSegment,
+  type IgmTool,
   type LineSegment,
   type RadiusCompMode,
 } from '@kmxcnc/igm';
@@ -66,6 +67,8 @@ export interface ContourPocketOptions {
   closeToleranceMm?: number;
   /** Maximum chord error in mm when sampling arcs into polygons (default: 0.025). */
   arcToleranceMm?: number;
+  /** Optional starting tool position from a previous CAM operation (e.g., Safe Transfer). */
+  initialPos?: { x: number; y: number; z: number };
 }
 
 export interface ContourPocketResult {
@@ -448,19 +451,68 @@ export function generateContourPocket(
   }
 
   const out: IgmSegment[] = [];
-  let curPos = { x: 0, y: 0, z: retractZ };
-  let hasStarted = false;
+  let curPos = options.initialPos
+    ? { ...options.initialPos }
+    : { x: 0, y: 0, z: retractZ };
+  let hasStarted = Boolean(options.initialPos);
 
   const rapidToXY = (x: number, y: number) => {
-    if (hasStarted && Math.abs(curPos.z - retractZ) > EPS) {
-      out.push(makeLine(curPos, { x: curPos.x, y: curPos.y, z: retractZ }, 'rapid', layerId, undefined, toolNumber));
+    if (!hasStarted) {
+      out.push(
+        makeLine(
+          { x, y, z: retractZ },
+          { x, y, z: retractZ },
+          'rapid',
+          layerId,
+          undefined,
+          toolNumber,
+        ),
+      );
+      curPos = { x, y, z: retractZ };
+      hasStarted = true;
+      return;
+    }
+
+    const travelZ = Math.max(curPos.z, retractZ);
+    if (curPos.z < travelZ - EPS) {
+      out.push(
+        makeLine(
+          curPos,
+          { x: curPos.x, y: curPos.y, z: travelZ },
+          'rapid',
+          layerId,
+          undefined,
+          toolNumber,
+        ),
+      );
+      curPos = { x: curPos.x, y: curPos.y, z: travelZ };
+    }
+    if (Math.hypot(x - curPos.x, y - curPos.y) > EPS) {
+      out.push(
+        makeLine(
+          curPos,
+          { x, y, z: travelZ },
+          'rapid',
+          layerId,
+          undefined,
+          toolNumber,
+        ),
+      );
+      curPos = { x, y, z: travelZ };
+    }
+    if (Math.abs(curPos.z - retractZ) > EPS) {
+      out.push(
+        makeLine(
+          curPos,
+          { x: curPos.x, y: curPos.y, z: retractZ },
+          'rapid',
+          layerId,
+          undefined,
+          toolNumber,
+        ),
+      );
       curPos = { x: curPos.x, y: curPos.y, z: retractZ };
     }
-    if (hasStarted && Math.hypot(x - curPos.x, y - curPos.y) > EPS) {
-      out.push(makeLine(curPos, { x, y, z: retractZ }, 'rapid', layerId, undefined, toolNumber));
-    }
-    curPos = { x, y, z: retractZ };
-    hasStarted = true;
   };
 
   const emitClosedLoopAtZ = (pts: Pt2[], z: number, prevZ: number) => {
@@ -1041,6 +1093,7 @@ function applyContourLayerOp(
   layer: IgmLayer,
   contour: CamOperationContourParams,
   jobDefaults?: CamJobDefaults,
+  initialPos?: { x: number; y: number; z: number },
 ): {
   layer: IgmLayer;
   warnings: string[];
@@ -1085,6 +1138,7 @@ function applyContourLayerOp(
         layerId: layer.id,
         activeComp,
         sideSign,
+        ...(initialPos ? { initialPos } : {}),
         jobDefaults,
       });
       for (const w of res3d.warnings) warnings.push(w);
@@ -1352,22 +1406,29 @@ export function compileCamOperations(
   doc: IgmDocument,
   operations: readonly CamOperation[],
   jobDefaults?: CamJobDefaults,
+  toolTable?: readonly IgmTool[],
 ): CompileCamOperationsResult {
   const warnings: string[] = [];
   const warningsByOpId: Record<string, string[]> = {};
   const previewsByOpId: Record<string, ContourLeadPreview[]> = {};
   let anyExecutable = false;
   const outLayers: IgmLayer[] = [];
+  let hasPrevOp = false;
   let lastPos: { x: number; y: number; z: number } = {
     x: 0,
     y: 0,
     z: jobDefaults?.safeZ ?? 5,
   };
 
-  const trackLastPos = (segs: readonly IgmSegment[]) => {
+  const trackLastPos = (segs: readonly IgmSegment[], overrideZ?: number) => {
     const last = segs[segs.length - 1];
     if (last) {
-      lastPos = { x: last.end.x, y: last.end.y, z: last.end.z };
+      lastPos = {
+        x: last.end.x,
+        y: last.end.y,
+        z: overrideZ !== undefined ? overrideZ : last.end.z,
+      };
+      hasPrevOp = true;
     }
   };
 
@@ -1376,6 +1437,114 @@ export function compileCamOperations(
     warnings.push(formatted);
     (warningsByOpId[opId] ??= []).push(msg);
   };
+
+  // --- Per-operation tool resolution (Alternativ B) ---
+  // 1. Validate explicit T<n> assignments & warn on conflicting diameters for the same T<n>.
+  // 2. Auto-assign distinct free T<n> numbers for `Default tool` ops whenever controller comp
+  //    is used or multiple distinct diameters exist across enabled operations, deduplicating
+  //    identical diameters onto the same T<n>.
+  const tableByNum = new Map<number, IgmTool>();
+  for (const t of doc.tools ?? []) tableByNum.set(t.number, t);
+  for (const t of toolTable ?? []) tableByNum.set(t.number, t);
+
+  const resolvedToolsMap = new Map<number, IgmTool>();
+  const usedToolNums = new Set<number>();
+  const explicitSeen = new Map<number, { diameter: number; opName: string }>();
+  const distinctDiaKeys = new Set<string>();
+
+  for (const op of operations) {
+    if (!op.enabled || op.kind === 'move') continue;
+    const rawNum = op.kind === 'pocket' ? op.pocket?.toolNumber : op.contour?.toolNumber;
+    const rawDia = op.kind === 'pocket' ? op.pocket?.toolDiameter : op.contour?.toolDiameter;
+    const explicitNum =
+      rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
+        ? Math.floor(rawNum)
+        : undefined;
+    const opDia =
+      rawDia !== undefined && Number.isFinite(rawDia) && rawDia > 0 ? rawDia : undefined;
+    const tableTool = explicitNum !== undefined ? tableByNum.get(explicitNum) : undefined;
+    const effectiveDia = opDia ?? (tableTool && tableTool.diameter > 0 ? tableTool.diameter : undefined);
+
+    if (effectiveDia !== undefined) {
+      distinctDiaKeys.add(effectiveDia.toFixed(3));
+    }
+
+    if (explicitNum !== undefined) {
+      usedToolNums.add(explicitNum);
+      if (effectiveDia !== undefined) {
+        const prev = explicitSeen.get(explicitNum);
+        if (prev && Math.abs(prev.diameter - effectiveDia) > 0.01) {
+          pushWarning(
+            op.id,
+            op.name || op.id,
+            `Tool T${explicitNum} has conflicting diameters (${prev.diameter} mm on "${prev.opName}" vs ${effectiveDia} mm) — select a distinct tool number for each diameter.`,
+          );
+        } else if (!prev) {
+          explicitSeen.set(explicitNum, { diameter: effectiveDia, opName: op.name || op.id });
+          resolvedToolsMap.set(
+            explicitNum,
+            tableTool
+              ? { ...tableTool, number: explicitNum, diameter: effectiveDia }
+              : {
+                  number: explicitNum,
+                  type: 'flat',
+                  diameter: effectiveDia,
+                  length: 0,
+                  name: `T${explicitNum}`,
+                },
+          );
+        }
+      } else if (tableTool) {
+        resolvedToolsMap.set(explicitNum, { ...tableTool });
+      }
+    }
+  }
+
+  const hasMultipleDiameters = distinctDiaKeys.size >= 2;
+  const autoToolByDiaKey = new Map<string, number>();
+  const resolvedToolNumByOpId = new Map<string, number>();
+
+  const allocateFreeToolNum = (): number => {
+    let n = 1;
+    while (usedToolNums.has(n)) n++;
+    usedToolNums.add(n);
+    return n;
+  };
+
+  for (const op of operations) {
+    if (!op.enabled || op.kind === 'move') continue;
+    const rawNum = op.kind === 'pocket' ? op.pocket?.toolNumber : op.contour?.toolNumber;
+    const explicitNum =
+      rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
+        ? Math.floor(rawNum)
+        : undefined;
+    if (explicitNum !== undefined) continue;
+
+    const rawDia = op.kind === 'pocket' ? op.pocket?.toolDiameter : op.contour?.toolDiameter;
+    const opDia =
+      rawDia !== undefined && Number.isFinite(rawDia) && rawDia > 0 ? rawDia : undefined;
+    const isControllerComp =
+      op.kind === 'contour' &&
+      (op.contour?.cutSide ?? 'on') !== 'on' &&
+      (op.contour?.compMode ?? 'cam') === 'controller';
+
+    if (opDia !== undefined && (isControllerComp || hasMultipleDiameters)) {
+      const key = opDia.toFixed(3);
+      let assigned = autoToolByDiaKey.get(key);
+      if (assigned === undefined) {
+        assigned = allocateFreeToolNum();
+        autoToolByDiaKey.set(key, assigned);
+        resolvedToolsMap.set(assigned, {
+          number: assigned,
+          type: 'flat',
+          diameter: opDia,
+          length: 0,
+          name: `T${assigned}`,
+        });
+      }
+      resolvedToolNumByOpId.set(op.id, assigned);
+    }
+  }
 
   for (const op of operations) {
     if (!op.enabled) continue;
@@ -1432,12 +1601,16 @@ export function compileCamOperations(
       continue;
     }
 
+    const autoToolNum = resolvedToolNumByOpId.get(op.id);
+
     if (op.kind === 'pocket' && op.pocket) {
       const pocketOpts: ContourPocketOptions = {
         ...op.pocket,
+        ...(autoToolNum !== undefined && !op.pocket.toolNumber ? { toolNumber: autoToolNum } : {}),
         ...(op.pocket.retractZ === undefined && jobDefaults?.safeZ !== undefined
           ? { retractZ: jobDefaults.safeZ }
           : {}),
+        ...(hasPrevOp ? { initialPos: { ...lastPos } } : {}),
       };
       const res = generateContourPocket(targetSegments, pocketOpts, op.id);
       for (const w of res.warnings) {
@@ -1470,7 +1643,16 @@ export function compileCamOperations(
     };
 
     if (op.contour) {
-      const res = applyContourLayerOp(baseLayer, op.contour, jobDefaults);
+      const effectiveContour: CamOperationContourParams =
+        autoToolNum !== undefined && !op.contour.toolNumber
+          ? { ...op.contour, toolNumber: autoToolNum }
+          : op.contour;
+      const res = applyContourLayerOp(
+        baseLayer,
+        effectiveContour,
+        jobDefaults,
+        hasPrevOp ? { ...lastPos } : undefined,
+      );
       for (const w of res.warnings) {
         pushWarning(op.id, opName, w);
       }
@@ -1478,20 +1660,29 @@ export function compileCamOperations(
       if (res.previews.length > 0) {
         previewsByOpId[op.id] = res.previews;
       }
-      trackLastPos(res.layer.segments);
+      trackLastPos(
+        res.layer.segments,
+        res.executable ? undefined : (jobDefaults?.safeZ ?? 5),
+      );
       outLayers.push(res.layer);
       continue;
     }
 
-    trackLastPos(baseLayer.segments);
+    trackLastPos(baseLayer.segments, jobDefaults?.safeZ ?? 5);
     outLayers.push(baseLayer);
   }
+
+  const finalToolsMap = new Map<number, IgmTool>();
+  for (const t of doc.tools ?? []) finalToolsMap.set(t.number, t);
+  for (const [num, tool] of resolvedToolsMap) finalToolsMap.set(num, tool);
+  const compiledTools = Array.from(finalToolsMap.values()).sort((a, b) => a.number - b.number);
 
   const nextDoc: IgmDocument = {
     ...doc,
     executable: doc.executable || anyExecutable,
     layers: outLayers,
     bounds: computeBounds(outLayers),
+    ...(compiledTools.length > 0 ? { tools: compiledTools } : {}),
   };
 
   return {

@@ -34,6 +34,7 @@ import type {
   RoundCornerNode,
   TangentialArcNode,
   ToolCallNode,
+  ToolDefNode,
 } from './ast';
 
 // ---------------------------------------------------------------------------
@@ -1661,8 +1662,23 @@ export function parseHeidenhainToAst(source: string): HeidenhainProgram {
       continue;
     }
 
-    // TOOL DEF (informational, no motion)
-    if (/^TOOL\s+DEF\b/i.test(body)) {
+    // TOOL DEF <num> [L<len>] [R<rad>]
+    const toolDefMatch = /^TOOL\s+DEF\s+(\d+)\b(.*)$/i.exec(body);
+    if (toolDefMatch) {
+      const toolNum = Number.parseInt(toolDefMatch[1]!, 10);
+      const rest = toolDefMatch[2] ?? '';
+      const lenMatch = /\bL\s*([+-]?\d+(?:\.\d+)?)/i.exec(rest);
+      const radMatch = /\bR\s*([+-]?\d+(?:\.\d+)?)/i.exec(rest);
+      const length = lenMatch ? Number.parseFloat(lenMatch[1]!) : undefined;
+      const radius = radMatch ? Number.parseFloat(radMatch[1]!) : undefined;
+      const node: ToolDefNode = {
+        type: 'tool_def',
+        line: lineNum,
+        tool: toolNum,
+        ...(length !== undefined && Number.isFinite(length) ? { length } : {}),
+        ...(radius !== undefined && Number.isFinite(radius) ? { radius } : {}),
+      };
+      statements.push(node);
       continue;
     }
 

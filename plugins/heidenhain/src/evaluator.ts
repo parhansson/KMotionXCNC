@@ -91,6 +91,25 @@ function collectProgramTools(ast: HeidenhainProgram, toolDiameterMm: number): Ig
   const toolsMap = new Map<number, IgmTool>();
   const namedToolNumbers = new Map<string, number>();
 
+  // 1. Explicit TOOL DEF <n> L... R... declarations carry authoritative tool radius/length
+  for (const stmt of ast.statements) {
+    if (stmt.type !== 'tool_def') continue;
+    if (stmt.tool > 0) {
+      const diameter =
+        stmt.radius !== undefined && stmt.radius > 0 ? stmt.radius * 2 : toolDiameterMm;
+      const length = stmt.length !== undefined && stmt.length > 0 ? stmt.length : 40;
+      toolsMap.set(stmt.tool, {
+        number: stmt.tool,
+        type: 'flat',
+        diameter,
+        length,
+        name: `T${stmt.tool}`,
+        definedInProgram: true,
+      });
+    }
+  }
+
+  // 2. Fallback placeholder tools for TOOL CALL statements without a TOOL DEF
   for (const stmt of ast.statements) {
     if (stmt.type !== 'tool_call') continue;
     if (typeof stmt.tool === 'number') {
@@ -117,7 +136,7 @@ function collectProgramTools(ast: HeidenhainProgram, toolDiameterMm: number): Ig
     }
   }
 
-  return Array.from(toolsMap.values());
+  return Array.from(toolsMap.values()).sort((a, b) => a.number - b.number);
 }
 
 /**

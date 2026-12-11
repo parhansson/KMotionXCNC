@@ -1007,4 +1007,139 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     expect(Math.min(...fbYs)).toBeCloseTo(18, 1);
     expect(Math.max(...fbYs)).toBeCloseTo(62, 1);
   });
+
+  it('auto-assigns distinct tool numbers for Default-tool ops with different diameters, deduplicates identical diameters, and warns on explicit T<n> conflicts', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      { id: 'a', name: 'A', visible: true, segments: makeRectSegments(0, 0, 20, 20, 'a') },
+      { id: 'b', name: 'B', visible: true, segments: makeRectSegments(40, 0, 60, 20, 'b') },
+      { id: 'c', name: 'C', visible: true, segments: makeRectSegments(80, 0, 100, 20, 'c') },
+    );
+
+    // 1. Default tool with Ø2, Ø10, Ø2 -> auto-assigned T1 (Ø2), T2 (Ø10), and T1 reused for C (Ø2)
+    const multiRes = compileCamOperations(doc, [
+      { id: 'op-a', name: 'A', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'a' }, contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 2 } },
+      { id: 'op-b', name: 'B', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'b' }, contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 10 } },
+      { id: 'op-c', name: 'C', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'c' }, contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 2 } },
+    ]);
+    expect(multiRes.warnings).toHaveLength(0);
+    expect(multiRes.document.tools?.map((t) => ({ number: t.number, diameter: t.diameter }))).toEqual([
+      { number: 1, diameter: 2 },
+      { number: 2, diameter: 10 },
+    ]);
+    expect(multiRes.document.layers[0]!.segments.every((s) => s.toolNumber === 1)).toBe(true);
+    expect(multiRes.document.layers[1]!.segments.every((s) => s.toolNumber === 2)).toBe(true);
+    expect(multiRes.document.layers[2]!.segments.every((s) => s.toolNumber === 1)).toBe(true);
+
+    // 2. Explicit same T1 with conflicting diameters -> warns on second op
+    const conflictRes = compileCamOperations(doc, [
+      { id: 'op-a', name: 'A', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'a' }, contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 1, toolDiameter: 2 } },
+      { id: 'op-b', name: 'B', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'b' }, contour: { cutSide: 'outside', compMode: 'controller', toolNumber: 1, toolDiameter: 10 } },
+    ]);
+    expect(conflictRes.warningsByOpId['op-b']?.some((w) => w.includes('conflicting diameters'))).toBe(true);
+  });
+
+  it('preserves Safe Transfer Z height when approaching a following Pocket or 3D Contour (no diagonal dive)', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      { id: 'left', name: 'Left', visible: true, segments: makeRectSegments(0, 0, 20, 20, 'left') },
+      { id: 'right', name: 'Right', visible: true, segments: makeRectSegments(80, 50, 110, 80, 'right') },
+    );
+
+    // 1) Contour -> Safe Transfer Z+40 -> Pocket
+    const resPocket = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-1',
+          name: 'Left Contour',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'left' },
+          contour: { topZ: 0, cutZ: -2, clearanceZ: 5 },
+        },
+        {
+          id: 'op-transfer',
+          name: 'Safe Transfer',
+          enabled: true,
+          kind: 'move',
+          target: { type: 'segments', segmentIds: [] },
+          move: { waypoints: [{ z: 40, rapid: true }] },
+        },
+        {
+          id: 'op-2',
+          name: 'Right Pocket',
+          enabled: true,
+          kind: 'pocket',
+          target: { type: 'layer', layerId: 'right' },
+          pocket: {
+            toolDiameter: 6,
+            depth: 4,
+            stepDown: 2,
+            retractZ: 5,
+            entry: 'plunge',
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const pocketSegs = resPocket.document.layers[2]!.segments;
+    // First segment of pocket must travel horizontally at Z=40 (Safe Transfer height) to pocket start XY
+    expect(pocketSegs[0]!.kind).toBe('rapid');
+    expect(pocketSegs[0]!.start.z).toBe(40);
+    expect(pocketSegs[0]!.end.z).toBe(40);
+    expect(pocketSegs[0]!.end.x).toBeGreaterThan(80);
+    expect(pocketSegs[0]!.end.y).toBeGreaterThan(50);
+    // Second segment must drop vertically in Z to retractZ=5 at that same XY
+    expect(pocketSegs[1]!.kind).toBe('rapid');
+    expect(pocketSegs[1]!.start.x).toBeCloseTo(pocketSegs[1]!.end.x, 4);
+    expect(pocketSegs[1]!.start.y).toBeCloseTo(pocketSegs[1]!.end.y, 4);
+    expect(pocketSegs[1]!.start.z).toBe(40);
+    expect(pocketSegs[1]!.end.z).toBe(5);
+
+    // 2) Contour -> Safe Transfer Z+40 -> 3D Contour
+    const resContour = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-1',
+          name: 'Left Contour',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'left' },
+          contour: { topZ: 0, cutZ: -2, clearanceZ: 5 },
+        },
+        {
+          id: 'op-transfer',
+          name: 'Safe Transfer',
+          enabled: true,
+          kind: 'move',
+          target: { type: 'segments', segmentIds: [] },
+          move: { waypoints: [{ z: 40, rapid: true }] },
+        },
+        {
+          id: 'op-2',
+          name: 'Right Contour',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'right' },
+          contour: { topZ: 0, cutZ: -2, clearanceZ: 5 },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const rightSegs = resContour.document.layers[2]!.segments;
+    expect(rightSegs[0]!.kind).toBe('rapid');
+    expect(rightSegs[0]!.start.z).toBe(40);
+    expect(rightSegs[0]!.end.z).toBe(40);
+    expect(rightSegs[0]!.end.x).toBeGreaterThanOrEqual(80);
+    expect(rightSegs[0]!.end.y).toBeCloseTo(50, 4);
+    expect(rightSegs[1]!.kind).toBe('rapid');
+    expect(rightSegs[1]!.start.x).toBeCloseTo(rightSegs[1]!.end.x, 4);
+    expect(rightSegs[1]!.start.y).toBeCloseTo(rightSegs[1]!.end.y, 4);
+    expect(rightSegs[1]!.start.z).toBe(40);
+    expect(rightSegs[1]!.end.z).toBe(5);
+  });
 });

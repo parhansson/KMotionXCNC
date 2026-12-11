@@ -65,6 +65,8 @@ export interface IgmTool {
   tipAngleDeg?: number;
   name?: string;
   shapeFile?: string;
+  /** True when diameter/length came from an explicit program declaration (e.g. Heidenhain `TOOL DEF`). */
+  definedInProgram?: boolean;
 }
 
 export interface StockBounds {

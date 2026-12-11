@@ -12,17 +12,21 @@ import {
 } from 'lucide-react';
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
-  applyRadiusCompensation,
-  compileCamOperations,
+  applyPresetToCamOperation,
   buildParametricPocketContour,
+  createCamOperation,
   DEFAULT_MILL_PRESETS,
   defaultPostProcessorRegistry,
+  duplicateCamOperation,
+  evaluateCamGeometry,
+  evaluateCamPreview,
   formatParametricShapeLabel,
+  generateCamCode,
   millCuttingPresetListSchema,
-  optimizeIgm,
-  PROGRAMMED_CONTOUR_LAYER_ID,
+  moveCamOperation,
   resolveOperationSegments,
-  type ContourLeadPreview,
+  updateCamOperationTarget,
+  type CamLaserLayerOverride,
   type MillCuttingPreset,
   type PostParamField,
   type PostProcessorParams,
@@ -41,6 +45,7 @@ import {
   type IgmParametricShape,
   type IgmProjectFile,
   type IgmSegment,
+  type IgmTool,
 } from '@kmxcnc/igm';
 import {
   addSegmentsToLayer,
@@ -847,83 +852,29 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     };
   };
 
-  const resolveTargetElevationZ = (target: CamOperationTarget): number | undefined => {
-    if (target.type === 'layer') {
-      return workingIgm.layers.find((l) => l.id === target.layerId)?.elevationZ;
-    }
-    if (target.type === 'shapes') {
-      const idSet = new Set(target.shapeIds);
-      for (const l of workingIgm.layers) {
-        if (l.elevationZ !== undefined && l.segments.some((s) => s.shapeId && idSet.has(s.shapeId))) {
-          return l.elevationZ;
-        }
-      }
-      return undefined;
-    }
-    const segSet = new Set(target.segmentIds);
-    for (const l of workingIgm.layers) {
-      if (l.elevationZ !== undefined && l.segments.some((s) => s.id && segSet.has(s.id))) {
-        return l.elevationZ;
-      }
-    }
-    return undefined;
-  };
-
   const handleAddOperation = (kind: 'pocket' | 'contour' | 'move') => {
     const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    if (kind === 'move') {
-      const safeLiftZ = Math.max(jobDefaults.safeZ, 15);
-      const newOp: CamOperation = {
-        id,
-        name: 'Safe Transfer',
-        enabled: true,
-        kind: 'move',
-        target: { type: 'segments', segmentIds: [] },
-        move: {
-          waypoints: [{ z: safeLiftZ, rapid: true }],
-        },
-      };
-      setOperations((prev) => [...prev, newOp]);
-      setSelectedOpId(id);
-      flashNotice(`Added Move / Safe Transfer operation (Z+${safeLiftZ})`);
-      return;
-    }
-
-    const { target, label } = buildTargetFromSelectionOrLayer();
-    const elevationZ = resolveTargetElevationZ(target);
-    const newOp: CamOperation =
-      kind === 'pocket'
-        ? {
-            id,
-            name: `${label} Pocket`,
-            enabled: true,
-            kind: 'pocket',
-            target,
-            pocket: {
-              ...makeDefaultPocketConfig(),
-              ...(elevationZ !== undefined ? { surfaceZ: elevationZ } : {}),
-            },
-          }
-        : {
-            id,
-            name: `${label} Contour`,
-            enabled: true,
-            kind: 'contour',
-            target,
-            contour: {
-              cutSide: 'on',
-              compMode: 'cam',
-              ...(elevationZ !== undefined
-                ? {
-                    topZ: elevationZ,
-                    ...(jobDefaults.cutZ >= elevationZ ? { cutZ: elevationZ - 2 } : {}),
-                  }
-                : {}),
-            },
-          };
+    const { target, label } =
+      kind === 'move'
+        ? { target: { type: 'segments' as const, segmentIds: [] }, label: '' }
+        : buildTargetFromSelectionOrLayer();
+    const newOp = createCamOperation({
+      id,
+      kind,
+      target,
+      label,
+      doc: workingIgm,
+      jobDefaults,
+      defaultPocketConfig: makeDefaultPocketConfig(),
+    });
     setOperations((prev) => [...prev, newOp]);
     setSelectedOpId(id);
-    flashNotice(`Added ${kind === 'pocket' ? 'Pocket' : 'Contour'} operation for ${label}`);
+    if (kind === 'move') {
+      const safeLiftZ = newOp.move?.waypoints[0]?.z ?? Math.max(jobDefaults.safeZ, 15);
+      flashNotice(`Added Move / Safe Transfer operation (Z+${safeLiftZ})`);
+    } else {
+      flashNotice(`Added ${kind === 'pocket' ? 'Pocket' : 'Contour'} operation for ${label}`);
+    }
   };
 
   const handleUpdateOperation = (opId: string, updater: (op: CamOperation) => CamOperation) => {
@@ -931,36 +882,18 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   };
 
   const handleMoveOperation = (opId: string, direction: 'up' | 'down') => {
-    setOperations((prev) => {
-      const idx = prev.findIndex((o) => o.id === opId);
-      if (idx < 0) return prev;
-      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
-      const next = [...prev];
-      const [item] = next.splice(idx, 1);
-      next.splice(targetIdx, 0, item!);
-      return next;
-    });
+    setOperations((prev) => moveCamOperation(prev, opId, direction));
   };
 
   const handleDuplicateOperation = (opId: string) => {
-    const orig = operations.find((o) => o.id === opId);
-    if (!orig) return;
     const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const clone: CamOperation = {
-      ...orig,
-      id,
-      name: `${orig.name} Copy`,
-      ...(orig.pocket ? { pocket: { ...orig.pocket } } : {}),
-      ...(orig.contour ? { contour: { ...orig.contour } } : {}),
-    };
+    let created = false;
     setOperations((prev) => {
-      const idx = prev.findIndex((o) => o.id === opId);
-      const next = [...prev];
-      next.splice(idx + 1, 0, clone);
-      return next;
+      const res = duplicateCamOperation(prev, opId, id);
+      created = res.duplicated !== null;
+      return res.operations;
     });
-    setSelectedOpId(id);
+    if (created) setSelectedOpId(id);
   };
 
   const handleDeleteOperation = (opId: string) => {
@@ -971,45 +904,16 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const handleAssignSelectionAsTarget = (opId: string) => {
     if (selectedIds.size === 0) return;
     const { target, label } = buildTargetFromSelectionOrLayer();
-    handleUpdateOperation(opId, (cur) => ({ ...cur, target }));
+    handleUpdateOperation(opId, (cur) => updateCamOperationTarget(cur, target));
     flashNotice(`Updated operation target to ${label}`);
   };
 
   const handleApplyPresetToOp = (opId: string, presetId: string) => {
     const preset = millPresets.find((m) => m.id === presetId);
     if (!preset) return;
-    handleUpdateOperation(opId, (current) => {
-      if (current.kind === 'pocket') {
-        const basePocket = current.pocket ?? makeDefaultPocketConfig();
-        return {
-          ...current,
-          presetId: preset.id,
-          pocket: {
-            ...basePocket,
-            toolDiameter: preset.toolDiameter,
-            ...(preset.toolNumber !== undefined ? { toolNumber: preset.toolNumber } : {}),
-            feed: preset.feedRate,
-            plungeFeed: preset.plungeFeed,
-            stepDown: preset.stepDown,
-            stepOverPct: preset.stepOverPct,
-            clockwise: preset.clockwise ?? false,
-            finishAllowance: preset.finishAllowance ?? 0,
-          },
-        };
-      }
-      const baseContour = current.contour ?? {};
-      return {
-        ...current,
-        presetId: preset.id,
-        contour: {
-          ...baseContour,
-          toolDiameter: preset.toolDiameter,
-          ...(preset.toolNumber !== undefined ? { toolNumber: preset.toolNumber } : {}),
-          feed: preset.feedRate,
-          clockwise: preset.clockwise ?? false,
-        },
-      };
-    });
+    handleUpdateOperation(opId, (current) =>
+      applyPresetToCamOperation(current, preset, makeDefaultPocketConfig()),
+    );
     if (!isLaserPost && preset.spindleSpeed > 0) {
       setJobDefaults((prev) => ({ ...prev, spindleSpeed: preset.spindleSpeed }));
     }
@@ -1063,137 +967,72 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     flashNotice('Removed cutting preset');
   };
 
-  const { optimizedIgm, positionedIgm, warningsByOpId, previewsByOpId } = useMemo<{
-    optimizedIgm: IgmDocument;
-    positionedIgm: IgmDocument;
-    warningsByOpId: Record<string, string[]>;
-    previewsByOpId: Record<string, ContourLeadPreview[]>;
-  }>(() => {
-    const useNativeHeidenhainMirror =
-      selectedPost?.dialect === 'heidenhain' &&
-      activePostParams.nativeMirroring !== false &&
-      (camMirrorX || camMirrorY);
-    const applyCamMirrorX = camMirrorX && !useNativeHeidenhainMirror;
-    const applyCamMirrorY = camMirrorY && !useNativeHeidenhainMirror;
-
-    if (operations.length === 0) {
-      const positionedAll = optimizeIgm(workingIgm, {
-        filterVisibleLayers: true,
-        scale: 1,
-        mirrorX: applyCamMirrorX,
-        mirrorY: applyCamMirrorY,
-        translateToOrigin,
-        removeSingularities: true,
-        joinAdjacent: false,
-        shortestPath: false,
-      });
-      const machinableDoc: IgmDocument = {
-        ...workingIgm,
-        layers: workingIgm.layers.filter((l) => l.role !== 'reference'),
-      };
-      const opt = optimizeIgm(machinableDoc, {
-        filterVisibleLayers: true,
-        scale: 1,
-        mirrorX: applyCamMirrorX,
-        mirrorY: applyCamMirrorY,
-        translateToOrigin,
-        removeSingularities: true,
-        joinAdjacent,
-        shortestPath,
-      });
-      return {
-        optimizedIgm: opt,
-        positionedIgm: positionedAll,
-        warningsByOpId: {},
-        previewsByOpId: {},
-      };
-    }
-
-    // Apply mirroring & origin translation first, then compile ordered CAM operations
-    const positioned = optimizeIgm(workingIgm, {
-      filterVisibleLayers: true,
-      scale: 1,
-      mirrorX: applyCamMirrorX,
-      mirrorY: applyCamMirrorY,
+  const { optimizedIgm, positionedIgm, warningsByOpId, previewsByOpId } = useMemo(
+    () =>
+      evaluateCamGeometry({
+        workingIgm,
+        operations,
+        jobDefaults,
+        toolTable,
+        optimize: {
+          translateToOrigin,
+          joinAdjacent,
+          shortestPath,
+          mirrorX: camMirrorX,
+          mirrorY: camMirrorY,
+        },
+        postDialect: selectedPost?.dialect,
+        nativeMirroring: activePostParams.nativeMirroring !== false,
+      }),
+    [
+      workingIgm,
+      operations,
+      jobDefaults,
+      toolTable,
       translateToOrigin,
-      removeSingularities: true,
-      joinAdjacent: false,
-      shortestPath: false,
-    });
-    const res = compileCamOperations(positioned, operations, jobDefaults);
-    return {
-      optimizedIgm: res.document,
-      positionedIgm: positioned,
-      warningsByOpId: res.warningsByOpId,
-      previewsByOpId: res.previewsByOpId,
-    };
-  }, [
-    workingIgm,
-    operations,
-    jobDefaults,
-    translateToOrigin,
-    joinAdjacent,
-    shortestPath,
-    camMirrorX,
-    camMirrorY,
-    selectedPost?.dialect,
-    activePostParams.nativeMirroring,
-  ]);
+      joinAdjacent,
+      shortestPath,
+      camMirrorX,
+      camMirrorY,
+      selectedPost?.dialect,
+      activePostParams.nativeMirroring,
+    ],
+  );
 
   const generatedCode = useMemo(() => {
-    if (!selectedPost) return '';
-    const hasAnySeg = optimizedIgm.layers.some((l) => l.segments.length > 0);
-    if (!hasAnySeg) return '';
+    const laserLayerOverrides: Record<string, CamLaserLayerOverride> | undefined = isLaserPost
+      ? Object.fromEntries(
+          Object.entries(layerPresetIds).flatMap(([layerId, presetId]) => {
+            if (!presetId) return [];
+            const preset = laserMaterials.find((m) => m.id === presetId);
+            if (!preset) return [];
+            return [
+              [
+                layerId,
+                {
+                  presetName: preset.name,
+                  ppiMcode: preset.ppiMcode,
+                  feedRate: preset.feedRate,
+                  passes: preset.passes,
+                },
+              ],
+            ];
+          }),
+        )
+      : undefined;
 
-    const params: Record<string, unknown> = {
-      ...activePostParams,
-      ...(selectedPost.dialect === 'heidenhain' && (camMirrorX || camMirrorY)
-        ? { mirrorX: camMirrorX, mirrorY: camMirrorY }
-        : {}),
-    };
-    if (isLaserPost) {
-      const overrides: Record<string, LaserLayerOverride> = {};
-      for (const [layerId, presetId] of Object.entries(layerPresetIds)) {
-        if (!presetId) continue;
-        const preset = laserMaterials.find((m) => m.id === presetId);
-        if (!preset) continue;
-        overrides[layerId] = {
-          presetName: preset.name,
-          ppiMcode: preset.ppiMcode,
-          feedRate: preset.feedRate,
-          passes: preset.passes,
-        };
-      }
-      if (Object.keys(overrides).length > 0) {
-        params.layerOverrides = overrides;
-      }
-    } else {
-      params.safeZ = jobDefaults.safeZ;
-      params.cutZ = jobDefaults.cutZ;
-      params.passCount = Math.max(1, Math.floor(jobDefaults.passCount));
-      params.feedRate = jobDefaults.feedRate;
-      params.plungeFeedRate = jobDefaults.plungeFeedRate;
-      if (jobDefaults.spindleSpeed > 0) {
-        params.spindleSpeed = jobDefaults.spindleSpeed;
-      } else {
-        delete params.spindleSpeed;
-      }
-      if (jobDefaults.passCount > 1) {
-        params.materialThickness = Math.abs(jobDefaults.cutZ);
-      }
-    }
-
-    if ((workingIgm.executable || optimizedIgm.executable || hasLayerPocketOps) && preserveExecutableZ) {
-      params.preserveExecutableZ = true;
-    } else if (workingIgm.executable && !preserveExecutableZ) {
-      params.preserveExecutableZ = false;
-    }
-
-    try {
-      return selectedPost.generate(optimizedIgm, params);
-    } catch {
-      return '';
-    }
+    return generateCamCode({
+      optimizedIgm,
+      workingIgmExecutable: workingIgm.executable,
+      hasLayerPocketOps,
+      postProcessor: selectedPost,
+      postParams: activePostParams,
+      jobDefaults,
+      preserveExecutableZ,
+      mirrorX: camMirrorX,
+      mirrorY: camMirrorY,
+      laserLayerOverrides,
+    });
   }, [
     optimizedIgm,
     selectedPost,
@@ -1205,116 +1044,44 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     workingIgm.executable,
     hasLayerPocketOps,
     preserveExecutableZ,
+    camMirrorX,
+    camMirrorY,
   ]);
 
-  const previewIgm = useMemo(() => {
-    if (!generatedCode) return optimizedIgm;
-    const outputDialect =
-      selectedPost?.dialect && selectedPost.dialect !== 'rs274'
-        ? pluginRegistry.getDialect(selectedPost.dialect)
-        : undefined;
-
-    let parsed: IgmDocument;
-    try {
-      parsed = outputDialect
-        ? outputDialect.parseToIgm(generatedCode).document
-        : parseGcodeToIgm(generatedCode);
-    } catch {
-      return optimizedIgm;
-    }
-
-    // Merge machine tool table + program tools so Controller G41/G42 / RL/RR preview matches CNC Control
-    const mergedToolMap = new Map(toolTable.map((t) => [t.number, t]));
-    for (const tool of parsed.tools ?? []) {
-      mergedToolMap.set(tool.number, tool);
-    }
-    const mergedTools = Array.from(mergedToolMap.values()).sort((a, b) => a.number - b.number);
-    const mergedDoc: IgmDocument =
-      mergedTools.length > 0 ? { ...parsed, tools: mergedTools } : parsed;
-
-    const compRes = applyRadiusCompensation(mergedDoc, {
-      tools: mergedTools,
-      includeProgrammedContourLayer: true,
-    });
-    const effective = compRes.document;
-
-    const extraLayers: IgmDocument['layers'] = [];
-
-    // Overlay visible reference/construction layers at their 2.5D elevationZ (e.g. fixtures, clamps, Z planes)
-    for (const refLayer of positionedIgm.layers) {
-      if (!refLayer.visible || refLayer.role !== 'reference' || refLayer.segments.length === 0) {
-        continue;
-      }
-      const z = refLayer.elevationZ ?? 0;
-      extraLayers.push({
-        id: `ref:${refLayer.id}`,
-        name: `${refLayer.name || refLayer.id} (Ref Z${z})`,
-        visible: true,
-        role: 'reference',
-        elevationZ: z,
-        segments: refLayer.segments.map((seg) => ({
-          ...seg,
-          kind: 'geometry' as const,
-          layer: `ref:${refLayer.id}`,
-          start: { ...seg.start, z },
-          end: { ...seg.end, z },
-          ...(seg.type === 'arc' ? { center: { ...seg.center, z } } : {}),
-        })),
+  const {
+    previewIgm,
+    previewRawIgm,
+    previewActiveTool,
+    previewHasRadiusComp,
+    previewCompWarnings,
+  } = useMemo(
+    () => {
+      const outputDialect =
+        selectedPost?.dialect && selectedPost.dialect !== 'rs274'
+          ? pluginRegistry.getDialect(selectedPost.dialect)
+          : undefined;
+      return evaluateCamPreview({
+        generatedCode,
+        optimizedIgm,
+        positionedIgm,
+        operations,
+        cutZ: jobDefaults.cutZ,
+        toolTable,
+        parseOutputToIgm: (code) =>
+          outputDialect ? outputDialect.parseToIgm(code).document : parseGcodeToIgm(code),
       });
-    }
-
-    // For CAM-offset contour ops (no G41/G42 in G-code), overlay the uncompensated CAD contour
-    // so the user can visually verify which side of the geometry the toolpath cuts on.
-    const hasProgrammedLayer = effective.layers.some((l) => l.id === PROGRAMMED_CONTOUR_LAYER_ID);
-    if (!hasProgrammedLayer) {
-      const camOffsetOps = operations.filter(
-        (op) =>
-          op.enabled &&
-          op.kind === 'contour' &&
-          op.contour?.cutSide &&
-          op.contour.cutSide !== 'on' &&
-          (op.contour.compMode ?? 'cam') === 'cam',
-      );
-      if (camOffsetOps.length > 0) {
-        const refSegments = camOffsetOps.flatMap((op) => {
-          const z = op.contour?.cutZ ?? jobDefaults.cutZ;
-          return resolveOperationSegments(positionedIgm, op.target).map((seg) => ({
-            ...seg,
-            kind: 'geometry' as const,
-            layer: PROGRAMMED_CONTOUR_LAYER_ID,
-            start: { ...seg.start, z },
-            end: { ...seg.end, z },
-          }));
-        });
-        if (refSegments.length > 0) {
-          extraLayers.push({
-            id: PROGRAMMED_CONTOUR_LAYER_ID,
-            name: 'Programmed Contour',
-            visible: true,
-            segments: refSegments,
-          });
-        }
-      }
-    }
-
-    if (extraLayers.length > 0) {
-      return {
-        ...effective,
-        layers: [...effective.layers, ...extraLayers],
-      };
-    }
-
-    return effective;
-  }, [
-    generatedCode,
-    optimizedIgm,
-    positionedIgm,
-    operations,
-    jobDefaults.cutZ,
-    toolTable,
-    selectedPost?.dialect,
-    pluginRegistry,
-  ]);
+    },
+    [
+      generatedCode,
+      optimizedIgm,
+      positionedIgm,
+      operations,
+      jobDefaults.cutZ,
+      toolTable,
+      selectedPost?.dialect,
+      pluginRegistry,
+    ],
+  );
 
   const preflight = useMemo(() => {
     if (!previewIgm) return null;
@@ -2182,6 +1949,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             <Viewer3DPanel
               mode="cam"
               igm={previewIgm}
+              rawIgm={previewRawIgm}
+              hasRadiusComp={previewHasRadiusComp}
+              compWarnings={previewCompWarnings}
+              activeTool={previewActiveTool}
               machineBounds={machineBounds}
               coordinateSystem={coordinateSystem}
               toolPosition={{ x: 0, y: 0, z: 0 }}

@@ -396,4 +396,101 @@ describe('MillPostProcessor', () => {
     expect(gcode).toContain('G0 X80 Y50 Z25');
     expect(gcode).toContain('G1 X80 Y50 Z10 F300');
   });
+
+  it('emits distinct T1/T2 M6 and G41 D1/D2 for multiple controller contours with different tool diameters', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      {
+        id: 'small',
+        name: 'Small',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 20, y: 0, z: 0 }, layer: 'small' },
+          { type: 'line', kind: 'geometry', start: { x: 20, y: 0, z: 0 }, end: { x: 20, y: 20, z: 0 }, layer: 'small' },
+          { type: 'line', kind: 'geometry', start: { x: 20, y: 20, z: 0 }, end: { x: 0, y: 20, z: 0 }, layer: 'small' },
+          { type: 'line', kind: 'geometry', start: { x: 0, y: 20, z: 0 }, end: { x: 0, y: 0, z: 0 }, layer: 'small' },
+        ],
+      },
+      {
+        id: 'large',
+        name: 'Large',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 60, y: 0, z: 0 }, end: { x: 80, y: 0, z: 0 }, layer: 'large' },
+          { type: 'line', kind: 'geometry', start: { x: 80, y: 0, z: 0 }, end: { x: 80, y: 20, z: 0 }, layer: 'large' },
+          { type: 'line', kind: 'geometry', start: { x: 80, y: 20, z: 0 }, end: { x: 60, y: 20, z: 0 }, layer: 'large' },
+          { type: 'line', kind: 'geometry', start: { x: 60, y: 20, z: 0 }, end: { x: 60, y: 0, z: 0 }, layer: 'large' },
+        ],
+      },
+    );
+    doc.bounds = computeBounds(doc);
+
+    const { document: compiled } = compileCamOperations(
+      doc,
+      [
+        { id: 'op-small', name: 'Small Ø2', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'small' }, contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 2, cutZ: -2 } },
+        { id: 'op-large', name: 'Large Ø10', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'large' }, contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 10, cutZ: -2 } },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const pp = new MillPostProcessor();
+    const gcode = pp.generate(compiled, { feedRate: 400, plungeFeedRate: 120, safeZ: 5, preserveExecutableZ: true });
+    expect(gcode).toContain('T1 M6');
+    expect(gcode).toContain('G41 D1');
+    expect(gcode).toContain('T2 M6');
+    expect(gcode).toContain('G41 D2');
+
+    const parsed = parseGcodeToIgm(gcode);
+    const comp = applyRadiusCompensation(parsed, { tools: compiled.tools });
+    expect(comp.warnings).toHaveLength(0);
+    const cutSegs = comp.document.layers[0]!.segments.filter((s) => s.kind === 'cut' && Math.abs(s.start.z - -2) < 1e-3 && Math.abs(s.end.z - -2) < 1e-3);
+    const smallSegs = cutSegs.filter((s) => s.toolNumber === 1);
+    const largeSegs = cutSegs.filter((s) => s.toolNumber === 2);
+    expect(Math.max(...smallSegs.flatMap((s) => [s.start.x, s.end.x]))).toBeCloseTo(21, 2);
+    expect(Math.max(...largeSegs.flatMap((s) => [s.start.x, s.end.x]))).toBeCloseTo(85, 2);
+  });
+
+  it('travels horizontally at Safe Transfer Z before dropping to safeZ when approaching a 2D contour', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      {
+        id: 'left',
+        name: 'Left',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 20, y: 0, z: 0 }, layer: 'left' },
+        ],
+      },
+      {
+        id: 'right',
+        name: 'Right',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 100, y: 50, z: 0 }, end: { x: 120, y: 50, z: 0 }, layer: 'right' },
+        ],
+      },
+    );
+    doc.bounds = computeBounds(doc);
+
+    const { document: compiled } = compileCamOperations(
+      doc,
+      [
+        { id: 'op-left', name: 'Left', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'left' }, contour: { cutSide: 'on' } },
+        { id: 'op-transfer', name: 'Safe Transfer', enabled: true, kind: 'move', target: { type: 'segments', segmentIds: [] }, move: { waypoints: [{ z: 40, rapid: true }] } },
+        { id: 'op-right', name: 'Right', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'right' }, contour: { cutSide: 'on' } },
+      ],
+      { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const pp = new MillPostProcessor();
+    const gcode = pp.generate(compiled, { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120, preserveExecutableZ: true });
+    const lines = gcode.split('\n');
+    const idxLift = lines.findIndex((l) => l.includes('G0 X20 Y0 Z40'));
+    const idxTravel = lines.findIndex((l) => l.includes('G0 X100 Y50 Z40'));
+    const idxDrop = lines.findIndex((l) => l.includes('G0 X100 Y50 Z5'));
+    expect(idxLift).toBeGreaterThan(-1);
+    expect(idxTravel).toBeGreaterThan(idxLift);
+    expect(idxDrop).toBeGreaterThan(idxTravel);
+  });
 });

@@ -205,20 +205,13 @@ export class HeidenhainPostProcessor {
     const flavour = resolveHeidenhainFlavour(params);
     const caps = getHeidenhainCapabilities(flavour);
 
-    // Partition layers that carry a semantic cycle supported natively by this controller flavour
-    const nativeCycleLayers: IgmLayer[] = [];
-    const walkedLayers: IgmLayer[] = [];
-    for (const layer of doc.layers) {
-      if (
+    const isNativeCycleLayer = (layer: IgmLayer): boolean =>
+      Boolean(
         layer.visible &&
-        layer.semanticCycle &&
-        caps.cycles.includes(layer.semanticCycle.kind)
-      ) {
-        nativeCycleLayers.push(layer);
-      } else {
-        walkedLayers.push(layer);
-      }
-    }
+          layer.semanticCycle &&
+          caps.cycles.includes(layer.semanticCycle.kind),
+      );
+    const hasNativeCycleLayers = doc.layers.some(isNativeCycleLayer);
     const nativeMirroringParam =
       params.custom?.nativeMirroring ?? (params as Record<string, unknown>).nativeMirroring;
     const nativeMirroringEnabled = nativeMirroringParam !== false;
@@ -232,7 +225,7 @@ export class HeidenhainPostProcessor {
       params.custom?.nativeCorners ?? (params as Record<string, unknown>).nativeCorners;
     const nativeCornersEnabled = nativeCornersParam !== false;
     const { layers: preparedWalkLayers, nativeCornerMap } = prepareNativeCornerLayers(
-      walkedLayers,
+      doc.layers,
       nativeCornersEnabled,
     );
     const geometryDoc: IgmDocument = { ...doc, layers: preparedWalkLayers };
@@ -242,6 +235,8 @@ export class HeidenhainPostProcessor {
     });
 
     let lastEmittedTool: number | undefined;
+    let hasMovedXY = false;
+    let lastXY: { x: number; y: number } = { x: 0, y: 0 };
 
     const emitToolCall = (toolNum: number, sourceLine?: number): void => {
       const parts: (string | false)[] = [
@@ -282,7 +277,37 @@ export class HeidenhainPostProcessor {
           }
         }
 
-        const hasWork = ctx.totalSegments > 0 || nativeCycleLayers.length > 0;
+        const hasWork = ctx.totalSegments > 0 || hasNativeCycleLayers;
+
+        // Emit TNC-compatible TOOL DEF <n> L+... R+... declarations for tools defined on the document
+        if (hasWork && doc.tools && doc.tools.length > 0) {
+          const usedToolNums = new Set<number>();
+          if (paramToolNumber !== undefined && paramToolNumber > 0) {
+            usedToolNums.add(paramToolNumber);
+          }
+          for (const layer of doc.layers) {
+            if (!layer.visible) continue;
+            for (const seg of layer.segments) {
+              if (seg.toolNumber !== undefined && seg.toolNumber > 0) {
+                usedToolNums.add(seg.toolNumber);
+              }
+            }
+          }
+          const definedTools = doc.tools
+            .filter((t) => t.number > 0 && t.diameter > 0 && usedToolNums.has(t.number))
+            .sort((a, b) => a.number - b.number);
+          for (const tool of definedTools) {
+            const len = Number.isFinite(tool.length) && tool.length > 0 ? tool.length : 0;
+            const rad = tool.diameter / 2;
+            writer.writeBlock([
+              'TOOL DEF',
+              intFmt.format(tool.number),
+              `L${coordFmt.format(len)}`,
+              `R${coordFmt.format(rad)}`,
+            ]);
+          }
+        }
+
         if (hasWork && (paramToolNumber !== undefined || spindleSpeed !== undefined)) {
           emitToolCall(paramToolNumber ?? 0);
         }
@@ -290,6 +315,68 @@ export class HeidenhainPostProcessor {
           writer.writeLine('CYCL DEF 8.0 MIRRORING');
           writer.writeLine(`CYCL DEF 8.1 ${mirrorAxes.join(' ')}`);
         }
+      },
+
+      onLayerStart(event) {
+        if (!isNativeCycleLayer(event.layer)) return;
+        if (event.passIndex > 0) return false;
+
+        const cycle = event.layer.semanticCycle!;
+        const mainOps: IgmProgram['main'] = [];
+        const layerTool = event.layer.segments.find(
+          (s) => s.toolNumber !== undefined && s.toolNumber > 0,
+        )?.toolNumber;
+        if (layerTool !== undefined && layerTool !== lastEmittedTool) {
+          mainOps.push({ type: 'tool_change', tool: layerTool });
+          lastEmittedTool = layerTool;
+        }
+
+        // If the cycle is centered at (0, 0) and a prior op moved away from origin,
+        // explicitly rapid back to (0, 0) before the cycle because emitHeidenhainFromProgram starts at (0, 0).
+        if (
+          hasMovedXY &&
+          Math.hypot(lastXY.x, lastXY.y) > 1e-6 &&
+          'centerX' in cycle &&
+          'centerY' in cycle &&
+          cycle.centerX.type === 'number' &&
+          cycle.centerY.type === 'number' &&
+          Math.hypot(cycle.centerX.value, cycle.centerY.value) <= 1e-6
+        ) {
+          writer.writeBlock(['L', `X${coordFmt.format(0)}`, `Y${coordFmt.format(0)}`, 'R0', 'FMAX']);
+          lastXY = { x: 0, y: 0 };
+        }
+
+        mainOps.push({ type: 'cycle', cycle });
+        const cycleProg: IgmProgram = {
+          version: 1,
+          units: unit,
+          sourceDialect: 'cad-pocket',
+          name: programName,
+          main: mainOps,
+          subroutines: [],
+        };
+        const emitted = emitHeidenhainFromProgram(cycleProg, {
+          ...params,
+          custom: { ...params.custom, controllerFlavour: flavour },
+        });
+        for (const rawLine of emitted.code.split('\n')) {
+          const stripped = rawLine.replace(/^\d+\s+/, '');
+          if (!stripped || stripped.startsWith('BEGIN PGM') || stripped.startsWith('END PGM')) {
+            continue;
+          }
+          writer.writeLine(stripped);
+        }
+        feedModal.reset();
+        hasMovedXY = true;
+        if (
+          'centerX' in cycle &&
+          'centerY' in cycle &&
+          cycle.centerX.type === 'number' &&
+          cycle.centerY.type === 'number'
+        ) {
+          lastXY = { x: cycle.centerX.value, y: cycle.centerY.value };
+        }
+        return false;
       },
 
       onToolChange(event, ctx) {
@@ -315,6 +402,8 @@ export class HeidenhainPostProcessor {
             'FMAX',
           ];
           writer.writeBlock(parts, event.sourceLine);
+          hasMovedXY = true;
+          lastXY = { x: event.to.x, y: event.to.y };
         } else if (
           event.syntheticKind === 'retract' ||
           event.syntheticKind === 'final-retract'
@@ -334,6 +423,8 @@ export class HeidenhainPostProcessor {
             ],
             event.sourceLine,
           );
+          hasMovedXY = true;
+          lastXY = { x: event.to.x, y: event.to.y };
         }
       },
 
@@ -377,6 +468,8 @@ export class HeidenhainPostProcessor {
             feedModal.format(f),
           ];
           writer.writeBlock(parts, event.sourceLine);
+          hasMovedXY = true;
+          lastXY = { x: event.to.x, y: event.to.y };
         } else if (event.syntheticKind === 'plunge') {
           writer.writeBlock(
             ['L', `Z${coordFmt.format(event.to.z)}`, 'R0', feedModal.format(f, true)],
@@ -393,6 +486,8 @@ export class HeidenhainPostProcessor {
             ],
             event.sourceLine,
           );
+          hasMovedXY = true;
+          lastXY = { x: event.to.x, y: event.to.y };
         }
       },
 
@@ -447,42 +542,11 @@ export class HeidenhainPostProcessor {
           feedModal.format(f, !ctx.preserveExecutable),
         ];
         writer.writeBlock(parts, event.sourceLine);
+        hasMovedXY = true;
+        lastXY = { x: event.to.x, y: event.to.y };
       },
 
       onClose() {
-        // Emit native CYCL DEF blocks for any pocket/slot layers supported by this flavour
-        if (nativeCycleLayers.length > 0) {
-          const mainOps: IgmProgram['main'] = [];
-          for (const l of nativeCycleLayers) {
-            const layerTool = l.segments.find(
-              (s) => s.toolNumber !== undefined && s.toolNumber > 0,
-            )?.toolNumber;
-            if (layerTool !== undefined && layerTool !== lastEmittedTool) {
-              mainOps.push({ type: 'tool_change', tool: layerTool });
-              lastEmittedTool = layerTool;
-            }
-            mainOps.push({ type: 'cycle', cycle: l.semanticCycle! });
-          }
-          const cycleProg: IgmProgram = {
-            version: 1,
-            units: unit,
-            sourceDialect: 'cad-pocket',
-            name: programName,
-            main: mainOps,
-            subroutines: [],
-          };
-          const emitted = emitHeidenhainFromProgram(cycleProg, {
-            ...params,
-            custom: { ...params.custom, controllerFlavour: flavour },
-          });
-          for (const rawLine of emitted.code.split('\n')) {
-            const stripped = rawLine.replace(/^\d+\s+/, '');
-            if (!stripped || stripped.startsWith('BEGIN PGM') || stripped.startsWith('END PGM')) {
-              continue;
-            }
-            writer.writeLine(stripped);
-          }
-        }
         if (mirrorAxes.length > 0) {
           writer.writeLine('CYCL DEF 8.0 MIRRORING');
           writer.writeLine('CYCL DEF 8.1');

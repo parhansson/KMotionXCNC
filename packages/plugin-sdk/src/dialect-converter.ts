@@ -1,10 +1,5 @@
 import { documentToFlatProgram, type IgmProgram } from '@kmxcnc/igm';
-import {
-  emitRs274FromProgram,
-  parseGcodeToIgm,
-  parseGcodeToProgram,
-} from '@kmxcnc/plugin-rs274';
-import type { PluginRegistry } from '@kmxcnc/plugin-sdk';
+import type { PluginRegistry } from './registry.js';
 
 export interface DialectConvertTarget {
   id: string;
@@ -20,7 +15,7 @@ export interface ConvertDialectResult {
 }
 
 /**
- * Lists all available target dialects to convert into (RS274 + every registered dialect plugin
+ * Lists all available target dialects to convert into (every registered dialect plugin
  * that supports `emitFromProgram` or provides a matching postprocessor), excluding `currentDialect`.
  */
 export function listConvertTargets(
@@ -42,9 +37,6 @@ export function listConvertTargets(
       extension: dialect.extensions[0] ?? `.${dialect.id}`,
     });
   }
-  if (currentDialect !== 'gcode' && !seen.has('gcode')) {
-    targets.unshift({ id: 'gcode', name: 'RS274 G-Code', extension: '.ngc' });
-  }
   return targets;
 }
 
@@ -56,9 +48,9 @@ function replaceExtension(filename: string, nextExt: string): string {
 }
 
 /**
- * Converts a CNC program between any two dialects (RS274 `'gcode'` and any registered `PluginDialect`)
- * via the shared `IgmProgram` structured IR, preserving subroutines, parameters, and cycles whenever
- * both dialects support them.
+ * Converts a CNC program between any two registered dialects (including RS274 `'gcode'` and
+ * any registered `PluginDialect`) via the shared `IgmProgram` structured IR, preserving
+ * subroutines, parameters, and cycles whenever both dialects support them.
  */
 export function convertProgramBetweenDialects(args: {
   source: string;
@@ -70,37 +62,26 @@ export function convertProgramBetweenDialects(args: {
   const { source, filename, fromDialect, toDialect, pluginRegistry } = args;
   const programName = (filename.split(/[\\/]/).pop() || 'PROGRAM').replace(/\.[^.]+$/, '');
 
+  const srcPlugin =
+    pluginRegistry.getDialect(fromDialect) ?? pluginRegistry.getDialect('gcode');
+  if (!srcPlugin) {
+    throw new Error(`Unknown source dialect: "${fromDialect}"`);
+  }
+
   // 1. Parse source -> IgmProgram
   let program: IgmProgram;
   const warnings: string[] = [];
 
-  if (fromDialect === 'gcode') {
-    program = parseGcodeToProgram(source, { programName });
+  if (srcPlugin.parseToProgram) {
+    program = srcPlugin.parseToProgram(source);
+    if (!program.name) program = { ...program, name: programName };
   } else {
-    const srcPlugin = pluginRegistry.getDialect(fromDialect);
-    if (srcPlugin?.parseToProgram) {
-      program = srcPlugin.parseToProgram(source);
-      if (!program.name) program = { ...program, name: programName };
-    } else if (srcPlugin) {
-      const parsed = srcPlugin.parseToIgm(source);
-      warnings.push(...parsed.warnings);
-      program = documentToFlatProgram(parsed.document, programName);
-    } else {
-      program = documentToFlatProgram(parseGcodeToIgm(source), programName);
-    }
+    const parsed = srcPlugin.parseToIgm(source);
+    warnings.push(...parsed.warnings);
+    program = documentToFlatProgram(parsed.document, programName);
   }
 
   // 2. Emit IgmProgram -> target dialect
-  if (toDialect === 'gcode') {
-    const res = emitRs274FromProgram(program);
-    return {
-      code: res.code,
-      newFilename: replaceExtension(filename, '.ngc'),
-      targetName: 'RS274 G-Code',
-      warnings: Array.from(new Set([...warnings, ...res.warnings])),
-    };
-  }
-
   const targetPlugin = pluginRegistry.getDialect(toDialect);
   if (!targetPlugin) {
     throw new Error(`Unknown target dialect: "${toDialect}"`);
@@ -124,11 +105,7 @@ export function convertProgramBetweenDialects(args: {
   if (!matchingPost) {
     throw new Error(`Dialect "${targetPlugin.name}" does not support program emission.`);
   }
-  const flatDoc =
-    fromDialect === 'gcode'
-      ? parseGcodeToIgm(source)
-      : (pluginRegistry.getDialect(fromDialect)?.parseToIgm(source).document ??
-        parseGcodeToIgm(source));
+  const flatDoc = srcPlugin.parseToIgm(source).document;
   const code =
     typeof matchingPost.generate === 'function'
       ? matchingPost.generate(flatDoc)

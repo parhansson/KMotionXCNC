@@ -805,6 +805,10 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         break;
       }
 
+      case 'tool_def':
+        // Tool geometry declarations are extracted into `document.tools` by the evaluator.
+        break;
+
       case 'tool_call':
         if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
         pushOp({

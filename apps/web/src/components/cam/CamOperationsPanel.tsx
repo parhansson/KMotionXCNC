@@ -25,6 +25,7 @@ import type {
 import {
   chainContourSegments,
   resolveOperationSegments,
+  updateCamOperationTarget,
   type ContourCompMode,
   type ContourCutSide,
   type MillCuttingPreset,
@@ -369,16 +370,13 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   value={targetSelectValue}
                   onChange={(e) => {
                     const v = e.target.value;
-                    if (v.startsWith('layer:')) {
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        target: { type: 'layer', layerId: v.slice(6) },
-                      }));
-                    } else if (v.startsWith('shape:')) {
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        target: { type: 'shapes', shapeIds: [v.slice(6)] },
-                      }));
+                    const nextTarget: CamOperationTarget | null = v.startsWith('layer:')
+                      ? { type: 'layer', layerId: v.slice(6) }
+                      : v.startsWith('shape:')
+                        ? { type: 'shapes', shapeIds: [v.slice(6)] }
+                        : null;
+                    if (nextTarget) {
+                      onUpdateOperation(op.id, (cur) => updateCamOperationTarget(cur, nextTarget));
                     }
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"

@@ -8,3 +8,6 @@ export * from './pocket';
 export * from './contour-lead';
 export * from './pocket-2d';
 export * from './mill-presets';
+export * from './tool-merge';
+export * from './cam-operations';
+export * from './cam-pipeline';

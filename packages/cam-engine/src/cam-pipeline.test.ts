@@ -1,0 +1,161 @@
+import { describe, expect, it } from 'vitest';
+import { createEmptyDocument, type CamOperation, type IgmTool } from '@kmxcnc/igm';
+import {
+  createCamOperation,
+  duplicateCamOperation,
+  evaluateCamPipeline,
+  mergeToolTables,
+  moveCamOperation,
+  updateCamOperationTarget,
+} from './index';
+
+describe('headless CAM pipeline & operation helpers', () => {
+  it('merges tool tables with 4-level priority (inferred < machine < compiled < program TOOL DEF)', () => {
+    const parsed: IgmTool[] = [
+      { number: 1, type: 'flat', diameter: 6, length: 0 }, // inferred placeholder
+      { number: 2, type: 'flat', diameter: 12, length: 30, definedInProgram: true }, // explicit TOOL DEF
+    ];
+    const machine: IgmTool[] = [
+      { number: 1, type: 'flat', diameter: 8, length: 40 },
+      { number: 2, type: 'flat', diameter: 10, length: 40 },
+    ];
+    const compiled: IgmTool[] = [
+      { number: 1, type: 'flat', diameter: 4, length: 0 },
+      { number: 2, type: 'flat', diameter: 5, length: 0 },
+    ];
+
+    const merged = mergeToolTables({
+      parsedTools: parsed,
+      machineTools: machine,
+      compiledTools: compiled,
+    });
+
+    expect(merged.map((t) => ({ n: t.number, d: t.diameter }))).toEqual([
+      { n: 1, d: 4 }, // compiled beats machine & inferred
+      { n: 2, d: 12 }, // explicit TOOL DEF beats compiled & machine
+    ]);
+  });
+
+  it('clears stale startHint and approachPoint when switching operation target', () => {
+    const op: CamOperation = {
+      id: 'op-1',
+      name: 'Contour',
+      enabled: true,
+      kind: 'contour',
+      target: { type: 'shapes', shapeIds: ['old-shape'] },
+      contour: {
+        cutSide: 'outside',
+        compMode: 'controller',
+        toolDiameter: 5,
+        startHint: { x: -131, y: 157 },
+        approachPoint: { x: -116, y: 146 },
+      },
+    };
+
+    const updated = updateCamOperationTarget(op, { type: 'shapes', shapeIds: ['new-shape'] });
+    expect(updated.target).toEqual({ type: 'shapes', shapeIds: ['new-shape'] });
+    expect(updated.contour?.startHint).toBeUndefined();
+    expect(updated.contour?.approachPoint).toBeUndefined();
+    expect(updated.contour?.toolDiameter).toBe(5);
+  });
+
+  it('creates, reorders, and duplicates CAM operations with elevationZ inheritance', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'top',
+      name: 'Top',
+      visible: true,
+      elevationZ: 10,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 20, y: 0, z: 0 }, layer: 'top' },
+      ],
+    });
+
+    const defaults = { safeZ: 5, cutZ: -1, feedRate: 500, plungeFeedRate: 120 };
+    const pocketDefaults = {
+      toolDiameter: 6,
+      strategy: 'offset' as const,
+      depth: 4,
+      stepDown: 2,
+      stepOverPct: 50,
+      retractZ: 5,
+      entry: 'plunge' as const,
+      feed: 500,
+      plungeFeed: 120,
+    };
+
+    const op1 = createCamOperation({
+      id: 'op-1',
+      kind: 'contour',
+      target: { type: 'layer', layerId: 'top' },
+      label: 'Top',
+      doc,
+      jobDefaults: defaults,
+      defaultPocketConfig: pocketDefaults,
+    });
+    expect(op1.contour?.topZ).toBe(10);
+
+    const op2 = createCamOperation({
+      id: 'op-2',
+      kind: 'move',
+      target: { type: 'segments', segmentIds: [] },
+      label: '',
+      doc,
+      jobDefaults: defaults,
+      defaultPocketConfig: pocketDefaults,
+    });
+    expect(op2.move?.waypoints[0]?.z).toBe(15);
+
+    const moved = moveCamOperation([op1, op2], 'op-2', 'up');
+    expect(moved.map((o) => o.id)).toEqual(['op-2', 'op-1']);
+
+    const { operations: duped, duplicated } = duplicateCamOperation(moved, 'op-2', 'op-2-copy');
+    expect(duplicated?.id).toBe('op-2-copy');
+    expect(duped.map((o) => o.id)).toEqual(['op-2', 'op-2-copy', 'op-1']);
+  });
+
+  it('runs evaluateCamPipeline end-to-end headlessly', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'l1',
+      name: 'L1',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 30, y: 0, z: 0 }, layer: 'l1' },
+      ],
+    });
+
+    const mockPost = {
+      id: 'mill',
+      dialect: 'rs274',
+      generate: (d: typeof doc) => `G21\nG0 X0 Y0 Z5\nG1 X${d.layers[0]?.segments[0]?.end.x ?? 0} Y0 Z-2 F400\nM2`,
+    };
+
+    const res = evaluateCamPipeline({
+      workingIgm: doc,
+      operations: [
+        {
+          id: 'op-1',
+          name: 'Edge',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'l1' },
+          contour: { cutSide: 'on', cutZ: -2 },
+        },
+      ],
+      jobDefaults: {
+        safeZ: 5,
+        cutZ: -2,
+        passCount: 1,
+        feedRate: 400,
+        plungeFeedRate: 120,
+        spindleSpeed: 0,
+      },
+      postProcessor: mockPost,
+    });
+
+    expect(res.generatedCode).toContain('G1 X30 Y0 Z-2 F400');
+    expect(res.optimizedIgm.layers).toHaveLength(1);
+    expect(res.preflight.ok).toBe(true);
+  });
+});

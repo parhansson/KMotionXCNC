@@ -784,4 +784,156 @@ describe('HeidenhainPostProcessor', () => {
     expect(res.code).toContain('L X+80 Y+50 Z+10 R0 F300');
     expect(parseHeidenhainToAst(res.code).warnings).toHaveLength(0);
   });
+
+  it('emits TNC 155 TOOL DEF + TOOL CALL for multiple controller contours with different diameters and roundtrips exact per-tool offsets', () => {
+    const doc = createEmptyDocument(false, { programName: 'MULTI_TOOL' });
+    doc.layers.push(
+      {
+        id: 'small',
+        name: 'Small',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 20, y: 0, z: 0 }, layer: 'small' },
+          { type: 'line', kind: 'geometry', start: { x: 20, y: 0, z: 0 }, end: { x: 20, y: 20, z: 0 }, layer: 'small' },
+          { type: 'line', kind: 'geometry', start: { x: 20, y: 20, z: 0 }, end: { x: 0, y: 20, z: 0 }, layer: 'small' },
+          { type: 'line', kind: 'geometry', start: { x: 0, y: 20, z: 0 }, end: { x: 0, y: 0, z: 0 }, layer: 'small' },
+        ],
+      },
+      {
+        id: 'large',
+        name: 'Large',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 60, y: 0, z: 0 }, end: { x: 80, y: 0, z: 0 }, layer: 'large' },
+          { type: 'line', kind: 'geometry', start: { x: 80, y: 0, z: 0 }, end: { x: 80, y: 20, z: 0 }, layer: 'large' },
+          { type: 'line', kind: 'geometry', start: { x: 80, y: 20, z: 0 }, end: { x: 60, y: 20, z: 0 }, layer: 'large' },
+          { type: 'line', kind: 'geometry', start: { x: 60, y: 20, z: 0 }, end: { x: 60, y: 0, z: 0 }, layer: 'large' },
+        ],
+      },
+    );
+    doc.bounds = computeBounds(doc);
+
+    const { document: compiled, warnings } = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-small',
+          name: 'Small Ø2',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'small' },
+          contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 2, cutZ: -2 },
+        },
+        {
+          id: 'op-large',
+          name: 'Large Ø10',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'large' },
+          contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 10, cutZ: -2 },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+    expect(warnings).toHaveLength(0);
+
+    const pp = new HeidenhainPostProcessor();
+    const res = pp.generateResult(compiled, {
+      feedRate: 400,
+      plungeFeedRate: 120,
+      safeZ: 5,
+      preserveExecutableZ: true,
+      custom: { controllerFlavour: 'tnc155' },
+    });
+
+    expect(res.code).toContain('TOOL DEF 1 L+0 R+1');
+    expect(res.code).toContain('TOOL DEF 2 L+0 R+5');
+    expect(res.code).toContain('TOOL CALL 1 Z');
+    expect(res.code).toContain('TOOL CALL 2 Z');
+
+    // Roundtrip without external toolTable: TOOL DEF alone drives exact Ø2 (+1mm) & Ø10 (+5mm) offsets!
+    const ast = parseHeidenhainToAst(res.code);
+    expect(ast.warnings).toHaveLength(0);
+    const ev = evaluateHeidenhainToIgm(ast);
+    expect(ev.document.tools?.map((t) => ({ number: t.number, diameter: t.diameter, definedInProgram: t.definedInProgram }))).toEqual([
+      { number: 1, diameter: 2, definedInProgram: true },
+      { number: 2, diameter: 10, definedInProgram: true },
+    ]);
+
+    const comp = applyRadiusCompensation(ev.document);
+    expect(comp.warnings).toHaveLength(0);
+    const cutSegs = comp.document.layers[0]!.segments.filter((s) => s.kind === 'cut' && Math.abs(s.start.z - -2) < 1e-3 && Math.abs(s.end.z - -2) < 1e-3);
+    const smallSegs = cutSegs.filter((s) => s.toolNumber === 1);
+    const largeSegs = cutSegs.filter((s) => s.toolNumber === 2);
+    // Small [0..20] + R1 => maxX = 21, minX = -1
+    expect(Math.max(...smallSegs.flatMap((s) => [s.start.x, s.end.x]))).toBeCloseTo(21, 2);
+    expect(Math.min(...smallSegs.flatMap((s) => [s.start.x, s.end.x]))).toBeCloseTo(-1, 2);
+    // Large [60..80] + R5 => maxX = 85, minX = 55
+    expect(Math.max(...largeSegs.flatMap((s) => [s.start.x, s.end.x]))).toBeCloseTo(85, 2);
+    expect(Math.min(...largeSegs.flatMap((s) => [s.start.x, s.end.x]))).toBeCloseTo(55, 2);
+  });
+
+  it('respects exact CAM operation order when interleaving native CYCL DEF pockets, Safe Transfer moves, and contours', () => {
+    const makeRect = (x0: number, y0: number, x1: number, y1: number, layer: string) => [
+      { type: 'line' as const, kind: 'geometry' as const, start: { x: x0, y: y0, z: 0 }, end: { x: x1, y: y0, z: 0 }, layer },
+      { type: 'line' as const, kind: 'geometry' as const, start: { x: x1, y: y0, z: 0 }, end: { x: x1, y: y1, z: 0 }, layer },
+      { type: 'line' as const, kind: 'geometry' as const, start: { x: x1, y: y1, z: 0 }, end: { x: x0, y: y1, z: 0 }, layer },
+      { type: 'line' as const, kind: 'geometry' as const, start: { x: x0, y: y1, z: 0 }, end: { x: x0, y: y0, z: 0 }, layer },
+    ];
+    const doc = createEmptyDocument(false, { programName: 'OP_ORDER' });
+    doc.layers.push(
+      { id: 'p1', name: 'Pocket 1', visible: true, segments: makeRect(0, 0, 30, 20, 'p1') },
+      { id: 'p2', name: 'Pocket 2', visible: true, segments: makeRect(80, 0, 110, 20, 'p2') },
+    );
+    doc.bounds = computeBounds(doc);
+
+    const { document: compiled } = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-p1',
+          name: 'Pocket 1',
+          enabled: true,
+          kind: 'pocket',
+          target: { type: 'layer', layerId: 'p1' },
+          pocket: { toolDiameter: 6, depth: 4, stepDown: 2, retractZ: 5 },
+        },
+        {
+          id: 'op-transfer',
+          name: 'Safe Transfer',
+          enabled: true,
+          kind: 'move',
+          target: { type: 'segments', segmentIds: [] },
+          move: { waypoints: [{ z: 45, rapid: true }] },
+        },
+        {
+          id: 'op-p2',
+          name: 'Pocket 2',
+          enabled: true,
+          kind: 'pocket',
+          target: { type: 'layer', layerId: 'p2' },
+          pocket: { toolDiameter: 6, depth: 4, stepDown: 2, retractZ: 5 },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const pp = new HeidenhainPostProcessor();
+    const res = pp.generateResult(compiled, {
+      feedRate: 400,
+      safeZ: 5,
+      preserveExecutableZ: true,
+      custom: { controllerFlavour: 'tnc155' },
+    });
+
+    const lines = res.code.split('\n');
+    const idxP1 = lines.findIndex((l) => l.includes('L X+15 Y+10 R0 FMAX'));
+    const idxTransfer = lines.findIndex((l) => l.includes('Z+45 R0 FMAX'));
+    const idxP2 = lines.findIndex((l) => l.includes('L X+95 Y+10 R0 FMAX'));
+
+    expect(idxP1).toBeGreaterThan(-1);
+    expect(idxTransfer).toBeGreaterThan(idxP1);
+    expect(idxP2).toBeGreaterThan(idxTransfer);
+    expect(parseHeidenhainToAst(res.code).warnings).toHaveLength(0);
+  });
 });

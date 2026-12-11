@@ -413,8 +413,31 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const displayIgm = useMemo<IgmDocument | null>(() => {
     if (!igm) return null;
     if (!hasRadiusComp) return igm;
-    if (compViewMode === 'original' && rawIgm) {
-      return rawIgm;
+    if (compViewMode === 'original') {
+      const hasProgrammedLayer = igm.layers.some(
+        (layer) => layer.id === PROGRAMMED_CONTOUR_LAYER_ID && layer.segments.length > 0,
+      );
+      if (hasProgrammedLayer) {
+        return {
+          ...igm,
+          layers: igm.layers.map((layer) =>
+            layer.id === PROGRAMMED_CONTOUR_LAYER_ID || layer.role === 'reference'
+              ? { ...layer, visible: true }
+              : { ...layer, visible: false },
+          ),
+        };
+      }
+      if (rawIgm) {
+        return {
+          ...rawIgm,
+          layers: rawIgm.layers.map((layer) => ({
+            ...layer,
+            segments: layer.segments.map((seg) =>
+              seg.kind === 'cut' ? { ...seg, kind: 'geometry' as const } : seg,
+            ),
+          })),
+        };
+      }
     }
     if (compViewMode === 'compensated') {
       return {
@@ -424,7 +447,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         ),
       };
     }
-    return igm; // 'both': compensated toolpath + programmed-contour overlay
+    return igm; // 'both': compensated toolpath (cyan cut) + programmed-contour overlay (violet geometry)
   }, [igm, rawIgm, hasRadiusComp, compViewMode]);
 
   // Tessellate IGM -> RenderSceneData
@@ -1201,10 +1224,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-amber-400" /> Rapid
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-cyan-400" /> Cut
-          </span>
-          {hasRadiusComp && compViewMode === 'both' && (
+          {!(hasRadiusComp && compViewMode === 'original') && (
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-cyan-400" /> Cut
+            </span>
+          )}
+          {hasRadiusComp && compViewMode !== 'compensated' && (
             <span className="inline-flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-violet-400" /> Contour
             </span>

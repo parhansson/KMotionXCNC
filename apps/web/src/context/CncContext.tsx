@@ -20,13 +20,11 @@ import {
   type CncStoreState,
 } from '@kmxcnc/cnc-core';
 import {
-  analyzePreflight,
   type IgmDocument,
   type IgmTool,
   type PreflightResult,
 } from '@kmxcnc/igm';
-import { applyRadiusCompensation } from '@kmxcnc/cam-engine';
-import { PluginRegistry } from '@kmxcnc/plugin-sdk';
+import { PluginRegistry, evaluateNcProgram } from '@kmxcnc/plugin-sdk';
 import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
@@ -236,90 +234,20 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => controller.store.getState().modalState.activeTool,
   );
 
-  const { igm, rawIgm, hasRadiusComp, compWarnings, preflight, compiled } = useMemo(() => {
-    if (!gcodeText.trim()) {
-      return {
-        igm: null,
-        rawIgm: null,
-        hasRadiusComp: false,
-        compWarnings: [] as string[],
-        preflight: null,
-        compiled: null,
-      };
-    }
-
-    let parsed: IgmDocument;
-    let compiledOut: {
-      compiledGcode: string;
-      lineMap: Record<number, number>;
-      warnings: string[];
-    } | null = null;
-
-    const activeDialect = pluginRegistry.getDialect(dialect);
-
-    if (activeDialect && !activeDialect.nativeTarget) {
-      const evalResult = activeDialect.parseToIgm(gcodeText);
-      const transpileResult = activeDialect.compileToRs274(gcodeText, transpileMode);
-      const warningSet = new Set<string>([...evalResult.warnings, ...transpileResult.warnings]);
-      parsed = evalResult.document;
-      compiledOut = {
-        compiledGcode: transpileResult.gcode,
-        lineMap: transpileResult.lineMap,
-        warnings: Array.from(warningSet),
-      };
-    } else {
-      parsed = parseGcodeToIgm(gcodeText, { blockDelete });
-    }
-
-    // Merge machine tool table (Default.tbl) with program-referenced tools (tool table geometry wins)
-    const mergedToolMap = new Map<number, IgmTool>();
-    for (const tool of parsed.tools ?? []) {
-      mergedToolMap.set(tool.number, tool);
-    }
-    for (const tool of toolTable) {
-      mergedToolMap.set(tool.number, tool);
-    }
-    const mergedTools = Array.from(mergedToolMap.values()).sort((a, b) => a.number - b.number);
-    const mergedIgm: IgmDocument =
-      mergedTools.length > 0 ? { ...parsed, tools: mergedTools } : parsed;
-
-    const compResult = applyRadiusCompensation(mergedIgm, {
-      tools: mergedTools,
-      includeProgrammedContourLayer: true,
-    });
-    const effectiveIgm = compResult.document;
-
-    const dimX = machineConfig ? machineConfig.dimX * 25.4 : 300;
-    const dimY = machineConfig ? machineConfig.dimY * 25.4 : 210;
-    const dimZ = machineConfig ? machineConfig.dimZ * 25.4 : 60;
-
-    const softLimitNeg: Partial<Record<'x' | 'y' | 'z' | 'a' | 'b' | 'c' | 'u' | 'v', number>> = {};
-    const softLimitPos: Partial<Record<'x' | 'y' | 'z' | 'a' | 'b' | 'c' | 'u' | 'v', number>> = {};
-
-    if (machineConfig) {
-      for (const ax of machineConfig.axes) {
-        const key = ax.name.toLowerCase() as 'x' | 'y' | 'z' | 'a' | 'b' | 'c' | 'u' | 'v';
-        const isRotary = ax.degrees === true || ['A', 'B', 'C'].includes(ax.name);
-        const factor = isRotary ? 1 : 25.4;
-        if (ax.softLimitNeg !== undefined && Math.abs(ax.softLimitNeg) < 1e6) {
-          softLimitNeg[key] = ax.softLimitNeg * factor;
-        }
-        if (ax.softLimitPos !== undefined && Math.abs(ax.softLimitPos) < 1e6) {
-          softLimitPos[key] = ax.softLimitPos * factor;
-        }
-      }
-    }
-
-    const pf = analyzePreflight(effectiveIgm, { dimX, dimY, dimZ, softLimitNeg, softLimitPos });
-    return {
-      igm: effectiveIgm,
-      rawIgm: mergedIgm,
-      hasRadiusComp: compResult.compensated,
-      compWarnings: compResult.warnings,
-      preflight: pf,
-      compiled: compiledOut,
-    };
-  }, [gcodeText, dialect, transpileMode, blockDelete, machineConfig, toolTable, pluginRegistry]);
+  const { igm, rawIgm, hasRadiusComp, compWarnings, preflight, compiled } = useMemo(
+    () =>
+      evaluateNcProgram({
+        source: gcodeText,
+        dialect,
+        transpileMode,
+        blockDelete,
+        toolTable,
+        machineConfig,
+        pluginRegistry,
+        parseRs274: parseGcodeToIgm,
+      }),
+    [gcodeText, dialect, transpileMode, blockDelete, machineConfig, toolTable, pluginRegistry],
+  );
 
   // Log cutter radius compensation warnings to the Logs panel (deduplicated per unique warning set)
   const lastCompWarnKeyRef = useRef('');

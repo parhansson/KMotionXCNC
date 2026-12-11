@@ -9,6 +9,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@kmxcnc/cam-engine": "*",
     "@kmxcnc/cnc-core": "*",
     "@kmxcnc/igm": "*"
   }
