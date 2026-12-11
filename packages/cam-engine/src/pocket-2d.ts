@@ -1773,6 +1773,12 @@ export function compileCamOperations(
   for (const op of operations) {
     if (!op.enabled) continue;
     const opName = op.name || op.id;
+    const opLayerMeta: Partial<Pick<IgmLayer, 'spindleSpeed' | 'coolant'>> = {
+      ...(op.spindleSpeed !== undefined && Number.isFinite(op.spindleSpeed) && op.spindleSpeed > 0
+        ? { spindleSpeed: op.spindleSpeed }
+        : {}),
+      ...(op.coolant !== undefined ? { coolant: op.coolant } : {}),
+    };
 
     // Explicit Move / Safe Transfer operation (does not require CAD target geometry)
     if (op.kind === 'move') {
@@ -1851,6 +1857,7 @@ export function compileCamOperations(
           id: op.id,
           name: opName,
           visible: true,
+          ...opLayerMeta,
           ...(detectedCycle ? { semanticCycle: detectedCycle } : {}),
           segments: res.segments,
         });
@@ -1883,6 +1890,7 @@ export function compileCamOperations(
           id: op.id,
           name: opName,
           visible: true,
+          ...opLayerMeta,
           segments: res.segments,
         });
       }
@@ -1894,6 +1902,7 @@ export function compileCamOperations(
       id: op.id,
       name: opName,
       visible: true,
+      ...opLayerMeta,
       segments: targetSegments.map((s) => ({ ...s, layer: op.id })),
     };
 

@@ -271,6 +271,10 @@ export interface IgmLayer {
   cutZ?: number;
   /** Optional per-layer pass count emitted on compiled CAM output layers. */
   passCount?: number;
+  /** Optional per-layer spindle speed (RPM) emitted on compiled CAM output layers. */
+  spindleSpeed?: number;
+  /** Optional per-layer coolant mode emitted on compiled CAM output layers. */
+  coolant?: 'off' | 'flood' | 'mist';
   /**
    * Named editable parametric 2D objects (e.g. rounded rect, circle, angled slot)
    * grouped on this CAD layer. Their segments reference `shape.id` via `segment.shapeId`.

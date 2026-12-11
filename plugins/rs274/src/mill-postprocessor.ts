@@ -64,6 +64,30 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
     const writer = new PostWriter();
     let lastEmittedTool: number | undefined;
     let activeComp: RadiusCompMode = 'none';
+    let activeSpindle: number | undefined;
+    let activeCoolant: 'off' | 'flood' | 'mist' = 'off';
+
+    const syncSpindleAndCoolant = (
+      layerSpindle: number | undefined,
+      layerCoolant: 'off' | 'flood' | 'mist' | undefined,
+    ): void => {
+      const targetSpindle =
+        layerSpindle !== undefined && layerSpindle > 0
+          ? layerSpindle
+          : params.spindleSpeed !== undefined && params.spindleSpeed > 0
+            ? params.spindleSpeed
+            : undefined;
+      if (targetSpindle !== undefined && targetSpindle !== activeSpindle) {
+        writer.writeLine(`S${rawFmt.format(targetSpindle)} M3`);
+        activeSpindle = targetSpindle;
+      }
+      if (layerCoolant !== undefined && layerCoolant !== activeCoolant) {
+        if (layerCoolant === 'flood') writer.writeLine('M8');
+        else if (layerCoolant === 'mist') writer.writeLine('M7');
+        else writer.writeLine('M9');
+        activeCoolant = layerCoolant;
+      }
+    };
 
     const consumeCompPrefix = (
       target: RadiusCompMode,
@@ -107,8 +131,19 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
           params.spindleSpeed !== undefined &&
           params.spindleSpeed > 0
         ) {
-          writer.writeLine(`S${rawFmt.format(params.spindleSpeed)} M3`);
+          const firstVisibleSpindle = ctx.visibleLayers.find((l) => l.segments.length > 0)?.spindleSpeed;
+          const initialSpindle =
+            firstVisibleSpindle !== undefined && firstVisibleSpindle > 0
+              ? firstVisibleSpindle
+              : params.spindleSpeed;
+          writer.writeLine(`S${rawFmt.format(initialSpindle)} M3`);
+          activeSpindle = initialSpindle;
         }
+      },
+
+      onLayerStart(event) {
+        if (event.passIndex > 0) return;
+        syncSpindleAndCoolant(event.layer.spindleSpeed, event.layer.coolant);
       },
 
       onToolChange(event, ctx) {
@@ -248,10 +283,14 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
         if (activeComp !== 'none') {
           syncComp('none');
         }
+        if (activeCoolant !== 'off') {
+          writer.writeLine('M9');
+          activeCoolant = 'off';
+        }
         if (
           ctx.totalSegments > 0 &&
-          params.spindleSpeed !== undefined &&
-          params.spindleSpeed > 0
+          (activeSpindle !== undefined ||
+            (params.spindleSpeed !== undefined && params.spindleSpeed > 0))
         ) {
           writer.writeLine('M5');
         }

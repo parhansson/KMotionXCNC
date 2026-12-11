@@ -123,6 +123,7 @@ export interface CamOperationDrillParams {
 }
 
 export type CamOperationKind = 'contour' | 'pocket' | 'drill' | 'move';
+export type CamCoolantMode = 'off' | 'flood' | 'mist';
 
 export interface CamOperation {
   id: string;
@@ -131,6 +132,10 @@ export interface CamOperation {
   kind: CamOperationKind;
   target: CamOperationTarget;
   presetId?: string;
+  /** Optional per-operation spindle speed override (RPM); inherits job default if omitted. */
+  spindleSpeed?: number;
+  /** Optional per-operation coolant mode (`'off'`, `'flood'` M8, `'mist'` M7). */
+  coolant?: CamCoolantMode;
   contour?: CamOperationContourParams;
   pocket?: CamOperationPocketParams;
   drill?: CamOperationDrillParams;

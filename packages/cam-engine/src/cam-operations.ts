@@ -193,11 +193,14 @@ export function applyPresetToCamOperation(
   preset: MillCuttingPreset,
   fallbackPocketConfig: CamOperationPocketParams,
 ): CamOperation {
+  const spindlePatch =
+    preset.spindleSpeed > 0 ? { spindleSpeed: preset.spindleSpeed } : {};
   if (op.kind === 'pocket') {
     const basePocket = op.pocket ?? fallbackPocketConfig;
     return {
       ...op,
       presetId: preset.id,
+      ...spindlePatch,
       pocket: {
         ...basePocket,
         toolDiameter: preset.toolDiameter,
@@ -215,6 +218,7 @@ export function applyPresetToCamOperation(
   return {
     ...op,
     presetId: preset.id,
+    ...spindlePatch,
     contour: {
       ...baseContour,
       toolDiameter: preset.toolDiameter,

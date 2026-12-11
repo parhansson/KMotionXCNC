@@ -493,4 +493,63 @@ describe('MillPostProcessor', () => {
     expect(idxTravel).toBeGreaterThan(idxLift);
     expect(idxDrop).toBeGreaterThan(idxTravel);
   });
+
+  it('emits modal per-operation spindle RPM (S... M3) and coolant (M8/M7/M9) transitions', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      {
+        id: 'a',
+        name: 'A',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 20, y: 0, z: 0 }, layer: 'a' },
+        ],
+      },
+      {
+        id: 'b',
+        name: 'B',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'geometry', start: { x: 40, y: 0, z: 0 }, end: { x: 60, y: 0, z: 0 }, layer: 'b' },
+        ],
+      },
+    );
+    doc.bounds = computeBounds(doc);
+
+    const { document: compiled } = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-a',
+          name: 'Rough',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'a' },
+          spindleSpeed: 8000,
+          coolant: 'flood',
+          contour: { cutSide: 'on', cutZ: -2 },
+        },
+        {
+          id: 'op-b',
+          name: 'Finish',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'b' },
+          spindleSpeed: 16000,
+          coolant: 'mist',
+          contour: { cutSide: 'on', cutZ: -2 },
+        },
+      ],
+      { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const pp = new MillPostProcessor();
+    const gcode = pp.generate(compiled, { safeZ: 5, cutZ: -2, feedRate: 400, preserveExecutableZ: true });
+    expect(gcode).toContain('S8000 M3');
+    expect(gcode).toContain('M8');
+    expect(gcode).toContain('S16000 M3');
+    expect(gcode).toContain('M7');
+    expect(gcode).toContain('M9');
+    expect(gcode).toContain('M5');
+  });
 });

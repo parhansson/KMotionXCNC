@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  CamCoolantMode,
   CamMoveWaypoint,
   CamOperation,
   CamOperationKind,
@@ -399,6 +400,46 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             {/* Target Geometry & Cutting Preset (not needed for Move ops) */}
             {op.kind !== 'move' && (
               <>
+                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[var(--text-muted)]">Spindle RPM (optional)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={500}
+                      placeholder="Job default"
+                      value={op.spindleSpeed ?? ''}
+                      onChange={(e) =>
+                        onUpdateOperation(op.id, (cur) => ({
+                          ...cur,
+                          spindleSpeed:
+                            e.target.value === ''
+                              ? undefined
+                              : Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[var(--text-muted)]">Coolant</span>
+                    <select
+                      value={op.coolant ?? 'off'}
+                      onChange={(e) =>
+                        onUpdateOperation(op.id, (cur) => ({
+                          ...cur,
+                          coolant: e.target.value as CamCoolantMode,
+                        }))
+                      }
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                    >
+                      <option value="off">Off</option>
+                      <option value="flood">Flood (M8)</option>
+                      <option value="mist">Mist (M7)</option>
+                    </select>
+                  </label>
+                </div>
+
                 <div className="flex items-end gap-1.5">
               <label className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-muted)]">

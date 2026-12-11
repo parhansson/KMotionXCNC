@@ -235,20 +235,34 @@ export class HeidenhainPostProcessor {
     });
 
     let lastEmittedTool: number | undefined;
+    let activeSpindle: number | undefined = spindleSpeed;
+    let activeCoolant: 'off' | 'flood' | 'mist' = 'off';
     let hasMovedXY = false;
     let lastXY: { x: number; y: number } = { x: 0, y: 0 };
 
-    const emitToolCall = (toolNum: number, sourceLine?: number): void => {
+    const emitToolCall = (toolNum: number, sourceLine?: number, rpmOverride?: number): void => {
+      const rpm = rpmOverride ?? activeSpindle;
       const parts: (string | false)[] = [
         'TOOL CALL',
         intFmt.format(toolNum),
         'Z',
-        spindleSpeed !== undefined && `S${intFmt.format(spindleSpeed)}`,
+        rpm !== undefined && rpm > 0 && `S${intFmt.format(rpm)}`,
       ];
       writer.writeBlock(parts, sourceLine);
       if (toolNum > 0) {
         lastEmittedTool = toolNum;
       }
+      if (rpm !== undefined && rpm > 0) {
+        activeSpindle = rpm;
+      }
+    };
+
+    const syncCoolant = (target: 'off' | 'flood' | 'mist' | undefined): void => {
+      if (target === undefined || target === activeCoolant) return;
+      if (target === 'flood') writer.writeLine('M8');
+      else if (target === 'mist') writer.writeLine('M7');
+      else writer.writeLine('M9');
+      activeCoolant = target;
     };
 
     walkIgmDocument(geometryDoc, params, {
@@ -318,6 +332,20 @@ export class HeidenhainPostProcessor {
       },
 
       onLayerStart(event) {
+        if (event.passIndex === 0) {
+          const targetSpindle =
+            event.layer.spindleSpeed !== undefined && event.layer.spindleSpeed > 0
+              ? event.layer.spindleSpeed
+              : spindleSpeed;
+          const layerTool = event.layer.segments.find(
+            (s) => s.toolNumber !== undefined && s.toolNumber > 0,
+          )?.toolNumber;
+          if (targetSpindle !== undefined && targetSpindle !== activeSpindle) {
+            emitToolCall(layerTool ?? lastEmittedTool ?? paramToolNumber ?? 0, undefined, targetSpindle);
+          }
+          syncCoolant(event.layer.coolant);
+        }
+
         if (!isNativeCycleLayer(event.layer)) return;
         if (event.passIndex > 0) return false;
 
@@ -547,6 +575,10 @@ export class HeidenhainPostProcessor {
       },
 
       onClose() {
+        if (activeCoolant !== 'off') {
+          writer.writeLine('M9');
+          activeCoolant = 'off';
+        }
         if (mirrorAxes.length > 0) {
           writer.writeLine('CYCL DEF 8.0 MIRRORING');
           writer.writeLine('CYCL DEF 8.1');
