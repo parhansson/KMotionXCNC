@@ -35,7 +35,7 @@ import {
 } from './contour-lead';
 
 export type Pocket2DStrategy = 'offset' | 'zigzag';
-export type Pocket2DEntry = 'plunge' | 'ramp';
+export type Pocket2DEntry = 'plunge' | 'ramp' | 'helix';
 
 export interface ContourPocketOptions {
   /** Tool diameter in mm. */
@@ -520,7 +520,42 @@ export function generateContourPocket(
     const p0 = pts[0]!;
     rapidToXY(p0.x, p0.y);
 
-    if (entry === 'ramp' && pts.length >= 2) {
+    if (entry === 'helix' && pts.length >= 2) {
+      const helixStartZ = Math.min(retractZ, prevZ + 0.5);
+      if (Math.abs(curPos.z - helixStartZ) > EPS) {
+        out.push(makeLine(curPos, { x: p0.x, y: p0.y, z: helixStartZ }, 'rapid', layerId, undefined, toolNumber));
+        curPos = { x: p0.x, y: p0.y, z: helixStartZ };
+      }
+      // 360-degree helical ramp smoothly descending around the closed pocket loop, then a flat cleanup pass at Z
+      let perim = 0;
+      for (let idx = 0; idx < pts.length; idx++) {
+        const a = pts[idx]!;
+        const b = pts[(idx + 1) % pts.length]!;
+        perim += Math.hypot(b.x - a.x, b.y - a.y);
+      }
+      if (perim > EPS) {
+        let accum = 0;
+        for (let idx = 0; idx < pts.length; idx++) {
+          const a = pts[idx]!;
+          const b = pts[(idx + 1) % pts.length]!;
+          accum += Math.hypot(b.x - a.x, b.y - a.y);
+          const nextZ = helixStartZ + (z - helixStartZ) * (accum / perim);
+          out.push(makeLine(curPos, { x: b.x, y: b.y, z: nextZ }, 'cut', layerId, plungeFeed, toolNumber));
+          curPos = { x: b.x, y: b.y, z: nextZ };
+        }
+      } else {
+        out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, plungeFeed, toolNumber));
+        curPos = { x: p0.x, y: p0.y, z };
+      }
+      // Flat full-depth cleanup loop at target Z
+      for (let idx = 1; idx < pts.length; idx++) {
+        const pt = pts[idx]!;
+        out.push(makeLine(curPos, { x: pt.x, y: pt.y, z }, 'cut', layerId, feed, toolNumber));
+        curPos = { x: pt.x, y: pt.y, z };
+      }
+      out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, feed, toolNumber));
+      curPos = { x: p0.x, y: p0.y, z };
+    } else if (entry === 'ramp' && pts.length >= 2) {
       const rampStartZ = Math.min(retractZ, prevZ + 0.5);
       if (Math.abs(curPos.z - rampStartZ) > EPS) {
         out.push(makeLine(curPos, { x: p0.x, y: p0.y, z: rampStartZ }, 'rapid', layerId, undefined, toolNumber));
@@ -1231,6 +1266,41 @@ function applyContourLayerOp(
   if (!Number.isFinite(toolD) || toolD <= 0) {
     warnings.push(`[${layer.name || layer.id}] Tool diameter > 0 mm is required for CAM contour offset.`);
     return finalize(layer.segments, 'none', sideSign);
+  }
+
+  // Optional roughing + full-depth finish pass when finishAllowance > 0
+  const finishAllowance = contour.finishAllowance ?? 0;
+  if (Number.isFinite(finishAllowance) && finishAllowance > 1e-4) {
+    const { finishAllowance: _drop, ...baseContour } = contour;
+    const roughRes = applyContourLayerOp(
+      layer,
+      { ...baseContour, toolDiameter: toolD + 2 * finishAllowance },
+      jobDefaults,
+      initialPos,
+    );
+    const roughLast = roughRes.layer.segments[roughRes.layer.segments.length - 1];
+    const finishInitialPos = roughLast
+      ? {
+          x: roughLast.end.x,
+          y: roughLast.end.y,
+          z: roughRes.executable ? roughLast.end.z : (jobDefaults?.safeZ ?? 5),
+        }
+      : initialPos;
+    const finishRes = applyContourLayerOp(
+      layer,
+      { ...baseContour, toolDiameter: toolD, passCount: 1 },
+      jobDefaults,
+      finishInitialPos,
+    );
+    return {
+      layer: {
+        ...roughRes.layer,
+        segments: [...roughRes.layer.segments, ...finishRes.layer.segments],
+      },
+      warnings: [...roughRes.warnings, ...finishRes.warnings],
+      executable: roughRes.executable || finishRes.executable,
+      previews: [...roughRes.previews, ...finishRes.previews],
+    };
   }
 
   const delta = cutSide === 'outside' ? toolD / 2 : -toolD / 2;

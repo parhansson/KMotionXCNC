@@ -73,6 +73,8 @@ export interface CamOperationContourParams {
     widthMm: number;
     heightMm: number;
   };
+  /** Optional wall finishing allowance in mm (CAM offset mode: roughs leaving allowance, then full-depth finish pass). */
+  finishAllowance?: number;
 }
 
 export interface CamOperationPocketParams {
@@ -85,7 +87,7 @@ export interface CamOperationPocketParams {
   stepDown?: number;
   stepOverPct?: number;
   finishAllowance?: number;
-  entry?: 'plunge' | 'ramp';
+  entry?: 'plunge' | 'ramp' | 'helix';
   clockwise?: boolean;
   feed?: number;
   plungeFeed?: number;

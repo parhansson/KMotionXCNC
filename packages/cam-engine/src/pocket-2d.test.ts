@@ -1247,4 +1247,54 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       expect(Math.hypot(t.end.x - t.start.x, t.end.y - t.start.y)).toBeCloseTo(6, 2);
     }
   });
+
+  it('supports helical ramp entry on Pocket and rough + finish pass (finishAllowance) on Contour', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'box',
+      name: 'Box',
+      visible: true,
+      segments: makeRectSegments(0, 0, 40, 30, 'box'),
+    });
+
+    // 1. Helical ramp pocket entry produces continuous 3D descending cuts followed by flat cleanup
+    const helixRes = generateContourPocket(
+      doc.layers[0]!.segments,
+      { toolDiameter: 6, depth: 3, stepDown: 3, retractZ: 5, entry: 'helix' },
+      'op-helix',
+    );
+    const rampingSegs = helixRes.segments.filter(
+      (s) => s.kind === 'cut' && s.end.z < s.start.z - 1e-4 && Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y) > 1e-4,
+    );
+    expect(rampingSegs.length).toBeGreaterThanOrEqual(4);
+
+    // 2. Contour finishAllowance=0.5 with Ø6 outside offset -> roughs at +3.5 (maxX=43.5), then finishes at +3.0 (maxX=43.0)
+    const finRes = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-fin',
+          name: 'Finish Contour',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'box' },
+          contour: {
+            cutSide: 'outside',
+            compMode: 'cam',
+            toolDiameter: 6,
+            topZ: 0,
+            cutZ: -4,
+            passCount: 2,
+            finishAllowance: 0.5,
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+    const cutXs = finRes.document.layers[0]!.segments
+      .filter((s) => s.kind === 'cut' && Math.abs(s.end.z - -4) < 1e-3)
+      .map((s) => s.end.x);
+    expect(Math.max(...cutXs)).toBeCloseTo(43.5, 2);
+    expect(cutXs.some((x) => Math.abs(x - 43.0) < 0.05)).toBe(true);
+  });
 });

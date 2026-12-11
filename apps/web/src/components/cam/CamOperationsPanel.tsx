@@ -1043,6 +1043,32 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             </label>
                           )}
 
+                          {/* Finish Pass Allowance (CAM outside/inside offset) */}
+                          {(c.cutSide === 'outside' || c.cutSide === 'inside') &&
+                            (c.compMode ?? 'cam') === 'cam' && (
+                              <label className="flex flex-col gap-0.5">
+                                <span className="text-[var(--text-muted)]">Finish Pass (mm)</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={0.05}
+                                  placeholder="0 (off)"
+                                  value={c.finishAllowance ?? ''}
+                                  onChange={(e) => {
+                                    const v =
+                                      e.target.value === ''
+                                        ? undefined
+                                        : Math.max(0, Number(e.target.value) || 0);
+                                    onUpdateOperation(op.id, (cur) => ({
+                                      ...cur,
+                                      contour: { ...c, finishAllowance: v },
+                                    }));
+                                  }}
+                                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                                />
+                              </label>
+                            )}
+
                           {/* Holding Tabs (Bridges) */}
                           <div className="col-span-2 grid grid-cols-3 gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
                             <label className="flex flex-col gap-0.5">
@@ -1253,13 +1279,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     onChange={(e) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, entry: e.target.value as 'plunge' | 'ramp' },
+                        pocket: { ...p, entry: e.target.value as 'plunge' | 'ramp' | 'helix' },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
                   >
                     <option value="plunge">Plunge</option>
                     <option value="ramp">Ramp</option>
+                    <option value="helix">Helical Ramp</option>
                   </select>
                 </label>
 
