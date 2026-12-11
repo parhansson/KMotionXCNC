@@ -67,6 +67,12 @@ export interface CamOperationContourParams {
   startHint?: { x: number; y: number };
   /** Optional manual pre-positioning point P_pre in XY. */
   approachPoint?: { x: number; y: number };
+  /** Optional holding tabs (bridges) raised above `cutZ` on deep/final passes. */
+  tabs?: {
+    count: number;
+    widthMm: number;
+    heightMm: number;
+  };
 }
 
 export interface CamOperationPocketParams {

@@ -1043,6 +1043,88 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             </label>
                           )}
 
+                          {/* Holding Tabs (Bridges) */}
+                          <div className="col-span-2 grid grid-cols-3 gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+                            <label className="flex flex-col gap-0.5">
+                              <span className="text-[var(--text-muted)]">Tabs (count)</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={24}
+                                step={1}
+                                value={c.tabs?.count ?? 0}
+                                onChange={(e) => {
+                                  const count = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                  onUpdateOperation(op.id, (cur) => ({
+                                    ...cur,
+                                    contour: {
+                                      ...c,
+                                      tabs:
+                                        count > 0
+                                          ? {
+                                              count,
+                                              widthMm: c.tabs?.widthMm ?? 4,
+                                              heightMm: c.tabs?.heightMm ?? 1.5,
+                                            }
+                                          : undefined,
+                                    },
+                                  }));
+                                }}
+                                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                              />
+                            </label>
+                            {(c.tabs?.count ?? 0) > 0 && (
+                              <>
+                                <label className="flex flex-col gap-0.5">
+                                  <span className="text-[var(--text-muted)]">Tab W (mm)</span>
+                                  <input
+                                    type="number"
+                                    min={0.5}
+                                    step={0.5}
+                                    value={c.tabs?.widthMm ?? 4}
+                                    onChange={(e) =>
+                                      onUpdateOperation(op.id, (cur) => ({
+                                        ...cur,
+                                        contour: {
+                                          ...c,
+                                          tabs: {
+                                            count: c.tabs?.count ?? 2,
+                                            widthMm: Math.max(0.5, Number(e.target.value) || 4),
+                                            heightMm: c.tabs?.heightMm ?? 1.5,
+                                          },
+                                        },
+                                      }))
+                                    }
+                                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                                  />
+                                </label>
+                                <label className="flex flex-col gap-0.5">
+                                  <span className="text-[var(--text-muted)]">Tab H (mm)</span>
+                                  <input
+                                    type="number"
+                                    min={0.2}
+                                    step={0.25}
+                                    value={c.tabs?.heightMm ?? 1.5}
+                                    onChange={(e) =>
+                                      onUpdateOperation(op.id, (cur) => ({
+                                        ...cur,
+                                        contour: {
+                                          ...c,
+                                          tabs: {
+                                            count: c.tabs?.count ?? 2,
+                                            widthMm: c.tabs?.widthMm ?? 4,
+                                            heightMm: Math.max(0.2, Number(e.target.value) || 1.5),
+                                          },
+                                        },
+                                      }))
+                                    }
+                                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                                  />
+                                </label>
+                              </>
+                            )}
+                          </div>
+
                           {/* Interactive Start & Approach Point picking in 2D Target Picker */}
                           {onStartCamPick && (
                             <div className="col-span-2 flex flex-wrap items-center gap-1 pt-0.5">

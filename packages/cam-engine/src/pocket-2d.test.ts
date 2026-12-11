@@ -1202,4 +1202,49 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     expect(cutSegs.map((s) => s.end.z)).toEqual([-2, -4, -6]);
     expect(cutSegs.every((s) => s.end.x === 20 && s.end.y === 20)).toBe(true);
   });
+
+  it('generates holding tabs (bridges) on deep Contour passes while leaving shallow passes untouched', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'frame',
+      name: 'Frame',
+      visible: true,
+      segments: makeRectSegments(0, 0, 60, 40, 'frame'),
+    });
+
+    const res = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-tabbed',
+          name: 'Tabbed Contour',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'frame' },
+          contour: {
+            cutSide: 'on',
+            topZ: 0,
+            cutZ: -4,
+            passCount: 2, // Pass 1 at Z=-2 (above tabTopZ=-2.5), Pass 2 at Z=-4 (below tabTopZ=-2.5)
+            tabs: { count: 2, widthMm: 6, heightMm: 1.5 },
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const segs = res.document.layers[0]!.segments;
+    // Horizontal cuts at tabTopZ = -4 + 1.5 = -2.5 (exactly 2 tabs on the Z=-4 pass)
+    const tabTopCuts = segs.filter(
+      (s) =>
+        s.kind === 'cut' &&
+        Math.abs(s.start.z - -2.5) < 1e-4 &&
+        Math.abs(s.end.z - -2.5) < 1e-4 &&
+        Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y) > 1,
+    );
+    expect(tabTopCuts).toHaveLength(2);
+    for (const t of tabTopCuts) {
+      expect(Math.hypot(t.end.x - t.start.x, t.end.y - t.start.y)).toBeCloseTo(6, 2);
+    }
+  });
 });

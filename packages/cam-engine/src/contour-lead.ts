@@ -570,8 +570,156 @@ export function shouldCompileContour3D(contour: CamOperationContourParams): bool
     contour.retractZ !== undefined ||
     contour.clearanceZ !== undefined ||
     contour.startHint !== undefined ||
-    contour.approachPoint !== undefined
+    contour.approachPoint !== undefined ||
+    (contour.tabs !== undefined && contour.tabs.count > 0)
   );
+}
+
+/**
+ * Applies evenly spaced holding tabs (bridges) to a single contour pass when `passZ < tabTopZ`.
+ * Splits straight line segments intersecting tab intervals with vertical lift -> tab cut -> vertical plunge.
+ */
+function applyHoldingTabsToPass(
+  segs: readonly IgmSegment[],
+  passZ: number,
+  tabTopZ: number,
+  tabCount: number,
+  tabWidthMm: number,
+  layerId: string,
+  activeComp: RadiusCompMode,
+  cutFeed: number,
+  plungeFeed: number,
+  toolNumber?: number,
+): IgmSegment[] {
+  const stamped = segs.map((s) =>
+    stampContourSegAtZ(s, passZ, layerId, activeComp, cutFeed, toolNumber),
+  );
+  if (tabCount <= 0 || tabWidthMm <= 0.1 || passZ >= tabTopZ - EPS) {
+    return stamped;
+  }
+
+  const segLengths = stamped.map((s) =>
+    s.type === 'line'
+      ? Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y)
+      : s.type === 'arc'
+        ? Math.abs(getArcGeometry(s).sweepAngle) * getArcGeometry(s).radius
+        : 0,
+  );
+  const totalLen = segLengths.reduce((acc, l) => acc + l, 0);
+  if (totalLen <= tabWidthMm * 1.5) return stamped;
+
+  const spacing = totalLen / tabCount;
+  const halfW = Math.min(tabWidthMm / 2, spacing * 0.35);
+  const intervals: Array<[number, number]> = [];
+  for (let i = 0; i < tabCount; i++) {
+    const center = (i + 0.5) * spacing;
+    intervals.push([Math.max(0.05, center - halfW), Math.min(totalLen - 0.05, center + halfW)]);
+  }
+
+  const result: IgmSegment[] = [];
+  let accum = 0;
+  for (let i = 0; i < stamped.length; i++) {
+    const seg = stamped[i]!;
+    const len = segLengths[i]!;
+    const s0 = accum;
+    const s1 = accum + len;
+    accum = s1;
+
+    if (seg.type !== 'line' || len <= EPS) {
+      result.push(seg);
+      continue;
+    }
+
+    // Collect clipped tab intervals overlapping [s0, s1]
+    const localTabs: Array<[number, number]> = [];
+    for (const [a, b] of intervals) {
+      const lo = Math.max(s0, a);
+      const hi = Math.min(s1, b);
+      if (hi - lo > 0.05) {
+        localTabs.push([(lo - s0) / len, (hi - s0) / len]);
+      }
+    }
+
+    if (localTabs.length === 0) {
+      result.push(seg);
+      continue;
+    }
+
+    const ptAt = (t: number) => ({
+      x: seg.start.x + (seg.end.x - seg.start.x) * t,
+      y: seg.start.y + (seg.end.y - seg.start.y) * t,
+    });
+
+    let cursorT = 0;
+    for (const [tStart, tEnd] of localTabs) {
+      if (tStart > cursorT + 1e-5) {
+        const a = ptAt(cursorT);
+        const b = ptAt(tStart);
+        result.push(
+          makeMoveLine(
+            { x: a.x, y: a.y, z: passZ },
+            { x: b.x, y: b.y, z: passZ },
+            'cut',
+            layerId,
+            activeComp,
+            cutFeed,
+            toolNumber,
+          ),
+        );
+      }
+      const pEnter = ptAt(tStart);
+      const pLeave = ptAt(tEnd);
+      // Lift over tab -> cut across tab top -> plunge back to passZ
+      result.push(
+        makeMoveLine(
+          { x: pEnter.x, y: pEnter.y, z: passZ },
+          { x: pEnter.x, y: pEnter.y, z: tabTopZ },
+          'cut',
+          layerId,
+          activeComp,
+          cutFeed,
+          toolNumber,
+        ),
+        makeMoveLine(
+          { x: pEnter.x, y: pEnter.y, z: tabTopZ },
+          { x: pLeave.x, y: pLeave.y, z: tabTopZ },
+          'cut',
+          layerId,
+          activeComp,
+          cutFeed,
+          toolNumber,
+        ),
+        makeMoveLine(
+          { x: pLeave.x, y: pLeave.y, z: tabTopZ },
+          { x: pLeave.x, y: pLeave.y, z: passZ },
+          'cut',
+          layerId,
+          activeComp,
+          plungeFeed,
+          toolNumber,
+        ),
+      );
+      cursorT = tEnd;
+    }
+
+    if (cursorT < 1 - 1e-5) {
+      const a = ptAt(cursorT);
+      const b = ptAt(1);
+      result.push(
+        makeMoveLine(
+          { x: a.x, y: a.y, z: passZ },
+          { x: b.x, y: b.y, z: passZ },
+          'cut',
+          layerId,
+          activeComp,
+          cutFeed,
+          toolNumber,
+        ),
+      );
+    }
+  }
+
+  return result;
 }
 
 function makeMoveLine(
@@ -781,6 +929,35 @@ export function buildContour3DToolpath(
       );
     }
     curPos = { ...to };
+  };
+
+  const tabCount = contour.tabs && contour.tabs.count > 0 ? Math.floor(contour.tabs.count) : 0;
+  const tabWidthMm = Math.max(0.5, contour.tabs?.widthMm ?? 4);
+  const tabHeightMm = Math.max(0.2, contour.tabs?.heightMm ?? 1.5);
+  const tabTopZ = Math.min(zStack.topZ, zStack.cutZ + tabHeightMm);
+
+  const emitContourPassAtZ = (segs: readonly IgmSegment[], passZ: number) => {
+    const passSegs =
+      tabCount > 0
+        ? applyHoldingTabsToPass(
+            segs,
+            passZ,
+            tabTopZ,
+            tabCount,
+            tabWidthMm,
+            layerId,
+            activeComp,
+            cutFeed,
+            plungeFeed,
+            toolNumber,
+          )
+        : segs.map((seg) =>
+            stampContourSegAtZ(seg, passZ, layerId, activeComp, cutFeed, toolNumber),
+          );
+    for (const s of passSegs) {
+      out.push(s);
+      curPos = { x: s.end.x, y: s.end.y, z: s.end.z };
+    }
   };
 
   for (let chainIdx = 0; chainIdx < chains.length; chainIdx++) {
@@ -1095,18 +1272,7 @@ export function buildContour3DToolpath(
           );
           curPos = { x: pStart.x, y: pStart.y, z: passZ };
 
-          for (const seg of orderedSegs) {
-            const stamped = stampContourSegAtZ(
-              seg,
-              passZ,
-              layerId,
-              activeComp,
-              cutFeed,
-              toolNumber,
-            );
-            out.push(stamped);
-            curPos = { x: stamped.end.x, y: stamped.end.y, z: passZ };
-          }
+          emitContourPassAtZ(orderedSegs, passZ);
 
           const isLastPass = passIdx === zStack.passDepths.length - 1;
           if (isLastPass && cfg.overlapMm > 0) {
@@ -1190,18 +1356,7 @@ export function buildContour3DToolpath(
           );
           curPos = { x: pStart.x, y: pStart.y, z: passZ };
 
-          for (const seg of orderedSegs) {
-            const stamped = stampContourSegAtZ(
-              seg,
-              passZ,
-              layerId,
-              activeComp,
-              cutFeed,
-              toolNumber,
-            );
-            out.push(stamped);
-            curPos = { x: stamped.end.x, y: stamped.end.y, z: passZ };
-          }
+          emitContourPassAtZ(orderedSegs, passZ);
 
           // Vertical lift to retractZ with compensation still active, then deactivate on XY exit
           out.push(
@@ -1288,18 +1443,7 @@ export function buildContour3DToolpath(
         }
 
         // Contour segments at passZ
-        for (const seg of orderedSegs) {
-          const stamped = stampContourSegAtZ(
-            seg,
-            passZ,
-            layerId,
-            activeComp,
-            cutFeed,
-            toolNumber,
-          );
-          out.push(stamped);
-          curPos = { x: stamped.end.x, y: stamped.end.y, z: passZ };
-        }
+        emitContourPassAtZ(orderedSegs, passZ);
 
         let exitFromPt: Pt2 = { ...pEnd };
         let exitFromTan: Pt2 = { ...tEnd };
