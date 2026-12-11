@@ -41,6 +41,7 @@ import {
   serializeIgmProject,
   type CamOperation,
   type CamOperationTarget,
+  type CamWorkOriginPreset,
   type IgmDocument,
   type IgmParametricShape,
   type IgmProjectFile,
@@ -388,7 +389,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const [selectedOpId, setSelectedOpId] = useState<string | null>(null);
   const [camPickMode, setCamPickMode] = useState<'none' | 'start' | 'approach'>('none');
   const [jobDefaults, setJobDefaults] = useState(DEFAULT_JOB_DEFAULTS);
-  const [translateToOrigin, setTranslateToOrigin] = useState(false);
+  const [workOrigin, setWorkOrigin] = useState<CamWorkOriginPreset>('cad');
+  const translateToOrigin = workOrigin !== 'cad';
+  const setTranslateToOrigin = (enabled: boolean) =>
+    setWorkOrigin(enabled ? 'bottom-left' : 'cad');
   const [joinAdjacent, setJoinAdjacent] = useState(true);
   const [shortestPath, setShortestPath] = useState(true);
   const [camMirrorX, setCamMirrorX] = useState(false);
@@ -439,7 +443,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             setSelectedOpId(null);
           }
           if (project.cam.optimize) {
-            if (project.cam.optimize.translateToOrigin !== undefined) {
+            if (project.cam.optimize.workOrigin) {
+              setWorkOrigin(project.cam.optimize.workOrigin);
+            } else if (project.cam.optimize.translateToOrigin !== undefined) {
               setTranslateToOrigin(project.cam.optimize.translateToOrigin);
             }
             if (project.cam.optimize.joinAdjacent !== undefined) {
@@ -696,7 +702,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       setOperations(Array.isArray(proj.cam.operations) ? proj.cam.operations : []);
       setSelectedOpId(null);
       if (proj.cam.optimize) {
-        if (proj.cam.optimize.translateToOrigin !== undefined) {
+        if (proj.cam.optimize.workOrigin) {
+          setWorkOrigin(proj.cam.optimize.workOrigin);
+        } else if (proj.cam.optimize.translateToOrigin !== undefined) {
           setTranslateToOrigin(proj.cam.optimize.translateToOrigin);
         }
         if (proj.cam.optimize.joinAdjacent !== undefined) {
@@ -978,6 +986,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         toolTable,
         optimize: {
           translateToOrigin,
+          workOrigin,
           joinAdjacent,
           shortestPath,
           mirrorX: camMirrorX,
@@ -992,6 +1001,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       jobDefaults,
       toolTable,
       translateToOrigin,
+      workOrigin,
       joinAdjacent,
       shortestPath,
       camMirrorX,
@@ -1479,15 +1489,26 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                     />
                   </label>
                 </div>
-                <div className="flex flex-wrap gap-2.5 pt-0.5 text-[11px]">
-                  <label className="flex cursor-pointer items-center gap-1">
-                    <input
-                      type="checkbox"
-                      checked={translateToOrigin}
-                      onChange={(e) => setTranslateToOrigin(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    <span>Origin (0,0)</span>
+                <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-[11px]">
+                  <label className="flex items-center gap-1">
+                    <span className="text-[10px] text-[var(--text-muted)]">Origin</span>
+                    <select
+                      value={workOrigin}
+                      onChange={(e) => setWorkOrigin(e.target.value as CamWorkOriginPreset)}
+                      title="Work Coordinate System (WCS X0 Y0) anchor relative to part bounding box"
+                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 text-[10px]"
+                    >
+                      <option value="cad">CAD Origin (keep)</option>
+                      <option value="bottom-left">Bottom-Left (0,0)</option>
+                      <option value="bottom-center">Bottom-Center</option>
+                      <option value="bottom-right">Bottom-Right</option>
+                      <option value="middle-left">Middle-Left</option>
+                      <option value="center">Center</option>
+                      <option value="middle-right">Middle-Right</option>
+                      <option value="top-left">Top-Left</option>
+                      <option value="top-center">Top-Center</option>
+                      <option value="top-right">Top-Right</option>
+                    </select>
                   </label>
                   <label className="flex cursor-pointer items-center gap-1">
                     <input

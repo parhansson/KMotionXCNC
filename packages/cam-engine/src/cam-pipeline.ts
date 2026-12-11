@@ -1,6 +1,7 @@
 import {
   analyzePreflight,
   type CamOperation,
+  type CamWorkOriginPreset,
   type IgmDocument,
   type IgmTool,
   type MachineLimits,
@@ -24,6 +25,7 @@ export interface CamPostProcessorLike {
 
 export interface CamOptimizeSettings {
   translateToOrigin?: boolean;
+  workOrigin?: CamWorkOriginPreset;
   joinAdjacent?: boolean;
   shortestPath?: boolean;
   mirrorX?: boolean;
@@ -73,7 +75,9 @@ export function evaluateCamGeometry(
 
   const camMirrorX = Boolean(optimize.mirrorX);
   const camMirrorY = Boolean(optimize.mirrorY);
-  const translateToOrigin = Boolean(optimize.translateToOrigin);
+  const workOrigin: CamWorkOriginPreset =
+    optimize.workOrigin ?? (optimize.translateToOrigin ? 'bottom-left' : 'cad');
+  const translateToOrigin = workOrigin !== 'cad';
   const joinAdjacent = optimize.joinAdjacent ?? true;
   const shortestPath = optimize.shortestPath ?? false;
 
@@ -88,6 +92,7 @@ export function evaluateCamGeometry(
       scale: 1,
       mirrorX: applyCamMirrorX,
       mirrorY: applyCamMirrorY,
+      workOrigin,
       translateToOrigin,
       removeSingularities: true,
       joinAdjacent: false,
@@ -102,6 +107,7 @@ export function evaluateCamGeometry(
       scale: 1,
       mirrorX: applyCamMirrorX,
       mirrorY: applyCamMirrorY,
+      workOrigin,
       translateToOrigin,
       removeSingularities: true,
       joinAdjacent,
@@ -121,6 +127,7 @@ export function evaluateCamGeometry(
     scale: 1,
     mirrorX: applyCamMirrorX,
     mirrorY: applyCamMirrorY,
+    workOrigin,
     translateToOrigin,
     removeSingularities: true,
     joinAdjacent: false,

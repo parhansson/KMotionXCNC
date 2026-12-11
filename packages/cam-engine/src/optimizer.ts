@@ -1,5 +1,6 @@
 import {
   type ArcSegment,
+  type CamWorkOriginPreset,
   type IgmDocument,
   type IgmLayer,
   type IgmSegment,
@@ -31,6 +32,8 @@ export interface OptimizeOptions {
   rotateDeg?: number;
   /** Translate bounding box min to origin (0,0) or per-axis. */
   translateToOrigin?: boolean | { x?: boolean; y?: boolean; z?: boolean };
+  /** 9-point Work Coordinate Origin anchor (takes precedence over boolean `translateToOrigin`). */
+  workOrigin?: CamWorkOriginPreset;
   /** Explicit translation offset in mm (applied after translateToOrigin). */
   offset?: { x?: number; y?: number; z?: number };
   /** Remove zero-length / degenerate segments (default: false). */
@@ -450,7 +453,24 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
   let dy = options.offset?.y ?? 0;
   let dz = options.offset?.z ?? 0;
 
-  if (options.translateToOrigin) {
+  if (options.workOrigin && options.workOrigin !== 'cad') {
+    const preBounds = computeBounds(layers);
+    if (!preBounds.empty) {
+      const origin = options.workOrigin;
+      const refX = origin.includes('left')
+        ? preBounds.min.x
+        : origin.includes('right')
+          ? preBounds.max.x
+          : (preBounds.min.x + preBounds.max.x) / 2;
+      const refY = origin.includes('bottom')
+        ? preBounds.min.y
+        : origin.includes('top')
+          ? preBounds.max.y
+          : (preBounds.min.y + preBounds.max.y) / 2;
+      dx -= refX;
+      dy -= refY;
+    }
+  } else if (options.translateToOrigin) {
     const preBounds = computeBounds(layers);
     if (!preBounds.empty) {
       const toX =

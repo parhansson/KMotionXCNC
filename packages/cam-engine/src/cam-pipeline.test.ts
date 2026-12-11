@@ -158,4 +158,42 @@ describe('headless CAM pipeline & operation helpers', () => {
     expect(res.optimizedIgm.layers).toHaveLength(1);
     expect(res.preflight.ok).toBe(true);
   });
+
+  it('supports 9-point Work Origin (WCS) presets in evaluateCamGeometry', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'box',
+      name: 'Box',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 20, y: 10, z: 0 }, end: { x: 60, y: 10, z: 0 }, layer: 'box' },
+        { type: 'line', kind: 'geometry', start: { x: 60, y: 10, z: 0 }, end: { x: 60, y: 30, z: 0 }, layer: 'box' },
+      ],
+    });
+
+    const mockPost = { id: 'mill', dialect: 'rs274', generate: () => 'G21\nM2' };
+    const defaults = { safeZ: 5, cutZ: -1, passCount: 1, feedRate: 400, plungeFeedRate: 120, spindleSpeed: 0 };
+
+    const centerRes = evaluateCamPipeline({
+      workingIgm: doc,
+      operations: [],
+      jobDefaults: defaults,
+      optimize: { workOrigin: 'center' },
+      postProcessor: mockPost,
+    });
+    expect(centerRes.optimizedIgm.bounds.min.x).toBeCloseTo(-20, 4);
+    expect(centerRes.optimizedIgm.bounds.max.x).toBeCloseTo(20, 4);
+    expect(centerRes.optimizedIgm.bounds.min.y).toBeCloseTo(-10, 4);
+    expect(centerRes.optimizedIgm.bounds.max.y).toBeCloseTo(10, 4);
+
+    const topRightRes = evaluateCamPipeline({
+      workingIgm: doc,
+      operations: [],
+      jobDefaults: defaults,
+      optimize: { workOrigin: 'top-right' },
+      postProcessor: mockPost,
+    });
+    expect(topRightRes.optimizedIgm.bounds.max.x).toBeCloseTo(0, 4);
+    expect(topRightRes.optimizedIgm.bounds.max.y).toBeCloseTo(0, 4);
+  });
 });

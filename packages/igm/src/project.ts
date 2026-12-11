@@ -157,6 +157,18 @@ export interface IgmProjectJobDefaults {
   spindleSpeed?: number;
 }
 
+export type CamWorkOriginPreset =
+  | 'cad'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right'
+  | 'middle-left'
+  | 'center'
+  | 'middle-right'
+  | 'top-left'
+  | 'top-center'
+  | 'top-right';
+
 export interface IgmProjectCamSettings {
   selectedPostId?: string;
   jobDefaults?: IgmProjectJobDefaults;
@@ -167,6 +179,8 @@ export interface IgmProjectCamSettings {
   optimize?: {
     scale?: number;
     translateToOrigin?: boolean;
+    /** 9-point Work Coordinate Origin preset (`'cad'` keeps CAD coordinates unchanged). */
+    workOrigin?: CamWorkOriginPreset;
     joinAdjacent?: boolean;
     shortestPath?: boolean;
     mirrorX?: boolean;
