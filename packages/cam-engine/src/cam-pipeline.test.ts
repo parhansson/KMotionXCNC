@@ -3,7 +3,9 @@ import { createEmptyDocument, type CamOperation, type IgmTool } from '@kmxcnc/ig
 import {
   createCamOperation,
   duplicateCamOperation,
+  estimateOperationTimes,
   evaluateCamPipeline,
+  extractCamOrderOverlay,
   mergeToolTables,
   moveCamOperation,
   updateCamOperationTarget,
@@ -195,5 +197,38 @@ describe('headless CAM pipeline & operation helpers', () => {
     });
     expect(topRightRes.optimizedIgm.bounds.max.x).toBeCloseTo(0, 4);
     expect(topRightRes.optimizedIgm.bounds.max.y).toBeCloseTo(0, 4);
+  });
+
+  it('estimates per-operation runtime and extracts 2D CAM execution-order overlay', () => {
+    const doc = createEmptyDocument(true);
+    doc.layers.push(
+      {
+        id: 'op-1',
+        name: 'First',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'cut', start: { x: 0, y: 0, z: -2 }, end: { x: 60, y: 0, z: -2 }, feedRate: 600, layer: 'op-1' },
+        ],
+      },
+      {
+        id: 'op-2',
+        name: 'Second',
+        visible: true,
+        segments: [
+          { type: 'line', kind: 'cut', start: { x: 100, y: 50, z: -2 }, end: { x: 160, y: 50, z: -2 }, feedRate: 600, layer: 'op-2' },
+        ],
+      },
+    );
+
+    const times = estimateOperationTimes(doc, 600);
+    expect(times.byOpId['op-1']).toBeCloseTo(6, 4);
+    expect(times.byOpId['op-2']).toBeCloseTo(6, 4);
+    expect(times.totalSec).toBeCloseTo(12, 4);
+
+    const overlay = extractCamOrderOverlay(doc);
+    expect(overlay.markers).toHaveLength(2);
+    expect(overlay.markers[0]).toMatchObject({ opId: 'op-1', index: 1, x: 0, y: 0 });
+    expect(overlay.markers[1]).toMatchObject({ opId: 'op-2', index: 2, x: 100, y: 50 });
+    expect(overlay.transfers).toEqual([{ fromX: 60, fromY: 0, toX: 100, toY: 50 }]);
   });
 });

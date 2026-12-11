@@ -18,8 +18,10 @@ import {
   DEFAULT_MILL_PRESETS,
   defaultPostProcessorRegistry,
   duplicateCamOperation,
+  estimateOperationTimes,
   evaluateCamGeometry,
   evaluateCamPreview,
+  extractCamOrderOverlay,
   formatParametricShapeLabel,
   generateCamCode,
   millCuttingPresetListSchema,
@@ -1095,6 +1097,16 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     ],
   );
 
+  const opTimeEstimate = useMemo(
+    () => estimateOperationTimes(optimizedIgm, jobDefaults.feedRate),
+    [optimizedIgm, jobDefaults.feedRate],
+  );
+
+  const camOrderOverlay = useMemo(
+    () => (operations.length > 0 ? extractCamOrderOverlay(optimizedIgm) : undefined),
+    [optimizedIgm, operations.length],
+  );
+
   const preflight = useMemo(() => {
     if (!previewIgm) return null;
     return analyzePreflight(previewIgm, {
@@ -1558,6 +1570,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 selectedOpId={selectedOpId}
                 selectedSegmentIds={selectedIds}
                 warningsByOpId={warningsByOpId}
+                opTimesSec={opTimeEstimate.byOpId}
+                totalTimeSec={opTimeEstimate.totalSec}
                 toolTable={toolTable}
                 millPresets={millPresets}
                 jobDefaults={jobDefaults}
@@ -1874,6 +1888,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               camLeadPreviews={
                 workspaceMode === 'cam' && selectedOpId ? previewsByOpId[selectedOpId] : undefined
               }
+              camOrderOverlay={workspaceMode === 'cam' ? camOrderOverlay : undefined}
               camPickMode={workspaceMode === 'cam' ? camPickMode : 'none'}
               onCamPickPoint={(mode, pt) => {
                 if (!selectedOpId) return;

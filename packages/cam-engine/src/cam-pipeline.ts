@@ -1,5 +1,6 @@
 import {
   analyzePreflight,
+  computeSegmentLength,
   type CamOperation,
   type CamWorkOriginPreset,
   type IgmDocument,
@@ -489,4 +490,96 @@ export function evaluateCamPipeline(
     ...preview,
     preflight,
   };
+}
+
+export interface OperationTimeEstimate {
+  byOpId: Record<string, number>;
+  totalSec: number;
+}
+
+/**
+ * Estimates machining runtime (in seconds) per compiled CAM operation layer and total.
+ */
+export function estimateOperationTimes(
+  optimizedIgm: IgmDocument,
+  defaultCutFeedMmPerMin = 600,
+  rapidFeedMmPerMin = 3000,
+): OperationTimeEstimate {
+  const byOpId: Record<string, number> = {};
+  let totalSec = 0;
+  const safeCutFeed = defaultCutFeedMmPerMin > 0 ? defaultCutFeedMmPerMin : 600;
+  const safeRapidFeed = rapidFeedMmPerMin > 0 ? rapidFeedMmPerMin : 3000;
+
+  for (const layer of optimizedIgm.layers) {
+    if (!layer.visible || layer.role === 'reference') continue;
+    let sec = 0;
+    for (const seg of layer.segments) {
+      const len = computeSegmentLength(seg);
+      if (len <= 0) continue;
+      if (seg.kind === 'rapid') {
+        sec += (len / safeRapidFeed) * 60;
+      } else {
+        const feed = seg.feedRate && seg.feedRate > 0 ? seg.feedRate : safeCutFeed;
+        sec += (len / feed) * 60;
+      }
+    }
+    byOpId[layer.id] = sec;
+    totalSec += sec;
+  }
+
+  return { byOpId, totalSec };
+}
+
+export interface CamOrderOverlay {
+  markers: Array<{ opId: string; index: number; x: number; y: number; name: string }>;
+  transfers: Array<{ fromX: number; fromY: number; toX: number; toY: number }>;
+}
+
+/**
+ * Extracts 2D CAM execution-order markers (`1`, `2`, `3`, ...) and inter-operation
+ * rapid transfer lines from a compiled `IgmDocument` for 2D canvas visualization.
+ */
+export function extractCamOrderOverlay(optimizedIgm: IgmDocument): CamOrderOverlay {
+  const markers: CamOrderOverlay['markers'] = [];
+  const transfers: CamOrderOverlay['transfers'] = [];
+  let prevEnd: { x: number; y: number } | null = null;
+  let idx = 1;
+
+  for (const layer of optimizedIgm.layers) {
+    if (!layer.visible || layer.role === 'reference' || layer.segments.length === 0) continue;
+    const first = layer.segments[0]!;
+    const last = layer.segments[layer.segments.length - 1]!;
+    // Pick the first cut start if available, otherwise the first segment's end (e.g. Move op)
+    const firstCut = layer.segments.find((s) => s.kind !== 'rapid');
+    const anchor = firstCut ? firstCut.start : last.end;
+
+    markers.push({
+      opId: layer.id,
+      index: idx,
+      x: anchor.x,
+      y: anchor.y,
+      name: layer.name || layer.id,
+    });
+
+    if (prevEnd && Math.hypot(first.start.x - prevEnd.x, first.start.y - prevEnd.y) > 0.1) {
+      transfers.push({
+        fromX: prevEnd.x,
+        fromY: prevEnd.y,
+        toX: first.start.x,
+        toY: first.start.y,
+      });
+    } else if (prevEnd && Math.hypot(anchor.x - prevEnd.x, anchor.y - prevEnd.y) > 0.1) {
+      transfers.push({
+        fromX: prevEnd.x,
+        fromY: prevEnd.y,
+        toX: anchor.x,
+        toY: anchor.y,
+      });
+    }
+
+    prevEnd = { x: last.end.x, y: last.end.y };
+    idx += 1;
+  }
+
+  return { markers, transfers };
 }

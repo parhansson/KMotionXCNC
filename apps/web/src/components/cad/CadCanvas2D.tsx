@@ -59,6 +59,7 @@ import {
 import {
   extractClosedLoops,
   resolveOperationSegments,
+  type CamOrderOverlay,
   type ContourLeadPreview,
 } from '@kmxcnc/cam-engine';
 import type { PluginGenerator } from '@kmxcnc/plugin-sdk';
@@ -88,6 +89,8 @@ export interface CadCanvas2DProps {
   highlightedIds?: ReadonlySet<string>;
   /** Optional CAM contour lead-in/lead-out previews rendered in `mode="cam"`. */
   camLeadPreviews?: readonly ContourLeadPreview[];
+  /** Optional CAM execution-order badges (1, 2, 3...) and rapid transfer lines in CAM 2D mode. */
+  camOrderOverlay?: CamOrderOverlay;
   /** Interactive CAM point-picking mode in `mode="cam"`. */
   camPickMode?: 'none' | 'start' | 'approach';
   /** Called when the user clicks a point in CAM pick mode. */
@@ -201,6 +204,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   operations,
   highlightedIds,
   camLeadPreviews,
+  camOrderOverlay,
   camPickMode = 'none',
   onCamPickPoint,
   onCancelCamPick,
@@ -1893,6 +1897,39 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       ctx.restore();
     }
 
+    // 2.55. CAM Execution Order badges (1, 2, 3...) & dashed rapid transfer lines (CAM mode)
+    if (isCamMode && camOrderOverlay) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.75)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
+      for (const tr of camOrderOverlay.transfers) {
+        const a = worldToScreen({ x: tr.fromX, y: tr.fromY });
+        const b = worldToScreen({ x: tr.toX, y: tr.toY });
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      for (const m of camOrderOverlay.markers) {
+        const sc = worldToScreen({ x: m.x, y: m.y });
+        ctx.beginPath();
+        ctx.arc(sc.x, sc.y, 9, 0, Math.PI * 2);
+        ctx.fillStyle = '#0f172a';
+        ctx.fill();
+        ctx.lineWidth = 1.75;
+        ctx.strokeStyle = '#f59e0b';
+        ctx.stroke();
+        ctx.fillStyle = '#fde68a';
+        ctx.font = 'bold 10px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(m.index), sc.x, sc.y + 0.5);
+      }
+      ctx.restore();
+    }
+
     // 2.6. CAM Contour Lead-In / Lead-Out & Tool-Diameter live overlay (CAM mode)
     if (isCamMode && camLeadPreviews && camLeadPreviews.length > 0) {
       const drawArrowHead = (tip: Point2D, dir: Point2D, color: string) => {
@@ -2021,6 +2058,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     pocketOpLoops,
     highlightedIds,
     camLeadPreviews,
+    camOrderOverlay,
     selectedIds,
     hoveredId,
     dragDelta,

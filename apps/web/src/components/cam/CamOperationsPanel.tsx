@@ -39,6 +39,8 @@ export interface CamOperationsPanelProps {
   selectedOpId: string | null;
   selectedSegmentIds: ReadonlySet<string>;
   warningsByOpId: Record<string, string[]>;
+  opTimesSec?: Record<string, number>;
+  totalTimeSec?: number;
   toolTable: readonly IgmTool[];
   millPresets: readonly MillCuttingPreset[];
   jobDefaults: {
@@ -60,6 +62,14 @@ export interface CamOperationsPanelProps {
   onAssignSelectionAsTarget: (opId: string) => void;
   camPickMode?: 'none' | 'start' | 'approach';
   onStartCamPick?: (mode: 'start' | 'approach') => void;
+}
+
+function formatDurationShort(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return `${Math.max(1, Math.round(sec))}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
 function formatTargetSummary(doc: IgmDocument, target: CamOperationTarget): string {
@@ -84,6 +94,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
   selectedOpId,
   selectedSegmentIds,
   warningsByOpId,
+  opTimesSec,
+  totalTimeSec,
   toolTable,
   millPresets,
   jobDefaults,
@@ -114,6 +126,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
         <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
           <ListOrdered className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
           CAM Operations ({operations.length})
+          {totalTimeSec !== undefined && totalTimeSec > 0 && (
+            <span
+              className="rounded bg-[var(--bg-surface)] px-1 py-0.5 font-mono-tabular text-[9px] font-normal normal-case text-[var(--text-muted)]"
+              title="Estimated total machining time"
+            >
+              ~{formatDurationShort(totalTimeSec)}
+            </span>
+          )}
         </span>
         <div className="flex items-center gap-1">
           <button
@@ -267,6 +287,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 >
                   {depthBadge}
                 </span>
+                {opTimesSec && opTimesSec[op.id] !== undefined && opTimesSec[op.id]! > 0 && (
+                  <span
+                    className="shrink-0 font-mono-tabular text-[9px] text-[var(--text-muted)]"
+                    title="Estimated operation time"
+                  >
+                    {formatDurationShort(opTimesSec[op.id]!)}
+                  </span>
+                )}
 
                 {opWarnings.length > 0 && (
                   <span title={opWarnings.join('\n')} className="shrink-0 text-amber-400">
@@ -913,7 +941,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   />
                 </label>
 
-                {/* Lead-in / Lead-out & Entry Plane */}
+                {/* Advanced: Lead-in / Lead-out, Entry Plane, Finish Pass & Holding Tabs */}
                 {(() => {
                   const isCtrl = (c.cutSide ?? 'on') !== 'on' && (c.compMode ?? 'cam') === 'controller';
                   const effectiveLeadIn: ContourLeadMode =
@@ -922,8 +950,24 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   const effectiveLeadOut: ContourLeadOutMode = c.leadOut?.mode ?? 'same';
                   const toolR = (c.toolDiameter ?? defaultToolDia) / 2;
                   const autoLen = Math.round(Math.max(toolR * 1.25, 2) * 100) / 100;
+                  const hasCustomAdvanced = Boolean(
+                    c.leadIn ||
+                      c.leadOut ||
+                      c.entryPlane ||
+                      c.startHint ||
+                      c.approachPoint ||
+                      (c.tabs && c.tabs.count > 0) ||
+                      (c.finishAllowance && c.finishAllowance > 0),
+                  );
                   return (
-                    <>
+                    <details
+                      open={hasCustomAdvanced || camPickMode !== 'none'}
+                      className="col-span-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)]/60 p-1.5"
+                    >
+                      <summary className="cursor-pointer select-none text-[10px] font-semibold text-[var(--text-secondary)]">
+                        Advanced (Lead-In/Out, Finish Pass, Holding Tabs &amp; Start Point)
+                      </summary>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                       <label className="flex flex-col gap-0.5">
                         <span className="text-[var(--text-muted)]">Lead-In</span>
                         <select
@@ -1217,7 +1261,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                           )}
                         </>
                       )}
-                    </>
+                      </div>
+                    </details>
                   );
                 })()}
               </div>

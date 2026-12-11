@@ -580,17 +580,17 @@ export function shouldCompileContour3D(contour: CamOperationContourParams): bool
  * Splits straight line segments intersecting tab intervals with vertical lift -> tab cut -> vertical plunge.
  */
 function applyHoldingTabsToPass(
-  segs: readonly IgmSegment[],
+  segs: readonly (LineSegment | ArcSegment)[],
   passZ: number,
   tabTopZ: number,
   tabCount: number,
   tabWidthMm: number,
   layerId: string,
   activeComp: RadiusCompMode,
-  cutFeed: number,
-  plungeFeed: number,
+  cutFeed: number | undefined,
+  plungeFeed: number | undefined,
   toolNumber?: number,
-): IgmSegment[] {
+): (LineSegment | ArcSegment)[] {
   const stamped = segs.map((s) =>
     stampContourSegAtZ(s, passZ, layerId, activeComp, cutFeed, toolNumber),
   );
@@ -601,9 +601,7 @@ function applyHoldingTabsToPass(
   const segLengths = stamped.map((s) =>
     s.type === 'line'
       ? Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y)
-      : s.type === 'arc'
-        ? Math.abs(getArcGeometry(s).sweepAngle) * getArcGeometry(s).radius
-        : 0,
+      : Math.abs(getArcGeometry(s).sweep) * getArcGeometry(s).radius,
   );
   const totalLen = segLengths.reduce((acc, l) => acc + l, 0);
   if (totalLen <= tabWidthMm * 1.5) return stamped;
@@ -616,7 +614,7 @@ function applyHoldingTabsToPass(
     intervals.push([Math.max(0.05, center - halfW), Math.min(totalLen - 0.05, center + halfW)]);
   }
 
-  const result: IgmSegment[] = [];
+  const result: (LineSegment | ArcSegment)[] = [];
   let accum = 0;
   for (let i = 0; i < stamped.length; i++) {
     const seg = stamped[i]!;
@@ -936,7 +934,7 @@ export function buildContour3DToolpath(
   const tabHeightMm = Math.max(0.2, contour.tabs?.heightMm ?? 1.5);
   const tabTopZ = Math.min(zStack.topZ, zStack.cutZ + tabHeightMm);
 
-  const emitContourPassAtZ = (segs: readonly IgmSegment[], passZ: number) => {
+  const emitContourPassAtZ = (segs: readonly (LineSegment | ArcSegment)[], passZ: number) => {
     const passSegs =
       tabCount > 0
         ? applyHoldingTabsToPass(
