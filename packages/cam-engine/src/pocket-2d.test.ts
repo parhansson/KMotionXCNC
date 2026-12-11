@@ -1142,4 +1142,64 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     expect(rightSegs[1]!.start.z).toBe(40);
     expect(rightSegs[1]!.end.z).toBe(5);
   });
+
+  it('compiles Drill operations with circle center extraction, diameter filtering, peck retracts, and Safe Transfer preservation', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'holes',
+      name: 'Holes',
+      visible: true,
+      segments: [
+        // Ø6 hole at (20, 20)
+        { type: 'arc', kind: 'geometry', start: { x: 23, y: 20, z: 0 }, end: { x: 23, y: 20, z: 0 }, center: { x: 20, y: 20 }, clockwise: false, plane: 'XY', layer: 'holes' },
+        // Ø12 hole at (80, 20)
+        { type: 'arc', kind: 'geometry', start: { x: 86, y: 20, z: 0 }, end: { x: 86, y: 20, z: 0 }, center: { x: 80, y: 20 }, clockwise: false, plane: 'XY', layer: 'holes' },
+      ],
+    });
+
+    const res = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-transfer',
+          name: 'Safe Transfer',
+          enabled: true,
+          kind: 'move',
+          target: { type: 'segments', segmentIds: [] },
+          move: { waypoints: [{ z: 35, rapid: true }] },
+        },
+        {
+          id: 'op-drill',
+          name: 'Drill Ø6',
+          enabled: true,
+          kind: 'drill',
+          target: { type: 'layer', layerId: 'holes' },
+          drill: {
+            toolDiameter: 6,
+            depth: 6,
+            retractZ: 5,
+            cycle: 'peck',
+            peckDepth: 2,
+            plungeFeed: 100,
+            minHoleDiameter: 5,
+            maxHoleDiameter: 7,
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 100 },
+    );
+
+    expect(res.warnings).toHaveLength(0);
+    const drillSegs = res.document.layers[1]!.segments;
+    // First move travels horizontally at Safe Transfer Z=35 to hole (20, 20)
+    expect(drillSegs[0]!.kind).toBe('rapid');
+    expect(drillSegs[0]!.start.z).toBe(35);
+    expect(drillSegs[0]!.end).toMatchObject({ x: 20, y: 20, z: 35 });
+    // Second move drops vertically to retractZ=5
+    expect(drillSegs[1]!.end).toMatchObject({ x: 20, y: 20, z: 5 });
+    // 3 pecks (Z=-2, -4, -6) for only the Ø6 hole (Ø12 filtered out)
+    const cutSegs = drillSegs.filter((s) => s.kind === 'cut');
+    expect(cutSegs.map((s) => s.end.z)).toEqual([-2, -4, -6]);
+    expect(cutSegs.every((s) => s.end.x === 20 && s.end.y === 20)).toBe(true);
+  });
 });

@@ -291,7 +291,12 @@ export function evaluateCamPreview(
     const enabledDias = new Set<number>();
     for (const op of operations) {
       if (!op.enabled || op.kind === 'move') continue;
-      const d = op.kind === 'pocket' ? op.pocket?.toolDiameter : op.contour?.toolDiameter;
+      const d =
+        op.kind === 'pocket'
+          ? op.pocket?.toolDiameter
+          : op.kind === 'drill'
+            ? op.drill?.toolDiameter
+            : op.contour?.toolDiameter;
       if (d !== undefined && Number.isFinite(d) && d > 0) enabledDias.add(d);
     }
     if (enabledDias.size === 1) {

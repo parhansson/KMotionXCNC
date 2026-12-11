@@ -99,6 +99,29 @@ export interface CamOperationMoveParams {
   waypoints: CamMoveWaypoint[];
 }
 
+export interface CamOperationDrillParams {
+  toolNumber?: number;
+  toolDiameter?: number;
+  /** Top surface Z in mm (default: 0). */
+  surfaceZ?: number;
+  /** Positive total drill depth below surfaceZ in mm (e.g. 8 drills down to surfaceZ - 8). */
+  depth: number;
+  /** Safe retract Z in mm (default: jobDefaults.safeZ ?? 5). */
+  retractZ?: number;
+  /** 'simple' = single plunge, 'peck' = chip-breaking peck drill (default: 'peck'). */
+  cycle?: 'simple' | 'peck';
+  /** Max depth per peck in mm when cycle === 'peck' (default: 2). */
+  peckDepth?: number;
+  /** Optional dwell at bottom in seconds (default: 0). */
+  dwellSec?: number;
+  /** Plunge feed rate in mm/min (default: jobDefaults.plungeFeedRate ?? 120). */
+  plungeFeed?: number;
+  /** Optional minimum hole diameter filter in mm. */
+  minHoleDiameter?: number;
+  /** Optional maximum hole diameter filter in mm. */
+  maxHoleDiameter?: number;
+}
+
 export type CamOperationKind = 'contour' | 'pocket' | 'drill' | 'move';
 
 export interface CamOperation {
@@ -110,6 +133,7 @@ export interface CamOperation {
   presetId?: string;
   contour?: CamOperationContourParams;
   pocket?: CamOperationPocketParams;
+  drill?: CamOperationDrillParams;
   move?: CamOperationMoveParams;
 }
 

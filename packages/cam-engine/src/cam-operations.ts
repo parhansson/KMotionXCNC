@@ -41,7 +41,7 @@ export function resolveTargetElevationZ(
 
 export interface CreateCamOperationOptions {
   id: string;
-  kind: 'pocket' | 'contour' | 'move';
+  kind: 'pocket' | 'contour' | 'drill' | 'move';
   target: CamOperationTarget;
   label: string;
   doc: IgmDocument;
@@ -81,6 +81,28 @@ export function createCamOperation(options: CreateCamOperationOptions): CamOpera
       pocket: {
         ...defaultPocketConfig,
         ...(elevationZ !== undefined ? { surfaceZ: elevationZ } : {}),
+      },
+    };
+  }
+
+  if (kind === 'drill') {
+    return {
+      id,
+      name: `${label} Drill`,
+      enabled: true,
+      kind: 'drill',
+      target,
+      drill: {
+        toolDiameter: defaultPocketConfig.toolDiameter,
+        ...(defaultPocketConfig.toolNumber !== undefined
+          ? { toolNumber: defaultPocketConfig.toolNumber }
+          : {}),
+        ...(elevationZ !== undefined ? { surfaceZ: elevationZ } : {}),
+        depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
+        retractZ: jobDefaults.safeZ,
+        cycle: 'peck',
+        peckDepth: 2,
+        plungeFeed: jobDefaults.plungeFeedRate,
       },
     };
   }
@@ -139,6 +161,7 @@ export function duplicateCamOperation(
     name: `${orig.name} Copy`,
     ...(orig.pocket ? { pocket: { ...orig.pocket } } : {}),
     ...(orig.contour ? { contour: { ...orig.contour } } : {}),
+    ...(orig.drill ? { drill: { ...orig.drill } } : {}),
     ...(orig.move
       ? { move: { waypoints: orig.move.waypoints.map((wp) => ({ ...wp })) } }
       : {}),

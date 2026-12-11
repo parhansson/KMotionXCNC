@@ -852,7 +852,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     };
   };
 
-  const handleAddOperation = (kind: 'pocket' | 'contour' | 'move') => {
+  const handleAddOperation = (kind: 'pocket' | 'contour' | 'drill' | 'move') => {
     const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const { target, label } =
       kind === 'move'
@@ -873,7 +873,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       const safeLiftZ = newOp.move?.waypoints[0]?.z ?? Math.max(jobDefaults.safeZ, 15);
       flashNotice(`Added Move / Safe Transfer operation (Z+${safeLiftZ})`);
     } else {
-      flashNotice(`Added ${kind === 'pocket' ? 'Pocket' : 'Contour'} operation for ${label}`);
+      const kindLabel =
+        kind === 'pocket' ? 'Pocket' : kind === 'drill' ? 'Drill' : 'Contour';
+      flashNotice(`Added ${kindLabel} operation for ${label}`);
     }
   };
 

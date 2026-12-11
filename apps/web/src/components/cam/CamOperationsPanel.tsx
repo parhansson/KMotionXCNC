@@ -24,6 +24,7 @@ import type {
 } from '@kmxcnc/igm';
 import {
   chainContourSegments,
+  extractDrillCenters,
   resolveOperationSegments,
   updateCamOperationTarget,
   type ContourCompMode,
@@ -47,7 +48,7 @@ export interface CamOperationsPanelProps {
     plungeFeedRate: number;
   };
   onSelectOp: (opId: string | null) => void;
-  onAddOperation: (kind: 'pocket' | 'contour' | 'move') => void;
+  onAddOperation: (kind: 'pocket' | 'contour' | 'drill' | 'move') => void;
   onUpdateOperation: (opId: string, updater: (op: CamOperation) => CamOperation) => void;
   onMoveOperation: (opId: string, direction: 'up' | 'down') => void;
   onDuplicateOperation: (opId: string) => void;
@@ -134,6 +135,15 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => onAddOperation('drill')}
+            title="Add Drill / Peck Drill operation on circular holes"
+            className="btn-workshop !min-h-6 !px-1.5 !text-[10px] !border-violet-500/40 !text-violet-300"
+          >
+            <Plus className="h-3 w-3" />
+            Drill
+          </button>
+          <button
+            type="button"
             onClick={() => onAddOperation('move')}
             title="Add explicit Move / Safe Transfer operation (waypoints across Z planes / around fixtures)"
             className="btn-workshop !min-h-6 !px-1.5 !text-[10px] !border-emerald-500/40 !text-emerald-300"
@@ -156,24 +166,30 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             const toolNum =
               op.kind === 'pocket'
                 ? op.pocket?.toolNumber
-                : op.kind === 'contour'
-                  ? op.contour?.toolNumber
-                  : undefined;
+                : op.kind === 'drill'
+                  ? op.drill?.toolNumber
+                  : op.kind === 'contour'
+                    ? op.contour?.toolNumber
+                    : undefined;
             const toolDia =
               op.kind === 'pocket'
                 ? op.pocket?.toolDiameter
-                : op.kind === 'contour'
-                  ? op.contour?.toolDiameter
-                  : undefined;
+                : op.kind === 'drill'
+                  ? op.drill?.toolDiameter
+                  : op.kind === 'contour'
+                    ? op.contour?.toolDiameter
+                    : undefined;
             const movePts = op.move?.waypoints ?? [];
             const depthBadge =
               op.kind === 'move'
                 ? `${movePts.length}pt`
                 : op.kind === 'pocket'
                   ? `Z-${op.pocket?.depth ?? 4}`
-                  : op.contour?.cutZ !== undefined
-                    ? `Z${op.contour.cutZ}`
-                    : `Z${jobDefaults.cutZ}`;
+                  : op.kind === 'drill'
+                    ? `Z-${op.drill?.depth ?? 6}`
+                    : op.contour?.cutZ !== undefined
+                      ? `Z${op.contour.cutZ}`
+                      : `Z${jobDefaults.cutZ}`;
 
             return (
               <div
@@ -212,12 +228,20 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     className={`shrink-0 rounded px-1 py-0.5 font-mono-tabular text-[9px] font-bold uppercase ${
                       op.kind === 'pocket'
                         ? 'bg-cyan-500/20 text-cyan-300'
-                        : op.kind === 'move'
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-amber-500/20 text-amber-300'
+                        : op.kind === 'drill'
+                          ? 'bg-violet-500/20 text-violet-300'
+                          : op.kind === 'move'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-300'
                     }`}
                   >
-                    {op.kind === 'pocket' ? 'PKT' : op.kind === 'move' ? 'MOV' : 'CNT'}
+                    {op.kind === 'pocket'
+                      ? 'PKT'
+                      : op.kind === 'drill'
+                        ? 'DRL'
+                        : op.kind === 'move'
+                          ? 'MOV'
+                          : 'CNT'}
                   </span>
                   <span
                     className={`min-w-0 flex-1 truncate ${
@@ -344,6 +368,19 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                       kind: nextKind,
                       ...(nextKind === 'pocket' && !cur.pocket ? { pocket: p } : {}),
                       ...(nextKind === 'contour' && !cur.contour ? { contour: c } : {}),
+                      ...(nextKind === 'drill' && !cur.drill
+                        ? {
+                            drill: {
+                              toolDiameter: defaultToolDia,
+                              toolNumber: toolTable[0]?.number,
+                              depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
+                              retractZ: jobDefaults.safeZ,
+                              cycle: 'peck',
+                              peckDepth: 2,
+                              plungeFeed: jobDefaults.plungeFeedRate,
+                            },
+                          }
+                        : {}),
                       ...(nextKind === 'move' && !cur.move
                         ? { move: { waypoints: [{ z: Math.max(jobDefaults.safeZ, 15), rapid: true }] } }
                         : {}),
@@ -353,6 +390,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 >
                   <option value="pocket">Pocket</option>
                   <option value="contour">Contour</option>
+                  <option value="drill">Drill</option>
                   <option value="move">Move / Transfer</option>
                 </select>
               </label>
@@ -1237,6 +1275,216 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 </label>
               </div>
             )}
+
+            {/* Drill Parameters */}
+            {op.kind === 'drill' && (() => {
+              const d = op.drill ?? {
+                toolDiameter: defaultToolDia,
+                toolNumber: toolTable[0]?.number,
+                depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
+                retractZ: jobDefaults.safeZ,
+                cycle: 'peck' as const,
+                peckDepth: 2,
+                plungeFeed: jobDefaults.plungeFeedRate,
+              };
+              const targetSegs = resolveOperationSegments(doc, op.target);
+              const matchedHoles = extractDrillCenters(targetSegs, {
+                minHoleDiameter: d.minHoleDiameter,
+                maxHoleDiameter: d.maxHoleDiameter,
+              });
+              return (
+                <div className="space-y-2 text-[10px]">
+                  <div className="flex items-center justify-between rounded bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]">
+                    <span>Detected circular holes</span>
+                    <span className="font-mono-tabular font-bold text-violet-300">
+                      {matchedHoles.length} hole{matchedHoles.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Tool</span>
+                      <select
+                        value={d.toolNumber ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const num = raw ? Number(raw) : undefined;
+                          const chosen = toolTable.find((t) => t.number === num);
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: {
+                              ...d,
+                              toolNumber: num,
+                              ...(chosen && chosen.diameter > 0
+                                ? { toolDiameter: chosen.diameter }
+                                : {}),
+                            },
+                          }));
+                        }}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                      >
+                        <option value="">Default tool</option>
+                        {toolTable.map((t) => (
+                          <option key={t.number} value={t.number}>
+                            T{t.number} · Ø{t.diameter}mm
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Cycle</span>
+                      <select
+                        value={d.cycle ?? 'peck'}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, cycle: e.target.value as 'simple' | 'peck' },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                      >
+                        <option value="peck">Peck Drill (chip break)</option>
+                        <option value="simple">Simple Drill (single plunge)</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Drill Depth (mm)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0.1}
+                        value={d.depth}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, depth: Math.max(0.1, Number(e.target.value) || 1) },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    {(d.cycle ?? 'peck') === 'peck' && (
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Peck Depth (mm)</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={0.1}
+                          value={d.peckDepth ?? 2}
+                          onChange={(e) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, peckDepth: Math.max(0.1, Number(e.target.value) || 1) },
+                            }))
+                          }
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                        />
+                      </label>
+                    )}
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Surface Z (mm)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={d.surfaceZ ?? 0}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, surfaceZ: Number(e.target.value) || 0 },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
+                      <input
+                        type="number"
+                        step={1}
+                        value={d.retractZ ?? jobDefaults.safeZ}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, retractZ: Number(e.target.value) || 0 },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Plunge Feed (mm/min)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={d.plungeFeed ?? jobDefaults.plungeFeedRate}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, plungeFeed: Number(e.target.value) || 60 },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0.1}
+                        value={d.toolDiameter ?? defaultToolDia}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, toolDiameter: Math.max(0.1, Number(e.target.value) || 1) },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Min Hole Ø (optional)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0}
+                        placeholder="Any"
+                        value={d.minHoleDiameter ?? ''}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: {
+                              ...d,
+                              minHoleDiameter: e.target.value === '' ? undefined : Number(e.target.value),
+                            },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Max Hole Ø (optional)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0}
+                        placeholder="Any"
+                        value={d.maxHoleDiameter ?? ''}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: {
+                              ...d,
+                              maxHoleDiameter: e.target.value === '' ? undefined : Number(e.target.value),
+                            },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                  </div>
+                </div>
+              );
+            })()}
 
             {opWarnings.map((w, idx) => (
               <div key={idx} className="flex items-start gap-1.5 text-[11px] text-amber-300">
