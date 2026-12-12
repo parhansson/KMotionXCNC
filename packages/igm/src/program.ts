@@ -3,6 +3,7 @@ import type { MCodeTiming } from './modals';
 import type {
   ArcPlane,
   AxisName,
+  IgmCornerFeature,
   IgmDocument,
   IgmStock,
   IgmTool,
@@ -191,6 +192,7 @@ export type IgmOp =
       feed?: IgmExpr;
       comp?: RadiusCompMode;
       mCodes?: number[];
+      cornerFeature?: IgmCornerFeature;
       sourceRef?: SourceRef;
     }
   | {
@@ -205,6 +207,7 @@ export type IgmOp =
       feed?: IgmExpr;
       comp?: RadiusCompMode;
       mCodes?: number[];
+      cornerFeature?: IgmCornerFeature;
       sourceRef?: SourceRef;
     }
   | { type: 'units'; unit: 'mm' | 'in'; sourceRef?: SourceRef }

@@ -1162,6 +1162,29 @@ export function evaluateIgmProgram(
             next[ax] = isInc ? (pos[ax] ?? 0) + val : val;
           }
           emitLine(op.type === 'rapid' ? 'rapid' : 'cut', pos, next, activeFeedMm, ref);
+          if (op.cornerFeature && segments.length > 0) {
+            const c = transformCenter({
+              x: op.cornerFeature.cornerX * unitScale,
+              y: op.cornerFeature.cornerY * unitScale,
+            });
+            const last = segments[segments.length - 1]!;
+            if (last.type === 'line') {
+              last.cornerFeature =
+                op.cornerFeature.kind === 'fillet'
+                  ? {
+                      kind: 'fillet',
+                      radius: op.cornerFeature.radius * unitScale,
+                      cornerX: c.x,
+                      cornerY: c.y,
+                    }
+                  : {
+                      kind: 'chamfer',
+                      size: op.cornerFeature.size * unitScale,
+                      cornerX: c.x,
+                      cornerY: c.y,
+                    };
+            }
+          }
           pos = next;
           syncPolarFromCartesian();
           break;
@@ -1224,6 +1247,28 @@ export function evaluateIgmProgram(
             );
           }
 
+          const transformedCorner = op.cornerFeature
+            ? (() => {
+                const c = transformCenter({
+                  x: op.cornerFeature.cornerX * unitScale,
+                  y: op.cornerFeature.cornerY * unitScale,
+                });
+                return op.cornerFeature.kind === 'fillet'
+                  ? ({
+                      kind: 'fillet',
+                      radius: op.cornerFeature.radius * unitScale,
+                      cornerX: c.x,
+                      cornerY: c.y,
+                    } as const)
+                  : ({
+                      kind: 'chamfer',
+                      size: op.cornerFeature.size * unitScale,
+                      cornerX: c.x,
+                      cornerY: c.y,
+                    } as const);
+              })()
+            : undefined;
+
           const comp = effectiveComp();
           const seg: ArcSegment = {
             type: 'arc',
@@ -1236,6 +1281,7 @@ export function evaluateIgmProgram(
             ...(activeFeedMm !== undefined ? { feedRate: activeFeedMm } : {}),
             ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
             ...(comp !== 'none' ? { comp } : {}),
+            ...(transformedCorner ? { cornerFeature: transformedCorner } : {}),
             layer: layerId,
             ...(ref ? { sourceRef: ref } : {}),
           };

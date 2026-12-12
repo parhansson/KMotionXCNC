@@ -9,6 +9,7 @@ import {
   PostProcessorRegistry,
   applyRadiusCompensation,
   compileCamOperations,
+  extractCamFromIgm,
   generatePocketIgm,
   igmToGcode,
   runPostProcessor,
@@ -935,5 +936,52 @@ describe('HeidenhainPostProcessor', () => {
     expect(idxTransfer).toBeGreaterThan(idxP1);
     expect(idxP2).toBeGreaterThan(idxTransfer);
     expect(parseHeidenhainToAst(res.code).warnings).toHaveLength(0);
+  });
+
+  it('preserves Heidenhain RND R Q1 as first-class fillet cornerFeature through NC -> CAD+CAM -> Heidenhain round-trip', () => {
+    const src = [
+      '0 BEGIN PGM RND_RT MM',
+      '1 BLK FORM 0.1 Z X+0 Y-70 Z-15.2',
+      '2 BLK FORM 0.2 X+106 Y+0 Z+0',
+      '3 TOOL DEF 1 L+0 R+2.5',
+      '4 TOOL CALL 1 Z S2500',
+      '5 FN0: Q1 = +2.6',
+      '6 L Z+10 R0 FMAX M3',
+      '7 L X+38 Y-15 RR F300',
+      '8 L Z-16 F200',
+      '9 L X+59 Y-15 F300',
+      '10 RND R Q1',
+      '11 L X+55 Y-23',
+      '12 RND R Q1',
+      '13 CC X+59 Y-23',
+      '14 CP IPA+250 DR+ F100',
+      '15 L Z+10 FMAX',
+      '16 END PGM RND_RT MM',
+    ].join('\n');
+
+    const evalRes = evaluateHeidenhainToIgm(parseHeidenhainToAst(src));
+    const extracted = extractCamFromIgm(evalRes.document);
+    const filletSegs = extracted.document.layers[0]!.segments.filter(
+      (s) => s.cornerFeature?.kind === 'fillet',
+    );
+    expect(filletSegs).toHaveLength(2);
+    expect(filletSegs[0]!.cornerFeature).toMatchObject({ kind: 'fillet', radius: 2.6 });
+
+    const compiled = compileCamOperations(
+      extracted.document,
+      extracted.operations,
+      extracted.jobDefaults,
+      extracted.document.tools,
+    );
+    const pp = new HeidenhainPostProcessor();
+    const out = pp.generateResult(compiled.document, {
+      feedRate: extracted.jobDefaults.feedRate,
+      safeZ: extracted.jobDefaults.safeZ,
+      preserveExecutableZ: true,
+      custom: { controllerFlavour: 'tnc155', nativeCorners: true },
+    });
+
+    expect(out.code).toContain('RND R2.6');
+    expect(parseHeidenhainToAst(out.code).warnings).toHaveLength(0);
   });
 });

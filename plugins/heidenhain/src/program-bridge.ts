@@ -381,6 +381,12 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         },
         ...(feed ? { feed } : {}),
         ...(activeCompMode !== 'none' ? { comp: activeCompMode } : {}),
+        cornerFeature: {
+          kind: 'chamfer',
+          size: d,
+          cornerX: corner.cornerX,
+          cornerY: corner.cornerY,
+        },
         sourceRef: corner.sourceRef,
       });
       return { startX: bx, startY: by };
@@ -418,6 +424,12 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       plane: 'XY',
       ...(feed ? { feed } : {}),
       ...(activeCompMode !== 'none' ? { comp: activeCompMode } : {}),
+      cornerFeature: {
+        kind: 'fillet',
+        radius: sol.radius,
+        cornerX: corner.cornerX,
+        cornerY: corner.cornerY,
+      },
       sourceRef: corner.sourceRef,
     });
     return { startX: sol.trimStartX, startY: sol.trimStartY };
