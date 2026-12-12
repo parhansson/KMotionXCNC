@@ -552,4 +552,46 @@ describe('MillPostProcessor', () => {
     expect(gcode).toContain('M9');
     expect(gcode).toContain('M5');
   });
+
+  it('emits G2/G3 R-format arcs (positive <=180°, negative >180°, I/J fallback for 360° full circles) and round-trips accurately', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'arcs',
+      name: 'Arcs',
+      visible: true,
+      segments: [
+        // 90° CCW arc: (10, 0) -> (0, 10) around (0, 0), R = +10
+        { type: 'arc', kind: 'geometry', start: { x: 10, y: 0, z: 0 }, end: { x: 0, y: 10, z: 0 }, center: { x: 0, y: 0 }, clockwise: false, plane: 'XY', layer: 'arcs' },
+        // 270° CCW arc: (0, 10) -> (10, 0) around (0, 0), R = -10
+        { type: 'arc', kind: 'geometry', start: { x: 0, y: 10, z: 0 }, end: { x: 10, y: 0, z: 0 }, center: { x: 0, y: 0 }, clockwise: false, plane: 'XY', layer: 'arcs' },
+        // 360° full circle around (50, 0), R = 5 -> must fall back to I/J
+        { type: 'arc', kind: 'geometry', start: { x: 55, y: 0, z: 0 }, end: { x: 55, y: 0, z: 0 }, center: { x: 50, y: 0 }, clockwise: false, plane: 'XY', layer: 'arcs' },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const pp = new MillPostProcessor();
+    const gcode = pp.generate(doc, {
+      safeZ: 5,
+      cutZ: -2,
+      feedRate: 400,
+      custom: { arcFormat: 'r' },
+    });
+
+    expect(gcode).toContain('G3 X0 Y10 R10 F400');
+    expect(gcode).toContain('G3 X10 Y0 R-10 F400');
+    expect(gcode).toContain('G3 X55 Y0 I-5 J0 F400');
+
+    const reparsed = parseGcodeToIgm(gcode);
+    const arcs = reparsed.layers[0]!.segments.filter((s) => s.type === 'arc');
+    expect(arcs).toHaveLength(3);
+    if (arcs[0]!.type === 'arc' && arcs[1]!.type === 'arc' && arcs[2]!.type === 'arc') {
+      expect(arcs[0]!.center.x).toBeCloseTo(0, 3);
+      expect(arcs[0]!.center.y).toBeCloseTo(0, 3);
+      expect(arcs[1]!.center.x).toBeCloseTo(0, 3);
+      expect(arcs[1]!.center.y).toBeCloseTo(0, 3);
+      expect(arcs[2]!.center.x).toBeCloseTo(50, 3);
+      expect(arcs[2]!.center.y).toBeCloseTo(0, 3);
+    }
+  });
 });
