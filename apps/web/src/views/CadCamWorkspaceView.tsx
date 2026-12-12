@@ -47,6 +47,7 @@ import {
   type CamWorkOriginPreset,
   type IgmDocument,
   type IgmParametricShape,
+  type IgmProgram,
   type IgmProjectFile,
   type IgmSegment,
   type IgmTool,
@@ -658,11 +659,13 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     doc: IgmDocument,
     sourceFilename: string,
     mode: 'replace' | 'append' = 'replace',
-    options?: { extractCam?: boolean },
+    options?: { extractCam?: boolean; program?: IgmProgram },
   ) => {
     const base = sourceFilename.replace(/\.[^.]+$/, '');
     if (mode === 'replace' && options?.extractCam && doc.executable) {
-      const extracted = extractCamFromIgm(doc);
+      const extracted = extractCamFromIgm(doc, {
+        ...(options.program ? { program: options.program } : {}),
+      });
       if (extracted.operations.length > 0) {
         commitDoc(extracted.document);
         setProjectName(base);

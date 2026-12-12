@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createEmptyDocument } from '@kmxcnc/igm';
+import { createEmptyDocument, type IgmProgram } from '@kmxcnc/igm';
 import { extractCamFromIgm } from './nc-to-cam';
 
 describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
@@ -117,6 +117,137 @@ describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
       cycle: 'peck',
       peckDepth: 3,
       plungeFeed: 120,
+    });
+    expect(res.document.layers[0]!.segments.every((s) => s.type === 'point')).toBe(true);
+  });
+
+  it('reconstructs parametric Rect/Circle IgmShapeObjects, PointSegments, and Pocket/Drill ops directly from IgmProgram cycles', () => {
+    const doc = createEmptyDocument(true);
+    doc.tools = [
+      { number: 1, type: 'flat', diameter: 6, length: 40 },
+      { number: 2, type: 'drill', diameter: 5, length: 40 },
+    ];
+    const program: IgmProgram = {
+      version: 1,
+      units: 'mm',
+      sourceDialect: 'heidenhain',
+      name: 'CYCLES',
+      tools: doc.tools,
+      main: [
+        { type: 'tool_change', tool: 1 },
+        {
+          type: 'cycle',
+          cycle: {
+            kind: 'rect_pocket',
+            centerX: { type: 'number', value: 40 },
+            centerY: { type: 'number', value: 25 },
+            lengthX: { type: 'number', value: 30 },
+            widthY: { type: 'number', value: 20 },
+            cornerRadius: { type: 'number', value: 4 },
+            surfaceZ: { type: 'number', value: 0 },
+            depth: { type: 'number', value: -6 },
+            stepDown: { type: 'number', value: 2 },
+            retractZ: { type: 'number', value: 5 },
+            feed: { type: 'number', value: 400 },
+            plungeFeed: { type: 'number', value: 120 },
+          },
+          sourceRef: { kind: 'heidenhain', line: 5 },
+        },
+        {
+          type: 'cycle',
+          cycle: {
+            kind: 'circ_pocket',
+            centerX: { type: 'number', value: 90 },
+            centerY: { type: 'number', value: 25 },
+            radius: { type: 'number', value: 12 },
+            surfaceZ: { type: 'number', value: 0 },
+            depth: { type: 'number', value: -4 },
+            stepDown: { type: 'number', value: 2 },
+            retractZ: { type: 'number', value: 5 },
+            feed: { type: 'number', value: 350 },
+          },
+          sourceRef: { kind: 'heidenhain', line: 6 },
+        },
+        { type: 'tool_change', tool: 2 },
+        {
+          type: 'cycle',
+          cycle: {
+            kind: 'peck_drill',
+            surfaceZ: { type: 'number', value: 0 },
+            depth: { type: 'number', value: -12 },
+            retractZ: { type: 'number', value: 2 },
+            peckDepth: { type: 'number', value: 4 },
+            feed: { type: 'number', value: 100 },
+          },
+          at: {
+            x: { value: { type: 'number', value: 10 } },
+            y: { value: { type: 'number', value: 10 } },
+          },
+          sourceRef: { kind: 'heidenhain', line: 8 },
+        },
+        {
+          type: 'cycle',
+          cycle: {
+            kind: 'peck_drill',
+            surfaceZ: { type: 'number', value: 0 },
+            depth: { type: 'number', value: -12 },
+            retractZ: { type: 'number', value: 2 },
+            peckDepth: { type: 'number', value: 4 },
+            feed: { type: 'number', value: 100 },
+          },
+          at: {
+            x: { value: { type: 'number', value: 10 } },
+            y: { value: { type: 'number', value: 40 } },
+          },
+          sourceRef: { kind: 'heidenhain', line: 9 },
+        },
+      ],
+      subroutines: [],
+    };
+
+    const res = extractCamFromIgm(doc, { program });
+    expect(res.document.layers).toHaveLength(3);
+    expect(res.operations).toHaveLength(3);
+
+    // 1. Rect pocket -> parametric Rect IgmShapeObject + Pocket op
+    expect(res.document.layers[0]!.shapes?.[0]?.shape).toEqual({
+      kind: 'rect',
+      centerX: 40,
+      centerY: 25,
+      lengthX: 30,
+      widthY: 20,
+      cornerRadius: 4,
+    });
+    expect(res.operations[0]!.kind).toBe('pocket');
+    expect(res.operations[0]!.pocket).toMatchObject({
+      toolNumber: 1,
+      toolDiameter: 6,
+      depth: 6,
+      stepDown: 2,
+      feed: 400,
+    });
+
+    // 2. Circular pocket -> parametric Circle IgmShapeObject + Pocket op
+    expect(res.document.layers[1]!.shapes?.[0]?.shape).toEqual({
+      kind: 'circle',
+      centerX: 90,
+      centerY: 25,
+      diameter: 24,
+    });
+    expect(res.operations[1]!.kind).toBe('pocket');
+
+    // 3. Peck drill -> grouped PointSegments + Drill op
+    expect(res.document.layers[2]!.segments).toHaveLength(2);
+    expect(res.document.layers[2]!.segments.every((s) => s.type === 'point')).toBe(true);
+    expect(res.operations[2]!.kind).toBe('drill');
+    expect(res.operations[2]!.drill).toMatchObject({
+      toolNumber: 2,
+      toolDiameter: 5,
+      depth: 12,
+      cycle: 'peck',
+      peckDepth: 4,
+      retractZ: 2,
+      plungeFeed: 100,
     });
   });
 });

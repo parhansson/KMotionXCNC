@@ -2,16 +2,29 @@ import {
   computeBounds,
   ensureSegmentIds,
   type CamOperation,
+  type IgmCycleSpec,
   type IgmDocument,
+  type IgmDrillCycleSpec,
   type IgmLayer,
+  type IgmParametricShape,
+  type IgmProgram,
   type IgmSegment,
   type IgmTool,
   type RadiusCompMode,
 } from '@kmxcnc/igm';
+import { buildParametricPocketContour } from './pocket';
+import { evalIgmExpr } from './program-evaluator';
 
 export interface ExtractCamFromIgmOptions {
   /** Reference top-of-stock Z in mm (defaults to `doc.stock.max.z` for box stock, else `0`). */
   topZ?: number;
+  /**
+   * Optional structured `IgmProgram` parsed from the same NC source (via `dialect.parseToProgram`).
+   * When provided, native `rect_pocket`, `circ_pocket`, `slot`, `drill`, `peck_drill`, and
+   * `bolt_circle` cycles are reconstructed directly as parametric `IgmShapeObject` / `PointSegment`
+   * CAD features and `Pocket` / `Drill` CAM operations.
+   */
+  program?: IgmProgram;
 }
 
 export interface ExtractedCamProject {
@@ -121,12 +134,274 @@ export function extractCamFromIgm(
   for (const t of doc.tools ?? []) {
     toolByNum.set(t.number, t);
   }
+  for (const t of options.program?.tools ?? []) {
+    if (!toolByNum.has(t.number)) toolByNum.set(t.number, t);
+  }
+
+  // Extract native semantic cycles directly from `options.program` when provided, and
+  // record their source line numbers so the heuristic pass below skips their expanded segments.
+  const cycleSourceLines = new Set<number>();
+  const programCycleLayers: IgmLayer[] = [];
+  const programCycleOps: CamOperation[] = [];
+  let pocketCounter = 0;
+  let progDrillCounter = 0;
+
+  if (options.program && options.program.main.length > 0) {
+    const unitScale = options.program.units === 'in' ? 25.4 : 1;
+    const params: Record<string, number> = {};
+    let curX = 0;
+    let curY = 0;
+    let activeTool: number | undefined;
+
+    interface PendingProgramDrillGroup {
+      cycle: IgmDrillCycleSpec;
+      toolNumber?: number;
+      holes: Array<{ x: number; y: number }>;
+    }
+    let pendingDrill: PendingProgramDrillGroup | null = null;
+
+    const flushProgramDrill = () => {
+      if (!pendingDrill || pendingDrill.holes.length === 0) {
+        pendingDrill = null;
+        return;
+      }
+      progDrillCounter += 1;
+      const layerId = `extracted-drill-cycle-${progDrillCounter}`;
+      const tool = pendingDrill.toolNumber ? toolByNum.get(pendingDrill.toolNumber) : undefined;
+      const holeDia = tool && tool.diameter > 0 ? tool.diameter : 6;
+      const c = pendingDrill.cycle;
+      const surfZ = evalIgmExpr(c.surfaceZ, params) * unitScale;
+      const depthAbs = Math.max(0.1, Math.abs(evalIgmExpr(c.depth, params) * unitScale));
+      const retZ = evalIgmExpr(c.retractZ, params) * unitScale;
+      const feed = Math.max(1, Math.abs(evalIgmExpr(c.feed, params) * unitScale));
+      const peckDepth =
+        c.kind === 'peck_drill'
+          ? Math.max(0.1, Math.abs(evalIgmExpr(c.peckDepth, params) * unitScale))
+          : undefined;
+      const dwellSec =
+        c.kind === 'drill' && c.dwellSec ? Math.max(0, evalIgmExpr(c.dwellSec, params)) : undefined;
+
+      programCycleLayers.push({
+        id: layerId,
+        name: `Drill Points ${progDrillCounter} (Z${(surfZ - depthAbs).toFixed(1)})`,
+        visible: true,
+        segments: pendingDrill.holes.map((h) => ({
+          type: 'point' as const,
+          kind: 'geometry' as const,
+          start: { x: h.x, y: h.y, z: 0 },
+          end: { x: h.x, y: h.y, z: 0 },
+          diameter: holeDia,
+          layer: layerId,
+        })),
+      });
+
+      programCycleOps.push({
+        id: `op-extracted-drill-cycle-${progDrillCounter}`,
+        name: `Drill ${progDrillCounter} (${pendingDrill.holes.length} hole${pendingDrill.holes.length === 1 ? '' : 's'})`,
+        enabled: true,
+        kind: 'drill',
+        target: { type: 'layer', layerId },
+        drill: {
+          ...(pendingDrill.toolNumber !== undefined ? { toolNumber: pendingDrill.toolNumber } : {}),
+          toolDiameter: holeDia,
+          surfaceZ: surfZ,
+          depth: depthAbs,
+          retractZ: retZ,
+          cycle: c.kind === 'peck_drill' ? 'peck' : 'simple',
+          ...(peckDepth !== undefined ? { peckDepth } : {}),
+          ...(dwellSec !== undefined && dwellSec > 0 ? { dwellSec } : {}),
+          plungeFeed: feed,
+        },
+      });
+      pendingDrill = null;
+    };
+
+    const addDrillHoles = (cycle: IgmDrillCycleSpec, holes: Array<{ x: number; y: number }>) => {
+      const keyOf = (c: IgmDrillCycleSpec) =>
+        `${c.kind}:${evalIgmExpr(c.surfaceZ, params).toFixed(3)}:${evalIgmExpr(c.depth, params).toFixed(3)}:${evalIgmExpr(c.retractZ, params).toFixed(3)}:${evalIgmExpr(c.feed, params).toFixed(2)}:${c.kind === 'peck_drill' ? evalIgmExpr(c.peckDepth, params).toFixed(3) : ''}`;
+      if (
+        pendingDrill &&
+        pendingDrill.toolNumber === activeTool &&
+        keyOf(pendingDrill.cycle) === keyOf(cycle)
+      ) {
+        pendingDrill.holes.push(...holes);
+      } else {
+        flushProgramDrill();
+        pendingDrill = { cycle, toolNumber: activeTool, holes: [...holes] };
+      }
+    };
+
+    const pushPocketCycle = (
+      shape: IgmParametricShape,
+      shapeLabel: string,
+      cycle: Extract<IgmCycleSpec, { kind: 'rect_pocket' | 'circ_pocket' | 'slot' }>,
+    ) => {
+      flushProgramDrill();
+      pocketCounter += 1;
+      const layerId = `extracted-pocket-${pocketCounter}`;
+      const shapeId = `shape-extracted-pocket-${pocketCounter}`;
+      const tool = activeTool ? toolByNum.get(activeTool) : undefined;
+      const cycleToolDia =
+        'toolDiameter' in cycle && cycle.toolDiameter
+          ? Math.abs(evalIgmExpr(cycle.toolDiameter, params) * unitScale)
+          : undefined;
+      const toolDia =
+        (cycleToolDia && cycleToolDia > 0 ? cycleToolDia : undefined) ??
+        (tool && tool.diameter > 0 ? tool.diameter : 6);
+      const surfZ = evalIgmExpr(cycle.surfaceZ, params) * unitScale;
+      const depthAbs = Math.max(0.1, Math.abs(evalIgmExpr(cycle.depth, params) * unitScale));
+      const retZ = evalIgmExpr(cycle.retractZ, params) * unitScale;
+      const stepDown = cycle.stepDown
+        ? Math.max(0.1, Math.abs(evalIgmExpr(cycle.stepDown, params) * unitScale))
+        : depthAbs;
+      const feed = Math.max(1, Math.abs(evalIgmExpr(cycle.feed, params) * unitScale));
+      const plungeFeed = cycle.plungeFeed
+        ? Math.max(1, Math.abs(evalIgmExpr(cycle.plungeFeed, params) * unitScale))
+        : Math.round(feed * 0.4);
+      const finishAllowance =
+        'finishAllowance' in cycle && cycle.finishAllowance
+          ? Math.max(0, Math.abs(evalIgmExpr(cycle.finishAllowance, params) * unitScale))
+          : 0;
+
+      const contourSegs = buildParametricPocketContour(shape, layerId).map((s) => ({
+        ...s,
+        shapeId,
+      }));
+      programCycleLayers.push({
+        id: layerId,
+        name: `${shapeLabel} (Z${(surfZ - depthAbs).toFixed(1)})`,
+        visible: true,
+        shapes: [{ id: shapeId, name: shapeLabel, shape }],
+        segments: contourSegs,
+      });
+      programCycleOps.push({
+        id: `op-extracted-pocket-${pocketCounter}`,
+        name: `Pocket ${pocketCounter}: ${shapeLabel}`,
+        enabled: true,
+        kind: 'pocket',
+        target: { type: 'layer', layerId },
+        pocket: {
+          ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
+          toolDiameter: toolDia,
+          strategy: 'offset',
+          surfaceZ: surfZ,
+          depth: depthAbs,
+          stepDown,
+          stepOverPct: 50,
+          retractZ: retZ,
+          finishAllowance,
+          clockwise: Boolean(cycle.clockwise),
+          feed,
+          plungeFeed,
+        },
+      });
+    };
+
+    for (const op of options.program.main) {
+      if (op.type === 'param_assign') {
+        params[String(op.target)] = evalIgmExpr(op.expr, params);
+        continue;
+      }
+      if (op.type === 'tool_change') {
+        flushProgramDrill();
+        activeTool = typeof op.tool === 'number' ? op.tool : undefined;
+        continue;
+      }
+      if (op.type === 'rapid' || op.type === 'linear' || op.type === 'arc') {
+        if (op.axes.x) {
+          const v = evalIgmExpr(op.axes.x.value, params) * unitScale;
+          curX = op.axes.x.incremental ? curX + v : v;
+        }
+        if (op.axes.y) {
+          const v = evalIgmExpr(op.axes.y.value, params) * unitScale;
+          curY = op.axes.y.incremental ? curY + v : v;
+        }
+        continue;
+      }
+      if (op.type !== 'cycle') continue;
+
+      if (op.sourceRef && 'line' in op.sourceRef) {
+        cycleSourceLines.add(op.sourceRef.line);
+      }
+
+      const c = op.cycle;
+      if (c.kind === 'drill' || c.kind === 'peck_drill') {
+        const hx = op.at?.x
+          ? op.at.x.incremental
+            ? curX + evalIgmExpr(op.at.x.value, params) * unitScale
+            : evalIgmExpr(op.at.x.value, params) * unitScale
+          : curX;
+        const hy = op.at?.y
+          ? op.at.y.incremental
+            ? curY + evalIgmExpr(op.at.y.value, params) * unitScale
+            : evalIgmExpr(op.at.y.value, params) * unitScale
+          : curY;
+        curX = hx;
+        curY = hy;
+        addDrillHoles(c, [{ x: hx, y: hy }]);
+      } else if (c.kind === 'bolt_circle') {
+        const cx = evalIgmExpr(c.centerX, params) * unitScale;
+        const cy = evalIgmExpr(c.centerY, params) * unitScale;
+        const r = Math.abs(evalIgmExpr(c.radius, params) * unitScale);
+        const startDeg = evalIgmExpr(c.startAngleDeg, params);
+        const count = Math.max(1, Math.round(evalIgmExpr(c.holeCount, params)));
+        const stepDeg = c.angleStepDeg ? evalIgmExpr(c.angleStepDeg, params) : 360 / count;
+        const holes: Array<{ x: number; y: number }> = [];
+        for (let k = 0; k < count; k++) {
+          const rad = ((startDeg + k * stepDeg) * Math.PI) / 180;
+          holes.push({ x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) });
+        }
+        addDrillHoles(c.drill, holes);
+      } else if (c.kind === 'rect_pocket') {
+        const cx = evalIgmExpr(c.centerX, params) * unitScale;
+        const cy = evalIgmExpr(c.centerY, params) * unitScale;
+        const lx = Math.abs(evalIgmExpr(c.lengthX, params) * unitScale);
+        const wy = Math.abs(evalIgmExpr(c.widthY, params) * unitScale);
+        const cr = c.cornerRadius ? Math.max(0, evalIgmExpr(c.cornerRadius, params) * unitScale) : 0;
+        pushPocketCycle(
+          { kind: 'rect', centerX: cx, centerY: cy, lengthX: lx, widthY: wy, cornerRadius: cr },
+          `Rect ${lx.toFixed(1)}×${wy.toFixed(1)}`,
+          c,
+        );
+      } else if (c.kind === 'circ_pocket') {
+        const cx = evalIgmExpr(c.centerX, params) * unitScale;
+        const cy = evalIgmExpr(c.centerY, params) * unitScale;
+        const dia = Math.abs(evalIgmExpr(c.radius, params) * unitScale) * 2;
+        pushPocketCycle(
+          { kind: 'circle', centerX: cx, centerY: cy, diameter: dia },
+          `Circle Ø${dia.toFixed(1)}`,
+          c,
+        );
+      } else if (c.kind === 'slot') {
+        const cx = evalIgmExpr(c.centerX, params) * unitScale;
+        const cy = evalIgmExpr(c.centerY, params) * unitScale;
+        const length = Math.abs(evalIgmExpr(c.length, params) * unitScale);
+        const width = Math.abs(evalIgmExpr(c.width, params) * unitScale);
+        const angleDeg = c.angleDeg ? evalIgmExpr(c.angleDeg, params) : 0;
+        pushPocketCycle(
+          { kind: 'slot', centerX: cx, centerY: cy, length, width, angleDeg },
+          `Slot ${length.toFixed(1)}×${width.toFixed(1)}`,
+          c,
+        );
+      }
+    }
+    flushProgramDrill();
+  }
 
   const allSegs = doc.layers
     .filter((l) => l.visible && l.role !== 'reference')
-    .flatMap((l) => l.segments);
+    .flatMap((l) => l.segments)
+    .filter(
+      (seg) =>
+        !(
+          cycleSourceLines.size > 0 &&
+          seg.sourceRef &&
+          'line' in seg.sourceRef &&
+          cycleSourceLines.has(seg.sourceRef.line)
+        ),
+    );
 
-  if (allSegs.length === 0) {
+  if (allSegs.length === 0 && programCycleOps.length === 0) {
     warnings.push('No visible toolpath segments found to extract.');
     return {
       document: { ...doc, executable: false, layers: [] },
@@ -297,8 +572,8 @@ export function extractCamFromIgm(
   flushRun();
 
   // Build clean 2D CAD layers + CAM operations, collapsing multipass contour runs and grouping drill holes
-  const outLayers: IgmLayer[] = [];
-  const operations: CamOperation[] = [];
+  const outLayers: IgmLayer[] = [...programCycleLayers];
+  const operations: CamOperation[] = [...programCycleOps];
   let contourCounter = 0;
   let drillCounter = 0;
   let globalMinCutZ = topZ - 1;
@@ -337,13 +612,11 @@ export function extractCamFromIgm(
         name: `Drill Holes ${drillCounter} (Z${item.hole.minZ})`,
         visible: true,
         segments: group.map((h) => ({
-          type: 'arc',
-          kind: 'geometry',
-          start: { x: h.x + r, y: h.y, z: 0 },
-          end: { x: h.x + r, y: h.y, z: 0 },
-          center: { x: h.x, y: h.y },
-          clockwise: false,
-          plane: 'XY',
+          type: 'point' as const,
+          kind: 'geometry' as const,
+          start: { x: h.x, y: h.y, z: 0 },
+          end: { x: h.x, y: h.y, z: 0 },
+          diameter: holeDia,
           layer: layerId,
         })),
       });

@@ -7,8 +7,13 @@ import {
   parseSvgToIgm,
   type DxfUnitOverride,
 } from '@kmxcnc/cad-importers';
-import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
-import { parseIgmProject, type IgmDocument, type IgmProjectFile } from '@kmxcnc/igm';
+import { parseGcodeToIgm, parseGcodeToProgram } from '@kmxcnc/plugin-rs274';
+import {
+  parseIgmProject,
+  type IgmDocument,
+  type IgmProgram,
+  type IgmProjectFile,
+} from '@kmxcnc/igm';
 import type { PluginRegistry } from '@kmxcnc/plugin-sdk';
 
 const GCODE_EXTENSIONS = new Set(['nc', 'ngc', 'gcode', 'gco', 'tap', 'cnc', 'txt']);
@@ -47,7 +52,7 @@ export interface CadImportModalProps {
     doc: IgmDocument,
     sourceFilename: string,
     mode: 'replace' | 'append',
-    options?: { extractCam?: boolean },
+    options?: { extractCam?: boolean; program?: IgmProgram },
   ) => void;
   onOpenProject: (project: IgmProjectFile) => void;
   onError: (message: string | null) => void;
@@ -161,10 +166,19 @@ export const CadImportModal: React.FC<CadImportModalProps> = ({
       try {
         const text = await file.text();
         const evalRes = detectedDialect.parseToIgm(text);
+        let parsedProgram: IgmProgram | undefined;
+        if (extractCamFromNc && detectedDialect.parseToProgram) {
+          try {
+            parsedProgram = detectedDialect.parseToProgram(text);
+          } catch {
+            // Fall back to heuristic IGM extraction when program parsing fails
+          }
+        }
         setLastDxfRaw(null);
         setLastPdfRaw(null);
         onImportDocument(evalRes.document, file.name, importMode, {
           extractCam: extractCamFromNc,
+          ...(parsedProgram ? { program: parsedProgram } : {}),
         });
       } catch (err) {
         onError(err instanceof Error ? err.message : String(err));
@@ -191,8 +205,17 @@ export const CadImportModal: React.FC<CadImportModalProps> = ({
         } else {
           setLastDxfRaw(null);
           setLastPdfRaw(null);
+          let parsedProgram: IgmProgram | undefined;
+          if (extractCamFromNc) {
+            try {
+              parsedProgram = parseGcodeToProgram(text);
+            } catch {
+              // Fall back to heuristic IGM extraction
+            }
+          }
           onImportDocument(parseGcodeToIgm(text), file.name, importMode, {
             extractCam: extractCamFromNc,
+            ...(parsedProgram ? { program: parsedProgram } : {}),
           });
         }
       } catch (err) {
