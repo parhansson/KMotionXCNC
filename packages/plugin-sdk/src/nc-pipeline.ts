@@ -2,11 +2,14 @@ import { applyRadiusCompensation, mergeToolTables } from '@kmxcnc/cam-engine';
 import type { MachineConfig } from '@kmxcnc/cnc-core';
 import {
   analyzePreflight,
+  validateIgmProgram,
+  type IgmDiagnostic,
   type IgmDocument,
   type IgmTool,
   type MachineLimits,
   type PreflightResult,
 } from '@kmxcnc/igm';
+import { compileBetweenDialects } from './dialect-converter.js';
 import type { PluginRegistry } from './registry.js';
 
 export interface CompiledNcOutput {
@@ -18,6 +21,8 @@ export interface CompiledNcOutput {
 export interface EvaluateNcProgramOptions {
   source: string;
   dialect: string;
+  /** Target controller execution dialect (default: `'gcode'`). */
+  targetDialect?: string;
   transpileMode?: string;
   blockDelete?: boolean;
   toolTable?: readonly IgmTool[];
@@ -32,6 +37,7 @@ export interface EvaluateNcProgramResult {
   rawIgm: IgmDocument | null;
   hasRadiusComp: boolean;
   compWarnings: string[];
+  diagnostics: IgmDiagnostic[];
   preflight: PreflightResult | null;
   compiled: CompiledNcOutput | null;
 }
@@ -76,7 +82,8 @@ export function evaluateNcProgram(options: EvaluateNcProgramOptions): EvaluateNc
   const {
     source,
     dialect,
-    transpileMode = 'native',
+    targetDialect = 'gcode',
+    transpileMode = 'structured',
     blockDelete = false,
     toolTable = [],
     machineConfig,
@@ -90,6 +97,7 @@ export function evaluateNcProgram(options: EvaluateNcProgramOptions): EvaluateNc
       rawIgm: null,
       hasRadiusComp: false,
       compWarnings: [],
+      diagnostics: [],
       preflight: null,
       compiled: null,
     };
@@ -97,27 +105,59 @@ export function evaluateNcProgram(options: EvaluateNcProgramOptions): EvaluateNc
 
   let parsed: IgmDocument;
   let compiledOut: CompiledNcOutput | null = null;
+  const diagnostics: IgmDiagnostic[] = [];
 
   const activeDialect = pluginRegistry.getDialect(dialect);
+  const targetPlugin = pluginRegistry.getDialect(targetDialect);
 
   if (activeDialect && !activeDialect.nativeTarget) {
     const evalResult = activeDialect.parseToIgm(source);
-    const transpileResult = activeDialect.compileToRs274(source, transpileMode);
-    const warningSet = new Set<string>([...evalResult.warnings, ...transpileResult.warnings]);
-    parsed = evalResult.document;
-    compiledOut = {
-      compiledGcode: transpileResult.gcode,
-      lineMap: transpileResult.lineMap,
-      warnings: Array.from(warningSet),
-    };
+    if (evalResult.diagnostics) diagnostics.push(...evalResult.diagnostics);
+
+    if (targetDialect === 'gcode' && typeof activeDialect.compileToRs274 === 'function') {
+      const transpileResult = activeDialect.compileToRs274(source, transpileMode);
+      if (transpileResult.diagnostics) diagnostics.push(...transpileResult.diagnostics);
+      const warningSet = new Set<string>([...evalResult.warnings, ...transpileResult.warnings]);
+      parsed = evalResult.document;
+      compiledOut = {
+        compiledGcode: transpileResult.gcode,
+        lineMap: transpileResult.lineMap,
+        warnings: Array.from(warningSet),
+      };
+    } else {
+      const compiledRes = compileBetweenDialects({
+        source,
+        fromDialect: dialect,
+        toDialect: targetDialect,
+        pluginRegistry,
+        mode: transpileMode === 'flattened' ? 'flattened' : 'structured',
+      });
+      diagnostics.push(...compiledRes.diagnostics);
+      const warningSet = new Set<string>([...evalResult.warnings, ...compiledRes.warnings]);
+      parsed = evalResult.document;
+      compiledOut = {
+        compiledGcode: compiledRes.code,
+        lineMap: compiledRes.lineMap,
+        warnings: Array.from(warningSet),
+      };
+    }
   } else if (parseRs274) {
     parsed = parseRs274(source, { blockDelete });
+    if (activeDialect?.parseToProgram) {
+      const val = validateIgmProgram(
+        activeDialect.parseToProgram(source),
+        targetPlugin?.capabilities ?? activeDialect.capabilities,
+      );
+      diagnostics.push(...val.diagnostics);
+    }
   } else {
     const rs274 = activeDialect ?? pluginRegistry.getDialect('gcode');
     if (!rs274) {
       throw new Error(`No dialect plugin registered for "${dialect}" or "gcode".`);
     }
-    parsed = rs274.parseToIgm(source).document;
+    const evalRes = rs274.parseToIgm(source);
+    parsed = evalRes.document;
+    if (evalRes.diagnostics) diagnostics.push(...evalRes.diagnostics);
   }
 
   const mergedTools = mergeToolTables({
@@ -141,6 +181,7 @@ export function evaluateNcProgram(options: EvaluateNcProgramOptions): EvaluateNc
     rawIgm: mergedIgm,
     hasRadiusComp: compResult.compensated,
     compWarnings: compResult.warnings,
+    diagnostics,
     preflight,
     compiled: compiledOut,
   };

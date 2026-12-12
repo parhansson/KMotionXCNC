@@ -188,5 +188,15 @@ describe('headless NC pipeline & dialect converter in plugin-sdk', () => {
     });
     expect(res.code).toContain('BEGIN PGM TEST MM');
     expect(res.fellBack).toBe(false);
+
+    // evaluateNcProgram automatically compiles `mini` (which has NO compileToRs274!) via compileBetweenDialects
+    const ncRes = evaluateNcProgram({
+      source: 'dummy',
+      dialect: 'mini',
+      targetDialect: 'gcode',
+      pluginRegistry: registry,
+    });
+    expect(ncRes.compiled?.compiledGcode).toContain('G21');
+    expect(ncRes.diagnostics).toEqual([]);
   });
 });

@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { canExecute, computeMachineBoundsMm, resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { CB_MESSAGEBOX, CB_USER, CB_USER_M_CODE } from '@kmxcnc/kmx-protocol';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
+import { compileBetweenDialects } from '@kmxcnc/plugin-sdk';
 import { CncProvider, useCncRuntime, useCncStore } from './context/CncContext';
 import { TopBar, type AppViewId } from './components/layout/TopBar';
 import { PwaUpdateBanner } from './components/pwa/PwaUpdateBanner';
@@ -217,7 +218,19 @@ const AppShell: React.FC = () => {
           controller.store.getState().gcode.transpileMode ||
           nonNativeDialect.defaultMode ||
           'structured';
-        const compiled = nonNativeDialect.compileToRs274(gcode, mode);
+        const compiled =
+          typeof nonNativeDialect.compileToRs274 === 'function'
+            ? nonNativeDialect.compileToRs274(gcode, mode)
+            : (() => {
+                const res = compileBetweenDialects({
+                  source: gcode,
+                  fromDialect: nonNativeDialect.id,
+                  toDialect: 'gcode',
+                  pluginRegistry,
+                  mode: mode === 'flattened' ? 'flattened' : 'structured',
+                });
+                return { gcode: res.code, lineMap: res.lineMap, warnings: res.warnings };
+              })();
         controller.setCompiledProgram({
           compiledGcode: compiled.gcode,
           lineMap: compiled.lineMap,
