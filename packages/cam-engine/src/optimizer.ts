@@ -106,6 +106,13 @@ function transformSegment(
     return { ...seg, start, end, ...(cf ? { cornerFeature: cf } : {}) };
   }
 
+  if (seg.type === 'point') {
+    return {
+      ...seg,
+      start,
+      end: cloneVec8(start),
+    };
+  }
   if (seg.type === 'bezier') {
     const t3 = (p: { x: number; y: number; z: number }) => {
       const xs = p.x * sx;
@@ -177,6 +184,13 @@ function reverseSegment(seg: IgmSegment): IgmSegment {
       ...seg,
       start: cloneVec8(seg.end),
       end: cloneVec8(seg.start),
+    };
+  }
+  if (seg.type === 'point') {
+    return {
+      ...seg,
+      start: cloneVec8(seg.start),
+      end: cloneVec8(seg.end),
     };
   }
   if (seg.type === 'bezier') {
@@ -360,6 +374,9 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
     .map((l) => ({
       ...l,
       segments: l.segments.map((s): IgmSegment => {
+        if (s.type === 'point') {
+          return { ...s, start: cloneVec8(s.start), end: cloneVec8(s.end) };
+        }
         if (s.type === 'line') {
           return { ...s, start: cloneVec8(s.start), end: cloneVec8(s.end) };
         }
@@ -522,12 +539,12 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
     });
   }
 
-  // 4. Remove singularities (zero-length segments)
+  // 4. Remove singularities (zero-length segments, preserving explicit CAD PointSegments)
   if (options.removeSingularities) {
     const tol = options.singularityToleranceMm ?? 1e-4;
     layers = layers.map((l) => ({
       ...l,
-      segments: l.segments.filter((s) => computeSegmentLength(s) > tol),
+      segments: l.segments.filter((s) => s.type === 'point' || computeSegmentLength(s) > tol),
     }));
   }
 

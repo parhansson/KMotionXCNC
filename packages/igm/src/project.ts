@@ -249,6 +249,14 @@ export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
       ? { semanticCycle: JSON.parse(JSON.stringify(layer.semanticCycle)) }
       : {}),
     segments: layer.segments.map((seg): IgmSegment => {
+      if (seg.type === 'point') {
+        return {
+          ...seg,
+          start: cloneVec8(seg.start),
+          end: cloneVec8(seg.end),
+          ...(seg.sourceRef ? { sourceRef: { ...seg.sourceRef } } : {}),
+        };
+      }
       if (seg.type === 'line') {
         return {
           ...seg,

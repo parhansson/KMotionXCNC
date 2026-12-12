@@ -3,8 +3,10 @@ import { createEmptyDocument, type IgmDocument, type IgmSegment } from '@kmxcnc/
 import {
   compileCamOperations,
   extractClosedLoops,
+  extractDrillCenters,
   generateContourPocket,
 } from './pocket-2d';
+import { optimizeIgm } from './optimizer';
 import {
   buildEditablePocketDocument,
   buildParametricPocketContour,
@@ -1296,5 +1298,73 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       .map((s) => s.end.x);
     expect(Math.max(...cutXs)).toBeCloseTo(43.5, 2);
     expect(cutXs.some((x) => Math.abs(x - 43.0) < 0.05)).toBe(true);
+  });
+
+  it('preserves PointSegments through optimizeIgm(removeSingularities) and drills both points and circles', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'holes',
+      name: 'Holes',
+      visible: true,
+      segments: [
+        {
+          id: 'pt-1',
+          type: 'point',
+          kind: 'geometry',
+          start: { x: 10, y: 15, z: 0 },
+          end: { x: 10, y: 15, z: 0 },
+          layer: 'holes',
+        },
+        {
+          id: 'circ-1',
+          type: 'arc',
+          kind: 'geometry',
+          start: { x: 35, y: 15, z: 0 },
+          end: { x: 35, y: 15, z: 0 },
+          center: { x: 30, y: 15, z: 0 },
+          clockwise: false,
+          plane: 'XY',
+          layer: 'holes',
+        },
+      ],
+    });
+
+    const opt = optimizeIgm(doc, { removeSingularities: true });
+    expect(opt.layers[0]!.segments).toHaveLength(2);
+
+    const centers = extractDrillCenters(opt.layers[0]!.segments, { maxHoleDiameter: 12 });
+    expect(centers).toHaveLength(2);
+    expect(centers[0]).toMatchObject({ x: 10, y: 15, diameter: 0 });
+    expect(centers[1]).toMatchObject({ x: 30, y: 15, diameter: 10 });
+
+    const compiled = compileCamOperations(
+      opt,
+      [
+        {
+          id: 'op-drill',
+          name: 'Drill Points & Circles',
+          enabled: true,
+          kind: 'drill',
+          target: { type: 'layer', layerId: 'holes' },
+          drill: {
+            toolDiameter: 5,
+            depth: 10,
+            cycle: 'peck',
+            peckDepth: 5,
+            retractZ: 2,
+            plungeFeed: 120,
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+    expect(compiled.warnings).toHaveLength(0);
+    const drillCuts = compiled.document.layers[0]!.segments.filter((s) => s.kind === 'cut');
+    expect(drillCuts.some((s) => Math.abs(s.end.x - 10) < 1e-3 && Math.abs(s.end.y - 15) < 1e-3)).toBe(
+      true,
+    );
+    expect(drillCuts.some((s) => Math.abs(s.end.x - 30) < 1e-3 && Math.abs(s.end.y - 15) < 1e-3)).toBe(
+      true,
+    );
   });
 });

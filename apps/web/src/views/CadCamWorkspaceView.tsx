@@ -86,6 +86,8 @@ import {
   setLineAngle,
   setLineEndpoints,
   setLineLength,
+  setPointMetadata,
+  setPointPosition,
   setSplineControlPoint,
   toggleArcDirection,
   toggleLayerVisibility,
@@ -1397,6 +1399,12 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 }}
                 onMoveToLayer={(targetLayerId) =>
                   commitDoc(moveSegmentsToLayer(workingIgm, selectedIds, targetLayerId))
+                }
+                onSetPointPosition={(id, x, y, z) =>
+                  commitDoc(setPointPosition(workingIgm, id, x, y, z))
+                }
+                onSetPointMetadata={(id, patch) =>
+                  commitDoc(setPointMetadata(workingIgm, id, patch))
                 }
                 onUpdateShapeObject={(shapeId: string, nextShape: IgmParametricShape) => {
                   const ownerLayer = workingIgm.layers.find((l) =>

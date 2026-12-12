@@ -296,6 +296,9 @@ export function flattenSegment(
   seg: IgmSegment,
   options?: FlattenCurvesOptions,
 ): (LineSegment | ArcSegment)[] {
+  if (seg.type === 'point') {
+    return [];
+  }
   if (seg.type === 'line' || seg.type === 'arc') {
     return [seg];
   }

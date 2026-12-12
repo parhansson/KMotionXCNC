@@ -7,6 +7,7 @@ export interface Point2D {
 
 export type CadToolId =
   | 'select'
+  | 'point'
   | 'line'
   | 'polyline'
   | 'arc'
@@ -86,4 +87,12 @@ export interface CurveMetrics {
   degree?: number;
 }
 
-export type SegmentMetrics = LineMetrics | ArcMetrics | CurveMetrics;
+export interface PointMetrics {
+  type: 'point';
+  position: Point2D;
+  z: number;
+  diameter?: number;
+  label?: string;
+}
+
+export type SegmentMetrics = LineMetrics | ArcMetrics | CurveMetrics | PointMetrics;

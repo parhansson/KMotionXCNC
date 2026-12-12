@@ -29,6 +29,11 @@ export interface CadInspectorPanelProps {
     start: { x?: number; y?: number },
     end: { x?: number; y?: number },
   ) => void;
+  onSetPointPosition?: (segmentId: string, x: number, y: number, z?: number) => void;
+  onSetPointMetadata?: (
+    segmentId: string,
+    patch: { diameter?: number | null; label?: string | null },
+  ) => void;
   onSetArcRadius: (segmentId: string, radiusMm: number) => void;
   onSetArcCenter: (segmentId: string, cx: number, cy: number) => void;
   onToggleArcDirection: (segmentId: string) => void;
@@ -63,6 +68,8 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onSetLineLength,
   onSetLineAngle,
   onSetLineEndpoints,
+  onSetPointPosition,
+  onSetPointMetadata,
   onSetArcRadius,
   onSetArcCenter,
   onToggleArcDirection,
@@ -954,6 +961,77 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                   />
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Single Point editor */}
+      {singleEntry && singleEntry.segment.type === 'point' && singleMetrics?.type === 'point' && (
+        <div className="space-y-2">
+          <div className="rounded bg-[var(--bg-surface)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+            Point · ({fmt(singleMetrics.position.x)}, {fmt(singleMetrics.position.y)},{' '}
+            {fmt(singleMetrics.z)}) mm
+          </div>
+          {onSetPointPosition && (
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['x', 'y', 'z'] as const).map((axis) => (
+                <label key={axis} className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
+                  <span className="uppercase">{axis} (mm)</span>
+                  <input
+                    key={`${singleEntry.segment.id}-${axis}-${singleEntry.segment.start[axis]}`}
+                    type="number"
+                    step="0.1"
+                    defaultValue={Number(singleEntry.segment.start[axis].toFixed(3))}
+                    onBlur={(e) => {
+                      const val = parseFloat(e.target.value);
+                      if (!Number.isFinite(val)) return;
+                      const cur = singleEntry.segment.start;
+                      onSetPointPosition(
+                        singleEntry.segment.id!,
+                        axis === 'x' ? val : cur.x,
+                        axis === 'y' ? val : cur.y,
+                        axis === 'z' ? val : cur.z,
+                      );
+                    }}
+                    className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 font-mono-tabular text-[11px] text-[var(--text-primary)]"
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+          {onSetPointMetadata && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
+                <span>Nominal Ø (mm)</span>
+                <input
+                  key={`${singleEntry.segment.id}-dia-${singleEntry.segment.diameter ?? ''}`}
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  placeholder="Optional"
+                  defaultValue={singleEntry.segment.diameter ?? ''}
+                  onBlur={(e) => {
+                    const raw = e.target.value.trim();
+                    const val = raw === '' ? null : parseFloat(raw);
+                    onSetPointMetadata(singleEntry.segment.id!, { diameter: val });
+                  }}
+                  className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 font-mono-tabular text-[11px] text-[var(--text-primary)]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
+                <span>Label</span>
+                <input
+                  key={`${singleEntry.segment.id}-lbl-${singleEntry.segment.label ?? ''}`}
+                  type="text"
+                  placeholder="e.g. M6 tap"
+                  defaultValue={singleEntry.segment.label ?? ''}
+                  onBlur={(e) =>
+                    onSetPointMetadata(singleEntry.segment.id!, { label: e.target.value })
+                  }
+                  className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)]"
+                />
+              </label>
             </div>
           )}
         </div>

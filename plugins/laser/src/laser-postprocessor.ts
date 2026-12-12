@@ -197,6 +197,7 @@ export function laserIgmToResult(
 
   const emitLayerSegments = (segments: IgmDocument['layers'][number]['segments']) => {
     for (const seg of segments) {
+      if (seg.type === 'point') continue;
       const sourceLine = getSourceLine(seg.sourceRef);
 
       if (seg.kind === 'rapid') {

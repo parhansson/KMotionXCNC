@@ -739,6 +739,7 @@ export function documentToFlatProgram(doc: IgmDocument, name?: string): IgmProgr
   for (const layer of doc.layers) {
     if (!layer.visible) continue;
     for (const rawSeg of layer.segments) {
+      if (rawSeg.type === 'point') continue;
       const expanded =
         rawSeg.type === 'bezier' || rawSeg.type === 'spline'
           ? flattenSegment(rawSeg)

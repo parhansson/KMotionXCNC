@@ -458,6 +458,8 @@ export function simulateCylindricalStockRemoval(
         for (let i = 1; i < pts.length; i++) {
           carveSubSegment(pts[i - 1]!, pts[i]!, tool, toolRadius, radialProfile);
         }
+      } else if (seg.type === 'point') {
+        continue;
       } else {
         const rawPts =
           seg.type === 'bezier'

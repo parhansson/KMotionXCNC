@@ -11,6 +11,7 @@ import {
   type IgmDocument,
   type IgmSegment,
   type LineSegment,
+  type PointSegment,
   type SplineSegment,
 } from '@kmxcnc/igm';
 import { intersectLineLine } from './intersections';
@@ -20,6 +21,7 @@ import type {
   HitTestResult,
   LineMetrics,
   Point2D,
+  PointMetrics,
   SegmentMetrics,
 } from './types';
 
@@ -99,7 +101,18 @@ export function getCurveMetrics(seg: BezierSegment | SplineSegment): CurveMetric
   };
 }
 
+export function getPointMetrics(seg: PointSegment): PointMetrics {
+  return {
+    type: 'point',
+    position: { x: seg.start.x, y: seg.start.y },
+    z: seg.start.z,
+    ...(seg.diameter !== undefined ? { diameter: seg.diameter } : {}),
+    ...(seg.label !== undefined ? { label: seg.label } : {}),
+  };
+}
+
 export function getSegmentMetrics(seg: IgmSegment): SegmentMetrics {
+  if (seg.type === 'point') return getPointMetrics(seg);
   if (seg.type === 'line') return getLineMetrics(seg);
   if (seg.type === 'arc') return getArcMetrics(seg);
   return getCurveMetrics(seg);
@@ -146,6 +159,9 @@ export function distancePointToArc2D(p: Point2D, seg: ArcSegment): number {
 }
 
 export function distancePointToSegment2D(p: Point2D, seg: IgmSegment): number {
+  if (seg.type === 'point') {
+    return Math.hypot(p.x - seg.start.x, p.y - seg.start.y);
+  }
   if (seg.type === 'line') {
     return distancePointToLine2D(p, seg.start, seg.end);
   }
@@ -386,6 +402,28 @@ export function createBezierSegment(
     cp1: { x: cp1.x, y: cp1.y, z },
     cp2: { x: cp2.x, y: cp2.y, z },
     end: { x: end.x, y: end.y, z },
+    layer: layerId,
+    sourceRef: { kind: 'cad', id },
+  };
+}
+
+export function createPointSegment(
+  point: Point2D,
+  layerId: string,
+  options?: { z?: number; diameter?: number; label?: string },
+): PointSegment {
+  const id = createSegmentId('point');
+  const z = options?.z ?? 0;
+  return {
+    id,
+    type: 'point',
+    kind: 'geometry',
+    start: { x: point.x, y: point.y, z },
+    end: { x: point.x, y: point.y, z },
+    ...(options?.diameter !== undefined && Number.isFinite(options.diameter) && options.diameter > 0
+      ? { diameter: options.diameter }
+      : {}),
+    ...(options?.label ? { label: options.label } : {}),
     layer: layerId,
     sourceRef: { kind: 'cad', id },
   };

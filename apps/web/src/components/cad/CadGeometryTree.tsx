@@ -91,6 +91,14 @@ function formatSegmentLabel(seg: IgmSegment): { badge: string; label: string; co
       colorClass: 'text-sky-300',
     };
   }
+  if (seg.type === 'point') {
+    const suffix = seg.label ? ` · ${seg.label}` : seg.diameter ? ` · Ø${fmtMm(seg.diameter)}` : '';
+    return {
+      badge: '•',
+      label: `Point (${fmtMm(seg.start.x)}, ${fmtMm(seg.start.y)})${suffix}`,
+      colorClass: 'text-amber-300',
+    };
+  }
   if (seg.type === 'bezier') {
     const chord = Math.hypot(seg.end.x - seg.start.x, seg.end.y - seg.start.y);
     return {

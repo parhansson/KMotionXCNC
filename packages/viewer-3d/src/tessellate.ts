@@ -230,6 +230,9 @@ function tessellateSegment(
   toleranceMm: number,
   rotary?: RotaryAxisAOptions,
 ): Vec8[] {
+  if (seg.type === 'point') {
+    return [];
+  }
   if (seg.type === 'line') {
     return tessellateLine(seg, toleranceMm, rotary);
   }
@@ -287,6 +290,32 @@ export function tessellateIgm(
     };
 
     for (const seg of layer.segments) {
+      if (seg.type === 'point') {
+        const bucket = buckets[seg.kind];
+        const ref: SourceRef | null = seg.sourceRef ?? null;
+        const r = 1.5;
+        const p = seg.start;
+        const pairs: [Vec8, Vec8][] = [
+          [
+            { ...p, x: p.x - r },
+            { ...p, x: p.x + r },
+          ],
+          [
+            { ...p, y: p.y - r },
+            { ...p, y: p.y + r },
+          ],
+        ];
+        for (const [aRaw, bRaw] of pairs) {
+          const a = projectPoint(aRaw, rotary);
+          const b = projectPoint(bRaw, rotary);
+          expandBounds(a);
+          expandBounds(b);
+          bucket.coords.push(a.x, a.y, a.z, b.x, b.y, b.z);
+          bucket.sourceRefs.push(ref);
+        }
+        continue;
+      }
+
       const polyline = tessellateSegment(seg, toleranceMm, rotary);
       if (polyline.length < 2) continue;
 

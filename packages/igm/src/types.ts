@@ -210,7 +210,38 @@ export interface SplineSegment {
   sourceRef?: SourceRef;
 }
 
-export type IgmSegment = LineSegment | ArcSegment | BezierSegment | SplineSegment;
+export interface PointSegment {
+  /** Optional stable identifier for interactive CAD editing & selection. */
+  id?: string;
+  type: 'point';
+  kind: MoveKind;
+  /** Canonical point position in mm (`end` mirrors `start` for uniform endpoint access). */
+  start: Vec8;
+  end: Vec8;
+  /** Optional nominal feature/hole diameter hint in mm. */
+  diameter?: number;
+  /** Optional annotation label (e.g. 'M6 tap', 'Dowel Ø6'). */
+  label?: string;
+  /** Feed rate in mm/min (unused for pure geometry points; kept for uniform IgmSegment base). */
+  feedRate?: number;
+  /** Active tool number (kept for uniform IgmSegment base). */
+  toolNumber?: number;
+  /** Active cutter radius compensation mode (kept for uniform IgmSegment base). */
+  comp?: RadiusCompMode;
+  /** Optional cutter compensation tool/offset number (kept for uniform IgmSegment base). */
+  compToolNumber?: number;
+  layer: string;
+  /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
+  shapeId?: string;
+  sourceRef?: SourceRef;
+}
+
+export type IgmSegment =
+  | LineSegment
+  | ArcSegment
+  | BezierSegment
+  | SplineSegment
+  | PointSegment;
 
 export type IgmParametricShape =
   | {

@@ -269,6 +269,10 @@ export function computeBounds(
  * Computes the geometric path length in mm for a line or arc (including helical arcs).
  */
 export function computeSegmentLength(seg: IgmSegment): number {
+  if (seg.type === 'point') {
+    return 0;
+  }
+
   if (seg.type === 'line') {
     const dx = seg.end.x - seg.start.x;
     const dy = seg.end.y - seg.start.y;

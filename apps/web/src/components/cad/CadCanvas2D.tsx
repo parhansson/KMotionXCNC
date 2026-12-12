@@ -42,6 +42,7 @@ import {
   createBezierSegment,
   createCircleSegment,
   createLineSegment,
+  createPointSegment,
   createRectSegments,
   createSplineSegment,
   findConnectedContourIds,
@@ -143,6 +144,7 @@ const DRAW_TOOLS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'select', label: 'Select', shortcut: 'V', icon: MousePointer2 },
+  { id: 'point', label: 'Point', shortcut: 'D', icon: Crosshair },
   { id: 'line', label: 'Line', shortcut: 'L', icon: Minus },
   { id: 'polyline', label: 'Polyline', shortcut: 'P', icon: PenTool },
   { id: 'arc', label: '3-Pt Arc', shortcut: 'A', icon: Spline },
@@ -890,6 +892,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       return;
     }
 
+    if (tool === 'point') {
+      const seg = createPointSegment(pt, activeLayerId);
+      onAddSegments([seg]);
+      onSelectIds(new Set([seg.id!]));
+      return;
+    }
+
     if (tool === 'bezier') {
       if (draftPoints.length < 3) {
         setDraftPoints([...draftPoints, pt]);
@@ -1264,6 +1273,27 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       ctx.lineWidth = lineWidth;
       if (dashed) ctx.setLineDash([5, 4]);
       ctx.beginPath();
+      if (seg.type === 'point') {
+        const p = worldToScreen({ x: seg.start.x + ox, y: seg.start.y + oy });
+        const arm = 8;
+        const rPx = 4.5;
+        ctx.moveTo(p.x - arm, p.y);
+        ctx.lineTo(p.x + arm, p.y);
+        ctx.moveTo(p.x, p.y - arm);
+        ctx.lineTo(p.x, p.y + arm);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rPx, 0, Math.PI * 2);
+        ctx.stroke();
+        if (seg.label || seg.diameter) {
+          const text = seg.label ?? `Ø${seg.diameter}`;
+          ctx.fillStyle = stroke;
+          ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillText(text, p.x + arm + 3, p.y - 3);
+        }
+        ctx.restore();
+        return;
+      }
       if (seg.type === 'line') {
         const a = worldToScreen({ x: seg.start.x + ox, y: seg.start.y + oy });
         const b = worldToScreen({ x: seg.end.x + ox, y: seg.end.y + oy });
@@ -1536,6 +1566,17 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
             label,
             cPt.x,
             cPt.y - 14,
+            isDark ? 'rgba(15,23,42,0.9)' : 'rgba(255,255,255,0.92)',
+            isDark ? '#fbbf24' : '#b45309',
+          );
+        } else if (m.type === 'point') {
+          const ptScreen = worldToScreen({ x: m.position.x + ox, y: m.position.y + oy });
+          const label = `Pt (${m.position.x.toFixed(2)}, ${m.position.y.toFixed(2)})`;
+          drawBadge(
+            ctx,
+            label,
+            ptScreen.x,
+            ptScreen.y - 14,
             isDark ? 'rgba(15,23,42,0.9)' : 'rgba(255,255,255,0.92)',
             isDark ? '#fbbf24' : '#b45309',
           );

@@ -912,6 +912,8 @@ export function simulateStockRemoval(
         carveLineSegment(grid, p0, p1, tool, radius, radialProfile);
       } else if (seg.type === 'arc' && seg.plane === 'XY') {
         carveArcSegmentG17(grid, seg, segFraction, tool, radius, radialProfile);
+      } else if (seg.type === 'point') {
+        continue;
       } else {
         let polyline =
           seg.type === 'arc'

@@ -93,6 +93,10 @@ export function findSnapPoint(
             const m = getArcMetrics(seg);
             tryCandidate(m.midpoint, 'midpoint', 0.05, seg.id);
           }
+        } else if (seg.type === 'point') {
+          if (options.endpoint || options.center) {
+            tryCandidate({ x: seg.start.x, y: seg.start.y }, 'center', 0, seg.id);
+          }
         } else {
           if (options.midpoint) {
             const m = getCurveMetrics(seg);

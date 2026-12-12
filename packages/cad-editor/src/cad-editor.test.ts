@@ -13,6 +13,7 @@ import {
   createCircleSegment,
   createHistory,
   createLineSegment,
+  createPointSegment,
   createRectSegments,
   createSplineSegment,
   deleteSegments,
@@ -41,6 +42,8 @@ import {
   scaleSelectionToSize,
   setLayerElevation,
   setLayerRole,
+  setPointMetadata,
+  setPointPosition,
   setArcCenter,
   setArcRadius,
   setBezierPoint,
@@ -666,5 +669,35 @@ describe('@kmxcnc/cad-editor', () => {
     expect(doc.layers[0]!.role).toBeUndefined();
     doc = setLayerElevation(doc, 'clamps', undefined);
     expect(doc.layers[0]!.elevationZ).toBeUndefined();
+  });
+
+  it('creates, hit-tests, snaps, edits, and transforms first-class PointSegments', () => {
+    const p1 = createPointSegment({ x: 10, y: 20 }, 'drill-pts', { diameter: 5, label: 'M6' });
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'drill-pts', [p1], 'Drill Points');
+
+    const hit = hitTestDocument(doc, { x: 10.4, y: 20.2 }, 1.0);
+    expect(hit?.segmentId).toBe(p1.id);
+
+    const snap = findSnapPoint(doc, { x: 10.3, y: 19.8 }, DEFAULT_SNAP_OPTIONS);
+    expect(['endpoint', 'center']).toContain(snap.kind);
+    expect(snap.point).toEqual({ x: 10, y: 20 });
+
+    doc = setPointPosition(doc, p1.id!, 15, 25, -2);
+    doc = setPointMetadata(doc, p1.id!, { diameter: 6.5, label: 'Dowel' });
+    const edited = findSegmentById(doc, p1.id!)!.segment;
+    expect(edited.type).toBe('point');
+    if (edited.type === 'point') {
+      expect(edited.start).toEqual({ x: 15, y: 25, z: -2 });
+      expect(edited.end).toEqual({ x: 15, y: 25, z: -2 });
+      expect(edited.diameter).toBe(6.5);
+      expect(edited.label).toBe('Dowel');
+    }
+
+    doc = moveSegments(doc, new Set([p1.id!]), 5, -5);
+    expect(findSegmentById(doc, p1.id!)!.segment.start).toMatchObject({ x: 20, y: 20 });
+
+    const { doc: dupDoc, newIds } = duplicateSegments(doc, new Set([p1.id!]), 10, 0);
+    expect(newIds).toHaveLength(1);
+    expect(findSegmentById(dupDoc, newIds[0]!)!.segment.start).toMatchObject({ x: 30, y: 20 });
   });
 });

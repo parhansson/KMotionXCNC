@@ -96,6 +96,9 @@ function fromClipperPath(path: PathD): Pt2[] {
 }
 
 function sampleSegmentPoints(seg: IgmSegment, arcTolMm: number): Pt2[] {
+  if (seg.type === 'point') {
+    return [{ x: seg.start.x, y: seg.start.y }];
+  }
   if (seg.type === 'line') {
     return [
       { x: seg.start.x, y: seg.start.y },
@@ -909,6 +912,9 @@ export function detectSemanticPocketCycle(
 }
 
 function reverseSegment(seg: IgmSegment): IgmSegment {
+  if (seg.type === 'point') {
+    return { ...seg, start: { ...seg.start }, end: { ...seg.end } };
+  }
   if (seg.type === 'line') {
     return { ...seg, start: { ...seg.end }, end: { ...seg.start } };
   }
@@ -1112,6 +1118,9 @@ function reverseSingleSegment(seg: IgmSegment): IgmSegment {
       cp2: { ...seg.cp1 },
       end: { ...seg.start },
     };
+  }
+  if (seg.type === 'point') {
+    return { ...seg, start: { ...seg.start }, end: { ...seg.end } };
   }
   return {
     ...seg,
@@ -1474,7 +1483,13 @@ export function extractDrillCenters(
   const nonCircleSegs: IgmSegment[] = [];
 
   for (const seg of segments) {
-    if (isFullCircleArc(seg)) {
+    if (seg.type === 'point') {
+      raw.push({
+        x: seg.start.x,
+        y: seg.start.y,
+        diameter: seg.diameter ?? 0,
+      });
+    } else if (isFullCircleArc(seg)) {
       const r = Math.hypot(seg.start.x - seg.center.x, seg.start.y - seg.center.y);
       if (r > 1e-4) {
         raw.push({ x: seg.center.x, y: seg.center.y, diameter: r * 2 });
@@ -1506,21 +1521,24 @@ export function extractDrillCenters(
   }
 
   // Deduplicate centers within 0.05 mm and apply optional diameter filter
+  // (pure CAD points with diameter === 0 always pass the diameter filter so they can be drilled directly).
   const unique: DrillHoleCenter[] = [];
   for (const h of raw) {
-    if (
-      filter?.minHoleDiameter !== undefined &&
-      Number.isFinite(filter.minHoleDiameter) &&
-      h.diameter < filter.minHoleDiameter - 0.01
-    ) {
-      continue;
-    }
-    if (
-      filter?.maxHoleDiameter !== undefined &&
-      Number.isFinite(filter.maxHoleDiameter) &&
-      h.diameter > filter.maxHoleDiameter + 0.01
-    ) {
-      continue;
+    if (h.diameter > 0) {
+      if (
+        filter?.minHoleDiameter !== undefined &&
+        Number.isFinite(filter.minHoleDiameter) &&
+        h.diameter < filter.minHoleDiameter - 0.01
+      ) {
+        continue;
+      }
+      if (
+        filter?.maxHoleDiameter !== undefined &&
+        Number.isFinite(filter.maxHoleDiameter) &&
+        h.diameter > filter.maxHoleDiameter + 0.01
+      ) {
+        continue;
+      }
     }
     if (!unique.some((u) => Math.hypot(u.x - h.x, u.y - h.y) <= 0.05)) {
       unique.push(h);

@@ -335,7 +335,53 @@ export function moveSegmentsToLayer(
   return rebuildDoc(ensured, layers);
 }
 
-// --- Parametric Line & Arc editing (set length, angle, radius, endpoints) ---
+// --- Parametric Point, Line & Arc editing ---
+
+export function setPointPosition(
+  doc: IgmDocument,
+  segmentId: string,
+  x: number,
+  y: number,
+  z?: number,
+): IgmDocument {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return doc;
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'point') return seg;
+    const nextZ = z !== undefined && Number.isFinite(z) ? z : seg.start.z;
+    return {
+      ...seg,
+      start: { ...seg.start, x, y, z: nextZ },
+      end: { ...seg.end, x, y, z: nextZ },
+    };
+  });
+}
+
+export function setPointMetadata(
+  doc: IgmDocument,
+  segmentId: string,
+  patch: { diameter?: number | null; label?: string | null },
+): IgmDocument {
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'point') return seg;
+    const next = { ...seg };
+    if (patch.diameter !== undefined) {
+      if (patch.diameter === null || !Number.isFinite(patch.diameter) || patch.diameter <= 0) {
+        delete next.diameter;
+      } else {
+        next.diameter = patch.diameter;
+      }
+    }
+    if (patch.label !== undefined) {
+      const trimmed = patch.label?.trim();
+      if (!trimmed) {
+        delete next.label;
+      } else {
+        next.label = trimmed;
+      }
+    }
+    return next;
+  });
+}
 
 export function setLineLength(
   doc: IgmDocument,
@@ -997,6 +1043,10 @@ export function moveSegments(
             : {}),
         };
       }
+      if (seg.type === 'point') {
+        const pt = { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy, z: seg.start.z + dz };
+        return { ...seg, start: pt, end: { ...pt } };
+      }
       if (seg.type === 'bezier') {
         return {
           ...seg,
@@ -1160,6 +1210,13 @@ export function rotateSegments(
           ...(cf ? { cornerFeature: cf } : {}),
         };
       }
+      if (seg.type === 'point') {
+        return {
+          ...seg,
+          start: { ...seg.start, x: s.x, y: s.y },
+          end: { ...seg.end, x: s.x, y: s.y },
+        };
+      }
       if (seg.type === 'bezier') {
         const c1 = rotatePoint(seg.cp1, p, cos, sin);
         const c2 = rotatePoint(seg.cp2, p, cos, sin);
@@ -1291,6 +1348,10 @@ export function scaleSegments(
       if (!seg.id || !segmentIds.has(seg.id)) return seg;
       scaledCount++;
 
+      if (seg.type === 'point') {
+        const pt = { ...seg.start, x: sxPt(seg.start.x), y: syPt(seg.start.y) };
+        return { ...seg, start: pt, end: { ...pt } };
+      }
       if (seg.type === 'line') {
         return {
           ...seg,
@@ -1503,6 +1564,15 @@ export function mirrorSegments(
         start: { ...seg.start, x: s.x, y: s.y },
         end: { ...seg.end, x: e.x, y: e.y },
         ...(cf ? { cornerFeature: cf } : {}),
+      };
+    }
+
+    if (seg.type === 'point') {
+      return {
+        ...seg,
+        ...idPatch,
+        start: { ...seg.start, x: s.x, y: s.y },
+        end: { ...seg.end, x: s.x, y: s.y },
       };
     }
 
@@ -2164,6 +2234,15 @@ export function duplicateSegments(
           ...(seg.knots ? { knots: [...seg.knots] } : {}),
           ...(seg.weights ? { weights: [...seg.weights] } : {}),
         });
+      } else if (seg.type === 'point') {
+        const pt = { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY };
+        clones.push({
+          ...seg,
+          id,
+          sourceRef: { kind: 'cad', id },
+          start: pt,
+          end: { ...pt },
+        });
       } else {
         clones.push({
           ...seg,
@@ -2217,6 +2296,10 @@ export function mergeDocumentInto(
       const segments: IgmSegment[] = layer.segments.map((seg) => {
         const id = createSegmentId('imp');
         addedSegmentIds.push(id);
+        if (seg.type === 'point') {
+          const pt = { ...seg.start, x: seg.start.x + dx, y: seg.start.y + dy };
+          return { ...seg, id, layer: layerId, start: pt, end: { ...pt } };
+        }
         if (seg.type === 'line') {
           return {
             ...seg,

@@ -186,6 +186,15 @@ function renderLayerToSvg(
           curY = Number.NaN;
         }
       }
+    } else if (seg.type === 'point') {
+      const px = toSvgX(seg.start.x);
+      const py = toSvgY(seg.start.y);
+      const r = 1.5;
+      pathParts.push(
+        `M${fmt(px - r)} ${fmt(py)} L${fmt(px + r)} ${fmt(py)} M${fmt(px)} ${fmt(py - r)} L${fmt(px)} ${fmt(py + r)}`,
+      );
+      curX = Number.NaN;
+      curY = Number.NaN;
     }
   }
 

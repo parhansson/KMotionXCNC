@@ -1262,6 +1262,8 @@ export function simulateVoxelStockRemoval(
         for (let i = 1; i < pts.length; i++) {
           carveLineVec8(pts[i - 1]!, pts[i]!, tool, radius, length);
         }
+      } else if (seg.type === 'point') {
+        continue;
       } else {
         const rawPts =
           seg.type === 'bezier'

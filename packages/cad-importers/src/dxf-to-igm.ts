@@ -503,6 +503,22 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
       const layer = ensureLayer(effectiveLayerName);
 
       switch (entity.type) {
+        case 'POINT': {
+          const rawPt = (entity as { position?: { x: number; y: number; z?: number } }).position;
+          if (rawPt && Number.isFinite(rawPt.x) && Number.isFinite(rawPt.y)) {
+            const p = pt(rawPt);
+            layer.segments.push({
+              type: 'point',
+              kind: 'geometry',
+              start: p,
+              end: { ...p },
+              layer: layer.id,
+              sourceRef: { kind: 'dxf', handle },
+            });
+          }
+          break;
+        }
+
         case 'LINE': {
           const line = entity as ILineEntity;
           const v0 = line.vertices?.[0];
