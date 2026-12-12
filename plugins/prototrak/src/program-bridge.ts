@@ -35,6 +35,17 @@ export const PROTOTRAK_MX3_CAPABILITIES: PostCapabilities = {
   conditionals: false,
   mixedAbsIncPerBlock: false,
   cycles: ['drill', 'peck_drill', 'bolt_circle', 'rect_pocket', 'circ_pocket', 'frame', 'hole_grid'],
+  arcs: {
+    planes: ['XY'],
+    fullCircle: true,
+    radiusFormat: false,
+    helical: false,
+    endpointToleranceMm: 0.02,
+  },
+  nativeCorners: { fillet: false, chamfer: false },
+  radiusComp: { modes: ['left', 'right'], requireToolSmallerThanInnerArc: false },
+  maxAxes: 3,
+  coolant: [],
 };
 
 const EPS = 1e-4;

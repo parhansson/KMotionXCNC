@@ -23,6 +23,17 @@ export const RS274_KMOTIONX_CAPABILITIES: PostCapabilities = {
   transforms: false,
   incrementalArcs: false,
   cycles: ['drill', 'peck_drill', 'tap', 'bore'],
+  arcs: {
+    planes: ['XY', 'ZX', 'YZ'],
+    fullCircle: true,
+    radiusFormat: true,
+    helical: true,
+    endpointToleranceMm: 0.01,
+  },
+  nativeCorners: { fillet: false, chamfer: false },
+  radiusComp: { modes: ['left', 'right'], requireToolSmallerThanInnerArc: false },
+  maxAxes: 8,
+  coolant: ['flood', 'mist'],
 };
 import {
   PostWriter,

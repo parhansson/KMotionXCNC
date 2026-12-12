@@ -10,6 +10,10 @@ import {
   computeBounds,
   computeSegmentLength,
   createEmptyDocument,
+  createEmptyProgram,
+  FLAT_ONLY_CAPABILITIES,
+  numExpr,
+  validateIgmProgram,
 } from './index';
 
 describe('@kmxcnc/igm bounds', () => {
@@ -280,5 +284,60 @@ describe('@kmxcnc/igm stock and tools', () => {
     expect(doc.tools).toHaveLength(3);
     expect(doc.layers[0]?.segments[0]?.toolNumber).toBe(1);
     expect(doc.layers[0]?.segments[1]?.toolNumber).toBe(2);
+  });
+});
+
+describe('@kmxcnc/igm validateIgmProgram', () => {
+  it('detects invalid numbers, circle endpoint errors, missing subroutines, comp on rapid, and target capability mismatches', () => {
+    const prog = createEmptyProgram('mm');
+    prog.main.push(
+      {
+        type: 'rapid',
+        axes: { x: { value: numExpr(55) }, y: { value: numExpr(-23) } },
+        comp: 'right',
+        sourceRef: { kind: 'heidenhain', line: 10 },
+      },
+      {
+        type: 'arc',
+        axes: { x: { value: numExpr(63) }, y: { value: numExpr(-19) }, z: { value: numExpr(-5) } },
+        centerMode: 'absolute',
+        center: { x: numExpr(59), y: numExpr(-23) },
+        clockwise: false,
+        plane: 'XY',
+        sourceRef: { kind: 'heidenhain', line: 17 },
+      },
+      {
+        type: 'sub_call',
+        target: 99,
+        repeat: 1,
+        sourceRef: { kind: 'heidenhain', line: 20 },
+      },
+      {
+        type: 'linear',
+        axes: { x: { value: numExpr(Number.NaN) } },
+        sourceRef: { kind: 'heidenhain', line: 22 },
+      },
+    );
+
+    const res = validateIgmProgram(prog, {
+      ...FLAT_ONLY_CAPABILITIES,
+      arcs: {
+        planes: ['XY'],
+        fullCircle: true,
+        radiusFormat: false,
+        helical: false,
+        endpointToleranceMm: 0.01,
+      },
+    });
+
+    expect(res.ok).toBe(false);
+    const codes = res.diagnostics.map((d) => d.code);
+    expect(codes).toContain('COMP_ON_RAPID');
+    expect(codes).toContain('CIRCLE_END_POS_INCORRECT');
+    expect(codes).toContain('UNSUPPORTED_HELICAL_ARC');
+    expect(codes).toContain('UNKNOWN_SUBROUTINE');
+    expect(codes).toContain('UNSUPPORTED_FEATURE_LOWERED');
+    expect(codes).toContain('INVALID_NUMBER');
+    expect(res.diagnostics.find((d) => d.code === 'CIRCLE_END_POS_INCORRECT')?.line).toBe(17);
   });
 });
