@@ -1,4 +1,5 @@
 import type {
+  IgmDiagnostic,
   IgmDocument,
   IgmProgram,
   IgmStock,
@@ -116,6 +117,7 @@ export interface PluginDialectMode {
 export interface PluginDialectParseResult {
   document: IgmDocument;
   warnings: string[];
+  diagnostics?: IgmDiagnostic[];
   stockBounds?: StockBounds;
 }
 
@@ -126,6 +128,7 @@ export interface PluginDialectCompileResult {
   usedMode?: string;
   fellBack?: boolean;
   warnings: string[];
+  diagnostics?: IgmDiagnostic[];
 }
 
 /**
@@ -147,7 +150,8 @@ export interface PluginDialect {
   /** Default compilation mode ID (e.g. 'structured'). */
   defaultMode?: string;
   parseToIgm: (source: string) => PluginDialectParseResult;
-  compileToRs274: (source: string, mode?: string) => PluginDialectCompileResult;
+  /** Optional direct RS274 shadow compiler; core uses `compileBetweenDialects` via `parseToProgram` + `emitFromProgram` when omitted. */
+  compileToRs274?: (source: string, mode?: string) => PluginDialectCompileResult;
   /** Target capabilities used for partial lowering when converting programs into this dialect. */
   capabilities?: PostCapabilities;
   /** Parses dialect source into a structured `IgmProgram` (subroutines, params, cycles). */

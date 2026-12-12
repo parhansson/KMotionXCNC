@@ -3,10 +3,13 @@ import { createEmptyDocument } from '@kmxcnc/igm';
 import {
   PluginRegistry,
   buildMachineBoundsFromConfig,
+  compileBetweenDialects,
   convertProgramBetweenDialects,
+  defineDialectPlugin,
   evaluateNcProgram,
   listConvertTargets,
 } from './index.js';
+import { FLAT_ONLY_CAPABILITIES, createEmptyProgram, numExpr } from '@kmxcnc/igm';
 
 describe('headless NC pipeline & dialect converter in plugin-sdk', () => {
   const makeRegistry = () => {
@@ -145,5 +148,45 @@ describe('headless NC pipeline & dialect converter in plugin-sdk', () => {
     });
     expect(out.newFilename).toBe('bracket.h');
     expect(out.code).toContain('BEGIN PGM TEST MM');
+  });
+
+  it('compiles between any two dialects via compileBetweenDialects and auto-derives parseToIgm in defineDialectPlugin', () => {
+    const customDialect = defineDialectPlugin({
+      id: 'mini',
+      name: 'Mini CNC',
+      extensions: ['.mini'],
+      capabilities: FLAT_ONLY_CAPABILITIES,
+      parseToProgram: () => {
+        const p = createEmptyProgram('mm');
+        p.main.push({
+          type: 'linear',
+          axes: { x: { value: numExpr(25) }, y: { value: numExpr(10) }, z: { value: numExpr(-2) } },
+          feed: numExpr(400),
+        });
+        return p;
+      },
+      emitFromProgram: (prog) => ({
+        code: `MINI_OPS:${prog.main.length}`,
+        lineMap: { 1: 1 },
+        warnings: [],
+      }),
+    });
+
+    // Auto-derived parseToIgm evaluates the program without boilerplate
+    const parsed = customDialect.parseToIgm('dummy');
+    expect(parsed.document.layers[0]?.segments).toHaveLength(1);
+    expect(parsed.diagnostics).toEqual([]);
+
+    const registry = makeRegistry();
+    registry.register({ id: 'mini-plugin', name: 'Mini', version: '0.1.0', dialects: [customDialect] });
+
+    const res = compileBetweenDialects({
+      source: 'dummy',
+      fromDialect: 'mini',
+      toDialect: 'heidenhain',
+      pluginRegistry: registry,
+    });
+    expect(res.code).toContain('BEGIN PGM TEST MM');
+    expect(res.fellBack).toBe(false);
   });
 });
