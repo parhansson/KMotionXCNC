@@ -558,19 +558,23 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
           <Ruler className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-          {singleEntry
-            ? singleMetrics?.type === 'line'
-              ? 'Line Properties'
-              : singleMetrics?.type === 'arc'
-                ? singleMetrics.isFullCircle
-                  ? 'Circle Properties'
-                  : 'Arc Properties'
-                : singleMetrics?.type === 'bezier'
-                  ? 'Bézier Properties'
-                  : 'Spline Properties'
-            : selectionGroupInfo.isSingleGroup
-              ? `Group (${selectedIds.size} segs)`
-              : `Selection (${selectedIds.size} segs)`}
+          {selectedShapeEntry
+            ? 'Shape Actions'
+            : singleEntry
+              ? singleMetrics?.type === 'point'
+                ? 'Point Properties'
+                : singleMetrics?.type === 'line'
+                  ? 'Line Properties'
+                  : singleMetrics?.type === 'arc'
+                    ? singleMetrics.isFullCircle
+                      ? 'Circle Properties'
+                      : 'Arc Properties'
+                    : singleMetrics?.type === 'bezier'
+                      ? 'Bézier Properties'
+                      : 'Spline Properties'
+              : selectionGroupInfo.isSingleGroup
+                ? `Group (${selectedIds.size} segs)`
+                : `Selection (${selectedIds.size} segs)`}
         </span>
         <div className="flex items-center gap-1">
           <button
@@ -806,8 +810,8 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
         </div>
       )}
 
-      {/* Single Arc / Circle Inspector */}
-      {singleEntry && singleMetrics?.type === 'arc' && (
+      {/* Single Arc / Circle Inspector (hidden when parametric Circle shape editor is already shown) */}
+      {singleEntry && singleMetrics?.type === 'arc' && !selectedShapeEntry && (
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
@@ -1097,8 +1101,8 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
         </div>
       )}
 
-      {/* Multi-selection size / transform */}
-      {selectedIds.size > 1 && selBounds && !selBounds.empty && (
+      {/* Multi-selection size / transform (hidden when parametric Shape editor already owns dimensions) */}
+      {selectedIds.size > 1 && !selectedShapeEntry && selBounds && !selBounds.empty && (
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
@@ -1198,60 +1202,80 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           </button>
         </div>
 
-        <div className="flex items-end gap-1.5">
-          <label className="flex flex-1 flex-col gap-0.5">
-            <span className="text-[10px] text-[var(--text-muted)]">Rotate (°)</span>
-            <input
-              type="number"
-              step="any"
-              value={rotDeg}
-              onChange={(e) => setRotDeg(e.target.value)}
-              className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => onRotateSelection(Number(rotDeg) || 0)}
-            className="btn-workshop !min-h-7 !px-2 !text-[11px]"
-          >
-            <RotateCw className="h-3 w-3" />
-            Rotate
-          </button>
-        </div>
+        {(() => {
+          const isSinglePoint = Boolean(singleEntry && singleEntry.segment.type === 'point');
+          const isSingleFullCircle = Boolean(
+            singleEntry && singleMetrics?.type === 'arc' && singleMetrics.isFullCircle,
+          );
+          const isSingleCornerFeature = Boolean(
+            singleEntry &&
+              (singleEntry.segment.type === 'line' || singleEntry.segment.type === 'arc') &&
+              singleEntry.segment.cornerFeature,
+          );
+          const showRotate = !isSinglePoint && !isSingleFullCircle && !isSingleCornerFeature;
+          const showInPlaceMirror = !isSinglePoint && !isSingleFullCircle && !isSingleCornerFeature;
 
-        {onMirrorSelection && (
-          <div className="flex items-center justify-between gap-1.5">
-            <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={mirrorKeepOrig}
-                onChange={(e) => setMirrorKeepOrig(e.target.checked)}
-                className="accent-amber-500"
-              />
-              <span>Copy</span>
-            </label>
-            <div className="flex flex-1 gap-1">
-              <button
-                type="button"
-                onClick={() => onMirrorSelection('x', mirrorKeepOrig)}
-                title="Mirror horizontally (flip X)"
-                className="btn-workshop flex-1 !min-h-7 !px-2 !text-[11px]"
-              >
-                <FlipHorizontal2 className="h-3 w-3" />
-                Mirror X
-              </button>
-              <button
-                type="button"
-                onClick={() => onMirrorSelection('y', mirrorKeepOrig)}
-                title="Mirror vertically (flip Y)"
-                className="btn-workshop flex-1 !min-h-7 !px-2 !text-[11px]"
-              >
-                <FlipHorizontal2 className="h-3 w-3 rotate-90" />
-                Mirror Y
-              </button>
-            </div>
-          </div>
-        )}
+          return (
+            <>
+              {showRotate && (
+                <div className="flex items-end gap-1.5">
+                  <label className="flex flex-1 flex-col gap-0.5">
+                    <span className="text-[10px] text-[var(--text-muted)]">Rotate (°)</span>
+                    <input
+                      type="number"
+                      step="any"
+                      value={rotDeg}
+                      onChange={(e) => setRotDeg(e.target.value)}
+                      className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onRotateSelection(Number(rotDeg) || 0)}
+                    className="btn-workshop !min-h-7 !px-2 !text-[11px]"
+                  >
+                    <RotateCw className="h-3 w-3" />
+                    Rotate
+                  </button>
+                </div>
+              )}
+
+              {onMirrorSelection && showInPlaceMirror && (
+                <div className="flex items-center justify-between gap-1.5">
+                  <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={mirrorKeepOrig}
+                      onChange={(e) => setMirrorKeepOrig(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    <span>Copy</span>
+                  </label>
+                  <div className="flex flex-1 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onMirrorSelection('x', mirrorKeepOrig)}
+                      title="Mirror horizontally (flip X)"
+                      className="btn-workshop flex-1 !min-h-7 !px-2 !text-[11px]"
+                    >
+                      <FlipHorizontal2 className="h-3 w-3" />
+                      Mirror X
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMirrorSelection('y', mirrorKeepOrig)}
+                      title="Mirror vertically (flip Y)"
+                      className="btn-workshop flex-1 !min-h-7 !px-2 !text-[11px]"
+                    >
+                      <FlipHorizontal2 className="h-3 w-3 rotate-90" />
+                      Mirror Y
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
 
         {((onGroupSelection && selectedIds.size > 1 && !selectionGroupInfo.isSingleGroup) ||
           (onUngroupSelection && selectionGroupInfo.anyGrouped) ||

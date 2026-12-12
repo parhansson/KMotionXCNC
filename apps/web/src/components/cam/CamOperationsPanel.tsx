@@ -800,10 +800,10 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
                           >
                             <option value="climb">
-                              Climb — Medfräsning (G41 / RL)
+                              Climb Milling (G41 / RL)
                             </option>
                             <option value="conventional">
-                              Conventional — Motfräsning (G42 / RR)
+                              Conventional Milling (G42 / RR)
                             </option>
                           </select>
                         </label>
