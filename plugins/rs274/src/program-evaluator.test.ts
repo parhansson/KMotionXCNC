@@ -11,6 +11,7 @@ import {
   evaluateIgmProgram,
   lowerIgmProgram,
 } from '@kmxcnc/cam-engine';
+import { verifyDialectContract } from '@kmxcnc/plugin-sdk';
 import {
   GRBL_CAPABILITIES,
   MillPostProcessor,
@@ -19,6 +20,7 @@ import {
   createRs274Dialect,
   emitRs274FromProgram,
   parseGcodeToProgram,
+  rs274Dialect,
 } from './index';
 
 describe('@kmxcnc/cam-engine IgmProgram (structured IR, evaluator, lowering, RS274)', () => {
@@ -1184,5 +1186,14 @@ describe('@kmxcnc/cam-engine IgmProgram (structured IR, evaluator, lowering, RS2
     expect(emitted.code).not.toContain('G83');
     expect(emitted.code).toContain('G1');
     expect(emitted.code).toContain('Z-6');
+  });
+
+  it('passes the shared PluginDialect contract suite (RS274)', () => {
+    const res = verifyDialectContract(
+      rs274Dialect,
+      'G21 G90 G17\nG0 X0 Y0 Z5\nG1 Z-2 F120\nG1 X20 Y0 F400\nG3 X30 Y10 I0 J10\nG0 Z5\nM30',
+    );
+    expect(res.failures).toEqual([]);
+    expect(res.passed).toBe(true);
   });
 });

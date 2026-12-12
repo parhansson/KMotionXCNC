@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type IgmProgram, numExpr } from '@kmxcnc/igm';
 import { generatePocketIgm } from '@kmxcnc/cam-engine';
-import { PluginRegistry } from '@kmxcnc/plugin-sdk';
+import { PluginRegistry, verifyDialectContract } from '@kmxcnc/plugin-sdk';
 import { emitRs274FromProgram, parseGcodeToProgram } from '@kmxcnc/plugin-rs274';
 import {
   PrototrakPostProcessor,
@@ -763,5 +763,14 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
     expect(res.code).toContain('G105 XB25.000 YB20.000 XE55.000 YE40.000 ZR5.000 ZE-6.000 ZC2.000 CR4.000 D2 F400 FZ120 T2;');
     expect(res.code).toContain('G106 XC80.000 YC30.000 R12.000 ZR5.000 ZE-4.000 ZC2.000 D2 F400 FZ120 T2;');
     expect(parsePrototrakToAst(res.code).warnings).toEqual([]);
+  });
+
+  it('passes the shared PluginDialect contract suite (ProtoTRAK)', () => {
+    const res = verifyDialectContract(
+      prototrakDialect,
+      'PN100 G21;\nN1 G101 XB0 YB0 ZB-2 XE20 YE0 ZE-2 ZR5 TC0 F400 T1;\nN2 G103 XB20 YB0 XE30 YE10 XC20 YC10 ZE-2 ZR5 TC0 F400 T1;\nN3 M02;\n%',
+    );
+    expect(res.failures).toEqual([]);
+    expect(res.passed).toBe(true);
   });
 });

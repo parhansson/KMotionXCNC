@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PluginRegistry } from '@kmxcnc/plugin-sdk';
+import { PluginRegistry, verifyDialectContract } from '@kmxcnc/plugin-sdk';
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
   applyRadiusCompensation,
@@ -859,5 +859,14 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(compiled.gcode).toContain('G3 X90 Y132 I0 J2');
     expect(compiled.gcode).toContain('G3 X55 Y128 I0 J-2');
     expect(compiled.gcode).not.toContain('J297');
+  });
+
+  it('passes the shared PluginDialect contract suite (Heidenhain Klartext)', () => {
+    const res = verifyDialectContract(
+      heidenhainDialect,
+      '0 BEGIN PGM TEST MM\n1 L X+0 Y+0 Z+5 R0 FMAX\n2 L Z-2 F120\n3 L X+20 Y+0 F400\n4 CC X+20 Y+10\n5 C X+30 Y+10 DR+ F400\n6 L Z+5 R0 FMAX\n7 END PGM TEST MM',
+    );
+    expect(res.failures).toEqual([]);
+    expect(res.passed).toBe(true);
   });
 });
