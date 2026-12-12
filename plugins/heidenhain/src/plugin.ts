@@ -17,6 +17,7 @@ import {
   HEIDENHAIN_KLARTEXT_CAPABILITIES,
   emitHeidenhainFromProgram,
   heidenhainAstToProgram,
+  lowerStaticPolarOps,
 } from './program-bridge.js';
 
 export class HeidenhainPluginPostProcessor
@@ -80,7 +81,7 @@ export const heidenhainDialect: PluginDialect = {
     };
   },
   compileToRs274(source: string, mode?: string) {
-    const program = heidenhainAstToProgram(parseHeidenhainToAst(source));
+    const program = lowerStaticPolarOps(heidenhainAstToProgram(parseHeidenhainToAst(source)));
     const requested: CompileProgramToRs274Mode =
       mode === 'flattened' ? 'flattened' : 'structured';
     return compileProgramToRs274(program, { mode: requested });

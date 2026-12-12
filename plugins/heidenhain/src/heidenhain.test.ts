@@ -539,4 +539,84 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     expect(segs[2]!.toolNumber).toBe(1);
     expect(segs[3]!.toolNumber).toBe(4);
   });
+
+  it('warns with TNC 155 CIRCLE END POS. INCORRECT when arc start and end radii differ by > 0.01 mm', () => {
+    const src = [
+      '0 BEGIN PGM BRACKET MM',
+      '1 TOOL DEF 1 L+0 R+2.5',
+      '2 TOOL CALL 1 Z S2500',
+      '3 L X+55 Y-23 Z-5 R0 F300',
+      '4 CC X+59 Y-23',
+      '5 C X+63 Y-19 DR+ F100',
+      '6 END PGM BRACKET MM',
+    ].join('\n');
+
+    const res = evaluateHeidenhainToIgm(parseHeidenhainToAst(src));
+    expect(res.warnings.some((w) => w.includes('CIRCLE END POS. INCORRECT'))).toBe(true);
+
+    // Exact endpoint on the R=4 circle produces no circle endpoint warning
+    const validSrc = src.replace('5 C X+63 Y-19 DR+ F100', '5 C X+63 Y-23 DR+ F100');
+    const validRes = evaluateHeidenhainToIgm(parseHeidenhainToAst(validSrc));
+    expect(validRes.warnings.some((w) => w.includes('CIRCLE END POS. INCORRECT'))).toBe(false);
+  });
+
+  it('resolves RND before polar arc (CC + CP IPA) without leaking pendingCorner or adding an extra turn', () => {
+    const src = [
+      'BEGIN PGM KYLSKAP MM',
+      'TOOL DEF 1 L+0 R+2.5',
+      'TOOL CALL 1 Z S2500',
+      'FN0: Q1 = +2.6',
+      'L X59 Y-15 Z-16 RR F300',
+      'L X+55 Y-23',
+      'RND R Q1',
+      'CC X59 Y-23',
+      'CP IPA+250 DR+ F100 M3',
+      'L X+63 Y-15',
+      'END PGM KYLSKAP MM',
+    ].join('\n');
+
+    const res = evaluateHeidenhainToIgm(parseHeidenhainToAst(src));
+    expect(res.warnings).toHaveLength(0);
+
+    const segs = res.document.layers[0]!.segments;
+    const arcs = segs.filter((s) => s.type === 'arc');
+    // Exactly 2 arcs: the R2.6 RND fillet + the trimmed R4 polar arc
+    expect(arcs).toHaveLength(2);
+    const [filletArc, polarArc] = arcs;
+    if (filletArc!.type === 'arc' && polarArc!.type === 'arc') {
+      const rFillet = Math.hypot(filletArc.start.x - filletArc.center.x, filletArc.start.y - filletArc.center.y);
+      expect(rFillet).toBeCloseTo(2.6, 3);
+      // Fillet end connects seamlessly to trimmed polar arc start
+      expect(filletArc.end.x).toBeCloseTo(polarArc.start.x, 3);
+      expect(filletArc.end.y).toBeCloseTo(polarArc.start.y, 3);
+      // Trimmed polar arc ends at exact 180 + 250 = 430 deg (= 70 deg) on R=4 around (59, -23)
+      const expectedEndX = 59 + 4 * Math.cos((70 * Math.PI) / 180);
+      const expectedEndY = -23 + 4 * Math.sin((70 * Math.PI) / 180);
+      expect(polarArc.end.x).toBeCloseTo(expectedEndX, 3);
+      expect(polarArc.end.y).toBeCloseTo(expectedEndY, 3);
+      // Next line L X+63 Y-15 starts cleanly from polarArc.end
+      const lastSeg = segs[segs.length - 1]!;
+      expect(lastSeg.start.x).toBeCloseTo(expectedEndX, 3);
+      expect(lastSeg.start.y).toBeCloseTo(expectedEndY, 3);
+      expect(lastSeg.end).toMatchObject({ x: 63, y: -15 });
+    }
+  });
+
+  it('compiles static top-level CC + CP IPA+180 to a clean G3 block without #4901-#4910 scratch registers', () => {
+    const src = [
+      'BEGIN PGM STATIC_CP MM',
+      'TOOL DEF 1 L+0 R+2.5',
+      'TOOL CALL 1 Z S2500',
+      'L X20 Y-52 Z-16 RR F300',
+      'CC X26 Y-52',
+      'CP IPA+180 DR+ F100 M3',
+      'L X+38 Y-15',
+      'END PGM STATIC_CP MM',
+    ].join('\n');
+
+    const compiled = heidenhainDialect.compileToRs274(src, 'structured');
+    expect(compiled.gcode).toContain('G3 X32 Y-52 I6 J0 F100');
+    expect(compiled.gcode).not.toContain('#4901');
+    expect(compiled.gcode).not.toContain('COS[');
+  });
 });

@@ -1202,6 +1202,28 @@ export function evaluateIgmProgram(
             };
           }
 
+          // Validate circle endpoint tolerance (matches Heidenhain TNC 155 0.01 mm check)
+          const rStart =
+            plane === 'XY'
+              ? Math.hypot(pos.x - center.x, pos.y - center.y)
+              : plane === 'ZX'
+                ? Math.hypot(pos.x - center.x, pos.z - (center.z ?? pos.z))
+                : Math.hypot(pos.y - center.y, pos.z - (center.z ?? pos.z));
+          const rEnd =
+            plane === 'XY'
+              ? Math.hypot(next.x - center.x, next.y - center.y)
+              : plane === 'ZX'
+                ? Math.hypot(next.x - center.x, next.z - (center.z ?? next.z))
+                : Math.hypot(next.y - center.y, next.z - (center.z ?? next.z));
+          const rDiff = Math.abs(rStart - rEnd);
+          if (rDiff > 0.01) {
+            const lineTag =
+              ref && 'line' in ref ? `Line ${ref.line}: ` : '';
+            warnings.push(
+              `${lineTag}CIRCLE END POS. INCORRECT — arc start radius (${rStart.toFixed(3)} mm) differs from end radius (${rEnd.toFixed(3)} mm) by ${rDiff.toFixed(3)} mm (max 0.010 mm).`,
+            );
+          }
+
           const comp = effectiveComp();
           const seg: ArcSegment = {
             type: 'arc',

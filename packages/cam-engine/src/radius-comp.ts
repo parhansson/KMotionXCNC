@@ -294,9 +294,9 @@ function buildOffsetEntry(
   const lineInfo =
     seg.sourceRef && 'line' in seg.sourceRef ? `Line ${seg.sourceRef.line}: ` : '';
 
-  if (Rend > EPS && Math.abs(R - Rend) > 0.05) {
+  if (Rend > EPS && Math.abs(R - Rend) > 0.01) {
     warnings.push(
-      `${lineInfo}Arc start radius (${R.toFixed(2)} mm) differs from end radius (${Rend.toFixed(2)} mm) — check arc center (CC / I,J).`,
+      `${lineInfo}CIRCLE END POS. INCORRECT: Arc start radius (${R.toFixed(3)} mm) differs from end radius (${Rend.toFixed(3)} mm) — check arc center (CC / I,J).`,
     );
   }
 
@@ -308,7 +308,7 @@ function buildOffsetEntry(
   if (rOffStart < 0.05 || rOffEnd < 0.05) {
     const minR = Math.min(R, effectiveRend);
     warnings.push(
-      `${lineInfo}Cutter radius (${r.toFixed(2)} mm) exceeds inner arc radius (${minR.toFixed(2)} mm) — clamped to prevent gouge.`,
+      `${lineInfo}TOOL RADIUS TOO LARGE — cutter radius (${r.toFixed(2)} mm) exceeds inner arc radius (${minR.toFixed(2)} mm) — clamped to prevent gouge.`,
     );
     rOffStart = Math.max(0.05, rOffStart);
     rOffEnd = Math.max(0.05, rOffEnd);

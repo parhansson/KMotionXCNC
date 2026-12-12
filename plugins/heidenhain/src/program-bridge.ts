@@ -1042,21 +1042,106 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
       case 'polar_arc': {
         const comp = hhCompToIgm(stmt.comp);
         setCompMode(comp, sourceRef);
+        if (stmt.feedRate) activeFeedExpr = hhExprToIgmExpr(stmt.feedRate);
+        const clockwise = stmt.dr === '-';
+        const prevX = numX;
+        const prevY = numY;
+        const r = Math.hypot(prevX - numCcX, prevY - numCcY);
+        const startADeg = r > 1e-9 ? (Math.atan2(prevY - numCcY, prevX - numCcX) * 180) / Math.PI : 0;
+        const aVal = stmt.pa ? evalStatic(stmt.pa) : stmt.incrementalPa ? 0 : startADeg;
+        const isFullOrMultiTurn = stmt.incrementalPa && Math.abs(aVal) >= 360 - 1e-6;
+        const endADeg = stmt.incrementalPa ? startADeg + aVal : aVal;
+        const nextX = r > 1e-9 ? numCcX + r * Math.cos(endADeg * DEG_TO_RAD) : prevX;
+        const nextY = r > 1e-9 ? numCcY + r * Math.sin(endADeg * DEG_TO_RAD) : prevY;
+
+        let elemStartX = prevX;
+        let elemStartY = prevY;
+        let cornerResolved = false;
+        if (pendingCorner && r > 1e-9 && !isFullOrMultiTurn) {
+          const resolved = resolvePendingCorner({
+            kind: 'arc',
+            startX: prevX,
+            startY: prevY,
+            endX: nextX,
+            endY: nextY,
+            centerX: numCcX,
+            centerY: numCcY,
+            clockwise,
+          });
+          if (resolved) {
+            elemStartX = resolved.startX;
+            elemStartY = resolved.startY;
+            cornerResolved = true;
+          }
+        } else {
+          pendingCorner = null;
+        }
+
+        numX = nextX;
+        numY = nextY;
+        lastContourElem =
+          r > 1e-9
+            ? {
+                kind: 'arc',
+                startX: elemStartX,
+                startY: elemStartY,
+                endX: nextX,
+                endY: nextY,
+                centerX: numCcX,
+                centerY: numCcY,
+                clockwise,
+              }
+            : null;
+        if (r > 1e-9) {
+          setArcEndTangent(numCcX, numCcY, nextX, nextY, clockwise);
+        }
+
         const nonCycleMCodes = (stmt.mCodes ?? []).filter((m) => m !== 99);
-        pushOp({
-          type: 'polar_arc',
-          ...(stmt.pa
-            ? { angle: { value: hhExprToIgmExpr(stmt.pa), incremental: stmt.incrementalPa } }
-            : {}),
-          clockwise: stmt.dr === '-',
-          ...(stmt.z
-            ? { z: { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incrementalZ) } }
-            : {}),
-          ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
-          ...(comp !== undefined ? { comp } : {}),
-          ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
-          sourceRef,
-        });
+        if (cornerResolved) {
+          // Emit explicit Cartesian arc ending at exact original (nextX, nextY) so trimming
+          // the start point with RND does not shift an incremental IPA sweep angle!
+          pushOp({
+            type: 'arc',
+            axes: {
+              x: { value: numExpr(nextX), incremental: false },
+              y: { value: numExpr(nextY), incremental: false },
+              ...(stmt.z
+                ? {
+                    z: {
+                      value: hhExprToIgmExpr(stmt.z),
+                      incremental: Boolean(stmt.incrementalZ),
+                    },
+                  }
+                : {}),
+            },
+            centerMode: 'absolute',
+            center: {
+              x: numExpr(numCcX),
+              y: numExpr(numCcY),
+            },
+            clockwise,
+            plane: 'XY',
+            ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
+            ...(comp !== undefined ? { comp } : {}),
+            ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
+            sourceRef,
+          });
+        } else {
+          pushOp({
+            type: 'polar_arc',
+            ...(stmt.pa
+              ? { angle: { value: hhExprToIgmExpr(stmt.pa), incremental: stmt.incrementalPa } }
+              : {}),
+            clockwise,
+            ...(stmt.z
+              ? { z: { value: hhExprToIgmExpr(stmt.z), incremental: Boolean(stmt.incrementalZ) } }
+              : {}),
+            ...(stmt.feedRate ? { feed: hhExprToIgmExpr(stmt.feedRate) } : {}),
+            ...(comp !== undefined ? { comp } : {}),
+            ...(nonCycleMCodes.length > 0 ? { mCodes: nonCycleMCodes } : {}),
+            sourceRef,
+          });
+        }
         if (stmt.mCodes?.includes(99) || stmt.mCode === 99) {
           emitActiveCycle(sourceRef);
         }
@@ -2710,4 +2795,203 @@ export function emitHeidenhainFromProgram(
 
   writer.writeLine(`END PGM ${progName} ${unitKeyword}`);
   return writer.build();
+}
+
+function isConstExpr(expr: IgmExpr | undefined): boolean {
+  if (!expr) return true;
+  if (expr.type === 'number') return true;
+  if (expr.type === 'unary') return isConstExpr(expr.operand);
+  if (expr.type === 'binary') return isConstExpr(expr.left) && isConstExpr(expr.right);
+  if (expr.type === 'call') return expr.args.every(isConstExpr);
+  return false;
+}
+
+/**
+ * Lowers statically known top-level `polar_arc` / `polar_linear` ops in `program.main`
+ * into plain Cartesian `arc` / `linear` / `rapid` ops so RS274 output emits clean
+ * `G1`/`G2`/`G3` blocks instead of `#4901-#4910` scratch-register trig formulas whenever
+ * no dynamic polar loop or Q-parameterized polar move is present.
+ */
+export function lowerStaticPolarOps(program: IgmProgram): IgmProgram {
+  const hasPolarInMain = program.main.some(
+    (op) => op.type === 'polar_arc' || op.type === 'polar_linear',
+  );
+  if (!hasPolarInMain) return program;
+
+  const hasPolarInSubs = program.subroutines.some((sub) =>
+    sub.body.some((op) => op.type === 'polar_arc' || op.type === 'polar_linear'),
+  );
+  if (hasPolarInSubs) return program;
+
+  let curX = 0;
+  let curY = 0;
+  let knownPos = true;
+  let poleX = 0;
+  let poleY = 0;
+  let knownPole = false;
+  let distMode: 'absolute' | 'incremental' = 'absolute';
+  const staticParams: Record<number, number> = {};
+
+  const outMain: IgmOp[] = [];
+  let changed = false;
+
+  for (const op of program.main) {
+    switch (op.type) {
+      case 'param_assign':
+        if (isConstExpr(op.expr)) {
+          staticParams[op.param] = evalIgmExpr(op.expr, staticParams);
+        } else {
+          delete staticParams[op.param];
+        }
+        outMain.push(op);
+        break;
+      case 'distance_mode':
+        distMode = op.mode;
+        outMain.push(op);
+        break;
+      case 'rapid':
+      case 'linear':
+      case 'arc': {
+        if (knownPos) {
+          const xSpec = op.axes.x;
+          const ySpec = op.axes.y;
+          if (xSpec) {
+            if (isConstExpr(xSpec.value)) {
+              const v = evalIgmExpr(xSpec.value, staticParams);
+              curX = (xSpec.incremental ?? distMode === 'incremental') ? curX + v : v;
+            } else {
+              knownPos = false;
+            }
+          }
+          if (ySpec) {
+            if (isConstExpr(ySpec.value)) {
+              const v = evalIgmExpr(ySpec.value, staticParams);
+              curY = (ySpec.incremental ?? distMode === 'incremental') ? curY + v : v;
+            } else {
+              knownPos = false;
+            }
+          }
+        }
+        outMain.push(op);
+        break;
+      }
+      case 'pole': {
+        const xOk = !op.x || isConstExpr(op.x.value);
+        const yOk = !op.y || isConstExpr(op.y.value);
+        if (xOk && yOk && (knownPos || (op.x && !op.x.incremental && op.y && !op.y.incremental))) {
+          if (op.x) {
+            const v = evalIgmExpr(op.x.value, staticParams);
+            poleX = (op.x.incremental ?? distMode === 'incremental') ? curX + v : v;
+          } else {
+            poleX = curX;
+          }
+          if (op.y) {
+            const v = evalIgmExpr(op.y.value, staticParams);
+            poleY = (op.y.incremental ?? distMode === 'incremental') ? curY + v : v;
+          } else {
+            poleY = curY;
+          }
+          knownPole = true;
+        } else {
+          knownPole = false;
+        }
+        outMain.push(op);
+        break;
+      }
+      case 'polar_arc': {
+        const angleOk = !op.angle || isConstExpr(op.angle.value);
+        const r = Math.hypot(curX - poleX, curY - poleY);
+        if (knownPos && knownPole && angleOk && r > 1e-9) {
+          const startADeg = (Math.atan2(curY - poleY, curX - poleX) * 180) / Math.PI;
+          const isInc = op.angle?.incremental ?? false;
+          const aVal = op.angle ? evalIgmExpr(op.angle.value, staticParams) : isInc ? 0 : startADeg;
+          if (!isInc || Math.abs(aVal) < 360 - 1e-6) {
+            const endADeg = isInc ? startADeg + aVal : aVal;
+            const nextX = poleX + r * Math.cos(endADeg * DEG_TO_RAD);
+            const nextY = poleY + r * Math.sin(endADeg * DEG_TO_RAD);
+            outMain.push({
+              type: 'arc',
+              axes: {
+                x: { value: numExpr(nextX), incremental: false },
+                y: { value: numExpr(nextY), incremental: false },
+                ...(op.z ? { z: op.z } : {}),
+              },
+              centerMode: 'absolute',
+              center: { x: numExpr(poleX), y: numExpr(poleY) },
+              clockwise: op.clockwise,
+              plane: 'XY',
+              ...(op.feed ? { feed: op.feed } : {}),
+              ...(op.comp !== undefined ? { comp: op.comp } : {}),
+              ...(op.mCodes ? { mCodes: op.mCodes } : {}),
+              ...(op.sourceRef ? { sourceRef: op.sourceRef } : {}),
+            });
+            curX = nextX;
+            curY = nextY;
+            changed = true;
+            break;
+          }
+        }
+        knownPos = false;
+        outMain.push(op);
+        break;
+      }
+      case 'polar_linear': {
+        const rOk = !op.radius || isConstExpr(op.radius.value);
+        const aOk = !op.angle || isConstExpr(op.angle.value);
+        if (knownPos && knownPole && rOk && aOk) {
+          const prevR = Math.hypot(curX - poleX, curY - poleY);
+          const prevA = prevR > 1e-9 ? (Math.atan2(curY - poleY, curX - poleX) * 180) / Math.PI : 0;
+          const nextR = op.radius
+            ? op.radius.incremental
+              ? prevR + evalIgmExpr(op.radius.value, staticParams)
+              : evalIgmExpr(op.radius.value, staticParams)
+            : prevR;
+          const nextA = op.angle
+            ? op.angle.incremental
+              ? prevA + evalIgmExpr(op.angle.value, staticParams)
+              : evalIgmExpr(op.angle.value, staticParams)
+            : prevA;
+          const nextX = poleX + nextR * Math.cos(nextA * DEG_TO_RAD);
+          const nextY = poleY + nextR * Math.sin(nextA * DEG_TO_RAD);
+          outMain.push({
+            type: op.rapid ? 'rapid' : 'linear',
+            axes: {
+              x: { value: numExpr(nextX), incremental: false },
+              y: { value: numExpr(nextY), incremental: false },
+              ...(op.z ? { z: op.z } : {}),
+            },
+            ...(!op.rapid && op.feed ? { feed: op.feed } : {}),
+            ...(op.comp !== undefined ? { comp: op.comp } : {}),
+            ...(op.mCodes ? { mCodes: op.mCodes } : {}),
+            ...(op.sourceRef ? { sourceRef: op.sourceRef } : {}),
+          });
+          curX = nextX;
+          curY = nextY;
+          changed = true;
+          break;
+        }
+        knownPos = false;
+        outMain.push(op);
+        break;
+      }
+      case 'sub_call':
+      case 'if_goto':
+      case 'transform':
+      case 'cycle':
+        knownPos = false;
+        outMain.push(op);
+        break;
+      default:
+        outMain.push(op);
+        break;
+    }
+  }
+
+  if (!changed) return program;
+
+  // Drop now-unused `pole` ops if no polar ops remain in main
+  const stillHasPolar = outMain.some((op) => op.type === 'polar_arc' || op.type === 'polar_linear');
+  const cleanedMain = stillHasPolar ? outMain : outMain.filter((op) => op.type !== 'pole');
+
+  return { ...program, main: cleanedMain };
 }
