@@ -1,14 +1,11 @@
-import type { ArcSegment, IgmDocument, Vec8 } from '@kmxcnc/igm';
+import { flattenCurves, type IgmDocument, type Vec8 } from '@kmxcnc/igm';
 import {
-  MM_PER_INCH,
-  PostWriter,
-  createFormat,
   getSourceLine,
-  type Format,
   type PostProcessor,
   type PostProcessorParams,
   type PostProcessorResult,
 } from '@kmxcnc/cam-engine';
+import { createRs274MotionBase } from '@kmxcnc/plugin-rs274';
 import type { FormFieldSchema, PluginPostProcessor } from '@kmxcnc/plugin-sdk';
 
 export interface LaserLayerOverride {
@@ -73,15 +70,6 @@ function isSameXY(a: Vec8 | null, b: Vec8): boolean {
   );
 }
 
-function emitArcCommand(seg: ArcSegment, linearFmt: Format): string {
-  const code = seg.clockwise ? 'G2' : 'G3';
-  const x = linearFmt.format(seg.end.x);
-  const y = linearFmt.format(seg.end.y);
-  const i = linearFmt.format(seg.center.x - seg.start.x);
-  const j = linearFmt.format(seg.center.y - seg.start.y);
-  return `${code} X${x} Y${y} I${i} J${j}`;
-}
-
 export const LASER_POSTPROCESSOR_FIELDS: readonly FormFieldSchema[] = [
   {
     name: 'ppiMcode',
@@ -144,10 +132,14 @@ export function laserIgmToResult(
   options: LaserPostProcessorOptions = {},
 ): PostProcessorResult {
   const custom = options.custom ?? {};
-  const unit = options.unit ?? 'mm';
-  const scale = unit === 'in' ? 1 / MM_PER_INCH : 1;
-  const digits = options.fractionalDigits ?? 3;
-  const linearFmt = createFormat({ decimals: digits, scale });
+  const arcFormatRaw = custom['arcFormat'] ?? (options as Record<string, unknown>).arcFormat;
+  const base = createRs274MotionBase({
+    unit: options.unit ?? 'mm',
+    fractionalDigits: options.fractionalDigits ?? 3,
+    arcFormat: arcFormatRaw === 'r' ? 'r' : 'ijk',
+  });
+  const { writer } = base;
+
   const feedRate = options.feedRate ?? 250;
   const ppiMcode = String(
     options.ppiMcode ?? custom['ppiMcode'] ?? 'M100 P1000 Q100',
@@ -158,9 +150,6 @@ export function laserIgmToResult(
   const laserOff = String(
     options.laserOffCode ?? custom['laserOffCode'] ?? 'M5',
   ).trim();
-  const endLines = Array.isArray(options.endCode)
-    ? options.endCode
-    : [options.endCode ?? 'M2'];
   const returnHome = options.returnHome ?? true;
   const requestedPasses = options.passes ?? options.passCount ?? 1;
   const passCount =
@@ -170,25 +159,16 @@ export function laserIgmToResult(
   );
   const baseCutZ = options.cutZ ?? 0;
 
-  const writer = new PostWriter();
-  writer.writeLine('G90');
-  writer.writeLine(unit === 'in' ? 'G20' : 'G21');
+  base.emitHeader({ includePlane: false, unitFirst: false });
   if (ppiMcode.length > 0) {
     writer.writeLine(ppiMcode);
   }
-  const initLines = Array.isArray(options.initCode)
-    ? options.initCode
-    : options.initCode
-      ? options.initCode.split(/\r?\n/)
-      : [];
-  for (const extra of initLines) {
-    const trimmed = extra.trim();
-    if (trimmed.length > 0) writer.writeLine(trimmed);
-  }
-  writer.writeLine(`F${linearFmt.format(feedRate)}`);
+  base.emitInitLines(options.initCode);
+  base.emitFeed(feedRate, true);
   writer.writeLine(laserOff);
 
-  const visibleLayers = doc.layers.filter((layer) => layer.visible);
+  const flatDoc = flattenCurves(doc, { toleranceMm: 0.02 });
+  const visibleLayers = flatDoc.layers.filter((layer) => layer.visible);
   const rawOverrides =
     options.layerOverrides ??
     (custom['layerOverrides'] as Record<string, LaserLayerOverride> | undefined);
@@ -221,10 +201,7 @@ export function laserIgmToResult(
 
       if (seg.kind === 'rapid') {
         ensureLaserOff();
-        writer.writeBlock(
-          ['G0', `X${linearFmt.format(seg.end.x)}`, `Y${linearFmt.format(seg.end.y)}`],
-          sourceLine,
-        );
+        base.emitRapid({ x: seg.end.x, y: seg.end.y }, { sourceLine });
         currentPos = seg.end;
         continue;
       }
@@ -232,22 +209,24 @@ export function laserIgmToResult(
       // If disconnected from previous cut endpoint, turn laser off and rapid to segment start
       if (!isSameXY(currentPos, seg.start)) {
         ensureLaserOff();
-        writer.writeBlock(
-          ['G0', `X${linearFmt.format(seg.start.x)}`, `Y${linearFmt.format(seg.start.y)}`],
-          sourceLine,
-        );
+        base.emitRapid({ x: seg.start.x, y: seg.start.y }, { sourceLine });
         currentPos = seg.start;
       }
 
       ensureLaserOn();
 
       if (seg.type === 'arc') {
-        writer.writeLine(emitArcCommand(seg, linearFmt), sourceLine);
-      } else {
-        writer.writeBlock(
-          ['G1', `X${linearFmt.format(seg.end.x)}`, `Y${linearFmt.format(seg.end.y)}`],
+        base.emitArc({
+          segment: seg,
+          from: seg.start,
+          to: seg.end,
+          center: seg.center,
+          clockwise: seg.clockwise,
+          plane: seg.plane,
           sourceLine,
-        );
+        });
+      } else {
+        base.emitLinear({ x: seg.end.x, y: seg.end.y }, { sourceLine });
       }
       currentPos = seg.end;
     }
@@ -269,27 +248,27 @@ export function laserIgmToResult(
 
       ensureLaserOff();
       const presetSuffix = ov?.presetName ? ` [${ov.presetName}]` : '';
-      writer.writeLine(`(Layer: ${layer.name || layer.id}${presetSuffix})`);
+      base.emitComment(`Layer: ${layer.name || layer.id}${presetSuffix}`);
 
       if (layerPpi.length > 0 && layerPpi !== activePpiMcode) {
         writer.writeLine(layerPpi);
         activePpiMcode = layerPpi;
       }
       if (Math.abs(layerFeed - activeFeedRate) > 1e-6) {
-        writer.writeLine(`F${linearFmt.format(layerFeed)}`);
+        base.emitFeed(layerFeed, true);
         activeFeedRate = layerFeed;
       }
 
       for (let pass = 0; pass < layerPasses; pass++) {
         if (layerPasses > 1) {
-          writer.writeLine(`(Pass ${pass + 1} of ${layerPasses})`);
+          base.emitComment(`Pass ${pass + 1} of ${layerPasses}`);
         }
         const passZ = layerBaseZ - pass * layerZStep;
         if (pass > 0 && layerZStep !== 0) {
           ensureLaserOff();
-          writer.writeBlock(['G0', `Z${linearFmt.format(passZ)}`]);
+          base.emitRapid({ z: passZ }, { includeZ: true });
         } else if (pass === 0 && (ov?.cutZ !== undefined || options.cutZ !== undefined)) {
-          writer.writeBlock(['G0', `Z${linearFmt.format(passZ)}`]);
+          base.emitRapid({ z: passZ }, { includeZ: true });
         }
         emitLayerSegments(layer.segments);
       }
@@ -297,19 +276,19 @@ export function laserIgmToResult(
   } else {
     for (let pass = 0; pass < passCount; pass++) {
       if (passCount > 1) {
-        writer.writeLine(`(Pass ${pass + 1} of ${passCount})`);
+        base.emitComment(`Pass ${pass + 1} of ${passCount}`);
       }
       const passZ = baseCutZ - pass * zStepPerPassMm;
       if (pass > 0 && zStepPerPassMm !== 0) {
         ensureLaserOff();
-        writer.writeBlock(['G0', `Z${linearFmt.format(passZ)}`]);
+        base.emitRapid({ z: passZ }, { includeZ: true });
       } else if (pass === 0 && options.cutZ !== undefined) {
-        writer.writeBlock(['G0', `Z${linearFmt.format(passZ)}`]);
+        base.emitRapid({ z: passZ }, { includeZ: true });
       }
 
       for (const layer of visibleLayers) {
         if (layer.segments.length === 0) continue;
-        writer.writeLine(`(Layer: ${layer.name || layer.id})`);
+        base.emitComment(`Layer: ${layer.name || layer.id}`);
         emitLayerSegments(layer.segments);
       }
     }
@@ -317,14 +296,11 @@ export function laserIgmToResult(
 
   ensureLaserOff();
   if (returnHome) {
-    writer.writeLine('G0 X0 Y0');
+    base.emitRapid({ x: 0, y: 0 });
   }
-  for (const endLine of endLines) {
-    const trimmed = endLine.trim();
-    if (trimmed.length > 0) writer.writeLine(trimmed);
-  }
+  base.emitFooter({ endCode: options.endCode, defaultEndCode: 'M2' });
 
-  return writer.build();
+  return base.build();
 }
 
 /**
@@ -344,6 +320,7 @@ export class LaserPostProcessor implements PostProcessor, PluginPostProcessor {
   readonly description =
     'Generates KMotionX laser G-code with M100 PPI control, M3/M5 per cut segment, and multipass support.';
   readonly dialect = 'rs274' as const;
+  readonly processType = 'laser' as const;
   readonly fileExtension = '.ngc';
   readonly paramsSchema: FormFieldSchema[] = [...LASER_POSTPROCESSOR_FIELDS];
 

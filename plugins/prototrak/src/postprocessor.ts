@@ -86,6 +86,7 @@ export class PrototrakPostProcessor {
   readonly description =
     'Southwestern Industries ProtoTRAK MX3 (.mx3) postprocessor supporting G101 mill, G102/G103 arcs, tool numbers, and multipass Z';
   readonly dialect = 'prototrak' as const;
+  readonly processType = 'mill' as const;
   readonly fileExtension = '.mx3';
   readonly paramsSchema: readonly PostParamField[] = PROTOTRAK_POSTPROCESSOR_FIELDS;
 

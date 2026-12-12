@@ -102,6 +102,8 @@ export interface PluginPostProcessor {
   name: string;
   description?: string;
   dialect?: string;
+  processType?: 'mill' | 'laser' | 'lathe' | 'plasma';
+  supportsNativeMirroring?: boolean;
   fileExtension?: string;
   paramsSchema?: readonly FormFieldSchema[];
   process: (doc: IgmDocument, params?: Record<string, unknown>) => string;

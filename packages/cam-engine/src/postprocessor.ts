@@ -19,11 +19,15 @@ export type {
   PostProcessorResult,
 };
 
+export type PostProcessType = 'mill' | 'laser' | 'lathe' | 'plasma';
+
 export interface PostProcessor {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
   readonly dialect?: PostDialect;
+  readonly processType?: PostProcessType;
+  readonly supportsNativeMirroring?: boolean;
   readonly fileExtension?: string;
   readonly paramsSchema?: readonly PostParamField[];
   generate(doc: IgmDocument, params?: PostProcessorParams): string;

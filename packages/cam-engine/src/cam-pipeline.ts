@@ -16,11 +16,14 @@ import {
   type CamJobDefaults,
 } from './pocket-2d';
 import { PROGRAMMED_CONTOUR_LAYER_ID, applyRadiusCompensation } from './radius-comp';
+import type { PostProcessType } from './postprocessor';
 import { mergeToolTables } from './tool-merge';
 
 export interface CamPostProcessorLike {
   readonly id: string;
   readonly dialect?: string;
+  readonly processType?: PostProcessType;
+  readonly supportsNativeMirroring?: boolean;
   generate(doc: IgmDocument, params?: Record<string, unknown>): string;
 }
 
@@ -47,6 +50,7 @@ export interface EvaluateCamGeometryOptions {
   toolTable?: readonly IgmTool[];
   optimize?: CamOptimizeSettings;
   postDialect?: string;
+  supportsNativeMirroring?: boolean;
   nativeMirroring?: boolean;
 }
 
@@ -71,6 +75,7 @@ export function evaluateCamGeometry(
     toolTable = [],
     optimize = {},
     postDialect,
+    supportsNativeMirroring,
     nativeMirroring = true,
   } = options;
 
@@ -82,10 +87,11 @@ export function evaluateCamGeometry(
   const joinAdjacent = optimize.joinAdjacent ?? true;
   const shortestPath = optimize.shortestPath ?? false;
 
-  const useNativeHeidenhainMirror =
-    postDialect === 'heidenhain' && nativeMirroring !== false && (camMirrorX || camMirrorY);
-  const applyCamMirrorX = camMirrorX && !useNativeHeidenhainMirror;
-  const applyCamMirrorY = camMirrorY && !useNativeHeidenhainMirror;
+  const canNativeMirror = supportsNativeMirroring ?? postDialect === 'heidenhain';
+  const useNativeMirror =
+    canNativeMirror && nativeMirroring !== false && (camMirrorX || camMirrorY);
+  const applyCamMirrorX = camMirrorX && !useNativeMirror;
+  const applyCamMirrorY = camMirrorY && !useNativeMirror;
 
   if (operations.length === 0) {
     const positionedAll = optimizeIgm(workingIgm, {
@@ -179,12 +185,12 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
   const hasAnySeg = optimizedIgm.layers.some((l) => l.segments.length > 0);
   if (!hasAnySeg) return '';
 
-  const isLaserPost = postProcessor.id === 'laser';
+  const isLaserPost = postProcessor.processType === 'laser';
+  const canNativeMirror =
+    postProcessor.supportsNativeMirroring ?? postProcessor.dialect === 'heidenhain';
   const params: Record<string, unknown> = {
     ...postParams,
-    ...(postProcessor.dialect === 'heidenhain' && (mirrorX || mirrorY)
-      ? { mirrorX, mirrorY }
-      : {}),
+    ...(canNativeMirror && (mirrorX || mirrorY) ? { mirrorX, mirrorY } : {}),
   };
 
   if (isLaserPost) {

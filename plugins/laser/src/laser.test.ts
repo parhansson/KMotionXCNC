@@ -256,4 +256,38 @@ describe('Laser materials & postprocessor', () => {
     // Engrave layer appears before Cut layer
     expect(gcode.indexOf('M100 P400 Q40')).toBeLessThan(gcode.indexOf('M100 P700 Q100'));
   });
+
+  it('declares processType="laser" and flattens bezier curves to G1 moves', () => {
+    expect(laserPostProcessor.processType).toBe('laser');
+
+    const doc: IgmDocument = {
+      version: '1.0',
+      units: 'mm',
+      bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 40, y: 20, z: 0 } },
+      layers: [
+        {
+          id: 'curve',
+          name: 'Curve',
+          visible: true,
+          segments: [
+            {
+              type: 'bezier',
+              kind: 'geometry',
+              start: { x: 0, y: 0, z: 0 },
+              cp1: { x: 10, y: 20, z: 0 },
+              cp2: { x: 30, y: 20, z: 0 },
+              end: { x: 40, y: 0, z: 0 },
+              layer: 'curve',
+            },
+          ],
+        },
+      ],
+    };
+
+    const gcode = laserIgmToGcode(doc, { feedRate: 300, passes: 1 });
+    const g1Moves = gcode.split('\n').filter((line) => line.startsWith('G1 '));
+    expect(g1Moves.length).toBeGreaterThan(4);
+    expect(gcode).toContain('M3');
+    expect(gcode).toContain('X40');
+  });
 });

@@ -6,6 +6,7 @@ import {
   estimateOperationTimes,
   evaluateCamPipeline,
   extractCamOrderOverlay,
+  generateCamCode,
   mergeToolTables,
   moveCamOperation,
   updateCamOperationTarget,
@@ -230,5 +231,53 @@ describe('headless CAM pipeline & operation helpers', () => {
     expect(overlay.markers[0]).toMatchObject({ opId: 'op-1', index: 1, x: 0, y: 0 });
     expect(overlay.markers[1]).toMatchObject({ opId: 'op-2', index: 2, x: 100, y: 50 });
     expect(overlay.transfers).toEqual([{ fromX: 60, fromY: 0, toX: 100, toY: 50 }]);
+  });
+
+  it('routes laser postprocessors via processType="laser" (not hardcoded id) and forwards layerOverrides', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'engrave',
+      name: 'Engrave',
+      visible: true,
+      segments: [
+        { type: 'line', kind: 'geometry', start: { x: 0, y: 0, z: 0 }, end: { x: 20, y: 0, z: 0 }, layer: 'engrave' },
+      ],
+    });
+
+    let capturedParams: Record<string, unknown> | undefined;
+    const laserLikePost = {
+      id: 'laser-ppi',
+      dialect: 'rs274',
+      processType: 'laser' as const,
+      generate: (_doc: typeof doc, params?: Record<string, unknown>) => {
+        capturedParams = params;
+        return 'G21\nM5';
+      },
+    };
+
+    const code = generateCamCode({
+      optimizedIgm: doc,
+      postProcessor: laserLikePost,
+      postParams: { ppiMcode: 'M100 P1000 Q100' },
+      jobDefaults: {
+        safeZ: 10,
+        cutZ: -2,
+        passCount: 2,
+        feedRate: 500,
+        plungeFeedRate: 150,
+        spindleSpeed: 12000,
+      },
+      laserLayerOverrides: {
+        engrave: { presetName: 'Wood', ppiMcode: 'M100 P400 Q40', feedRate: 800, passes: 1 },
+      },
+    });
+
+    expect(code).toBe('G21\nM5');
+    expect(capturedParams?.layerOverrides).toEqual({
+      engrave: { presetName: 'Wood', ppiMcode: 'M100 P400 Q40', feedRate: 800, passes: 1 },
+    });
+    expect(capturedParams?.safeZ).toBeUndefined();
+    expect(capturedParams?.cutZ).toBeUndefined();
+    expect(capturedParams?.spindleSpeed).toBeUndefined();
   });
 });

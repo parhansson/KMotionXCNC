@@ -143,6 +143,8 @@ interface AvailablePostProcessor {
   name: string;
   description?: string;
   dialect: string;
+  processType?: 'mill' | 'laser' | 'lathe' | 'plasma';
+  supportsNativeMirroring?: boolean;
   fileExtension: string;
   paramsSchema?: readonly PostParamField[];
   generate: (doc: IgmDocument, params?: Record<string, unknown>) => string;
@@ -157,6 +159,8 @@ function collectPostProcessors(pluginRegistry: PluginRegistry): AvailablePostPro
       name: pp.name,
       description: pp.description,
       dialect: pp.dialect ?? 'rs274',
+      processType: pp.processType,
+      supportsNativeMirroring: pp.supportsNativeMirroring,
       fileExtension: pp.fileExtension ?? '.ngc',
       paramsSchema: pp.paramsSchema,
       generate: (doc, params) => pp.generate(doc, params as PostProcessorParams),
@@ -183,6 +187,8 @@ function collectPostProcessors(pluginRegistry: PluginRegistry): AvailablePostPro
       name: live.name,
       description: live.description,
       dialect: live.dialect ?? 'rs274',
+      processType: live.processType,
+      supportsNativeMirroring: live.supportsNativeMirroring,
       fileExtension: live.fileExtension ?? '.ngc',
       paramsSchema: live.paramsSchema,
       generate: run,
@@ -774,9 +780,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     () => postProcessors.find((p) => p.id === selectedPostId) ?? postProcessors[0],
     [postProcessors, selectedPostId],
   );
-  const isLaserPost =
-    selectedPost?.id === 'laser-ppi' ||
-    Boolean(selectedPost?.paramsSchema?.some((f) => f.name === 'ppiMcode'));
+  const isLaserPost = selectedPost?.processType === 'laser';
 
   const activePostParams = useMemo(() => {
     const defaults: Record<string, number | string | boolean> = {};
@@ -1019,6 +1023,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           mirrorY: camMirrorY,
         },
         postDialect: selectedPost?.dialect,
+        supportsNativeMirroring: selectedPost?.supportsNativeMirroring,
         nativeMirroring: activePostParams.nativeMirroring !== false,
       }),
     [
@@ -1033,6 +1038,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       camMirrorX,
       camMirrorY,
       selectedPost?.dialect,
+      selectedPost?.supportsNativeMirroring,
       activePostParams.nativeMirroring,
     ],
   );

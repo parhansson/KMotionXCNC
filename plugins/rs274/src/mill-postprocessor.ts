@@ -1,19 +1,15 @@
-import { getArcGeometry, type IgmDocument, type IgmProgram, type RadiusCompMode } from '@kmxcnc/igm';
+import type { IgmDocument, IgmProgram, RadiusCompMode } from '@kmxcnc/igm';
 import {
-  MM_PER_INCH,
   type PostDialect,
   type PostParamField,
   type PostProcessor,
   type PostProcessorParams,
   type PostProcessorResult,
-  PostWriter,
-  createFormat,
-  createModalGroup,
-  createModalVariable,
   walkIgmDocument,
 } from '@kmxcnc/cam-engine';
 import type { PluginPostProcessor } from '@kmxcnc/plugin-sdk';
 import { emitRs274FromProgram } from './rs274-emitter';
+import { createRs274MotionBase } from './rs274-motion-base';
 
 export const MILL_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   {
@@ -57,6 +53,7 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
   readonly description =
     '3–8 axis CNC mill/router postprocessor supporting arcs and multipass Z';
   readonly dialect: PostDialect = 'rs274';
+  readonly processType = 'mill' as const;
   readonly fileExtension = '.ngc';
   readonly paramsSchema: readonly PostParamField[] = MILL_POSTPROCESSOR_FIELDS;
 
@@ -64,21 +61,15 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
     doc: IgmDocument,
     params: PostProcessorParams = {},
   ): PostProcessorResult {
-    const unit = params.unit ?? 'mm';
     const arcFormatRaw =
       params.custom?.arcFormat ?? (params as Record<string, unknown>).arcFormat;
-    const useRadiusArc = arcFormatRaw === 'r';
-    const scale = unit === 'in' ? 1 / MM_PER_INCH : 1;
-    const decimals = params.fractionalDigits ?? 3;
+    const base = createRs274MotionBase({
+      unit: params.unit ?? 'mm',
+      fractionalDigits: params.fractionalDigits ?? 3,
+      arcFormat: arcFormatRaw === 'r' ? 'r' : 'ijk',
+    });
+    const { writer, rawFmt, intFmt } = base;
 
-    const linearFmt = createFormat({ decimals, scale });
-    const rawFmt = createFormat({ decimals, scale: 1 });
-    const intFmt = createFormat({ decimals: 0 });
-
-    const feedModal = createModalVariable({ prefix: 'F' }, linearFmt);
-    const planeModal = createModalGroup({ initial: 'G17' });
-
-    const writer = new PostWriter();
     let lastEmittedTool: number | undefined;
     let activeComp: RadiusCompMode = 'none';
     let activeSpindle: number | undefined;
@@ -133,15 +124,7 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
 
     walkIgmDocument(doc, params, {
       onOpen(ctx) {
-        writer.writeLine(unit === 'in' ? 'G20' : 'G21');
-        writer.writeLine('G90');
-        writer.writeLine('G17');
-
-        if (params.initCode) {
-          for (const line of params.initCode) {
-            if (line.trim()) writer.writeLine(line);
-          }
-        }
+        base.emitHeader({ includePlane: true, unitFirst: true, initCode: params.initCode });
 
         if (
           ctx.totalSegments > 0 &&
@@ -178,28 +161,18 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
           syncComp('none', undefined, event.sourceLine);
         }
         if (ctx.preserveExecutable) {
-          const parts: (string | false)[] = [
-            'G0',
-            `X${linearFmt.format(event.to.x)}`,
-            `Y${linearFmt.format(event.to.y)}`,
-            `Z${linearFmt.format(event.to.z)}`,
-            event.to.a !== undefined && `A${rawFmt.format(event.to.a)}`,
-            event.to.b !== undefined && `B${rawFmt.format(event.to.b)}`,
-            event.to.c !== undefined && `C${rawFmt.format(event.to.c)}`,
-            event.to.u !== undefined && `U${linearFmt.format(event.to.u)}`,
-            event.to.v !== undefined && `V${linearFmt.format(event.to.v)}`,
-          ];
-          writer.writeBlock(parts, event.sourceLine);
+          base.emitRapid(event.to, {
+            includeZ: true,
+            includeAuxAxes: true,
+            sourceLine: event.sourceLine,
+          });
         } else if (
           event.syntheticKind === 'retract' ||
           event.syntheticKind === 'final-retract'
         ) {
-          writer.writeBlock(['G0', `Z${linearFmt.format(event.to.z)}`], event.sourceLine);
+          base.emitRapid({ z: event.to.z }, { includeZ: true, sourceLine: event.sourceLine });
         } else {
-          writer.writeBlock(
-            ['G0', `X${linearFmt.format(event.to.x)}`, `Y${linearFmt.format(event.to.y)}`],
-            event.sourceLine,
-          );
+          base.emitRapid({ x: event.to.x, y: event.to.y }, { sourceLine: event.sourceLine });
         }
       },
 
@@ -213,35 +186,22 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
               )
             : [];
         if (ctx.preserveExecutable) {
-          const parts: (string | false)[] = [
-            ...compPrefix,
-            'G1',
-            `X${linearFmt.format(event.to.x)}`,
-            `Y${linearFmt.format(event.to.y)}`,
-            `Z${linearFmt.format(event.to.z)}`,
-            event.to.a !== undefined && `A${rawFmt.format(event.to.a)}`,
-            event.to.b !== undefined && `B${rawFmt.format(event.to.b)}`,
-            event.to.c !== undefined && `C${rawFmt.format(event.to.c)}`,
-            event.to.u !== undefined && `U${linearFmt.format(event.to.u)}`,
-            event.to.v !== undefined && `V${linearFmt.format(event.to.v)}`,
-            feedModal.format(f),
-          ];
-          writer.writeBlock(parts, event.sourceLine);
+          base.emitLinear(event.to, {
+            prefix: compPrefix,
+            includeZ: true,
+            includeAuxAxes: true,
+            feed: f,
+            sourceLine: event.sourceLine,
+          });
         } else if (event.syntheticKind === 'plunge') {
-          writer.writeBlock(
-            ['G1', `Z${linearFmt.format(event.to.z)}`, feedModal.format(f, true)],
-            event.sourceLine,
+          base.emitLinear(
+            { z: event.to.z },
+            { includeZ: true, feed: f, forceFeed: true, sourceLine: event.sourceLine },
           );
         } else {
-          writer.writeBlock(
-            [
-              ...compPrefix,
-              'G1',
-              `X${linearFmt.format(event.to.x)}`,
-              `Y${linearFmt.format(event.to.y)}`,
-              feedModal.format(f, true),
-            ],
-            event.sourceLine,
+          base.emitLinear(
+            { x: event.to.x, y: event.to.y },
+            { prefix: compPrefix, feed: f, forceFeed: true, sourceLine: event.sourceLine },
           );
         }
       },
@@ -253,66 +213,19 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
           event.segment.toolNumber ?? lastEmittedTool,
           event.sourceLine,
         );
-        const cmd = event.clockwise ? 'G2' : 'G3';
-        const iOff = event.center.x - event.from.x;
-        const jOff = event.center.y - event.from.y;
-        const kOff = (event.center.z ?? event.from.z) - event.from.z;
-
-        const arcGeom = useRadiusArc ? getArcGeometry(event.segment) : null;
-        const isFullCircle = arcGeom
-          ? Math.abs(Math.abs(arcGeom.sweep) - Math.PI * 2) <= 1e-3
-          : false;
-        const rWord =
-          useRadiusArc && arcGeom && !isFullCircle && arcGeom.radius > 1e-6
-            ? `R${linearFmt.format(Math.abs(arcGeom.sweep) > Math.PI + 1e-5 ? -arcGeom.radius : arcGeom.radius)}`
-            : null;
-
-        if (ctx.preserveExecutable) {
-          const gPlane = event.plane === 'XY' ? 'G17' : event.plane === 'ZX' ? 'G18' : 'G19';
-          const planeWord = planeModal.format(gPlane);
-          if (planeWord) {
-            writer.writeLine(planeWord, event.sourceLine);
-          }
-
-          const parts: string[] = [
-            cmd,
-            `X${linearFmt.format(event.to.x)}`,
-            `Y${linearFmt.format(event.to.y)}`,
-            `Z${linearFmt.format(event.to.z)}`,
-          ];
-          if (rWord) {
-            parts.push(rWord);
-          } else if (event.plane === 'XY') {
-            parts.push(`I${linearFmt.format(iOff)}`, `J${linearFmt.format(jOff)}`);
-          } else if (event.plane === 'ZX') {
-            parts.push(`I${linearFmt.format(iOff)}`, `K${linearFmt.format(kOff)}`);
-          } else {
-            parts.push(`J${linearFmt.format(jOff)}`, `K${linearFmt.format(kOff)}`);
-          }
-          const fWord = feedModal.format(f);
-          if (fWord) parts.push(fWord);
-          writer.writeBlock(parts, event.sourceLine);
-        } else {
-          writer.writeBlock(
-            rWord
-              ? [
-                  cmd,
-                  `X${linearFmt.format(event.to.x)}`,
-                  `Y${linearFmt.format(event.to.y)}`,
-                  rWord,
-                  feedModal.format(f, true),
-                ]
-              : [
-                  cmd,
-                  `X${linearFmt.format(event.to.x)}`,
-                  `Y${linearFmt.format(event.to.y)}`,
-                  `I${linearFmt.format(iOff)}`,
-                  `J${linearFmt.format(jOff)}`,
-                  feedModal.format(f, true),
-                ],
-            event.sourceLine,
-          );
-        }
+        base.emitArc({
+          segment: event.segment,
+          from: event.from,
+          to: event.to,
+          center: event.center,
+          clockwise: event.clockwise,
+          plane: event.plane,
+          includeZ: ctx.preserveExecutable,
+          emitPlaneSwitch: ctx.preserveExecutable,
+          feed: f,
+          forceFeed: !ctx.preserveExecutable,
+          sourceLine: event.sourceLine,
+        });
       },
 
       onClose(ctx) {
@@ -330,18 +243,11 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
         ) {
           writer.writeLine('M5');
         }
-
-        if (params.endCode && params.endCode.length > 0) {
-          for (const line of params.endCode) {
-            if (line.trim()) writer.writeLine(line);
-          }
-        } else {
-          writer.writeLine('M2');
-        }
+        base.emitFooter({ endCode: params.endCode, defaultEndCode: 'M2' });
       },
     });
 
-    return writer.build();
+    return base.build();
   }
 
   generate(doc: IgmDocument, params: PostProcessorParams = {}): string {

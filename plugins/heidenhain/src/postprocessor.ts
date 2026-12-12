@@ -176,6 +176,8 @@ export class HeidenhainPostProcessor {
   readonly description =
     'Heidenhain TNC Klartext (.h) postprocessor supporting arcs, tools, stock, and multipass Z';
   readonly dialect = 'heidenhain' as const;
+  readonly processType = 'mill' as const;
+  readonly supportsNativeMirroring = true;
   readonly fileExtension = '.h';
   readonly paramsSchema: readonly PostParamField[] = HEIDENHAIN_POSTPROCESSOR_FIELDS;
 
