@@ -12,9 +12,11 @@ import {
   lowerIgmProgram,
 } from '@kmxcnc/cam-engine';
 import {
+  GRBL_CAPABILITIES,
   MillPostProcessor,
   RS274_KMOTIONX_CAPABILITIES,
   compileProgramToRs274,
+  createRs274Dialect,
   emitRs274FromProgram,
   parseGcodeToProgram,
 } from './index';
@@ -1141,5 +1143,46 @@ describe('@kmxcnc/cam-engine IgmProgram (structured IR, evaluator, lowering, RS2
     expect(idxEnd).toBeGreaterThan(idxRetract);
     expect(lines[idxEnd]).toContain('M9');
     expect(lines[idxEnd]).toContain('M30');
+  });
+
+  it('derives a GRBL dialect via createRs274Dialect that automatically lowers G83 peck drill without code duplication', () => {
+    const grbl = createRs274Dialect({
+      id: 'grbl',
+      name: 'GRBL / FluidNC',
+      capabilities: GRBL_CAPABILITIES,
+      hooks: {
+        emitHeader: () => ['%'],
+        emitFooter: () => ['%'],
+      },
+    });
+
+    const prog: IgmProgram = {
+      version: 1,
+      name: 'GRBL_TEST',
+      units: 'mm',
+      main: [
+        { type: 'rapid', axes: { x: { value: numExpr(10) }, y: { value: numExpr(10) }, z: { value: numExpr(5) } } },
+        {
+          type: 'cycle',
+          cycle: {
+            kind: 'peck_drill',
+            surfaceZ: numExpr(0),
+            depth: numExpr(-6),
+            retractZ: numExpr(2),
+            peckDepth: numExpr(2),
+            feed: numExpr(120),
+          },
+        },
+      ],
+      subroutines: [],
+    };
+
+    const emitted = grbl.emitFromProgram!(prog);
+    const lines = emitted.code.split('\n');
+    expect(lines[0]).toBe('%');
+    expect(lines[lines.length - 1]).toBe('%');
+    expect(emitted.code).not.toContain('G83');
+    expect(emitted.code).toContain('G1');
+    expect(emitted.code).toContain('Z-6');
   });
 });

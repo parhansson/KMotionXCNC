@@ -35,6 +35,33 @@ export const RS274_KMOTIONX_CAPABILITIES: PostCapabilities = {
   maxAxes: 8,
   coolant: ['flood', 'mist'],
 };
+
+export interface Rs274EmitterHooks {
+  /** Optional extra header lines emitted at the very start of the program (e.g. `%` or `G54`). */
+  emitHeader?: () => string[] | void;
+  /** Optional extra footer lines emitted at the very end of the program (e.g. `%`). */
+  emitFooter?: () => string[] | void;
+}
+
+export interface EmitRs274Options {
+  /** Override capabilities used for automatic lowering (defaults to `RS274_KMOTIONX_CAPABILITIES`). */
+  capabilities?: PostCapabilities;
+  /** Optional controller-specific emitter hooks. */
+  hooks?: Rs274EmitterHooks;
+}
+
+export const GRBL_CAPABILITIES: PostCapabilities = {
+  ...RS274_KMOTIONX_CAPABILITIES,
+  subroutines: false,
+  namedSubroutines: false,
+  params: false,
+  conditionals: false,
+  polar: false,
+  transforms: false,
+  cycles: [],
+  radiusComp: { modes: [], requireToolSmallerThanInnerArc: false },
+  maxAxes: 3,
+};
 import {
   PostWriter,
   type EvaluateProgramOptions,
@@ -1047,9 +1074,26 @@ function emitLoweredRs274(
 export function emitRs274FromProgram(
   inputProgram: IgmProgram,
   params: PostProcessorParams = {},
+  options: EmitRs274Options = {},
 ): PostProcessorResult {
-  const lowered = lowerIgmProgram(inputProgram, RS274_KMOTIONX_CAPABILITIES);
-  return emitLoweredRs274(lowered.program, lowered.warnings, params);
+  const caps = options.capabilities ?? RS274_KMOTIONX_CAPABILITIES;
+  const lowered = lowerIgmProgram(inputProgram, caps);
+  const res = emitLoweredRs274(lowered.program, lowered.warnings, params);
+  const extraHeader = options.hooks?.emitHeader?.() ?? [];
+  const extraFooter = options.hooks?.emitFooter?.() ?? [];
+  if (extraHeader.length === 0 && extraFooter.length === 0) {
+    return res;
+  }
+  const shiftedLineMap: Record<number, number> = {};
+  const offset = extraHeader.length;
+  for (const [outLine, srcLine] of Object.entries(res.lineMap)) {
+    shiftedLineMap[Number(outLine) + offset] = srcLine;
+  }
+  return {
+    ...res,
+    code: [...extraHeader, res.code, ...extraFooter].join('\n'),
+    lineMap: shiftedLineMap,
+  };
 }
 
 /**
