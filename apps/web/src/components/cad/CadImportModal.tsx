@@ -43,7 +43,12 @@ export interface CadImportModalProps {
   currentInsUnits?: number;
   pluginRegistry: PluginRegistry;
   loadMachineFont?: () => Promise<ArrayBuffer | null>;
-  onImportDocument: (doc: IgmDocument, sourceFilename: string, mode: 'replace' | 'append') => void;
+  onImportDocument: (
+    doc: IgmDocument,
+    sourceFilename: string,
+    mode: 'replace' | 'append',
+    options?: { extractCam?: boolean },
+  ) => void;
   onOpenProject: (project: IgmProjectFile) => void;
   onError: (message: string | null) => void;
 }
@@ -59,6 +64,7 @@ export const CadImportModal: React.FC<CadImportModalProps> = ({
   onError,
 }) => {
   const [importMode, setImportMode] = useState<'replace' | 'append'>('replace');
+  const [extractCamFromNc, setExtractCamFromNc] = useState(true);
   const [dragging, setDragging] = useState(false);
 
   // DXF scale/unit options (kept so user can re-apply after opening)
@@ -157,7 +163,9 @@ export const CadImportModal: React.FC<CadImportModalProps> = ({
         const evalRes = detectedDialect.parseToIgm(text);
         setLastDxfRaw(null);
         setLastPdfRaw(null);
-        onImportDocument(evalRes.document, file.name, importMode);
+        onImportDocument(evalRes.document, file.name, importMode, {
+          extractCam: extractCamFromNc,
+        });
       } catch (err) {
         onError(err instanceof Error ? err.message : String(err));
       }
@@ -183,7 +191,9 @@ export const CadImportModal: React.FC<CadImportModalProps> = ({
         } else {
           setLastDxfRaw(null);
           setLastPdfRaw(null);
-          onImportDocument(parseGcodeToIgm(text), file.name, importMode);
+          onImportDocument(parseGcodeToIgm(text), file.name, importMode, {
+            extractCam: extractCamFromNc,
+          });
         }
       } catch (err) {
         onError(err instanceof Error ? err.message : String(err));
@@ -280,6 +290,18 @@ export const CadImportModal: React.FC<CadImportModalProps> = ({
                 className="accent-amber-500"
               />
               Add as Layer
+            </label>
+            <label
+              className="flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]"
+              title="Use Z-height to separate air moves from cutting geometry and generate editable 2D CAD layers + CAM operations"
+            >
+              <input
+                type="checkbox"
+                checked={extractCamFromNc}
+                onChange={(e) => setExtractCamFromNc(e.target.checked)}
+                className="accent-cyan-500"
+              />
+              Extract CAD + CAM from NC (.h / .ngc)
             </label>
             <label className="btn-workshop !min-h-8 !bg-[var(--accent-primary)] !px-4 !text-xs !font-bold !text-slate-950 !border-transparent cursor-pointer">
               Browse File…

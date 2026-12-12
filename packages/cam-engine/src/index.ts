@@ -11,3 +11,4 @@ export * from './mill-presets';
 export * from './tool-merge';
 export * from './cam-operations';
 export * from './cam-pipeline';
+export * from './nc-to-cam';

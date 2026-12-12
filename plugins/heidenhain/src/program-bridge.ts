@@ -2838,10 +2838,12 @@ export function lowerStaticPolarOps(program: IgmProgram): IgmProgram {
   for (const op of program.main) {
     switch (op.type) {
       case 'param_assign':
-        if (isConstExpr(op.expr)) {
-          staticParams[op.param] = evalIgmExpr(op.expr, staticParams);
-        } else {
-          delete staticParams[op.param];
+        if (typeof op.target === 'number') {
+          if (isConstExpr(op.expr)) {
+            staticParams[op.target] = evalIgmExpr(op.expr, staticParams);
+          } else {
+            delete staticParams[op.target];
+          }
         }
         outMain.push(op);
         break;

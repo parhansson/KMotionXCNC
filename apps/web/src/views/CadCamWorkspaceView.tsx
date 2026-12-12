@@ -21,6 +21,7 @@ import {
   estimateOperationTimes,
   evaluateCamGeometry,
   evaluateCamPreview,
+  extractCamFromIgm,
   extractCamOrderOverlay,
   formatParametricShapeLabel,
   generateCamCode,
@@ -649,8 +650,31 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     doc: IgmDocument,
     sourceFilename: string,
     mode: 'replace' | 'append' = 'replace',
+    options?: { extractCam?: boolean },
   ) => {
     const base = sourceFilename.replace(/\.[^.]+$/, '');
+    if (mode === 'replace' && options?.extractCam && doc.executable) {
+      const extracted = extractCamFromIgm(doc);
+      if (extracted.operations.length > 0) {
+        commitDoc(extracted.document);
+        setProjectName(base);
+        setSelectedIds(new Set());
+        if (extracted.document.layers[0]) setActiveLayerId(extracted.document.layers[0].id);
+        setOperations(extracted.operations);
+        setSelectedOpId(extracted.operations[0]?.id ?? null);
+        setJobDefaults((prev) => ({
+          ...prev,
+          safeZ: extracted.jobDefaults.safeZ,
+          cutZ: extracted.jobDefaults.cutZ,
+          feedRate: extracted.jobDefaults.feedRate,
+          plungeFeedRate: extracted.jobDefaults.plungeFeedRate,
+        }));
+        flashNotice(
+          `Extracted ${extracted.document.layers.length} CAD layer(s) & ${extracted.operations.length} CAM operation(s) from ${sourceFilename}`,
+        );
+        return;
+      }
+    }
     const normalized = ensureSegmentIds(doc);
     if (mode === 'append' && workingIgm.layers.some((l) => l.segments.length > 0)) {
       const { doc: merged, addedSegmentIds, addedLayerIds } = mergeDocumentInto(
