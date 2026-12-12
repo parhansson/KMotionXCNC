@@ -248,6 +248,9 @@ export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
     ...(layer.semanticCycle
       ? { semanticCycle: JSON.parse(JSON.stringify(layer.semanticCycle)) }
       : {}),
+    ...(layer.semanticCyclePositions
+      ? { semanticCyclePositions: layer.semanticCyclePositions.map((p) => ({ x: p.x, y: p.y })) }
+      : {}),
     segments: layer.segments.map((seg): IgmSegment => {
       if (seg.type === 'point') {
         return {
@@ -366,6 +369,9 @@ function validateIgmDocument(raw: unknown): IgmDocument {
     const semanticCycle = isRecord(l.semanticCycle)
       ? (l.semanticCycle as IgmLayer['semanticCycle'])
       : undefined;
+    const semanticCyclePositions = Array.isArray(l.semanticCyclePositions)
+      ? (l.semanticCyclePositions as Array<{ x: number; y: number }>)
+      : undefined;
     const segments = l.segments as IgmSegment[];
     return {
       id,
@@ -378,6 +384,9 @@ function validateIgmDocument(raw: unknown): IgmDocument {
       ...(passCount !== undefined ? { passCount } : {}),
       ...(shapes && shapes.length > 0 ? { shapes } : {}),
       ...(semanticCycle ? { semanticCycle } : {}),
+      ...(semanticCyclePositions && semanticCyclePositions.length > 0
+        ? { semanticCyclePositions }
+        : {}),
       segments,
     };
   });

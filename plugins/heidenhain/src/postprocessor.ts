@@ -376,7 +376,30 @@ export class HeidenhainPostProcessor {
           lastXY = { x: 0, y: 0 };
         }
 
-        mainOps.push({ type: 'cycle', cycle });
+        const positions = event.layer.semanticCyclePositions;
+        if (
+          (cycle.kind === 'drill' || cycle.kind === 'peck_drill') &&
+          positions &&
+          positions.length > 0
+        ) {
+          const retZ = cycle.retractZ.type === 'number' ? cycle.retractZ.value : params.safeZ ?? 5;
+          writer.writeBlock(['L', `Z${coordFmt.format(retZ)}`, 'R0', 'FMAX']);
+          for (const pos of positions) {
+            mainOps.push({
+              type: 'cycle',
+              cycle,
+              at: {
+                x: { value: { type: 'number', value: pos.x } },
+                y: { value: { type: 'number', value: pos.y } },
+              },
+            });
+          }
+          const lastPos = positions[positions.length - 1]!;
+          hasMovedXY = true;
+          lastXY = { x: lastPos.x, y: lastPos.y };
+        } else {
+          mainOps.push({ type: 'cycle', cycle });
+        }
         const cycleProg: IgmProgram = {
           version: 1,
           units: unit,

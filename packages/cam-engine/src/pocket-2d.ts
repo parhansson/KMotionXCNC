@@ -1974,11 +1974,49 @@ export function compileCamOperations(
       if (res.segments.length > 0) {
         anyExecutable = true;
         trackLastPos(res.segments);
+        const surfZ = drillParams.surfaceZ ?? 0;
+        const depthAbs = Math.max(0.05, Math.abs(drillParams.depth));
+        const retZ = drillParams.retractZ ?? jobDefaults?.safeZ ?? surfZ + 2;
+        const feed =
+          drillParams.plungeFeed && drillParams.plungeFeed > 0
+            ? drillParams.plungeFeed
+            : (jobDefaults?.plungeFeedRate ?? 120);
+        const cycleMode = drillParams.cycle ?? 'peck';
+        const peckStep = Math.max(0.1, Math.abs(drillParams.peckDepth ?? 2));
+        const dwellSec = Math.max(0, drillParams.dwellSec ?? 0);
+        const drillSemanticCycle: IgmCycleSpec =
+          cycleMode === 'peck' && peckStep < depthAbs - EPS
+            ? {
+                kind: 'peck_drill',
+                surfaceZ: { type: 'number', value: surfZ },
+                depth: { type: 'number', value: -depthAbs },
+                retractZ: { type: 'number', value: retZ },
+                peckDepth: { type: 'number', value: peckStep },
+                feed: { type: 'number', value: feed },
+                retractMode: 'initial',
+              }
+            : {
+                kind: 'drill',
+                surfaceZ: { type: 'number', value: surfZ },
+                depth: { type: 'number', value: -depthAbs },
+                retractZ: { type: 'number', value: retZ },
+                feed: { type: 'number', value: feed },
+                ...(dwellSec > 0
+                  ? { dwellSec: { type: 'number', value: dwellSec } }
+                  : {}),
+                retractMode: 'initial',
+              };
         outLayers.push({
           id: op.id,
           name: opName,
           visible: true,
           ...opLayerMeta,
+          ...(res.holes.length > 0
+            ? {
+                semanticCycle: drillSemanticCycle,
+                semanticCyclePositions: res.holes.map((h) => ({ x: h.x, y: h.y })),
+              }
+            : {}),
           segments: res.segments,
         });
       }

@@ -317,6 +317,8 @@ export interface IgmLayer {
    * ProtoTRAK) can emit native cycles when supported by the target controller flavour.
    */
   semanticCycle?: IgmCycleSpec;
+  /** Optional XY hole/call positions for multi-location semantic cycles (e.g. Drill operations). */
+  semanticCyclePositions?: Array<{ x: number; y: number }>;
 }
 
 export interface Bounds8 {

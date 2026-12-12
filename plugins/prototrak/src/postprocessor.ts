@@ -116,7 +116,9 @@ export class PrototrakPostProcessor {
         layer.visible &&
           layer.semanticCycle &&
           (layer.semanticCycle.kind === 'rect_pocket' ||
-            layer.semanticCycle.kind === 'circ_pocket'),
+            layer.semanticCycle.kind === 'circ_pocket' ||
+            ((layer.semanticCycle.kind === 'drill' || layer.semanticCycle.kind === 'peck_drill') &&
+              (layer.semanticCyclePositions?.length ?? 0) > 0)),
       );
 
     const writer = new PostWriter();
@@ -143,6 +145,33 @@ export class PrototrakPostProcessor {
         }
 
         const c = event.layer.semanticCycle!;
+        if (
+          (c.kind === 'drill' || c.kind === 'peck_drill') &&
+          event.layer.semanticCyclePositions &&
+          event.layer.semanticCyclePositions.length > 0
+        ) {
+          const zr = evalIgmExpr(c.retractZ, {});
+          const surf = evalIgmExpr(c.surfaceZ, {});
+          const depthVal = evalIgmExpr(c.depth, {});
+          const ze = depthVal <= 0 ? surf + depthVal : surf - depthVal;
+          const zc = c.kind === 'peck_drill' ? Math.abs(evalIgmExpr(c.peckDepth, {})) : undefined;
+          const fz = Math.abs(evalIgmExpr(c.feed, {})) || (params.plungeFeedRate ?? 120);
+          for (const h of event.layer.semanticCyclePositions) {
+            const parts = [
+              `N${eventNum++}`,
+              'G100',
+              `XA${coordFmt.format(h.x)}`,
+              `YA${coordFmt.format(h.y)}`,
+              `ZR${coordFmt.format(zr)}`,
+              `ZE${coordFmt.format(ze)}`,
+              zc !== undefined && zc > 0 ? `ZC${coordFmt.format(zc)}` : false,
+              `FZ${feedFmt.format(fz)}`,
+              activeTool > 0 ? `T${activeTool}` : false,
+            ];
+            writer.writeLine(`${parts.filter(Boolean).join(' ')};`);
+          }
+          return false;
+        }
         if (c.kind === 'rect_pocket') {
           const cx = evalIgmExpr(c.centerX, {});
           const cy = evalIgmExpr(c.centerY, {});

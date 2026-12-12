@@ -1998,6 +1998,7 @@ export function emitHeidenhainFromProgram(
   };
 
   const emitOpList = (ops: IgmOp[], isSub: boolean) => {
+    let lastDrillDefKey: string | null = null;
     for (const op of ops) {
       const srcLine = getSourceLine(op.sourceRef);
 
@@ -2135,15 +2136,32 @@ export function emitHeidenhainFromProgram(
               drill.kind === 'peck_drill'
                 ? Math.abs(evalIgmExpr(drill.peckDepth, staticParams))
                 : Math.abs(signedDepth);
+            const dwellVal =
+              drill.kind === 'drill' && drill.dwellSec
+                ? Math.max(0, evalIgmExpr(drill.dwellSec, staticParams))
+                : 0;
             const feedVal = Math.abs(evalIgmExpr(drill.feed, staticParams)) || 200;
 
-            writer.writeLine('CYCL DEF 200 DRILLING ~', srcLine);
-            writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
-            writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
-            writer.writeLine(`  Q206=${uFmt(feedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
-            writer.writeLine(`  Q202=${uFmt(peckVal)} ;PLUNGING DEPTH ~`, srcLine);
-            writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
-            writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE`, srcLine);
+            const defKey = `${isLegacyTnc ? 'c1' : 'c200'}:${uFmt(clearance)}:${sFmt(signedDepth)}:${uFmt(peckVal)}:${uFmt(dwellVal)}:${uFmt(feedVal)}:${sFmt(surfVal)}`;
+            if (lastDrillDefKey === defKey) return;
+            lastDrillDefKey = defKey;
+
+            if (isLegacyTnc) {
+              writer.writeLine('CYCL DEF 1.0 PECKING', srcLine);
+              writer.writeLine(`CYCL DEF 1.1 SET UP ${sFmt(-clearance)}`, srcLine);
+              writer.writeLine(`CYCL DEF 1.2 DEPTH ${sFmt(signedDepth)}`, srcLine);
+              writer.writeLine(`CYCL DEF 1.3 PECKG ${sFmt(-peckVal)}`, srcLine);
+              writer.writeLine(`CYCL DEF 1.4 DWELL ${uFmt(dwellVal)}`, srcLine);
+              writer.writeLine(`CYCL DEF 1.5 F${uFmt(feedVal)}`, srcLine);
+            } else {
+              writer.writeLine('CYCL DEF 200 DRILLING ~', srcLine);
+              writer.writeLine(`  Q200=${uFmt(clearance)} ;SET-UP CLEARANCE ~`, srcLine);
+              writer.writeLine(`  Q201=${sFmt(signedDepth)} ;DEPTH ~`, srcLine);
+              writer.writeLine(`  Q206=${uFmt(feedVal)} ;FEED RATE FOR PLNGNG ~`, srcLine);
+              writer.writeLine(`  Q202=${uFmt(peckVal)} ;PLUNGING DEPTH ~`, srcLine);
+              writer.writeLine(`  Q203=${sFmt(surfVal)} ;SURFACE COORDINATE ~`, srcLine);
+              writer.writeLine(`  Q204=${uFmt(clearance)} ;2ND SET-UP CLEARANCE`, srcLine);
+            }
           };
 
           if (c.kind === 'drill' || c.kind === 'peck_drill') {

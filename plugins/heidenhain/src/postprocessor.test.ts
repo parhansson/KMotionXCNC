@@ -984,4 +984,82 @@ describe('HeidenhainPostProcessor', () => {
     expect(out.code).toContain('RND R2.6');
     expect(parseHeidenhainToAst(out.code).warnings).toHaveLength(0);
   });
+
+  it('emits native CYCL DEF 1.0 PECKING (TNC 155) and CYCL DEF 200 (TNC 640) for CAM Drill operations', () => {
+    const doc = createEmptyDocument(false, { programName: 'DRILL_DEMO' });
+    doc.layers.push({
+      id: 'holes',
+      name: 'Holes',
+      visible: true,
+      segments: [
+        {
+          id: 'pt-1',
+          type: 'point',
+          kind: 'geometry',
+          start: { x: 10, y: 15, z: 0 },
+          end: { x: 10, y: 15, z: 0 },
+          layer: 'holes',
+        },
+        {
+          id: 'pt-2',
+          type: 'point',
+          kind: 'geometry',
+          start: { x: 30, y: 15, z: 0 },
+          end: { x: 30, y: 15, z: 0 },
+          layer: 'holes',
+        },
+      ],
+    });
+    doc.bounds = computeBounds(doc);
+
+    const compiled = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-drill',
+          name: 'Peck Drill',
+          enabled: true,
+          kind: 'drill',
+          target: { type: 'layer', layerId: 'holes' },
+          drill: {
+            toolNumber: 1,
+            toolDiameter: 5,
+            depth: 12,
+            cycle: 'peck',
+            peckDepth: 4,
+            retractZ: 2,
+            plungeFeed: 120,
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const pp = new HeidenhainPostProcessor();
+
+    // TNC 155: single CYCL DEF 1.0 PECKING followed by two M99 hole calls
+    const tnc155 = pp.generateResult(compiled.document, {
+      safeZ: 5,
+      custom: { controllerFlavour: 'tnc155' },
+    });
+    expect(tnc155.code).toContain('CYCL DEF 1.0 PECKING');
+    expect(tnc155.code).toContain('CYCL DEF 1.1 SET UP -2');
+    expect(tnc155.code).toContain('CYCL DEF 1.2 DEPTH -12');
+    expect(tnc155.code).toContain('CYCL DEF 1.3 PECKG -4');
+    expect(tnc155.code).toContain('CYCL DEF 1.5 F120');
+    expect(tnc155.code.match(/CYCL DEF 1\.0 PECKING/g)).toHaveLength(1);
+    expect(tnc155.code).toContain('L X+10 Y+15 R0 FMAX M99');
+    expect(tnc155.code).toContain('L X+30 Y+15 R0 FMAX M99');
+    expect(parseHeidenhainToAst(tnc155.code).warnings).toHaveLength(0);
+
+    // TNC 640: single CYCL DEF 200 DRILLING followed by two M99 hole calls
+    const tnc640 = pp.generateResult(compiled.document, {
+      safeZ: 5,
+      custom: { controllerFlavour: 'tnc640' },
+    });
+    expect(tnc640.code).toContain('CYCL DEF 200 DRILLING ~');
+    expect(tnc640.code.match(/CYCL DEF 200 DRILLING/g)).toHaveLength(1);
+    expect(tnc640.code).toContain('L X+10 Y+15 R0 FMAX M99');
+    expect(tnc640.code).toContain('L X+30 Y+15 R0 FMAX M99');
+  });
 });

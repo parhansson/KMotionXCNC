@@ -1,5 +1,6 @@
 import type { IgmDocument, IgmProgram, RadiusCompMode } from '@kmxcnc/igm';
 import {
+  evalIgmExpr,
   type PostDialect,
   type PostParamField,
   type PostProcessor,
@@ -144,6 +145,70 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
       onLayerStart(event) {
         if (event.passIndex > 0) return;
         syncSpindleAndCoolant(event.layer.spindleSpeed, event.layer.coolant);
+
+        const cycle = event.layer.semanticCycle;
+        const positions = event.layer.semanticCyclePositions;
+        if (
+          cycle &&
+          (cycle.kind === 'drill' || cycle.kind === 'peck_drill') &&
+          positions &&
+          positions.length > 0
+        ) {
+          const layerTool = event.layer.segments.find(
+            (s) => s.toolNumber !== undefined && s.toolNumber > 0,
+          )?.toolNumber;
+          if (layerTool !== undefined && layerTool !== lastEmittedTool) {
+            writer.writeBlock([`T${intFmt.format(layerTool)}`, 'M6']);
+            lastEmittedTool = layerTool;
+          }
+          if (activeComp !== 'none') {
+            syncComp('none');
+          }
+          const surfZ = evalIgmExpr(cycle.surfaceZ, {});
+          const depthVal = evalIgmExpr(cycle.depth, {});
+          const finalZ = depthVal <= 0 ? surfZ + depthVal : surfZ - depthVal;
+          const retZ = evalIgmExpr(cycle.retractZ, {});
+          const feed = Math.abs(evalIgmExpr(cycle.feed, {})) || (params.plungeFeedRate ?? 120);
+          const safeZ = Math.max(retZ, params.safeZ ?? retZ);
+          base.emitRapid({ z: safeZ }, { includeZ: true });
+
+          const first = positions[0]!;
+          const gMode =
+            cycle.kind === 'peck_drill'
+              ? 'G83'
+              : cycle.dwellSec && evalIgmExpr(cycle.dwellSec, {}) > 0
+                ? 'G82'
+                : 'G81';
+          const qWord =
+            cycle.kind === 'peck_drill'
+              ? `Q${base.linearFmt.format(Math.abs(evalIgmExpr(cycle.peckDepth, {})))}`
+              : false;
+          const pWord =
+            cycle.kind === 'drill' && cycle.dwellSec && evalIgmExpr(cycle.dwellSec, {}) > 0
+              ? `P${rawFmt.format(Math.abs(evalIgmExpr(cycle.dwellSec, {})))}`
+              : false;
+
+          writer.writeBlock([
+            'G98',
+            gMode,
+            `X${base.linearFmt.format(first.x)}`,
+            `Y${base.linearFmt.format(first.y)}`,
+            `Z${base.linearFmt.format(finalZ)}`,
+            `R${base.linearFmt.format(retZ)}`,
+            qWord,
+            pWord,
+            `F${base.linearFmt.format(feed)}`,
+          ]);
+          for (let hIdx = 1; hIdx < positions.length; hIdx++) {
+            const h = positions[hIdx]!;
+            writer.writeBlock([
+              `X${base.linearFmt.format(h.x)}`,
+              `Y${base.linearFmt.format(h.y)}`,
+            ]);
+          }
+          writer.writeLine('G80');
+          return false;
+        }
       },
 
       onToolChange(event, ctx) {
