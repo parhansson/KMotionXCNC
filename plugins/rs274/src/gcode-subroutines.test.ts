@@ -288,4 +288,37 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
       expect(intermediateRetracts.length).toBeGreaterThanOrEqual(4);
     });
   });
+
+  describe('RS274 / KFLOP controller diagnostics', () => {
+    it('emits authentic rs274ngc warnings for zero feed, bad arcs, comp violations, and bad cycles', () => {
+      const gcode = [
+        'G21 G90 G17',
+        'G1 X10 Y0', // zero feed rate
+        'G2 X30 Y0 R5 F200', // R=5 too small for chord=20
+        'G2 X30 Y0 R10', // current point same as end point
+        'G2 X40 Y0 I5 J0 R5', // mixed R and I/J
+        'G2 X40 Y0 I0 J0', // zero radius arc
+        'G41 G1 X50 Y0',
+        'G18', // XZ plane with comp on
+        'G17', // back to XY plane for G83 check
+        'G20', // change units with comp on
+        'G28 Z10', // G28 with comp on
+        'G83 X10 Y10 Z5 R2', // missing Q and R < Z
+      ].join('\n');
+
+      const doc = parseGcodeToIgm(gcode);
+      const warnings = (doc.metadata?.warnings as string[]) ?? [];
+      expect(warnings.some((w) => w.includes('Cannot do g1 with zero feed rate'))).toBe(true);
+      expect(warnings.some((w) => w.includes('Arc radius too small to reach end point'))).toBe(true);
+      expect(warnings.some((w) => w.includes('Current point same as end point of arc'))).toBe(true);
+      expect(warnings.some((w) => w.includes('Mixed radius ijk format for arc'))).toBe(true);
+      expect(warnings.some((w) => w.includes('Zero radius arc'))).toBe(true);
+      expect(warnings.some((w) => w.includes('Cannot use xz plane with cutter radius comp'))).toBe(true);
+      expect(warnings.some((w) => w.includes('Cannot change units with cutter radius comp'))).toBe(true);
+      expect(warnings.some((w) => w.includes('Cannot use g28 or g30 with cutter radius comp'))).toBe(true);
+      expect(warnings.some((w) => w.includes('Q word missing with g83'))).toBe(true);
+      expect(warnings.some((w) => w.includes('R less than z in cycle in xy plane'))).toBe(true);
+      expect(warnings.some((w) => w.includes('missing G40'))).toBe(true);
+    });
+  });
 });

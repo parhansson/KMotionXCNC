@@ -23,10 +23,14 @@ export const RS274_EMC_COMP_STRATEGY: RadiusCompStrategy = {
     switch (kind) {
       case 'lead-in-too-short':
         return `${prefix}Cutter gouging with cutter radius comp — lead-in move (${(info.moveLengthMm ?? 0).toFixed(3)} mm) <= tool radius (${info.toolRadiusMm.toFixed(3)} mm).`;
+      case 'lead-in-on-arc':
+        return `${prefix}Cutter gouging with cutter radius comp — cannot start G41/G42 on an arc move.`;
+      case 'comp-not-cancelled':
+        return `${prefix}Cutter radius compensation (G41/G42) still active at end of program — missing G40.`;
       case 'concave-gouge':
         return `${prefix}Concave corner with cutter radius comp — tool radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds corner curvature; collapsed inverted segments.`;
       case 'arc-radius-too-small':
-        return `${prefix}Tool radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds inner arc radius (${(info.innerArcRadiusMm ?? 0).toFixed(2)} mm) — clamped to prevent gouge.`;
+        return `${prefix}Tool radius not less than arc radius with comp (${info.toolRadiusMm.toFixed(2)} mm >= ${(info.innerArcRadiusMm ?? 0).toFixed(2)} mm) — clamped to prevent gouge.`;
       case 'arc-endpoint-mismatch':
         return `${prefix}Radius to end of arc (${(info.arcEndRadiusMm ?? 0).toFixed(3)} mm) differs from radius to start (${(info.arcStartRadiusMm ?? 0).toFixed(3)} mm) — check I/J/K.`;
     }

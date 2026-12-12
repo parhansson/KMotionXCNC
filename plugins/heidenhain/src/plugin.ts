@@ -65,6 +65,10 @@ export const HEIDENHAIN_COMP_STRATEGY: RadiusCompStrategy = {
     switch (kind) {
       case 'lead-in-too-short':
         return `${prefix}TOOL RADIUS TOO LARGE — approach block (${(info.moveLengthMm ?? 0).toFixed(3)} mm) <= tool radius (${info.toolRadiusMm.toFixed(3)} mm).`;
+      case 'lead-in-on-arc':
+        return `${prefix}TOOL RADIUS TOO LARGE — RL/RR approach must be a linear block (L), not a circle (C).`;
+      case 'comp-not-cancelled':
+        return `${prefix}Radius compensation (RL/RR) not cancelled with R0 before END PGM.`;
       case 'arc-radius-too-small':
         return `${prefix}TOOL RADIUS TOO LARGE — cutter radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds inner arc radius (${(info.innerArcRadiusMm ?? 0).toFixed(2)} mm) — clamped to prevent gouge.`;
       case 'arc-endpoint-mismatch':

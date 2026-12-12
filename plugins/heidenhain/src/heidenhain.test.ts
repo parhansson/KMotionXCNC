@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { type ArcSegment, type StockBounds, computeBounds } from '@kmxcnc/igm';
 import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
+import { applyRadiusCompensation } from '@kmxcnc/cam-engine';
 import {
+  HEIDENHAIN_COMP_STRATEGY,
   evaluateHeidenhainToIgm,
   heidenhainDialect,
   parseHeidenhainToAst,
@@ -571,7 +573,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
       'RND R Q1',
       'CC X59 Y-23',
       'CP IPA+250 DR+ F100 M3',
-      'L X+63 Y-15',
+      'L X+63 Y-15 R0',
       'END PGM KYLSKAP MM',
     ].join('\n');
 
@@ -618,5 +620,76 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     expect(compiled.gcode).toContain('G3 X32 Y-52 I6 J0 F100');
     expect(compiled.gcode).not.toContain('#4901');
     expect(compiled.gcode).not.toContain('COS[');
+  });
+
+  it('emits authentic TNC warnings for missing feed, C without CC, CYCL CALL without CYCL DEF, missing LBL, and uncancelled RL/RR', () => {
+    const src = [
+      '0 BEGIN PGM WARN_TEST MM',
+      '1 L X+10 Y+0 RL', // missing feed + RL never cancelled
+      '2 C X+20 Y+10 DR+', // C without CC
+      '3 CYCL CALL', // CYCL CALL without CYCL DEF
+      '4 CALL LBL 99', // missing label
+      '5 END PGM WARN_TEST MM',
+    ].join('\n');
+
+    const res = evaluateHeidenhainToIgm(parseHeidenhainToAst(src));
+    expect(res.warnings.some((w) => w.includes('FEED RATE MISSING'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('CIRCLE DATA INCORRECT'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('CYCL CALL without active CYCL DEF'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('LABEL NUMBER NOT FOUND'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('not cancelled with R0'))).toBe(true);
+  });
+
+  it('approaches C arc directly from R0->RL approach block without overshoot or backwards bridge (PGM 99)', () => {
+    const src = [
+      '0 BEGIN PGM 99 MM',
+      '1 TOOL DEF 1 L+0.000 R+3.000',
+      '2 TOOL CALL 1 Z S 4000',
+      '3 L X+30.000 Y+0.000 Z+5.000 R0 F9999 M',
+      '4 LBL 1',
+      '5 L X+30.000 Y+0.000 R0 F M08',
+      '6 L Z-6.000 R F200 M',
+      '7 L X+40.298 Y-15.000 RL F M',
+      '8 CC X+0.000 Y+0.000',
+      '9 C X+41.821 Y-10.000 DR+ R F M',
+      '10 RND R2.500',
+      '11 L X+48.224 R F M',
+      '12 CC X+0.000 Y+0.000',
+      '13 C X+48.224 Y+10.000 DR+ R F M',
+      '14 L X+41.821 R F M',
+      '15 RND R2.500',
+      '16 CC X+0.000 Y+0.000',
+      '17 C X+40.298 Y+15.000 DR+ R F M',
+      '18 L Z+2.000 R F9999 M',
+      '19 L X+30.000 Y+0.000 R0 F M',
+      '20 CYCL DEF 10.0 VRIDNING',
+      '21 CYCL DEF 10.1 IROT+60.000',
+      '22 LBL 0',
+      '23 CALL LBL 1 REP 5 / 5',
+      '24 L Z+5.000 R F2000 M05',
+      '25 L Z+100.000 R0 F9999 M',
+      '26 END PGM 99 MM',
+    ].join('\n');
+
+    const ev = evaluateHeidenhainToIgm(parseHeidenhainToAst(src));
+    expect(ev.warnings).toHaveLength(0);
+
+    const comp = applyRadiusCompensation(ev.document, { strategy: HEIDENHAIN_COMP_STRATEGY });
+    expect(comp.compensated).toBe(true);
+    expect(comp.warnings).toHaveLength(0);
+
+    const segs = comp.document.layers[0]!.segments;
+    // Block 7 (first RL approach) goes straight from (30, 0) to the R=40 offset arc start (37.486, -13.953)
+    const firstArcIdx = segs.findIndex((s) => s.type === 'arc');
+    expect(firstArcIdx).toBeGreaterThan(0);
+    const approach = segs[firstArcIdx - 1]!;
+    const firstArc = segs[firstArcIdx]!;
+    expect(approach.type).toBe('line');
+    expect(approach.comp).toBe('left');
+    expect(approach.start.x).toBeCloseTo(30, 3);
+    expect(approach.start.y).toBeCloseTo(0, 3);
+    expect(approach.end.x).toBeCloseTo(firstArc.start.x, 3);
+    expect(approach.end.y).toBeCloseTo(firstArc.start.y, 3);
+    expect(Math.hypot(firstArc.start.x, firstArc.start.y)).toBeCloseTo(40, 2);
   });
 });

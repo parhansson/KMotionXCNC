@@ -16,6 +16,8 @@ export type RadiusCompEntryStyle = 'diagonal' | 'emc-tangent';
 
 export type RadiusCompWarningKind =
   | 'lead-in-too-short'
+  | 'lead-in-on-arc'
+  | 'comp-not-cancelled'
   | 'concave-gouge'
   | 'arc-radius-too-small'
   | 'arc-endpoint-mismatch';
@@ -45,6 +47,10 @@ function defaultFormatRadiusCompWarning(
   switch (kind) {
     case 'lead-in-too-short':
       return `${prefix}Cutter radius comp lead-in move (${(info.moveLengthMm ?? 0).toFixed(3)} mm) <= tool radius (${info.toolRadiusMm.toFixed(3)} mm).`;
+    case 'lead-in-on-arc':
+      return `${prefix}Cutter radius comp should start on a linear move, not an arc.`;
+    case 'comp-not-cancelled':
+      return `${prefix}Cutter radius compensation still active at end of program.`;
     case 'arc-endpoint-mismatch':
       return `${prefix}Arc start radius (${(info.arcStartRadiusMm ?? 0).toFixed(3)} mm) differs from end radius (${(info.arcEndRadiusMm ?? 0).toFixed(3)} mm) — check arc center.`;
     case 'arc-radius-too-small':
@@ -370,7 +376,7 @@ function buildOffsetEntry(
   const radialSign = (seg.clockwise ? 1 : -1) * side;
   let rOffStart = R + radialSign * r;
   let rOffEnd = effectiveRend + radialSign * r;
-  if (rOffStart < 0.05 || rOffEnd < 0.05) {
+  if (rOffStart <= 1e-6 || rOffEnd <= 1e-6 || rOffStart < 0.05 || rOffEnd < 0.05) {
     const minR = Math.min(R, effectiveRend);
     emitStrategyWarning(strategy, warnings, 'arc-radius-too-small', {
       line: sourceLine,
@@ -593,6 +599,15 @@ export function applyRadiusCompensation(
         }
 
         const firstEntry = entries[0]!;
+        if (firstEntry.offset.type === 'arc') {
+          emitStrategyWarning(strategy, warnings, 'lead-in-on-arc', {
+            line:
+              firstEntry.original.sourceRef && 'line' in firstEntry.original.sourceRef
+                ? firstEntry.original.sourceRef.line
+                : undefined,
+            toolRadiusMm: firstEntry.radius,
+          });
+        }
         if (firstEntry.offset.type === 'line' && !firstEntry.isVerticalOnly) {
           firstEntry.offset.start = cloneVec8(firstEntry.original.start);
           if (
@@ -943,6 +958,27 @@ export function applyRadiusCompensation(
                     : makeConnectorLine(curr.offset.end, next.offset.start, next.original),
               });
             }
+            stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
+            placed = true;
+            break;
+          }
+
+          // Lead-in / approach block (`origIndex === 0`) whose own offset did not intersect
+          // the next contour element (e.g. TNC `L ... RL` approaching a contour arc from inside
+          // the pocket): ramp straight to `next.offset.start` instead of overshooting and adding
+          // a backwards bridge line.
+          if (
+            options.includeLeadInOut !== false &&
+            topItem.origIndex === 0 &&
+            curr.offset.type === 'line' &&
+            !curr.isVerticalOnly &&
+            gap >= 1e-4
+          ) {
+            curr.offset.end = {
+              ...curr.offset.end,
+              x: next.offset.start.x,
+              y: next.offset.start.y,
+            };
             stack.push({ kind: 'entry', entry: next, origIndex: eIdx });
             placed = true;
             break;

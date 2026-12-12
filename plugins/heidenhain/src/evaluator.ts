@@ -247,6 +247,101 @@ function traceQParams(
  * Evaluates a Heidenhain Klartext AST into a flat canonical (mm) `IgmDocument`
  * via the shared `IgmProgram` evaluator (`heidenhainAstToProgram` → `evaluateIgmProgram`).
  */
+function validateHeidenhainAst(ast: HeidenhainProgram): string[] {
+  const warnings: string[] = [];
+  const definedLabels = new Set<string>();
+  for (const stmt of ast.statements) {
+    if (stmt.type === 'label_def') {
+      definedLabels.add(String(stmt.label));
+    }
+  }
+
+  let hasFeed = false;
+  let warnedMissingFeed = false;
+  let hasCircleCenter = false;
+  let hasCyclDef = false;
+  let activeComp: 'R0' | 'RL' | 'RR' = 'R0';
+
+  for (const stmt of ast.statements) {
+    switch (stmt.type) {
+      case 'tool_call':
+        if (stmt.feedRate) hasFeed = true;
+        break;
+      case 'circle_center':
+        hasCircleCenter = true;
+        break;
+      case 'cycl_def':
+        hasCyclDef = true;
+        break;
+      case 'cycl_call':
+        if (!hasCyclDef) {
+          warnings.push(`Line ${stmt.line}: CYCL CALL without active CYCL DEF.`);
+        }
+        break;
+      case 'call_label':
+        if (!definedLabels.has(String(stmt.label))) {
+          warnings.push(`Line ${stmt.line}: LABEL NUMBER NOT FOUND (LBL ${stmt.label}).`);
+        }
+        break;
+      case 'linear':
+      case 'polar_linear':
+        if (stmt.comp) activeComp = stmt.comp;
+        if (stmt.feedRate) {
+          if (stmt.feedRate.type === 'number' && stmt.feedRate.value <= 0) {
+            warnings.push(`Line ${stmt.line}: FEED RATE MISSING (F <= 0).`);
+          } else {
+            hasFeed = true;
+          }
+        } else if (!stmt.fMax && !stmt.fAuto && !hasFeed && !warnedMissingFeed) {
+          warnedMissingFeed = true;
+          warnings.push(`Line ${stmt.line}: FEED RATE MISSING.`);
+        }
+        break;
+      case 'arc':
+      case 'polar_arc':
+        if (stmt.comp) activeComp = stmt.comp;
+        if (!hasCircleCenter) {
+          warnings.push(`Line ${stmt.line}: CIRCLE DATA INCORRECT — circle move without prior CC.`);
+        }
+        if (stmt.feedRate) {
+          if (stmt.feedRate.type === 'number' && stmt.feedRate.value <= 0) {
+            warnings.push(`Line ${stmt.line}: FEED RATE MISSING (F <= 0).`);
+          } else {
+            hasFeed = true;
+          }
+        } else if (!stmt.fMax && !stmt.fAuto && !hasFeed && !warnedMissingFeed) {
+          warnedMissingFeed = true;
+          warnings.push(`Line ${stmt.line}: FEED RATE MISSING.`);
+        }
+        break;
+      case 'arc_radius':
+        if (stmt.comp) activeComp = stmt.comp;
+        if (stmt.radius.type === 'number' && Math.abs(stmt.radius.value) < 1e-6) {
+          warnings.push(`Line ${stmt.line}: CIRCLE DATA INCORRECT — CR radius is zero.`);
+        }
+        if (stmt.feedRate) {
+          if (stmt.feedRate.type === 'number' && stmt.feedRate.value <= 0) {
+            warnings.push(`Line ${stmt.line}: FEED RATE MISSING (F <= 0).`);
+          } else {
+            hasFeed = true;
+          }
+        } else if (!stmt.fMax && !stmt.fAuto && !hasFeed && !warnedMissingFeed) {
+          warnedMissingFeed = true;
+          warnings.push(`Line ${stmt.line}: FEED RATE MISSING.`);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (activeComp !== 'R0') {
+    warnings.push('Radius compensation (RL/RR) not cancelled with R0 before END PGM.');
+  }
+
+  return warnings;
+}
+
 export function evaluateHeidenhainToIgm(
   ast: HeidenhainProgram,
   options: HeidenhainEvalOptions = {},
@@ -290,7 +385,10 @@ export function evaluateHeidenhainToIgm(
   const hitLimitWarning = evalRes.warnings.some((w) => /max iteration limit|call depth/i.test(w));
   const truncated = trace.truncated || hitLimitWarning;
 
-  const warnings = Array.from(new Set([...(program.warnings ?? []), ...evalRes.warnings]));
+  const astWarnings = validateHeidenhainAst(ast);
+  const warnings = Array.from(
+    new Set([...(program.warnings ?? []), ...astWarnings, ...evalRes.warnings]),
+  );
   if (truncated && !warnings.some((w) => w.includes('maxIterations'))) {
     warnings.push(
       `Execution halted: exceeded maxIterations (${maxIterations}) — possible infinite loop`,

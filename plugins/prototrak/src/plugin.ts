@@ -38,6 +38,10 @@ export const PROTOTRAK_COMP_STRATEGY: RadiusCompStrategy = {
     switch (kind) {
       case 'lead-in-too-short':
         return `${prefix}ProtoTRAK CRC: lead-in move (${(info.moveLengthMm ?? 0).toFixed(3)} mm) <= tool radius (${info.toolRadiusMm.toFixed(3)} mm).`;
+      case 'lead-in-on-arc':
+        return `${prefix}ProtoTRAK CRC: cutter compensation should start on a linear move (G101), not an arc.`;
+      case 'comp-not-cancelled':
+        return `${prefix}ProtoTRAK CRC: cutter compensation still active at end of program.`;
       case 'arc-radius-too-small':
         return `${prefix}ProtoTRAK CRC: tool radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds inner arc radius (${(info.innerArcRadiusMm ?? 0).toFixed(2)} mm).`;
       case 'arc-endpoint-mismatch':

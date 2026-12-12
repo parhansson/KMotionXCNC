@@ -570,6 +570,8 @@ export function parseGcodeToIgm(
   const pos: Vec8 = { x: 0, y: 0, z: 0 };
   const segments: IgmSegment[] = [];
   const warnings: string[] = [];
+  let warnedZeroLinearFeed = false;
+  let warnedZeroArcFeed = false;
 
   const lines = gcode.split(/\r?\n/);
   const cleanedLines = lines.map((raw) => cleanGcodeLine(raw, blockDelete));
@@ -698,26 +700,55 @@ export function parseGcodeToIgm(
             plane = 'XY';
             break;
           case 18:
+            if (activeComp !== 'none') {
+              warnings.push(`Line ${lineNum}: Cannot use xz plane with cutter radius comp.`);
+            }
             plane = 'ZX';
             break;
           case 19:
+            if (activeComp !== 'none') {
+              warnings.push(`Line ${lineNum}: Cannot use yz plane with cutter radius comp.`);
+            }
             plane = 'YZ';
             break;
           case 20:
+            if (activeComp !== 'none' && unitScale !== MM_PER_INCH) {
+              warnings.push(`Line ${lineNum}: Cannot change units with cutter radius comp.`);
+            }
             unitScale = MM_PER_INCH;
             break;
           case 21:
+            if (activeComp !== 'none' && unitScale !== 1) {
+              warnings.push(`Line ${lineNum}: Cannot change units with cutter radius comp.`);
+            }
             unitScale = 1;
+            break;
+          case 28:
+          case 30:
+            if (activeComp !== 'none') {
+              warnings.push(`Line ${lineNum}: Cannot use g28 or g30 with cutter radius comp.`);
+            }
             break;
           case 40:
             activeComp = 'none';
             activeCompToolNumber = undefined;
             break;
           case 41:
+            if (plane !== 'XY') {
+              warnings.push(`Line ${lineNum}: Cannot turn cutter radius comp on out of xy plane.`);
+            }
             activeComp = 'left';
             break;
           case 42:
+            if (plane !== 'XY') {
+              warnings.push(`Line ${lineNum}: Cannot turn cutter radius comp on out of xy plane.`);
+            }
             activeComp = 'right';
+            break;
+          case 53:
+            if (activeComp !== 'none') {
+              warnings.push(`Line ${lineNum}: Cannot use g53 with cutter radius comp.`);
+            }
             break;
           case 73:
             if (cannedCycle === null) cycleInitialZ = pos.z;
@@ -839,12 +870,20 @@ export function parseGcodeToIgm(
           : (cycleR ?? initialZ) + params.Z * unitScale;
       }
       if (params.Q !== undefined) {
+        if (activeCycle === 'G83' && params.Q <= 0) {
+          warnings.push(`Line ${lineNum}: Invalid Q Value in G83 Canned Cycle.`);
+        }
         cycleQ = Math.abs(params.Q * unitScale);
+      } else if (activeCycle === 'G83' && cycleQ === undefined) {
+        warnings.push(`Line ${lineNum}: Q word missing with g83.`);
       }
 
       const lCount = params.L !== undefined ? Math.max(0, Math.round(params.L)) : 1;
       const rPlane = cycleR ?? pos.z;
       const bottomZ = cycleZ ?? pos.z;
+      if (plane === 'XY' && cycleR !== undefined && cycleZ !== undefined && rPlane < bottomZ - 1e-6) {
+        warnings.push(`Line ${lineNum}: R less than z in cycle in xy plane.`);
+      }
       const retractZ = retractMode === 'G98' ? Math.max(initialZ, rPlane) : rPlane;
 
       for (let rep = 0; rep < lCount; rep++) {
@@ -982,6 +1021,10 @@ export function parseGcodeToIgm(
         updateRotary('C', 'c');
 
         if (activeMotion === 'G0' || activeMotion === 'G1') {
+          if (activeMotion === 'G1' && feedRate === undefined && !warnedZeroLinearFeed) {
+            warnedZeroLinearFeed = true;
+            warnings.push(`Line ${lineNum}: Cannot do g1 with zero feed rate.`);
+          }
           const seg: LineSegment = {
             type: 'line',
             kind: activeMotion === 'G0' ? 'rapid' : 'cut',
@@ -999,6 +1042,10 @@ export function parseGcodeToIgm(
           segments.push(seg);
         } else {
           // G2 (clockwise) or G3 (counter-clockwise)
+          if (feedRate === undefined && !warnedZeroArcFeed) {
+            warnedZeroArcFeed = true;
+            warnings.push(`Line ${lineNum}: Cannot make arc with zero feed rate.`);
+          }
           const clockwise = activeMotion === 'G2';
           const axes = getArcPlaneAxes(plane);
 
@@ -1008,8 +1055,23 @@ export function parseGcodeToIgm(
             z: start.z,
           };
 
+          const hasIjk =
+            params.I !== undefined || params.J !== undefined || params.K !== undefined;
+
           if (params.R !== undefined) {
+            if (hasIjk) {
+              warnings.push(`Line ${lineNum}: Mixed radius ijk format for arc.`);
+            }
             const rMm = params.R * unitScale;
+            const chord = Math.hypot(
+              end[axes.u] - start[axes.u],
+              end[axes.v] - start[axes.v],
+            );
+            if (chord < 1e-6) {
+              warnings.push(`Line ${lineNum}: Current point same as end point of arc.`);
+            } else if (Math.abs(rMm) * 2 < chord - 1e-4) {
+              warnings.push(`Line ${lineNum}: Arc radius too small to reach end point.`);
+            }
             const { cu, cv } = computeCenterFromRadius(
               start[axes.u],
               start[axes.v],
@@ -1025,8 +1087,8 @@ export function parseGcodeToIgm(
             const jVal = params.J !== undefined ? params.J * unitScale : 0;
             const kVal = params.K !== undefined ? params.K * unitScale : 0;
 
-            if (params.I === undefined && params.J === undefined && params.K === undefined) {
-              warnings.push(`Line ${lineNum}: Arc ${activeMotion} missing I/J/K or R parameter.`);
+            if (!hasIjk) {
+              warnings.push(`Line ${lineNum}: R i j k words all missing for arc.`);
             }
 
             if (absoluteArcCenters) {
@@ -1037,6 +1099,16 @@ export function parseGcodeToIgm(
               center.x = start.x + iVal;
               center.y = start.y + jVal;
               center.z = start.z + kVal;
+            }
+
+            if (hasIjk) {
+              const rStart = Math.hypot(
+                start[axes.u] - (center[axes.u] ?? 0),
+                start[axes.v] - (center[axes.v] ?? 0),
+              );
+              if (rStart < 1e-6) {
+                warnings.push(`Line ${lineNum}: Zero radius arc.`);
+              }
             }
           }
 
@@ -1136,6 +1208,12 @@ export function parseGcodeToIgm(
     }
 
     pc += 1;
+  }
+
+  if (activeComp !== 'none') {
+    warnings.push(
+      'Cutter radius compensation (G41/G42) still active at end of program — missing G40.',
+    );
   }
 
   const layers = [

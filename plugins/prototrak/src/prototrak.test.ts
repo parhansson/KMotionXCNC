@@ -773,4 +773,18 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
     expect(res.failures).toEqual([]);
     expect(res.passed).toBe(true);
   });
+
+  it('emits ProtoTRAK controller warnings for missing feed rate and invalid arc center/radius', () => {
+    const src = [
+      'PN200 G21;',
+      'N1 G101 XB0 YB0 ZB-2 XE20 YE0 ZE-2 ZR5 TC0 T1;', // missing F
+      'N2 G102 XB20 YB0 XE30 YE10 ZE-2 ZR5 TC0 F400 T1;', // missing XC/YC and R
+      'N3 M02;',
+      '%',
+    ].join('\n');
+
+    const evalRes = prototrakDialect.parseToIgm(src);
+    expect(evalRes.warnings.some((w) => w.includes('missing feed rate'))).toBe(true);
+    expect(evalRes.warnings.some((w) => w.includes('missing center'))).toBe(true);
+  });
 });
