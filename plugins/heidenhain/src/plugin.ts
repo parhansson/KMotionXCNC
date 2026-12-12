@@ -1,5 +1,5 @@
 import type { IgmDocument, IgmStock } from '@kmxcnc/igm';
-import type { PostProcessorParams } from '@kmxcnc/cam-engine';
+import type { PostProcessorParams, RadiusCompStrategy } from '@kmxcnc/cam-engine';
 import type {
   KmxPlugin,
   PluginDialect,
@@ -53,12 +53,35 @@ function applyBlkFormStock(
   return filtered.join('\n');
 }
 
+/**
+ * Heidenhain TNC 155 / 640 cutter radius compensation strategy (diagonal R0 -> RL/RR lead-in
+ * and authentic TNC diagnostic messages).
+ */
+export const HEIDENHAIN_COMP_STRATEGY: RadiusCompStrategy = {
+  id: 'heidenhain',
+  entryStyle: 'diagonal',
+  formatWarning(kind, info) {
+    const prefix = info.line !== undefined ? `Line ${info.line}: ` : '';
+    switch (kind) {
+      case 'lead-in-too-short':
+        return `${prefix}TOOL RADIUS TOO LARGE — approach block (${(info.moveLengthMm ?? 0).toFixed(3)} mm) <= tool radius (${info.toolRadiusMm.toFixed(3)} mm).`;
+      case 'arc-radius-too-small':
+        return `${prefix}TOOL RADIUS TOO LARGE — cutter radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds inner arc radius (${(info.innerArcRadiusMm ?? 0).toFixed(2)} mm) — clamped to prevent gouge.`;
+      case 'arc-endpoint-mismatch':
+        return `${prefix}CIRCLE END POS. INCORRECT: Arc start radius (${(info.arcStartRadiusMm ?? 0).toFixed(3)} mm) differs from end radius (${(info.arcEndRadiusMm ?? 0).toFixed(3)} mm) — check arc center (CC).`;
+      case 'concave-gouge':
+        return `${prefix}TOOL RADIUS TOO LARGE — cutter radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds tight inside corner curvature — collapsed inverted segments.`;
+    }
+  },
+};
+
 export const heidenhainDialect: PluginDialect = {
   id: 'heidenhain',
   name: 'Heidenhain Klartext',
   badge: 'KLARTEXT .H',
   extensions: ['.h'],
   defaultMode: 'structured',
+  radiusCompStrategy: HEIDENHAIN_COMP_STRATEGY,
   modes: [
     {
       id: 'structured',

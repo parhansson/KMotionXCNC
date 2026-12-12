@@ -15,7 +15,11 @@ import {
   resolveOperationSegments,
   type CamJobDefaults,
 } from './pocket-2d';
-import { PROGRAMMED_CONTOUR_LAYER_ID, applyRadiusCompensation } from './radius-comp';
+import {
+  PROGRAMMED_CONTOUR_LAYER_ID,
+  applyRadiusCompensation,
+  type RadiusCompStrategy,
+} from './radius-comp';
 import type { PostProcessType } from './postprocessor';
 import { mergeToolTables } from './tool-merge';
 
@@ -235,6 +239,8 @@ export interface EvaluateCamPreviewOptions {
   toolTable?: readonly IgmTool[];
   /** Parses the emitted NC code (RS274, Heidenhain, ProtoTRAK, etc.) back into an `IgmDocument`. */
   parseOutputToIgm: (code: string) => IgmDocument;
+  /** Optional controller-specific cutter radius compensation strategy. */
+  radiusCompStrategy?: RadiusCompStrategy;
 }
 
 export interface EvaluateCamPreviewResult {
@@ -260,6 +266,7 @@ export function evaluateCamPreview(
     cutZ,
     toolTable = [],
     parseOutputToIgm,
+    radiusCompStrategy,
   } = options;
 
   if (!generatedCode) {
@@ -296,6 +303,7 @@ export function evaluateCamPreview(
   const compRes = applyRadiusCompensation(mergedDoc, {
     tools: mergedTools,
     includeProgrammedContourLayer: true,
+    ...(radiusCompStrategy ? { strategy: radiusCompStrategy } : {}),
   });
   const effective = compRes.document;
 

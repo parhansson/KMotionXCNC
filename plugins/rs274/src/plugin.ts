@@ -1,4 +1,5 @@
 import type { PostCapabilities } from '@kmxcnc/igm';
+import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
 import type { KmxPlugin, PluginDialect } from '@kmxcnc/plugin-sdk';
 import { parseGcodeToIgm } from './gcode-to-igm';
 import { parseGcodeToProgram } from './gcode-to-program';
@@ -10,6 +11,37 @@ import {
   type Rs274EmitterHooks,
 } from './rs274-emitter';
 
+/**
+ * RS274NGC / EMC / KFLOP default cutter radius compensation strategy (`EMC_COMP_ENTRY_STYLE`).
+ * Matches `GCodeInterpreter/rs274ngc.cpp` (`convert_straight_comp1`) and `rs274ngc_errors.h`.
+ */
+export const RS274_EMC_COMP_STRATEGY: RadiusCompStrategy = {
+  id: 'rs274-emc',
+  entryStyle: 'emc-tangent',
+  formatWarning(kind, info) {
+    const prefix = info.line !== undefined ? `Line ${info.line}: ` : '';
+    switch (kind) {
+      case 'lead-in-too-short':
+        return `${prefix}Cutter gouging with cutter radius comp — lead-in move (${(info.moveLengthMm ?? 0).toFixed(3)} mm) <= tool radius (${info.toolRadiusMm.toFixed(3)} mm).`;
+      case 'concave-gouge':
+        return `${prefix}Concave corner with cutter radius comp — tool radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds corner curvature; collapsed inverted segments.`;
+      case 'arc-radius-too-small':
+        return `${prefix}Tool radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds inner arc radius (${(info.innerArcRadiusMm ?? 0).toFixed(2)} mm) — clamped to prevent gouge.`;
+      case 'arc-endpoint-mismatch':
+        return `${prefix}Radius to end of arc (${(info.arcEndRadiusMm ?? 0).toFixed(3)} mm) differs from radius to start (${(info.arcStartRadiusMm ?? 0).toFixed(3)} mm) — check I/J/K.`;
+    }
+  },
+};
+
+/**
+ * Fanuc / KFLOP `FANUC_COMP_ENTRY_STYLE` cutter radius compensation strategy (diagonal lead-in).
+ */
+export const RS274_FANUC_COMP_STRATEGY: RadiusCompStrategy = {
+  id: 'rs274-fanuc',
+  entryStyle: 'diagonal',
+  formatWarning: RS274_EMC_COMP_STRATEGY.formatWarning,
+};
+
 export interface CreateRs274DialectConfig {
   id: string;
   name: string;
@@ -18,6 +50,7 @@ export interface CreateRs274DialectConfig {
   extensions?: readonly string[];
   capabilities: PostCapabilities;
   hooks?: Rs274EmitterHooks;
+  radiusCompStrategy?: RadiusCompStrategy;
 }
 
 /**
@@ -33,6 +66,7 @@ export function createRs274Dialect(config: CreateRs274DialectConfig): PluginDial
     nativeTarget: config.nativeTarget ?? false,
     extensions,
     capabilities: config.capabilities,
+    radiusCompStrategy: config.radiusCompStrategy ?? RS274_EMC_COMP_STRATEGY,
     parseToIgm(source: string) {
       const doc = parseGcodeToIgm(source);
       const warnings = Array.isArray(doc.metadata?.warnings)

@@ -170,6 +170,7 @@ export function evaluateNcProgram(options: EvaluateNcProgramOptions): EvaluateNc
   const compResult = applyRadiusCompensation(mergedIgm, {
     tools: mergedTools,
     includeProgrammedContourLayer: true,
+    strategy: activeDialect?.radiusCompStrategy ?? pluginRegistry.getDialect('gcode')?.radiusCompStrategy,
   });
   const effectiveIgm = compResult.document;
 

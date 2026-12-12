@@ -1,5 +1,5 @@
 import type { IgmDocument } from '@kmxcnc/igm';
-import type { PostProcessorParams } from '@kmxcnc/cam-engine';
+import type { PostProcessorParams, RadiusCompStrategy } from '@kmxcnc/cam-engine';
 import type {
   KmxPlugin,
   PluginDialect,
@@ -27,12 +27,34 @@ export class PrototrakPluginPostProcessor
 
 export const prototrakPostProcessor = new PrototrakPluginPostProcessor();
 
+/**
+ * ProtoTRAK MX3 cutter radius compensation strategy (diagonal lead-in and MX3 messages).
+ */
+export const PROTOTRAK_COMP_STRATEGY: RadiusCompStrategy = {
+  id: 'prototrak',
+  entryStyle: 'diagonal',
+  formatWarning(kind, info) {
+    const prefix = info.line !== undefined ? `Line ${info.line}: ` : '';
+    switch (kind) {
+      case 'lead-in-too-short':
+        return `${prefix}ProtoTRAK CRC: lead-in move (${(info.moveLengthMm ?? 0).toFixed(3)} mm) <= tool radius (${info.toolRadiusMm.toFixed(3)} mm).`;
+      case 'arc-radius-too-small':
+        return `${prefix}ProtoTRAK CRC: tool radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds inner arc radius (${(info.innerArcRadiusMm ?? 0).toFixed(2)} mm).`;
+      case 'arc-endpoint-mismatch':
+        return `${prefix}ProtoTRAK arc error: start radius (${(info.arcStartRadiusMm ?? 0).toFixed(3)} mm) differs from end radius (${(info.arcEndRadiusMm ?? 0).toFixed(3)} mm).`;
+      case 'concave-gouge':
+        return `${prefix}ProtoTRAK CRC: tool radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds inside corner curvature — collapsed inverted segments.`;
+    }
+  },
+};
+
 export const prototrakDialect: PluginDialect = {
   id: 'prototrak',
   name: 'ProtoTRAK MX3',
   badge: 'PROTOTRAK .MX3',
   extensions: ['.mx3', '.cam'],
   defaultMode: 'structured',
+  radiusCompStrategy: PROTOTRAK_COMP_STRATEGY,
   modes: [
     {
       id: 'structured',

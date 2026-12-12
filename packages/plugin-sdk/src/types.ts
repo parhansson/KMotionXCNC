@@ -6,6 +6,7 @@ import type {
   PostCapabilities,
   StockBounds,
 } from '@kmxcnc/igm';
+import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
 
 export type FormFieldType = 'number' | 'string' | 'boolean' | 'select' | 'textarea';
 
@@ -156,6 +157,8 @@ export interface PluginDialect {
   compileToRs274?: (source: string, mode?: string) => PluginDialectCompileResult;
   /** Target capabilities used for partial lowering when converting programs into this dialect. */
   capabilities?: PostCapabilities;
+  /** Optional controller-specific cutter radius compensation strategy (lead-in geometry & warning text). */
+  radiusCompStrategy?: RadiusCompStrategy;
   /** Parses dialect source into a structured `IgmProgram` (subroutines, params, cycles). */
   parseToProgram?: (source: string) => IgmProgram;
   /** Emits dialect source from a structured `IgmProgram`. */

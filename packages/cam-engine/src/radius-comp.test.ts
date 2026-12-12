@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { IgmTool } from '@kmxcnc/igm';
-import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
+import { parseGcodeToIgm, RS274_EMC_COMP_STRATEGY } from '@kmxcnc/plugin-rs274';
 import {
   PROGRAMMED_CONTOUR_LAYER_ID,
   applyRadiusCompensation,
@@ -229,12 +229,12 @@ describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
     expect(res.warnings).toHaveLength(0);
 
     const cutSegs = res.document.layers[0]!.segments.filter((s) => s.kind === 'cut');
-    // Lead-in connector + line 1 + arc + line 2 + lead-out connector = 5 segments (NO corner bridges!)
-    expect(cutSegs).toHaveLength(5);
+    // Diagonal lead-in line 1 + arc + line 2 + lead-out connector = 4 segments (NO 90° lead-in step or corner bridges!)
+    expect(cutSegs).toHaveLength(4);
 
-    const line1 = cutSegs[1]!;
-    const arc = cutSegs[2]!;
-    const line2 = cutSegs[3]!;
+    const line1 = cutSegs[0]!;
+    const arc = cutSegs[1]!;
+    const line2 = cutSegs[2]!;
     expect(line1.type).toBe('line');
     expect(arc.type).toBe('arc');
     expect(line2.type).toBe('line');
@@ -242,7 +242,9 @@ describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
     const rOff = Math.hypot(48.224, 10) - 3;
     const expectedX = Math.sqrt(rOff * rOff - 7 * 7); // ~45.717
 
-    // Line 1 ends at exact intersection with offset circle
+    // Line 1 ramps diagonally from uncompensated start to exact intersection with offset circle
+    expect(line1.start.x).toBeCloseTo(41.821, 3);
+    expect(line1.start.y).toBeCloseTo(-10, 3);
     expect(line1.end.x).toBeCloseTo(expectedX, 3);
     expect(line1.end.y).toBeCloseTo(-7, 3);
     // Arc starts & ends at exact intersections (no gap, no bridge)
@@ -253,5 +255,81 @@ describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
     // Line 2 starts at exact intersection with offset circle
     expect(line2.start.x).toBeCloseTo(expectedX, 3);
     expect(line2.start.y).toBeCloseTo(7, 3);
+  });
+
+  it('ramps diagonally on G42/RR lead-in (no 90-degree lateral step) when distance > R', () => {
+    const gcode = [
+      'G21 G90 G17',
+      'G0 X20 Y-6.875 Z2',
+      'G42 G1 X20 Y-10 F300',
+      'G1 Z-16 F200',
+      'G1 X20 Y-52 F300',
+      'G40 G1 X20 Y-60',
+    ].join('\n');
+
+    const raw = parseGcodeToIgm(gcode);
+    const res = applyRadiusCompensation(raw, { defaultToolDiameterMm: 5 }); // R = 2.5mm, lead-in = 3.125mm > 2.5mm
+    expect(res.compensated).toBe(true);
+    expect(res.warnings).toHaveLength(0);
+
+    const cutSegs = res.document.layers[0]!.segments.filter((s) => s.kind === 'cut');
+    // First cut segment is a single diagonal ramp from (20, -6.875) directly to (17.5, -10)
+    expect(cutSegs[0]!.start.x).toBeCloseTo(20, 4);
+    expect(cutSegs[0]!.start.y).toBeCloseTo(-6.875, 4);
+    expect(cutSegs[0]!.end.x).toBeCloseTo(17.5, 4);
+    expect(cutSegs[0]!.end.y).toBeCloseTo(-10, 4);
+  });
+
+  it('emits controller-specific warnings and entry geometry via pluggable RadiusCompStrategy', () => {
+    const shortLeadIn = [
+      'G21 G90 G17',
+      'G0 X20 Y-7.5 Z2',
+      'G42 G1 X20 Y-10 F300',
+      'G1 X20 Y-52 F300',
+      'G40 G1 X20 Y-60',
+    ].join('\n');
+
+    const rawShort = parseGcodeToIgm(shortLeadIn);
+    // RS274 / EMC / KFLOP strategy: distance == R (2.5mm) -> "Cutter gouging with cutter radius comp"
+    const emcEqual = applyRadiusCompensation(rawShort, {
+      defaultToolDiameterMm: 5,
+      strategy: RS274_EMC_COMP_STRATEGY,
+    });
+    expect(
+      emcEqual.warnings.some((w) => w.includes('Cutter gouging with cutter radius comp')),
+    ).toBe(true);
+
+    // Custom TNC-like strategy emits TNC-specific warning text instead of RS274 text
+    const tncStrategy = {
+      id: 'tnc-test',
+      entryStyle: 'diagonal' as const,
+      formatWarning: (kind: string) => (kind === 'lead-in-too-short' ? 'TOOL RADIUS TOO LARGE' : null),
+    };
+    const tncRes = applyRadiusCompensation(rawShort, {
+      defaultToolDiameterMm: 6,
+      strategy: tncStrategy,
+    });
+    expect(tncRes.warnings).toEqual(['TOOL RADIUS TOO LARGE']);
+
+    // RS274 EMC tangent entry (`convert_straight_comp1`): straight move to tangent point on R-circle around (20, -10)
+    const validLeadIn = [
+      'G21 G90 G17',
+      'G0 X20 Y-6.875 Z2',
+      'G42 G1 X20 Y-10 F300',
+      'G1 Z-16 F200',
+      'G1 X20 Y-52 F300',
+      'G40 G1 X20 Y-60',
+    ].join('\n');
+    const emcValid = applyRadiusCompensation(parseGcodeToIgm(validLeadIn), {
+      defaultToolDiameterMm: 5, // R = 2.5, distance = 3.125
+      strategy: RS274_EMC_COMP_STRATEGY,
+    });
+    expect(emcValid.warnings).toHaveLength(0);
+    const firstCut = emcValid.document.layers[0]!.segments.find((s) => s.kind === 'cut')!;
+    const distToTarget = Math.hypot(firstCut.end.x - 20, firstCut.end.y - -10);
+    expect(distToTarget).toBeCloseTo(2.5, 4);
+    // Tangent point lies slightly above Y=-10 (not perpendicular at Y=-10 like diagonal/TNC)
+    expect(firstCut.end.y).toBeGreaterThan(-10);
+    expect(firstCut.end.x).toBeLessThan(20);
   });
 });

@@ -1100,10 +1100,11 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     previewCompWarnings,
   } = useMemo(
     () => {
-      const outputDialect =
+      const dialectId =
         selectedPost?.dialect && selectedPost.dialect !== 'rs274'
-          ? pluginRegistry.getDialect(selectedPost.dialect)
-          : undefined;
+          ? selectedPost.dialect
+          : 'gcode';
+      const outputDialect = pluginRegistry.getDialect(dialectId);
       return evaluateCamPreview({
         generatedCode,
         optimizedIgm,
@@ -1112,7 +1113,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         cutZ: jobDefaults.cutZ,
         toolTable,
         parseOutputToIgm: (code) =>
-          outputDialect ? outputDialect.parseToIgm(code).document : parseGcodeToIgm(code),
+          selectedPost?.dialect && selectedPost.dialect !== 'rs274' && outputDialect
+            ? outputDialect.parseToIgm(code).document
+            : parseGcodeToIgm(code),
+        radiusCompStrategy: outputDialect?.radiusCompStrategy,
       });
     },
     [

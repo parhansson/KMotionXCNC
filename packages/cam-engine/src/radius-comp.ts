@@ -12,6 +12,65 @@ import {
   flattenCurves,
 } from '@kmxcnc/igm';
 
+export type RadiusCompEntryStyle = 'diagonal' | 'emc-tangent';
+
+export type RadiusCompWarningKind =
+  | 'lead-in-too-short'
+  | 'concave-gouge'
+  | 'arc-radius-too-small'
+  | 'arc-endpoint-mismatch';
+
+export interface RadiusCompWarningInfo {
+  line?: number;
+  toolRadiusMm: number;
+  moveLengthMm?: number;
+  arcStartRadiusMm?: number;
+  arcEndRadiusMm?: number;
+  innerArcRadiusMm?: number;
+}
+
+export interface RadiusCompStrategy {
+  readonly id: string;
+  /** How the first compensated linear move enters the offset path ('diagonal' = TNC/Fanuc, 'emc-tangent' = RS274NGC/KFLOP). */
+  readonly entryStyle: RadiusCompEntryStyle;
+  /** Optional controller-specific warning formatter; return null to suppress a warning kind. */
+  formatWarning?: (kind: RadiusCompWarningKind, info: RadiusCompWarningInfo) => string | null;
+}
+
+function defaultFormatRadiusCompWarning(
+  kind: RadiusCompWarningKind,
+  info: RadiusCompWarningInfo,
+): string {
+  const prefix = info.line !== undefined ? `Line ${info.line}: ` : '';
+  switch (kind) {
+    case 'lead-in-too-short':
+      return `${prefix}Cutter radius comp lead-in move (${(info.moveLengthMm ?? 0).toFixed(3)} mm) <= tool radius (${info.toolRadiusMm.toFixed(3)} mm).`;
+    case 'arc-endpoint-mismatch':
+      return `${prefix}Arc start radius (${(info.arcStartRadiusMm ?? 0).toFixed(3)} mm) differs from end radius (${(info.arcEndRadiusMm ?? 0).toFixed(3)} mm) — check arc center.`;
+    case 'arc-radius-too-small':
+      return `${prefix}Tool radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds inner arc radius (${(info.innerArcRadiusMm ?? 0).toFixed(2)} mm) — clamped to prevent gouge.`;
+    case 'concave-gouge':
+      return `${prefix}Cutter radius (${info.toolRadiusMm.toFixed(2)} mm) exceeds tight inside corner curvature — collapsed inverted segments to prevent gouge.`;
+  }
+}
+
+export const DEFAULT_RADIUS_COMP_STRATEGY: RadiusCompStrategy = {
+  id: 'default',
+  entryStyle: 'diagonal',
+  formatWarning: defaultFormatRadiusCompWarning,
+};
+
+function emitStrategyWarning(
+  strategy: RadiusCompStrategy,
+  warnings: string[],
+  kind: RadiusCompWarningKind,
+  info: RadiusCompWarningInfo,
+): void {
+  const formatter = strategy.formatWarning ?? defaultFormatRadiusCompWarning;
+  const msg = formatter(kind, info);
+  if (msg) warnings.push(msg);
+}
+
 export interface RadiusCompOptions {
   /** Tool table used to resolve tool diameter (`D/2`) for each segment. */
   tools?: readonly IgmTool[];
@@ -27,6 +86,8 @@ export interface RadiusCompOptions {
    * to the first offset segment. Set false for pure CAM geometry offsetting.
    */
   includeLeadInOut?: boolean;
+  /** Optional controller-specific radius compensation strategy (entry geometry & warning formatting). */
+  strategy?: RadiusCompStrategy;
 }
 
 export interface RadiusCompResult {
@@ -187,6 +248,7 @@ function buildOffsetEntry(
   r: number,
   lastOffsetXY: Vec2,
   warnings: string[],
+  strategy: RadiusCompStrategy,
 ): OffsetEntry {
   const side = comp === 'left' ? 1 : -1;
 
@@ -291,13 +353,16 @@ function buildOffsetEntry(
   const uex = Rend > EPS ? rex / Rend : usx;
   const uey = Rend > EPS ? rey / Rend : usy;
 
-  const lineInfo =
-    seg.sourceRef && 'line' in seg.sourceRef ? `Line ${seg.sourceRef.line}: ` : '';
+  const sourceLine =
+    seg.sourceRef && 'line' in seg.sourceRef ? seg.sourceRef.line : undefined;
 
   if (Rend > EPS && Math.abs(R - Rend) > 0.01) {
-    warnings.push(
-      `${lineInfo}CIRCLE END POS. INCORRECT: Arc start radius (${R.toFixed(3)} mm) differs from end radius (${Rend.toFixed(3)} mm) — check arc center (CC / I,J).`,
-    );
+    emitStrategyWarning(strategy, warnings, 'arc-endpoint-mismatch', {
+      line: sourceLine,
+      toolRadiusMm: r,
+      arcStartRadiusMm: R,
+      arcEndRadiusMm: Rend,
+    });
   }
 
   // CCW arc: left (+1) is inward (-r), right (-1) is outward (+r)
@@ -307,9 +372,11 @@ function buildOffsetEntry(
   let rOffEnd = effectiveRend + radialSign * r;
   if (rOffStart < 0.05 || rOffEnd < 0.05) {
     const minR = Math.min(R, effectiveRend);
-    warnings.push(
-      `${lineInfo}TOOL RADIUS TOO LARGE — cutter radius (${r.toFixed(2)} mm) exceeds inner arc radius (${minR.toFixed(2)} mm) — clamped to prevent gouge.`,
-    );
+    emitStrategyWarning(strategy, warnings, 'arc-radius-too-small', {
+      line: sourceLine,
+      toolRadiusMm: r,
+      innerArcRadiusMm: minR,
+    });
     rOffStart = Math.max(0.05, rOffStart);
     rOffEnd = Math.max(0.05, rOffEnd);
   }
@@ -422,6 +489,7 @@ export function applyRadiusCompensation(
 
   const includeContour = options.includeProgrammedContourLayer ?? true;
   const defaultDiameterMm = options.defaultToolDiameterMm ?? 6;
+  const strategy = options.strategy ?? DEFAULT_RADIUS_COMP_STRATEGY;
   const toolMap = new Map<number, IgmTool>();
   if (doc.tools) {
     for (const t of doc.tools) toolMap.set(t.number, t);
@@ -497,7 +565,7 @@ export function applyRadiusCompensation(
       for (const cSeg of chain) {
         const cComp = cSeg.comp as 'left' | 'right';
         const r = resolveToolRadius(cSeg, toolMap, defaultDiameterMm);
-        const entry = buildOffsetEntry(cSeg, cComp, r, lastOffXY, warnings);
+        const entry = buildOffsetEntry(cSeg, cComp, r, lastOffXY, warnings, strategy);
         entries.push(entry);
         lastOffXY = { x: entry.offset.end.x, y: entry.offset.end.y };
       }
@@ -505,21 +573,62 @@ export function applyRadiusCompensation(
       if (entries.length === 0) continue;
       anyCompensated = true;
 
-      // Lead-in: connect uncompensated start of chain to first offset segment's start
+      // Lead-in: apply the controller's entry strategy ('diagonal' for TNC/Fanuc,
+      // 'emc-tangent' matching RS274NGC/KFLOP convert_straight_comp1).
       if (options.includeLeadInOut !== false) {
-        const firstEntry = entries[0]!;
-        const leadInDist = Math.hypot(
-          firstEntry.offset.start.x - firstEntry.original.start.x,
-          firstEntry.offset.start.y - firstEntry.original.start.y,
+        const leadInEntry = entries.find((e) => !e.isVerticalOnly) ?? entries[0]!;
+        const moveDist = Math.hypot(
+          leadInEntry.original.end.x - leadInEntry.original.start.x,
+          leadInEntry.original.end.y - leadInEntry.original.start.y,
         );
-        if (leadInDist > EPS) {
-          outSegments.push(
-            makeConnectorLine(
-              firstEntry.original.start,
-              firstEntry.offset.start,
-              firstEntry.original,
-            ),
+        if (!leadInEntry.isVerticalOnly && leadInEntry.radius > EPS && moveDist <= leadInEntry.radius + 1e-6) {
+          emitStrategyWarning(strategy, warnings, 'lead-in-too-short', {
+            line:
+              leadInEntry.original.sourceRef && 'line' in leadInEntry.original.sourceRef
+                ? leadInEntry.original.sourceRef.line
+                : undefined,
+            toolRadiusMm: leadInEntry.radius,
+            moveLengthMm: moveDist,
+          });
+        }
+
+        const firstEntry = entries[0]!;
+        if (firstEntry.offset.type === 'line' && !firstEntry.isVerticalOnly) {
+          firstEntry.offset.start = cloneVec8(firstEntry.original.start);
+          if (
+            strategy.entryStyle === 'emc-tangent' &&
+            firstEntry.radius > EPS &&
+            moveDist > firstEntry.radius + 1e-6
+          ) {
+            // RS274NGC / EMC / KFLOP convert_straight_comp1:
+            // Straight move from current point to tangent point on circle of radius R around destination.
+            const cx = firstEntry.original.start.x;
+            const cy = firstEntry.original.start.y;
+            const px = firstEntry.original.end.x;
+            const py = firstEntry.original.end.y;
+            const theta = Math.acos(firstEntry.radius / moveDist);
+            const baseAngle = Math.atan2(cy - py, cx - px);
+            const alpha = firstEntry.comp === 'left' ? baseAngle - theta : baseAngle + theta;
+            firstEntry.offset.end = {
+              ...firstEntry.offset.end,
+              x: px + firstEntry.radius * Math.cos(alpha),
+              y: py + firstEntry.radius * Math.sin(alpha),
+            };
+          }
+        } else {
+          const leadInDist = Math.hypot(
+            firstEntry.offset.start.x - firstEntry.original.start.x,
+            firstEntry.offset.start.y - firstEntry.original.start.y,
           );
+          if (leadInDist > EPS) {
+            outSegments.push(
+              makeConnectorLine(
+                firstEntry.original.start,
+                firstEntry.offset.start,
+                firstEntry.original,
+              ),
+            );
+          }
         }
       }
 
@@ -665,13 +774,13 @@ export function applyRadiusCompensation(
                   if (canPopTopEntry()) {
                     if (!gougeCollapsedWarned) {
                       gougeCollapsedWarned = true;
-                      const lineInfo =
-                        curr.original.sourceRef && 'line' in curr.original.sourceRef
-                          ? `Line ${curr.original.sourceRef.line}: `
-                          : '';
-                      warnings.push(
-                        `${lineInfo}Cutter radius (${curr.radius.toFixed(2)} mm) exceeds tight inside corner curvature — collapsed inverted segments to prevent gouge.`,
-                      );
+                      emitStrategyWarning(strategy, warnings, 'concave-gouge', {
+                        line:
+                          curr.original.sourceRef && 'line' in curr.original.sourceRef
+                            ? curr.original.sourceRef.line
+                            : undefined,
+                        toolRadiusMm: curr.radius,
+                      });
                     }
                     popTopEntry();
                     continue;
@@ -681,13 +790,13 @@ export function applyRadiusCompensation(
                   // next is completely swallowed behind ix (would invert) -> skip next, keep curr
                   if (!gougeCollapsedWarned) {
                     gougeCollapsedWarned = true;
-                    const lineInfo =
-                      next.original.sourceRef && 'line' in next.original.sourceRef
-                        ? `Line ${next.original.sourceRef.line}: `
-                        : '';
-                    warnings.push(
-                      `${lineInfo}Cutter radius (${next.radius.toFixed(2)} mm) exceeds tight inside corner curvature — collapsed inverted segments to prevent gouge.`,
-                    );
+                    emitStrategyWarning(strategy, warnings, 'concave-gouge', {
+                      line:
+                        next.original.sourceRef && 'line' in next.original.sourceRef
+                          ? next.original.sourceRef.line
+                          : undefined,
+                      toolRadiusMm: next.radius,
+                    });
                   }
                   placed = true;
                   break;
