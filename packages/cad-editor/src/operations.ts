@@ -257,22 +257,81 @@ export function moveSegmentsToLayer(
   targetLayerId: string,
 ): IgmDocument {
   if (segmentIds.size === 0) return doc;
+
   const moved: IgmSegment[] = [];
+  const movedShapes: IgmShapeObject[] = [];
+
   const stripped = doc.layers.map((l) => {
+    if (l.id === targetLayerId) {
+      return l;
+    }
+
     const kept: IgmSegment[] = [];
+    const layerMoved: IgmSegment[] = [];
+    const remainingShapeIds = new Set<string>();
+    const movedShapeIds = new Set<string>();
+
     for (const seg of l.segments) {
       if (seg.id && segmentIds.has(seg.id)) {
-        moved.push({ ...seg, layer: targetLayerId });
+        layerMoved.push(seg);
+        if (seg.shapeId) movedShapeIds.add(seg.shapeId);
       } else {
         kept.push(seg);
+        if (seg.shapeId) remainingShapeIds.add(seg.shapeId);
       }
     }
-    return { ...l, segments: kept };
+
+    // Shapes whose every segment was moved travel with their segments to the target layer.
+    // Partially moved segments are detached (`shapeId` cleared) so they don't dangle.
+    const fullyMovedShapeIds = new Set<string>();
+    for (const sid of movedShapeIds) {
+      if (!remainingShapeIds.has(sid)) {
+        fullyMovedShapeIds.add(sid);
+      }
+    }
+
+    for (const seg of layerMoved) {
+      if (seg.shapeId && !fullyMovedShapeIds.has(seg.shapeId)) {
+        const { shapeId: _drop, ...detached } = seg;
+        moved.push({ ...detached, layer: targetLayerId });
+      } else {
+        moved.push({ ...seg, layer: targetLayerId });
+      }
+    }
+
+    const keptShapes: IgmShapeObject[] = [];
+    for (const sh of l.shapes ?? []) {
+      if (fullyMovedShapeIds.has(sh.id)) {
+        movedShapes.push(sh);
+      } else if (remainingShapeIds.has(sh.id) || !movedShapeIds.has(sh.id)) {
+        keptShapes.push(sh);
+      }
+    }
+
+    const { shapes: _prevShapes, ...rest } = l;
+    return {
+      ...rest,
+      ...(keptShapes.length > 0 ? { shapes: keptShapes } : {}),
+      segments: kept,
+    };
   });
+
+  if (moved.length === 0) return doc;
+
   const ensured = ensureLayer(rebuildDoc(doc, stripped), targetLayerId);
-  const layers = ensured.layers.map((l) =>
-    l.id === targetLayerId ? { ...l, segments: [...l.segments, ...moved] } : l,
-  );
+  const layers = ensured.layers.map((l) => {
+    if (l.id !== targetLayerId) return l;
+    const existingIds = new Set((l.shapes ?? []).map((s) => s.id));
+    const mergedShapes = [
+      ...(l.shapes ?? []),
+      ...movedShapes.filter((s) => !existingIds.has(s.id)),
+    ];
+    return {
+      ...l,
+      ...(mergedShapes.length > 0 ? { shapes: mergedShapes } : {}),
+      segments: [...l.segments, ...moved],
+    };
+  });
   return rebuildDoc(ensured, layers);
 }
 

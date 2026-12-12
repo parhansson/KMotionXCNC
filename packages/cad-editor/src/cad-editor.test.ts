@@ -32,6 +32,7 @@ import {
   mergeDocumentInto,
   mirrorSegments,
   moveSegments,
+  moveSegmentsToLayer,
   pointAtDistance,
   pushHistory,
   redoHistory,
@@ -269,6 +270,43 @@ describe('@kmxcnc/cad-editor', () => {
     const deleted = deleteShapeObject(updated.doc, 'shape-1');
     expect(deleted.layers[0]!.shapes).toBeUndefined();
     expect(deleted.layers[0]!.segments).toHaveLength(0);
+
+    // Moving all segments of a shape to another layer moves the IgmShapeObject with it (no empty orphan left behind)
+    const movedDoc = moveSegmentsToLayer(updated.doc, new Set(updated.segmentIds), 'holes');
+    const oldLayer = movedDoc.layers.find((l) => l.id === 'features')!;
+    const newLayer = movedDoc.layers.find((l) => l.id === 'holes')!;
+    expect(oldLayer.segments).toHaveLength(0);
+    expect(oldLayer.shapes).toBeUndefined();
+    expect(newLayer.segments).toHaveLength(1);
+    expect(newLayer.segments[0]!.shapeId).toBe('shape-1');
+    expect(newLayer.shapes).toHaveLength(1);
+    expect(newLayer.shapes![0]!.id).toBe('shape-1');
+
+    // Moving only a subset of a multi-segment shape detaches the moved segment and keeps the shape on source layer
+    const rectSegs = createRectSegments({ x: 0, y: 0 }, { x: 20, y: 10 }, 'features');
+    const withRect = addShapeToLayer(
+      createEmptyDocument(false),
+      'features',
+      {
+        id: 'rect-1',
+        name: 'Rect 20×10',
+        shape: { kind: 'rect', centerX: 10, centerY: 5, lengthX: 20, widthY: 10, cornerRadius: 0 },
+      },
+      rectSegs,
+      'Features',
+    );
+    const partialMoved = moveSegmentsToLayer(
+      withRect.doc,
+      new Set([withRect.segmentIds[0]!]),
+      'other',
+    );
+    const rectSrc = partialMoved.layers.find((l) => l.id === 'features')!;
+    const rectDst = partialMoved.layers.find((l) => l.id === 'other')!;
+    expect(rectSrc.segments).toHaveLength(3);
+    expect(rectSrc.shapes).toHaveLength(1);
+    expect(rectDst.segments).toHaveLength(1);
+    expect(rectDst.segments[0]!.shapeId).toBeUndefined();
+    expect(rectDst.shapes).toBeUndefined();
   });
 
   it('creates and edits Bezier and Spline control points with hit-testing and metrics', () => {
