@@ -452,8 +452,16 @@ function emitLoweredRs274(
   params: PostProcessorParams = {},
 ): PostProcessorResult {
   const digits = params.fractionalDigits ?? 3;
-  const numFmtObj = createFormat({ decimals: digits, scale: 1 });
+  const outputUnit: 'mm' | 'in' = params.unit ?? program.units;
+  const unitScale =
+    outputUnit === program.units ? 1 : outputUnit === 'in' ? 1 / 25.4 : 25.4;
+  const numFmtObj = createFormat({ decimals: digits, scale: unitScale });
+  const rawFmtObj = createFormat({ decimals: digits, scale: 1 });
   const fmt = (v: number) => numFmtObj.format(v);
+  const rawFmt = (v: number) => rawFmtObj.format(v);
+  const arcFormatRaw =
+    params.custom?.arcFormat ?? (params as Record<string, unknown>).arcFormat;
+  const preferRadiusArcs = arcFormatRaw === 'r';
 
   const writer = new PostWriter();
   for (const w of initialWarnings) {
@@ -503,9 +511,14 @@ function emitLoweredRs274(
   const regArcJ = `#${scratchBase + 9}`;
   const regCurZ = `#${scratchBase + 10}`;
 
-  writer.writeLine(program.units === 'in' ? 'G20' : 'G21');
+  writer.writeLine(outputUnit === 'in' ? 'G20' : 'G21');
   writer.writeLine('G90');
   writer.writeLine('G17');
+  if (params.initCode) {
+    for (const line of params.initCode) {
+      if (line.trim()) writer.writeLine(line.trim());
+    }
+  }
   if (usesPolar) {
     writer.writeLine(`${regPoleX} = 0`);
     writer.writeLine(`${regPoleY} = 0`);
@@ -517,7 +530,7 @@ function emitLoweredRs274(
   }
 
   const modals = new IgmModalTracker({
-    units: program.units,
+    units: outputUnit,
     distanceMode: 'absolute',
     plane: 'XY',
     radiusComp: 'none',
@@ -533,12 +546,22 @@ function emitLoweredRs274(
   const getDistMode = (): 'absolute' | 'incremental' =>
     modals.getState().distanceMode ?? 'absolute';
 
+  const consumeInlineCompWords = (comp: RadiusCompMode | undefined): string[] => {
+    if (comp === undefined || modals.getState().radiusComp === comp) return [];
+    const activeToolNum = modals.getState().tool;
+    const toolOffset =
+      typeof activeToolNum === 'number' && activeToolNum > 0 ? activeToolNum : undefined;
+    if (!modals.trackRadiusComp(comp, toolOffset)) return [];
+    if (comp === 'left') return toolOffset !== undefined ? ['G41', `D${toolOffset}`] : ['G41'];
+    if (comp === 'right') return toolOffset !== undefined ? ['G42', `D${toolOffset}`] : ['G42'];
+    return ['G40'];
+  };
+
   const emitCompIfChanged = (comp: RadiusCompMode | undefined, srcLine?: number) => {
-    if (comp === undefined) return;
-    if (!modals.trackRadiusComp(comp)) return;
-    if (comp === 'left') writer.writeLine('G41', srcLine);
-    else if (comp === 'right') writer.writeLine('G42', srcLine);
-    else writer.writeLine('G40', srcLine);
+    const words = consumeInlineCompWords(comp);
+    if (words.length > 0) {
+      writer.writeBlock(words, srcLine);
+    }
   };
 
   const partitionAndFilterMCodes = (
@@ -619,7 +642,7 @@ function emitLoweredRs274(
           }
           modals.commitTool(op.tool);
           if (op.spindleSpeed) {
-            const speedStr = formatWordVal(op.spindleSpeed, fmt, zeroParam);
+            const speedStr = formatWordVal(op.spindleSpeed, rawFmt, zeroParam);
             writer.writeLine(`S${speedStr} M3`, srcLine);
             modals.commitSpindle('cw', speedStr);
           }
@@ -635,7 +658,7 @@ function emitLoweredRs274(
               writer.writeLine('M5', srcLine);
             }
           } else {
-            const speedStr = op.speed ? formatWordVal(op.speed, fmt, zeroParam) : undefined;
+            const speedStr = op.speed ? formatWordVal(op.speed, rawFmt, zeroParam) : undefined;
             const needSpindleM = modals.getState().spindle !== op.state;
             const needSpeed = speedStr !== undefined && modals.shouldEmitSpindleSpeed(speedStr);
             if (needSpindleM || needSpeed) {
@@ -653,7 +676,8 @@ function emitLoweredRs274(
         }
         case 'rapid':
         case 'linear': {
-          emitCompIfChanged(op.comp, srcLine);
+          const inlineComp = op.type === 'linear' ? consumeInlineCompWords(op.comp) : [];
+          if (op.type === 'rapid') emitCompIfChanged(op.comp, srcLine);
           const mPart = partitionAndFilterMCodes(op.mCodes, isSub);
           emitMCodesLine(mPart.before, srcLine);
 
@@ -675,7 +699,7 @@ function emitLoweredRs274(
           }
 
           const moveDistMode = getDistMode();
-          const parts: Array<string | null> = [op.type === 'rapid' ? 'G0' : 'G1'];
+          const parts: Array<string | null> = [op.type === 'rapid' ? 'G0' : 'G1', ...inlineComp];
           for (const { ax, spec } of entries) {
             if (!spec) continue;
             parts.push(`${ax.toUpperCase()}${formatWordVal(spec.value, fmt, zeroParam)}`);
@@ -744,6 +768,44 @@ function emitLoweredRs274(
           }
           if (op.centerMode === 'radius' && op.radius) {
             parts.push(`R${formatWordVal(op.radius, fmt, zeroParam)}`);
+          } else if (
+            preferRadiusArcs &&
+            (op.plane ?? 'XY') === 'XY' &&
+            op.center &&
+            op.axes.x?.value.type === 'number' &&
+            op.axes.y?.value.type === 'number' &&
+            (!op.center.x || op.center.x.type === 'number') &&
+            (!op.center.y || op.center.y.type === 'number')
+          ) {
+            const arcDist = getDistMode();
+            const ex =
+              (op.axes.x.incremental ?? arcDist === 'incremental')
+                ? curX + op.axes.x.value.value
+                : op.axes.x.value.value;
+            const ey =
+              (op.axes.y.incremental ?? arcDist === 'incremental')
+                ? curY + op.axes.y.value.value
+                : op.axes.y.value.value;
+            const cx =
+              op.centerMode === 'absolute'
+                ? (op.center.x?.value ?? curX)
+                : curX + (op.center.x?.value ?? 0);
+            const cy =
+              op.centerMode === 'absolute'
+                ? (op.center.y?.value ?? curY)
+                : curY + (op.center.y?.value ?? 0);
+            const isFullCircle = Math.hypot(ex - curX, ey - curY) < 1e-4;
+            if (isFullCircle) {
+              parts.push(`I${fmt(cx - curX)}`, `J${fmt(cy - curY)}`);
+            } else {
+              const r = Math.hypot(curX - cx, curY - cy);
+              const startAng = Math.atan2(curY - cy, curX - cx);
+              const endAng = Math.atan2(ey - cy, ex - cx);
+              let sweep = op.clockwise ? startAng - endAng : endAng - startAng;
+              if (sweep <= 0) sweep += Math.PI * 2;
+              const signedR = sweep > Math.PI + 1e-6 ? -r : r;
+              parts.push(`R${fmt(signedR)}`);
+            }
           } else if (op.centerMode === 'absolute' && op.center) {
             const cx = op.center.x ? evalIgmExpr(op.center.x, staticParams) : curX;
             const cy = op.center.y ? evalIgmExpr(op.center.y, staticParams) : curY;
@@ -1057,7 +1119,13 @@ function emitLoweredRs274(
   emitOpList(program.main, false);
 
   if (!mainEnded) {
-    writer.writeLine('M30');
+    if (params.endCode && params.endCode.length > 0) {
+      for (const line of params.endCode) {
+        if (line.trim()) writer.writeLine(line.trim());
+      }
+    } else {
+      writer.writeLine('M30');
+    }
   }
 
   if (program.subroutines.length > 0) {

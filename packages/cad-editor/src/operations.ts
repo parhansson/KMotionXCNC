@@ -1225,30 +1225,6 @@ export function moveSegments(
     });
 
     if (movedCount === 0) return layer;
-    let nextCycle = layer.semanticCycle;
-    if (nextCycle) {
-      if (
-        movedCount === layer.segments.length &&
-        (nextCycle.kind === 'rect_pocket' ||
-          nextCycle.kind === 'circ_pocket' ||
-          nextCycle.kind === 'slot')
-      ) {
-        nextCycle = {
-          ...nextCycle,
-          centerX:
-            nextCycle.centerX.type === 'number'
-              ? { type: 'number', value: nextCycle.centerX.value + dx }
-              : nextCycle.centerX,
-          centerY:
-            nextCycle.centerY.type === 'number'
-              ? { type: 'number', value: nextCycle.centerY.value + dy }
-              : nextCycle.centerY,
-        };
-      } else {
-        // Partial move breaks semantic cycle correspondence
-        nextCycle = undefined;
-      }
-    }
     let nextShapes = layer.shapes;
     if (nextShapes && nextShapes.length > 0) {
       const updatedShapes: IgmShapeObject[] = [];
@@ -1276,10 +1252,9 @@ export function moveSegments(
       }
       nextShapes = updatedShapes.length > 0 ? updatedShapes : undefined;
     }
-    const { semanticCycle: _old, shapes: _oldShapes, ...rest } = layer;
+    const { shapes: _oldShapes, ...rest } = layer;
     return {
       ...rest,
-      ...(nextCycle ? { semanticCycle: nextCycle } : {}),
       ...(nextShapes ? { shapes: nextShapes } : {}),
       segments,
     };
@@ -2571,26 +2546,6 @@ export function mergeDocumentInto(
       });
 
       const baseName = layer.name || layer.id;
-      let nextCycle = layer.semanticCycle;
-      if (
-        nextCycle &&
-        (dx !== 0 || dy !== 0) &&
-        (nextCycle.kind === 'rect_pocket' ||
-          nextCycle.kind === 'circ_pocket' ||
-          nextCycle.kind === 'slot')
-      ) {
-        nextCycle = {
-          ...nextCycle,
-          centerX:
-            nextCycle.centerX.type === 'number'
-              ? { type: 'number', value: nextCycle.centerX.value + dx }
-              : nextCycle.centerX,
-          centerY:
-            nextCycle.centerY.type === 'number'
-              ? { type: 'number', value: nextCycle.centerY.value + dy }
-              : nextCycle.centerY,
-        };
-      }
       const nextShapes = layer.shapes?.map((sh) => ({
         ...sh,
         shape:
@@ -2604,7 +2559,6 @@ export function mergeDocumentInto(
       }));
       return {
         ...layer,
-        ...(nextCycle ? { semanticCycle: nextCycle } : {}),
         ...(nextShapes && nextShapes.length > 0 ? { shapes: nextShapes } : {}),
         id: layerId,
         name: prefix ? `${prefix} · ${baseName}` : baseName,

@@ -1209,9 +1209,6 @@ export function emitPrototrakFromProgram(
         break;
 
       case 'operation_marker':
-        if (op.name.trim()) {
-          writer.writeLine(`(${op.name.replace(/[()]/g, ' ').trim()})`, srcLine);
-        }
         break;
 
       case 'rapid': {

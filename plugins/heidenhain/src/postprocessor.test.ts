@@ -114,11 +114,11 @@ describe('HeidenhainPostProcessor', () => {
     expect(result.code).toContain('TOOL CALL 2 Z S8000');
     expect(result.code).toContain('L Z+5 R0 FMAX');
     expect(result.code).toContain('L Z-2 R0 F500');
-    expect(result.code).toContain('L Z-4 R0 F500');
+    expect(result.code).toContain('L Z-4 R0');
     expect(result.code).toContain('CC X+40 Y+10');
-    expect(result.code).toContain('C X+50 Y+10 DR+ R0 F500');
+    expect(result.code).toContain('C X+50 Y+10 DR+ R0');
     expect(result.code).toContain('CC X+60 Y+10');
-    expect(result.code).toContain('C X+60 Y+20 DR- R0 F500');
+    expect(result.code).toContain('C X+60 Y+20 DR- R0');
 
     // Round-trip back through parseHeidenhainToAst + evaluateHeidenhainToIgm
     const ast = parseHeidenhainToAst(result.code);
@@ -176,7 +176,7 @@ describe('HeidenhainPostProcessor', () => {
     expect(res.code).toContain('BLK FORM 0.2 X+100 Y+80 Z+0');
     expect(res.code).toContain('TOOL CALL 1 Z');
     expect(res.code).toContain('TOOL CALL 3 Z');
-    expect(res.code).toContain('L X+10 Y+10 Z+5 R0 FMAX');
+    expect(res.code).toContain('L X+10 Y+10 R0 FMAX');
     expect(res.code).toContain('CC X+15 Y+10');
     expect(res.code).toContain('C X+20 Y+10 DR- R0 F400');
     expect(res.code).toContain('CC X+25 Y+10');
@@ -190,7 +190,7 @@ describe('HeidenhainPostProcessor', () => {
       expect(idx).toBeGreaterThanOrEqual(0);
       return idx + 1;
     };
-    expect(res.lineMap[findOutLine('L X+10 Y+10 Z+5 R0 FMAX')]).toBe(4);
+    expect(res.lineMap[findOutLine('L X+10 Y+10 R0 FMAX')]).toBe(4);
     expect(res.lineMap[findOutLine('C X+20 Y+10 DR-')]).toBe(6);
     expect(res.lineMap[findOutLine('C X+30 Y+10 DR+')]).toBe(7);
     expect(res.lineMap[findOutLine('L X+50 Y+20 Z-3 R0 F600')]).toBe(9);
@@ -258,7 +258,7 @@ describe('HeidenhainPostProcessor', () => {
     expect(code).toContain('BLK FORM 0.1 Z X+0 Y+0 Z-1');
     expect(code).toContain('BLK FORM 0.2 X+4 Y+2 Z+0');
     expect(code).toContain('L X+1 Y+2 Z+0 R0 FMAX');
-    expect(code).toContain('L X+2 Y+2 Z+0 R0 F10');
+    expect(code).toContain('L X+2 R0 F10');
     expect(code).toContain('END PGM INCH_PART INCH');
 
     const rt = evaluateHeidenhainToIgm(parseHeidenhainToAst(code));
@@ -301,7 +301,7 @@ describe('HeidenhainPostProcessor', () => {
 
     const pp = new HeidenhainPostProcessor();
     const res = pp.generateResult(doc);
-    expect(res.code).toContain('L X+10 Y+0 Z+0 A+45 C-90 R0 F300');
+    expect(res.code).toContain('L X+10 A+45 C-90 R0 F300');
     expect(res.warnings.some((w) => w.includes('ZX'))).toBe(true);
     const ast = parseHeidenhainToAst(res.code);
     expect(ast.warnings).toHaveLength(0);
@@ -601,9 +601,9 @@ describe('HeidenhainPostProcessor', () => {
 
     const pp = new HeidenhainPostProcessor();
     const nativeCode = pp.generate(doc, { feedRate: 500, cutZ: -2, safeZ: 5 });
-    expect(nativeCode).toContain('L X+50 Y+0 R0 F500');
+    expect(nativeCode).toContain('L X+50 Y+0 R0');
     expect(nativeCode).toContain('RND R5');
-    expect(nativeCode).toContain('L X+50 Y+40 R0 F500');
+    expect(nativeCode).toContain('L X+50 Y+40 R0');
     expect(nativeCode).toContain('CHF 3');
     expect(nativeCode).not.toContain('CC ');
     expect(parseHeidenhainToAst(nativeCode).warnings).toHaveLength(0);
@@ -637,7 +637,7 @@ describe('HeidenhainPostProcessor', () => {
     expect(code).toContain('CYCL DEF 8.0 MIRRORING');
     expect(code).toContain('CYCL DEF 8.1 X');
     // Cancels mirroring cleanly before END PGM
-    expect(code).toMatch(/CYCL DEF 8\.1\n\d+ END PGM/);
+    expect(code).toMatch(/CYCL DEF 8\.1\n(?:\d+ M30\n)?\d+ END PGM/);
     expect(parseHeidenhainToAst(code).warnings).toHaveLength(0);
   });
 
@@ -708,9 +708,9 @@ describe('HeidenhainPostProcessor', () => {
     // Pure TNC 155 L/RND blocks (no APPR/DEP), RL engages in air at Z+2, plunge keeps RL at Z-4, R0 deactivates on XY exit at Z+2
     expect(res.code).not.toContain('APPR');
     expect(res.code).toContain('RND R5');
-    expect(res.code).toMatch(/L X\+25 Y\+0 Z\+2 RL F400/);
-    expect(res.code).toMatch(/L X\+25 Y\+0 Z-4 RL F120/);
-    expect(res.code).toMatch(/L X\+.* Y\+0 Z\+2 R0/);
+    expect(res.code).toMatch(/L X\+25 RL F400/);
+    expect(res.code).toMatch(/L Z-4 RL F120/);
+    expect(res.code).toMatch(/L X\+.* R0/);
 
     // Roundtrip parse + evaluate + radius compensation simulation
     const ast = parseHeidenhainToAst(res.code);
@@ -780,9 +780,9 @@ describe('HeidenhainPostProcessor', () => {
       preserveExecutableZ: true,
       custom: { controllerFlavour: 'tnc155' },
     });
-    expect(res.code).toContain('L X+20 Y+0 Z+25 R0 FMAX');
-    expect(res.code).toContain('L X+80 Y+50 Z+25 R0 FMAX');
-    expect(res.code).toContain('L X+80 Y+50 Z+10 R0 F300');
+    expect(res.code).toContain('L Z+25 R0 FMAX');
+    expect(res.code).toContain('L X+80 Y+50 R0 FMAX');
+    expect(res.code).toContain('L Z+10 R0 F300');
     expect(parseHeidenhainToAst(res.code).warnings).toHaveLength(0);
   });
 

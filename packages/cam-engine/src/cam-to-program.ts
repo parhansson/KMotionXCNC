@@ -3,12 +3,32 @@ import {
   numExpr,
   type CamOperation,
   type IgmAxisExpr,
+  type IgmCycleSpec,
   type IgmDocument,
+  type IgmLayer,
   type IgmOp,
   type IgmProgram,
   type IgmSegment,
   type RadiusCompMode,
 } from '@kmxcnc/igm';
+
+/**
+ * Internal CAM-compiled layer shape carrying transient machining metadata
+ * between `compileCamOperations` and `compiledDocumentToProgram`.
+ * Pure CAD `IgmLayer`s in `@kmxcnc/igm` do NOT carry these fields.
+ */
+export interface CompiledCamLayer extends IgmLayer {
+  cutZ?: number;
+  passCount?: number;
+  spindleSpeed?: number;
+  coolant?: 'off' | 'flood' | 'mist';
+  semanticCycle?: IgmCycleSpec;
+  semanticCyclePositions?: Array<{ x: number; y: number }>;
+}
+
+export interface CompiledCamDocument extends Omit<IgmDocument, 'layers'> {
+  layers: CompiledCamLayer[];
+}
 import { computeContourPassDepths } from './contour-lead';
 import { compileCamOperations, type CamJobDefaults } from './pocket-2d';
 
@@ -33,6 +53,10 @@ export interface CompileCamToProgramOptions {
    * `{ type: 'cycle' }` ops instead of the compiled XY/Z toolpath segments.
    */
   emitSemanticPocketCycles?: boolean;
+  /** When true, arcs are linearized into `linear` ops (for controllers with `supportArcs: false`). */
+  linearizeArcs?: boolean;
+  /** Optional default tool number when a layer has no explicit `toolNumber` on its segments. */
+  defaultToolNumber?: number;
 }
 
 export interface CompileCamToProgramResult {
@@ -56,7 +80,7 @@ function near(a: number, b: number): boolean {
  * semantic `cycle` ops, and `rapid`/`linear`/`arc` motions.
  */
 export function compiledDocumentToProgram(
-  doc: IgmDocument,
+  doc: IgmDocument | CompiledCamDocument,
   jobDefaults: CamJobDefaults = {},
   options: CompileCamToProgramOptions = {},
 ): IgmProgram {
@@ -64,11 +88,12 @@ export function compiledDocumentToProgram(
   const defaultCutZ = jobDefaults.cutZ ?? -1;
   const defaultPassCount = Math.max(1, Math.floor(jobDefaults.passCount ?? 1));
   const defaultFeed = jobDefaults.feedRate ?? 400;
-  const defaultPlungeFeed = jobDefaults.plungeFeedRate ?? Math.min(defaultFeed, 150);
+  const defaultPlungeFeed = jobDefaults.plungeFeedRate ?? defaultFeed;
   const defaultSpindle = jobDefaults.spindleSpeed ?? 0;
   const preserveExecutableZ = options.preserveExecutableZ ?? true;
   const emitSemanticDrillCycles = options.emitSemanticDrillCycles ?? true;
   const emitSemanticPocketCycles = options.emitSemanticPocketCycles ?? false;
+  const linearizeArcs = options.linearizeArcs ?? false;
 
   const main: IgmOp[] = [
     { type: 'units', unit: doc.units },
@@ -86,7 +111,8 @@ export function compiledDocumentToProgram(
   let curX = 0;
   let curY = 0;
   let curZ = safeZ;
-  let hasPosition = false;
+  let hasXY = false;
+  let hasZ = false;
   let activeTool: number | undefined;
   let activeSpindle = 0;
   let spindleRunning = false;
@@ -94,14 +120,14 @@ export function compiledDocumentToProgram(
   let activeComp: RadiusCompMode = 'none';
 
   const emitRetractToSafeZ = (targetSafeZ = safeZ) => {
-    if (!hasPosition || curZ < targetSafeZ - POS_EPS) {
+    if (!hasZ || curZ < targetSafeZ - POS_EPS) {
       if (activeComp !== 'none') {
         main.push({ type: 'radius_comp', mode: 'none' });
         activeComp = 'none';
       }
       main.push({ type: 'rapid', axes: { z: axisAbs(targetSafeZ) } });
       curZ = targetSafeZ;
-      hasPosition = true;
+      hasZ = true;
     }
   };
 
@@ -149,6 +175,22 @@ export function compiledDocumentToProgram(
       return;
     }
 
+    // Handle mid-layer tool changes (e.g. executable G-code documents with T1 -> T3 on one layer)
+    if (seg.toolNumber !== undefined && seg.toolNumber > 0 && seg.toolNumber !== activeTool) {
+      const desiredSpindle = defaultSpindle > 0 ? defaultSpindle : activeSpindle;
+      main.push({
+        type: 'tool_change',
+        tool: seg.toolNumber,
+        ...(desiredSpindle > 0 ? { spindleSpeed: numExpr(desiredSpindle) } : {}),
+        ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+      });
+      activeTool = seg.toolNumber;
+      if (desiredSpindle > 0) {
+        activeSpindle = desiredSpindle;
+        spindleRunning = true;
+      }
+    }
+
     if (seg.type === 'bezier' || seg.type === 'spline') {
       const flat = flattenSegment(seg, { toleranceMm: 0.05 });
       for (const line of flat) {
@@ -165,28 +207,33 @@ export function compiledDocumentToProgram(
     const ez = zOverride !== undefined ? zOverride : seg.end.z;
 
     if (seg.kind === 'rapid') {
-      const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
-      if (!hasPosition || !near(ex, curX)) axes.x = axisAbs(ex);
-      if (!hasPosition || !near(ey, curY)) axes.y = axisAbs(ey);
-      if (!hasPosition || !near(ez, curZ)) axes.z = axisAbs(ez);
+      const axes: Partial<Record<'x' | 'y' | 'z' | 'a' | 'b' | 'c', IgmAxisExpr>> = {};
+      if (!hasXY || !near(ex, curX)) axes.x = axisAbs(ex);
+      if (!hasXY || !near(ey, curY)) axes.y = axisAbs(ey);
+      if (!hasZ || !near(ez, curZ)) axes.z = axisAbs(ez);
+      if (seg.end.a !== undefined) axes.a = axisAbs(seg.end.a);
+      if (seg.end.b !== undefined) axes.b = axisAbs(seg.end.b);
+      if (seg.end.c !== undefined) axes.c = axisAbs(seg.end.c);
       if (Object.keys(axes).length > 0 || segComp !== activeComp) {
         main.push({
           type: 'rapid',
           axes,
           ...(segComp !== activeComp ? { comp: segComp } : {}),
+          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
         });
         activeComp = segComp;
       }
       curX = ex;
       curY = ey;
       curZ = ez;
-      hasPosition = true;
+      hasXY = true;
+      hasZ = true;
       return;
     }
 
     // Cut / geometry segment: if disconnected from current position, rapid over & plunge
-    const disconnectedXY = !hasPosition || !near(sx, curX) || !near(sy, curY);
-    const disconnectedZ = !hasPosition || !near(sz, curZ);
+    const disconnectedXY = !hasXY || !near(sx, curX) || !near(sy, curY);
+    const disconnectedZ = !hasZ || !near(sz, curZ);
 
     if (disconnectedXY) {
       emitRetractToSafeZ();
@@ -196,7 +243,16 @@ export function compiledDocumentToProgram(
       });
       curX = sx;
       curY = sy;
-      hasPosition = true;
+      hasXY = true;
+      // If we travelled above safeZ (e.g. after a Safe Transfer Move at Z=40), rapid down to safeZ first
+      if (curZ > safeZ + POS_EPS && sz < safeZ - POS_EPS) {
+        main.push({
+          type: 'rapid',
+          axes: { z: axisAbs(safeZ) },
+        });
+        curZ = safeZ;
+        hasZ = true;
+      }
       if (!near(sz, curZ)) {
         main.push({
           type: 'linear',
@@ -204,6 +260,7 @@ export function compiledDocumentToProgram(
           feed: numExpr(defaultPlungeFeed),
         });
         curZ = sz;
+        hasZ = true;
       }
     } else if (disconnectedZ) {
       main.push({
@@ -212,16 +269,20 @@ export function compiledDocumentToProgram(
         feed: numExpr(seg.feedRate ?? defaultPlungeFeed),
       });
       curZ = sz;
+      hasZ = true;
     }
 
     const feed = seg.feedRate ?? defaultFeed;
     const compPatch = segComp !== activeComp ? { comp: segComp } : {};
 
     if (seg.type === 'line') {
-      const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
+      const axes: Partial<Record<'x' | 'y' | 'z' | 'a' | 'b' | 'c', IgmAxisExpr>> = {};
       if (!near(ex, curX)) axes.x = axisAbs(ex);
       if (!near(ey, curY)) axes.y = axisAbs(ey);
       if (!near(ez, curZ)) axes.z = axisAbs(ez);
+      if (seg.end.a !== undefined) axes.a = axisAbs(seg.end.a);
+      if (seg.end.b !== undefined) axes.b = axisAbs(seg.end.b);
+      if (seg.end.c !== undefined) axes.c = axisAbs(seg.end.c);
       if (Object.keys(axes).length > 0 || segComp !== activeComp) {
         main.push({
           type: 'linear',
@@ -229,17 +290,26 @@ export function compiledDocumentToProgram(
           feed: numExpr(feed),
           ...compPatch,
           ...(seg.cornerFeature ? { cornerFeature: seg.cornerFeature } : {}),
+          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
         });
         activeComp = segComp;
       }
       curX = ex;
       curY = ey;
       curZ = ez;
-      hasPosition = true;
+      hasXY = true;
+      hasZ = true;
       return;
     }
 
     if (seg.type === 'arc') {
+      if (linearizeArcs) {
+        const flat = flattenSegment(seg, { toleranceMm: 0.05 });
+        for (const line of flat) {
+          emitSegmentMotion(line, zOverride);
+        }
+        return;
+      }
       const endAxes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {
         x: axisAbs(ex),
         y: axisAbs(ey),
@@ -260,16 +330,19 @@ export function compiledDocumentToProgram(
         feed: numExpr(feed),
         ...compPatch,
         ...(seg.cornerFeature ? { cornerFeature: seg.cornerFeature } : {}),
+        ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
       });
       activeComp = segComp;
       curX = ex;
       curY = ey;
       curZ = ez;
-      hasPosition = true;
+      hasXY = true;
+      hasZ = true;
     }
   };
 
-  for (const layer of doc.layers) {
+  for (const rawLayer of doc.layers) {
+    const layer = rawLayer as CompiledCamLayer;
     if (!layer.visible || layer.role === 'reference') continue;
     if (layer.segments.length === 0 && !layer.semanticCycle) continue;
 
@@ -279,7 +352,9 @@ export function compiledDocumentToProgram(
       name: layer.name || layer.id,
     });
 
-    const layerToolNum = layer.segments.find((s) => s.toolNumber !== undefined)?.toolNumber;
+    const layerToolNum =
+      layer.segments.find((s) => s.toolNumber !== undefined)?.toolNumber ??
+      options.defaultToolNumber;
     syncToolSpindleCoolant(layerToolNum, layer.spindleSpeed, layer.coolant);
 
     // 1. Semantic Drill / Peck-Drill cycles
@@ -300,7 +375,8 @@ export function compiledDocumentToProgram(
         curX = pos.x;
         curY = pos.y;
         curZ = safeZ;
-        hasPosition = true;
+        hasXY = true;
+        hasZ = true;
       }
       continue;
     }
@@ -322,9 +398,13 @@ export function compiledDocumentToProgram(
     }
 
     // 3. Explicit executable toolpath segments vs 2D contour layers
-    const layerHasExplicitZ =
+    // Check per-layer so mixed documents (e.g. a 2.5D pocket layer + a 2D geometry contour layer)
+    // still lower the 2D layer to its cutZ/passCount!
+    const layerHasExplicitZ = Boolean(
       preserveExecutableZ &&
-      (doc.executable || layer.segments.some((s) => s.kind === 'rapid' || s.kind === 'cut'));
+        doc.executable &&
+        layer.segments.some((s) => s.kind === 'rapid' || s.kind === 'cut'),
+    );
 
     if (layerHasExplicitZ) {
       for (const seg of layer.segments) {

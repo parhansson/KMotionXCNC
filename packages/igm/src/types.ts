@@ -1,4 +1,3 @@
-import type { IgmCycleSpec } from './program';
 
 export type AxisName = 'x' | 'y' | 'z' | 'a' | 'b' | 'c' | 'u' | 'v';
 
@@ -318,23 +317,6 @@ export interface IgmLayer {
   role?: IgmLayerRole;
   segments: IgmSegment[];
   /**
-   * @deprecated Executable CAM metadata — use `compileCamOperationsToProgram()` (`IgmProgram`)
-   * instead of storing machining state on CAD `IgmLayer`s. Kept for legacy `PostProcessor.generate(doc)`.
-   */
-  cutZ?: number;
-  /**
-   * @deprecated Executable CAM metadata — use `compileCamOperationsToProgram()` (`IgmProgram`).
-   */
-  passCount?: number;
-  /**
-   * @deprecated Executable CAM metadata — use `tool_change` / `spindle` ops in `IgmProgram`.
-   */
-  spindleSpeed?: number;
-  /**
-   * @deprecated Executable CAM metadata — use `coolant` ops in `IgmProgram`.
-   */
-  coolant?: 'off' | 'flood' | 'mist';
-  /**
    * Named editable parametric 2D objects (e.g. rounded rect, circle, angled slot)
    * grouped on this CAD layer. Their segments reference `shape.id` via `segment.shapeId`.
    */
@@ -344,14 +326,6 @@ export interface IgmLayer {
    * Parametric shapes (`shape.groupId`) and loose segments (`segment.groupId`) reference `group.id`.
    */
   groups?: IgmGroupObject[];
-  /**
-   * @deprecated Executable CAM metadata — use `{ type: 'cycle' }` ops in `IgmProgram`.
-   */
-  semanticCycle?: IgmCycleSpec;
-  /**
-   * @deprecated Executable CAM metadata — use `{ type: 'cycle', at: { x, y } }` ops in `IgmProgram`.
-   */
-  semanticCyclePositions?: Array<{ x: number; y: number }>;
 }
 
 export interface Bounds8 {

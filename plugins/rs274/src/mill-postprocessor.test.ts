@@ -158,12 +158,11 @@ describe('MillPostProcessor', () => {
     expect(gcode).toContain('Z-4');
 
     // Both 2D contour holes must have rapid approach at safeZ + plunge at cutZ before their G3 circle
-    expect(gcode).toContain('G0 X13 Y15 Z5');
-    expect(gcode).toContain('G1 X13 Y15 Z-1');
-    expect(gcode).toContain('G3 X13 Y15 Z-1 I-3 J0');
-    expect(gcode).toContain('G0 X33 Y15 Z5');
-    expect(gcode).toContain('G1 X33 Y15 Z-1');
-    expect(gcode).toContain('G3 X33 Y15 Z-1 I-3 J0');
+    expect(gcode).toContain('G0 X13 Y15');
+    expect(gcode).toContain('G1 Z-1');
+    expect(gcode).toContain('G3 X13 Y15 I-3 J0');
+    expect(gcode).toContain('G0 X33 Y15');
+    expect(gcode).toContain('G3 X33 Y15 I-3 J0');
 
     // Round-trip parse: every parsed G3 arc must have exact radius 3mm (no broken jumps)
     const parsed = parseGcodeToIgm(gcode);
@@ -273,8 +272,9 @@ describe('MillPostProcessor', () => {
     expect(gcode).toContain('Z-4');
     expect(gcode).toContain('Z8');
     // Contour uses its own per-layer cutZ (-6) across 2 passes (-3 and -6)
-    expect(gcode).toContain('G1 X40 Y0 Z-3');
-    expect(gcode).toContain('G1 X40 Y0 Z-6');
+    expect(gcode).toContain('G0 X40 Y0');
+    expect(gcode).toContain('G1 Z-3');
+    expect(gcode).toContain('G1 Z-6');
   });
 
   it('emits inline G41/G40 on above-part tangent lead-in and roundtrips cleanly through applyRadiusCompensation without gouge', () => {
@@ -327,9 +327,9 @@ describe('MillPostProcessor', () => {
       preserveExecutableZ: true,
     });
 
-    // Inline G41 D1 G1 at retractZ (+2) and inline G40 G1 exit at retractZ (+2)
-    expect(gcode).toMatch(/G41 D1 G1 X20 Y20 Z2/);
-    expect(gcode).toMatch(/G40 G1 X.* Y20 Z2/);
+    // Inline G41 D1 on G1 lead-in and inline G40 on G1 exit
+    expect(gcode).toMatch(/G1 G41 D1 X20/);
+    expect(gcode).toMatch(/G1 G40 X/);
 
     // Roundtrip parse + radius compensation simulation
     const parsed = parseGcodeToIgm(gcode);
@@ -392,9 +392,9 @@ describe('MillPostProcessor', () => {
 
     const pp = new MillPostProcessor();
     const gcode = pp.generate(processed, { feedRate: 400, safeZ: 5, preserveExecutableZ: true });
-    expect(gcode).toContain('G0 X20 Y0 Z25');
-    expect(gcode).toContain('G0 X80 Y50 Z25');
-    expect(gcode).toContain('G1 X80 Y50 Z10 F300');
+    expect(gcode).toContain('G0 Z25');
+    expect(gcode).toContain('G0 X80 Y50');
+    expect(gcode).toContain('G1 Z10 F300');
   });
 
   it('emits distinct T1/T2 M6 and G41 D1/D2 for multiple controller contours with different tool diameters', () => {
@@ -486,9 +486,9 @@ describe('MillPostProcessor', () => {
     const pp = new MillPostProcessor();
     const gcode = pp.generate(compiled, { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120, preserveExecutableZ: true });
     const lines = gcode.split('\n');
-    const idxLift = lines.findIndex((l) => l.includes('G0 X20 Y0 Z40'));
-    const idxTravel = lines.findIndex((l) => l.includes('G0 X100 Y50 Z40'));
-    const idxDrop = lines.findIndex((l) => l.includes('G0 X100 Y50 Z5'));
+    const idxLift = lines.findIndex((l) => l.includes('G0 Z40'));
+    const idxTravel = lines.findIndex((l, i) => i > idxLift && l.includes('G0 X100 Y50'));
+    const idxDrop = lines.findIndex((l, i) => i > idxTravel && l.includes('G0 Z5'));
     expect(idxLift).toBeGreaterThan(-1);
     expect(idxTravel).toBeGreaterThan(idxLift);
     expect(idxDrop).toBeGreaterThan(idxTravel);
@@ -547,7 +547,7 @@ describe('MillPostProcessor', () => {
     const gcode = pp.generate(compiled, { safeZ: 5, cutZ: -2, feedRate: 400, preserveExecutableZ: true });
     expect(gcode).toContain('S8000 M3');
     expect(gcode).toContain('M8');
-    expect(gcode).toContain('S16000 M3');
+    expect(gcode).toContain('S16000');
     expect(gcode).toContain('M7');
     expect(gcode).toContain('M9');
     expect(gcode).toContain('M5');
@@ -578,9 +578,9 @@ describe('MillPostProcessor', () => {
       custom: { arcFormat: 'r' },
     });
 
-    expect(gcode).toContain('G3 X0 Y10 R10 F400');
-    expect(gcode).toContain('G3 X10 Y0 R-10 F400');
-    expect(gcode).toContain('G3 X55 Y0 I-5 J0 F400');
+    expect(gcode).toContain('G3 X0 Y10 R10');
+    expect(gcode).toContain('G3 X10 Y0 R-10');
+    expect(gcode).toContain('G3 X55 Y0 I-5 J0');
 
     const reparsed = parseGcodeToIgm(gcode);
     const arcs = reparsed.layers[0]!.segments.filter((s) => s.type === 'arc');

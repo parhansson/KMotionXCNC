@@ -1,3 +1,4 @@
+import type { CompiledCamLayer } from './cam-to-program';
 import {
   computeBounds,
   ensureSegmentIds,
@@ -282,7 +283,7 @@ export function generatePocketIgm(
         visible: true,
         segments: allSegs,
         semanticCycle: pocketSpecToCycle(spec),
-      },
+      } as CompiledCamLayer,
     ],
     bounds: computeBounds(allSegs),
     metadata: {

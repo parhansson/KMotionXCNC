@@ -1,3 +1,4 @@
+import type { CompiledCamLayer } from './cam-to-program';
 import {
   Clipper,
   EndType,
@@ -1195,7 +1196,7 @@ function applyContourLayerOp(
     ...(comp !== undefined ? { comp } : {}),
   });
 
-  const layerDepthMeta: Partial<Pick<IgmLayer, 'cutZ' | 'passCount'>> = {
+  const layerDepthMeta: Partial<Pick<CompiledCamLayer, 'cutZ' | 'passCount'>> = {
     ...(contour.cutZ !== undefined ? { cutZ: contour.cutZ } : {}),
     ...(contour.passCount !== undefined && contour.passCount >= 1
       ? { passCount: Math.floor(contour.passCount) }
@@ -1896,7 +1897,7 @@ export function compileCamOperations(
   for (const op of operations) {
     if (!op.enabled) continue;
     const opName = op.name || op.id;
-    const opLayerMeta: Partial<Pick<IgmLayer, 'spindleSpeed' | 'coolant'>> = {
+    const opLayerMeta: Partial<Pick<CompiledCamLayer, 'spindleSpeed' | 'coolant'>> = {
       ...(op.spindleSpeed !== undefined && Number.isFinite(op.spindleSpeed) && op.spindleSpeed > 0
         ? { spindleSpeed: op.spindleSpeed }
         : {}),

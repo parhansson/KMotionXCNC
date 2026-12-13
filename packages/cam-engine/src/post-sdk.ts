@@ -1,3 +1,4 @@
+import type { CompiledCamLayer } from './cam-to-program';
 import {
   type ArcPlane,
   type ArcSegment,
@@ -632,7 +633,7 @@ export function walkIgmDocument(
 
   hooks.onOpen?.(ctx);
 
-  if (totalSegments === 0 && !visibleLayers.some((l) => l.semanticCycle !== undefined)) {
+  if (totalSegments === 0 && !visibleLayers.some((l) => (l as CompiledCamLayer).semanticCycle !== undefined)) {
     hooks.onClose?.(ctx);
     return ctx;
   }
@@ -845,7 +846,8 @@ export function walkIgmDocument(
     }
   };
 
-  const resolveLayerPassDepths = (layer: IgmLayer): number[] => {
+  const resolveLayerPassDepths = (rawLayer: IgmLayer): number[] => {
+    const layer = rawLayer as CompiledCamLayer;
     if (layer.cutZ === undefined && layer.passCount === undefined) {
       return computePassDepths(params);
     }
@@ -1018,7 +1020,7 @@ export function walkIgmDocument(
     }
 
     const hasPerLayerDepths = visibleLayers.some(
-      (l) => l.cutZ !== undefined || l.passCount !== undefined,
+      (l) => (l as CompiledCamLayer).cutZ !== undefined || (l as CompiledCamLayer).passCount !== undefined,
     );
 
     if (hasPerLayerDepths) {

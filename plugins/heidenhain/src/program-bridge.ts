@@ -1888,19 +1888,33 @@ export function emitHeidenhainFromProgram(
   params: PostProcessorParams = {},
 ): PostProcessorResult {
   const digits = params.fractionalDigits ?? 3;
-  const signedFmtObj = createFormat({ decimals: digits, scale: 1, forceSign: true });
-  const unsignedFmtObj = createFormat({ decimals: digits, scale: 1 });
-  const sFmt = (v: number) => signedFmtObj.format(v);
-  const uFmt = (v: number) => unsignedFmtObj.format(v);
-
   const flavour = resolveHeidenhainFlavour(params);
   const isLegacyTnc = flavour === 'tnc145' || flavour === 'tnc155';
   const targetCaps = getHeidenhainCapabilities(flavour);
 
   const lowered = lowerIgmProgram(inputProgram, targetCaps);
   const program = lowered.program;
-  const unitKeyword = program.units === 'in' ? 'INCH' : 'MM';
-  const progName = sanitizeProgramName(program.name);
+  const outputUnit: 'mm' | 'in' = params.unit ?? program.units;
+  const unitScale =
+    outputUnit === program.units ? 1 : outputUnit === 'in' ? 1 / 25.4 : 25.4;
+  const signedFmtObj = createFormat({ decimals: digits, scale: unitScale, forceSign: true });
+  const rawSignedFmtObj = createFormat({ decimals: digits, scale: 1, forceSign: true });
+  const unsignedFmtObj = createFormat({ decimals: digits, scale: unitScale });
+  const rawUnsignedFmtObj = createFormat({ decimals: digits, scale: 1 });
+  const sFmt = (v: number) => signedFmtObj.format(v);
+  const rawSFmt = (v: number) => rawSignedFmtObj.format(v);
+  const uFmt = (v: number) => unsignedFmtObj.format(v);
+  const rawUFmt = (v: number) => rawUnsignedFmtObj.format(v);
+  const nativeCornersParam =
+    params.custom?.nativeCorners ?? (params as Record<string, unknown>).nativeCorners;
+  const nativeCornersEnabled = nativeCornersParam !== false;
+
+  const unitKeyword = outputUnit === 'in' ? 'INCH' : 'MM';
+  const customProgName =
+    params.custom?.programName ?? (params as Record<string, unknown>).programName;
+  const progName = sanitizeProgramName(
+    typeof customProgName === 'string' && customProgName.trim() ? customProgName : program.name,
+  );
 
   const writer = new PostWriter({
     formatLine: (line, lineNumber) => `${lineNumber - 1} ${line}`,
@@ -1912,17 +1926,32 @@ export function emitHeidenhainFromProgram(
   writer.writeLine(`BEGIN PGM ${progName} ${unitKeyword}`);
 
   if (program.stock?.type === 'box') {
-    const scale = program.units === 'in' ? 1 / 25.4 : 1;
     const { min, max } = program.stock;
     writer.writeLine(
-      `BLK FORM 0.1 Z X${sFmt(min.x * scale)} Y${sFmt(min.y * scale)} Z${sFmt(min.z * scale)}`,
+      `BLK FORM 0.1 Z X${sFmt(min.x)} Y${sFmt(min.y)} Z${sFmt(min.z)}`,
     );
     writer.writeLine(
-      `BLK FORM 0.2 X${sFmt(max.x * scale)} Y${sFmt(max.y * scale)} Z${sFmt(max.z * scale)}`,
+      `BLK FORM 0.2 X${sFmt(max.x)} Y${sFmt(max.y)} Z${sFmt(max.z)}`,
     );
   }
 
-  const modal = new IgmModalTracker({ units: program.units });
+  if (program.tools && program.tools.length > 0) {
+    for (const tool of program.tools) {
+      if (tool.number > 0) {
+        const len = tool.length ?? 0;
+        const rad = (tool.diameter ?? 0) / 2;
+        writer.writeLine(`TOOL DEF ${tool.number} L${sFmt(len)} R${sFmt(rad)}`);
+      }
+    }
+  }
+
+  if (params.initCode) {
+    for (const line of params.initCode) {
+      if (line.trim()) writer.writeLine(line.trim());
+    }
+  }
+
+  const modal = new IgmModalTracker({ units: outputUnit });
   let activeComp: RadiusComp = 'R0';
   let currentDistMode: 'absolute' | 'incremental' = 'absolute';
   let curX = 0;
@@ -1999,8 +2028,18 @@ export function emitHeidenhainFromProgram(
 
   const emitOpList = (ops: IgmOp[], isSub: boolean) => {
     let lastDrillDefKey: string | null = null;
-    for (const op of ops) {
+    for (let opIdx = 0; opIdx < ops.length; opIdx++) {
+      const op = ops[opIdx]!;
       const srcLine = getSourceLine(op.sourceRef);
+      const nextOp = ops[opIdx + 1];
+      const pendingCorner =
+        nativeCornersEnabled &&
+        (op.type === 'linear' || op.type === 'arc') &&
+        nextOp &&
+        (nextOp.type === 'linear' || nextOp.type === 'arc') &&
+        nextOp.cornerFeature
+          ? nextOp.cornerFeature
+          : undefined;
 
       switch (op.type) {
         case 'distance_mode':
@@ -2014,7 +2053,7 @@ export function emitHeidenhainFromProgram(
         case 'tool_change': {
           const parts: Array<string | null> = ['TOOL CALL', String(op.tool), 'Z'];
           if (op.spindleSpeed) {
-            const sStr = formatHhUnsigned(op.spindleSpeed, uFmt);
+            const sStr = formatHhUnsigned(op.spindleSpeed, rawUFmt);
             parts.push(`S${sStr}`);
             modal.commitSpindleSpeed(sStr);
           }
@@ -2051,10 +2090,22 @@ export function emitHeidenhainFromProgram(
           const parts: Array<string | null> = ['L'];
           for (const ax of AXIS_ORDER) {
             const spec = op.axes[ax];
+            if (!spec && !(pendingCorner && (ax === 'x' || ax === 'y'))) continue;
+            const axisFmt = ax === 'a' || ax === 'b' || ax === 'c' ? rawSFmt : sFmt;
+            if (pendingCorner && ax === 'x') {
+              parts.push(`X${sFmt(pendingCorner.cornerX)}`);
+              curX = pendingCorner.cornerX;
+              continue;
+            }
+            if (pendingCorner && ax === 'y') {
+              parts.push(`Y${sFmt(pendingCorner.cornerY)}`);
+              curY = pendingCorner.cornerY;
+              continue;
+            }
             if (!spec) continue;
             const isInc = spec.incremental ?? currentDistMode === 'incremental';
             const prefix = `${isInc ? 'I' : ''}${ax.toUpperCase()}`;
-            parts.push(`${prefix}${formatHhAtom(spec.value, sFmt)}`);
+            parts.push(`${prefix}${formatHhAtom(spec.value, axisFmt)}`);
             const numVal = evalIgmExpr(spec.value, staticParams);
             if (ax === 'x') curX = isInc ? curX + numVal : numVal;
             if (ax === 'y') curY = isInc ? curY + numVal : numVal;
@@ -2068,12 +2119,41 @@ export function emitHeidenhainFromProgram(
           }
           appendMotionMCodes(parts, op.mCodes, isSub);
           writer.writeBlock(parts, srcLine);
+          if (pendingCorner) {
+            if (pendingCorner.kind === 'fillet') {
+              writer.writeLine(`RND R${uFmt(pendingCorner.radius)}`, srcLine);
+            } else {
+              writer.writeLine(`CHF ${uFmt(pendingCorner.size)}`, srcLine);
+            }
+            opIdx++;
+          }
           break;
         }
         case 'arc': {
           if (op.comp !== undefined) {
             activeComp = igmCompToHh(op.comp);
             modal.commitRadiusComp(op.comp);
+          }
+          if (op.plane && op.plane !== 'XY') {
+            writer.warn(
+              `Heidenhain postprocessor linearized a ${op.plane}-plane arc into L blocks (only XY/G17 arcs are emitted natively).`,
+            );
+            const endX = op.axes.x ? evalIgmExpr(op.axes.x.value, staticParams) : curX;
+            const endY = op.axes.y ? evalIgmExpr(op.axes.y.value, staticParams) : curY;
+            const endZ = op.axes.z ? evalIgmExpr(op.axes.z.value, staticParams) : curZ;
+            const parts: Array<string | null> = [
+              'L',
+              `X${sFmt(endX)}`,
+              `Y${sFmt(endY)}`,
+              `Z${sFmt(endZ)}`,
+              activeComp,
+              formatFeedWord(op.feed),
+            ];
+            writer.writeBlock(parts, srcLine);
+            curX = endX;
+            curY = endY;
+            curZ = endZ;
+            break;
           }
           const dr = op.clockwise ? 'DR-' : 'DR+';
           if (op.centerMode === 'radius' && op.radius) {
@@ -2121,6 +2201,16 @@ export function emitHeidenhainFromProgram(
             if (ax === 'x') curX = isInc ? curX + numVal : numVal;
             if (ax === 'y') curY = isInc ? curY + numVal : numVal;
             if (ax === 'z') curZ = isInc ? curZ + numVal : numVal;
+          }
+          if (pendingCorner) {
+            if (pendingCorner.kind === 'fillet') {
+              writer.writeLine(`RND R${uFmt(pendingCorner.radius)}`, srcLine);
+            } else {
+              writer.writeLine(`CHF ${uFmt(pendingCorner.size)}`, srcLine);
+            }
+            curX = pendingCorner.cornerX;
+            curY = pendingCorner.cornerY;
+            opIdx++;
           }
           break;
         }
@@ -2688,9 +2778,6 @@ export function emitHeidenhainFromProgram(
           writer.writeLine(`; ${op.text}`, srcLine);
           break;
         case 'operation_marker':
-          if (op.name.trim()) {
-            writer.writeLine(`; ${op.name.trim()}`, srcLine);
-          }
           break;
         case 'pole': {
           const parts: Array<string | null> = ['CC'];
@@ -2845,6 +2932,12 @@ export function emitHeidenhainFromProgram(
     writer.writeLine(`LBL ${lblStr}`, getSourceLine(sub.sourceRef));
     emitOpList(sub.body, true);
     writer.writeLine('LBL 0', getSourceLine(sub.endSourceRef));
+  }
+
+  if (params.endCode && params.endCode.length > 0) {
+    for (const line of params.endCode) {
+      if (line.trim()) writer.writeLine(line.trim());
+    }
   }
 
   writer.writeLine(`END PGM ${progName} ${unitKeyword}`);

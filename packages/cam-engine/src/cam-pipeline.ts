@@ -174,11 +174,6 @@ export interface GenerateCamCodeOptions {
   mirrorX?: boolean;
   mirrorY?: boolean;
   laserLayerOverrides?: Record<string, CamLaserLayerOverride>;
-  /**
-   * When true and `postProcessor.generateFromProgram` is available, compiles the
-   * document to an executable `IgmProgram` and emits via `generateFromProgram`.
-   */
-  useProgramPipeline?: boolean;
 }
 
 /**
@@ -196,7 +191,6 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
     mirrorX = false,
     mirrorY = false,
     laserLayerOverrides,
-    useProgramPipeline = false,
   } = options;
 
   if (!postProcessor) return '';
@@ -238,7 +232,7 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
   }
 
   try {
-    if (useProgramPipeline && postProcessor.generateFromProgram) {
+    if (postProcessor.generateFromProgram) {
       const program = compiledDocumentToProgram(optimizedIgm, jobDefaults, {
         preserveExecutableZ: params.preserveExecutableZ !== false,
         ...(canNativeMirror && mirrorX ? { mirrorX: true } : {}),
@@ -440,8 +434,6 @@ export interface EvaluateCamPipelineOptions {
   laserLayerOverrides?: Record<string, CamLaserLayerOverride>;
   parseOutputToIgm?: (code: string) => IgmDocument;
   machineBounds?: MachineLimits;
-  /** Route code generation through `compiledDocumentToProgram -> generateFromProgram` when supported. */
-  useProgramPipeline?: boolean;
 }
 
 export interface EvaluateCamPipelineResult
@@ -473,7 +465,6 @@ export function evaluateCamPipeline(
     laserLayerOverrides,
     parseOutputToIgm,
     machineBounds,
-    useProgramPipeline = false,
   } = options;
 
   const geom = evaluateCamGeometry({
@@ -508,7 +499,6 @@ export function evaluateCamPipeline(
     mirrorX: optimize.mirrorX,
     mirrorY: optimize.mirrorY,
     laserLayerOverrides,
-    useProgramPipeline,
   });
 
   const preview = parseOutputToIgm

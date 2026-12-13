@@ -425,8 +425,8 @@ describe('MillPostProcessor & runPostProcessor', () => {
     expect(result.code).toContain('M5');
 
     const lines = result.code.trim().split('\n');
-    const rapidIdx = lines.findIndex((l) => l.startsWith('G0 X0 Y0 Z5'));
-    const cutIdx = lines.findIndex((l) => l.startsWith('G1 X20 Y0 Z-1'));
+    const rapidIdx = lines.findIndex((l) => l.startsWith('G0 X0 Y0'));
+    const cutIdx = lines.findIndex((l) => l.startsWith('G1 X20'));
     expect(rapidIdx).toBeGreaterThan(-1);
     expect(cutIdx).toBeGreaterThan(-1);
     // 1-based lineMap points back to original G-code line numbers (3 and 6)

@@ -246,12 +246,6 @@ export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
         }
       : {}),
     ...(layer.groups ? { groups: layer.groups.map((g) => ({ ...g })) } : {}),
-    ...(layer.semanticCycle
-      ? { semanticCycle: JSON.parse(JSON.stringify(layer.semanticCycle)) }
-      : {}),
-    ...(layer.semanticCyclePositions
-      ? { semanticCyclePositions: layer.semanticCyclePositions.map((p) => ({ x: p.x, y: p.y })) }
-      : {}),
     segments: layer.segments.map((seg): IgmSegment => {
       if (seg.type === 'point') {
         return {
@@ -353,11 +347,6 @@ function validateIgmDocument(raw: unknown): IgmDocument {
     const elevationZ =
       typeof l.elevationZ === 'number' && Number.isFinite(l.elevationZ) ? l.elevationZ : undefined;
     const role = l.role === 'reference' || l.role === 'geometry' ? l.role : undefined;
-    const cutZ = typeof l.cutZ === 'number' && Number.isFinite(l.cutZ) ? l.cutZ : undefined;
-    const passCount =
-      typeof l.passCount === 'number' && Number.isFinite(l.passCount) && l.passCount >= 1
-        ? Math.floor(l.passCount)
-        : undefined;
     const shapes: IgmShapeObject[] | undefined = Array.isArray(l.shapes)
       ? (l.shapes as unknown[]).filter(
           (s): s is IgmShapeObject =>
@@ -373,12 +362,6 @@ function validateIgmDocument(raw: unknown): IgmDocument {
             isRecord(g) && typeof g.id === 'string' && typeof g.name === 'string',
         )
       : undefined;
-    const semanticCycle = isRecord(l.semanticCycle)
-      ? (l.semanticCycle as IgmLayer['semanticCycle'])
-      : undefined;
-    const semanticCyclePositions = Array.isArray(l.semanticCyclePositions)
-      ? (l.semanticCyclePositions as Array<{ x: number; y: number }>)
-      : undefined;
     const segments = l.segments as IgmSegment[];
     return {
       id,
@@ -387,14 +370,8 @@ function validateIgmDocument(raw: unknown): IgmDocument {
       ...(color ? { color } : {}),
       ...(elevationZ !== undefined ? { elevationZ } : {}),
       ...(role ? { role } : {}),
-      ...(cutZ !== undefined ? { cutZ } : {}),
-      ...(passCount !== undefined ? { passCount } : {}),
       ...(shapes && shapes.length > 0 ? { shapes } : {}),
       ...(groups && groups.length > 0 ? { groups } : {}),
-      ...(semanticCycle ? { semanticCycle } : {}),
-      ...(semanticCyclePositions && semanticCyclePositions.length > 0
-        ? { semanticCyclePositions }
-        : {}),
       segments,
     };
   });

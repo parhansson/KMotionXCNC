@@ -1,3 +1,4 @@
+import type { CompiledCamLayer } from './cam-to-program';
 import {
   type ArcSegment,
   type CamWorkOriginPreset,
@@ -425,7 +426,7 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
 
   if (needsScaleOrRotate) {
     layers = layers.map((l) => {
-      const { semanticCycle: _drop, ...rest } = l;
+      const { semanticCycle: _drop, ...rest } = l as CompiledCamLayer;
       let nextSegs = l.segments.map((s) => transformSegment(s, sx, sy, sz, cosR, sinR, 0, 0, 0));
 
       // Preserve climb/conventional milling and G41/G42 side on odd-axis reflection
@@ -504,7 +505,7 @@ export function optimizeIgm(doc: IgmDocument, options: OptimizeOptions = {}): Ig
 
   if (dx !== 0 || dy !== 0 || dz !== 0) {
     layers = layers.map((l) => {
-      let nextCycle = l.semanticCycle;
+      let nextCycle = (l as CompiledCamLayer).semanticCycle;
       if (
         nextCycle &&
         (nextCycle.kind === 'rect_pocket' ||
