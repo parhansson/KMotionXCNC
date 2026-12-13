@@ -1,6 +1,7 @@
 import type { IgmDocument, IgmProgram } from '@kmxcnc/igm';
 import {
   compiledDocumentToProgram,
+  resolvePostJobDefaults,
   type PostDialect,
   type PostParamField,
   type PostProcessor,
@@ -8,7 +9,7 @@ import {
   type PostProcessorResult,
 } from '@kmxcnc/cam-engine';
 import type { PluginPostProcessor } from '@kmxcnc/plugin-sdk';
-import { emitRs274FromProgram } from './rs274-emitter';
+import { emitRs274FromProgram } from './emitter';
 
 export const MILL_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   {
@@ -64,24 +65,9 @@ export class MillPostProcessor implements PostProcessor, PluginPostProcessor {
     doc: IgmDocument,
     params: PostProcessorParams = {},
   ): PostProcessorResult {
-    const passCount =
-      params.passCount !== undefined && params.passCount >= 1 ? Math.floor(params.passCount) : 1;
-    const cutZ =
-      params.cutZ !== undefined
-        ? params.cutZ
-        : params.materialThickness !== undefined && params.materialThickness > 0
-          ? -Math.abs(params.materialThickness)
-          : undefined;
     const program = compiledDocumentToProgram(
       doc,
-      {
-        safeZ: params.safeZ,
-        cutZ,
-        passCount,
-        feedRate: params.feedRate,
-        plungeFeedRate: params.plungeFeedRate,
-        spindleSpeed: params.spindleSpeed,
-      },
+      resolvePostJobDefaults(params),
       {
         preserveExecutableZ: params.preserveExecutableZ ?? true,
         linearizeArcs: params.supportArcs === false,

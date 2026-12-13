@@ -4,16 +4,18 @@ import {
   type IgmAxisExpr,
   type IgmCycleSpec,
   type IgmExpr,
-  type IgmMathFn,
   type IgmOp,
   type IgmProgram,
   type IgmStock,
   type IgmSubroutine,
+  type IgmTool,
   type RadiusCompMode,
   type SourceRef,
   getMCodeTiming,
   numExpr,
 } from '@kmxcnc/igm';
+import type { Rs274Program } from './ast';
+import { parseRs274ToAst, parseStockComment } from './parser';
 
 export interface GcodeProgramParseOptions {
   defaultUnits?: 'mm' | 'in';
@@ -22,307 +24,18 @@ export interface GcodeProgramParseOptions {
   programName?: string;
 }
 
-const NUMBER_RE = /^(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?/i;
-const INT_RE = /^\d+/;
-
-function stripComments(line: string): string {
-  let out = '';
-  let depth = 0;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line.charAt(i);
-    if (ch === ';') break;
-    if (ch === '(') {
-      depth += 1;
-      continue;
-    }
-    if (ch === ')') {
-      if (depth > 0) depth -= 1;
-      continue;
-    }
-    if (depth === 0) out += ch;
-  }
-  return out;
-}
-
-function parseStockComment(rawLine: string, unitScale: number): IgmStock | null {
-  const mBlock = rawLine.match(
-    /\(\s*STOCK\/BLOCK\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*\)/i,
-  );
-  if (mBlock) {
-    const dx = Number(mBlock[1]) * unitScale;
-    const dy = Number(mBlock[2]) * unitScale;
-    const dz = Number(mBlock[3]) * unitScale;
-    const ox = Number(mBlock[4]) * unitScale;
-    const oy = Number(mBlock[5]) * unitScale;
-    const oz = Number(mBlock[6]) * unitScale;
-    return {
-      type: 'box',
-      min: { x: -ox, y: -oy, z: -oz },
-      max: { x: dx - ox, y: dy - oy, z: dz - oz },
-    };
-  }
-  const mCyl = rawLine.match(
-    /\(\s*STOCK\/CYLINDER\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*(?:,\s*([XYZ]))?\s*\)/i,
-  );
-  if (mCyl) {
-    const dia = Number(mCyl[1]) * unitScale;
-    const height = Number(mCyl[2]) * unitScale;
-    const cx = Number(mCyl[3]) * unitScale;
-    const cy = Number(mCyl[4]) * unitScale;
-    const cz = Number(mCyl[5]) * unitScale;
-    const axis = ((mCyl[6] ?? 'Z').toUpperCase() as 'X' | 'Y' | 'Z');
-    return {
-      type: 'cylinder',
-      center: { x: cx, y: cy, z: cz },
-      radius: Math.abs(dia) / 2,
-      height: Math.abs(height),
-      axis,
-    };
-  }
-  return null;
-}
-
-/**
- * Recursive-descent RS274NGC expression parser returning an `IgmExpr` AST.
- */
-class Rs274ExprParser {
-  private pos = 0;
-
-  constructor(private readonly src: string) {}
-
-  get position(): number {
-    return this.pos;
-  }
-
-  private skipWs(): void {
-    while (this.pos < this.src.length && /\s/.test(this.src.charAt(this.pos))) {
-      this.pos += 1;
-    }
-  }
-
-  private peek(): string {
-    this.skipWs();
-    return this.src.charAt(this.pos);
-  }
-
-  parseValue(): IgmExpr | null {
-    this.skipWs();
-    const ch = this.peek();
-    if (!ch) return null;
-
-    if (ch === '[') {
-      this.pos += 1;
-      const expr = this.parseAddSub();
-      if (this.peek() === ']') this.pos += 1;
-      return expr;
-    }
-    if (ch === '+') {
-      this.pos += 1;
-      const inner = this.parseValue();
-      return inner ? { type: 'unary', op: '+', operand: inner } : null;
-    }
-    if (ch === '-') {
-      this.pos += 1;
-      const inner = this.parseValue();
-      if (!inner) return null;
-      return inner.type === 'number'
-        ? numExpr(-inner.value)
-        : { type: 'unary', op: '-', operand: inner };
-    }
-    if (ch === '#') {
-      this.pos += 1;
-      this.skipWs();
-      const m = this.src.slice(this.pos).match(INT_RE);
-      if (m) {
-        this.pos += m[0].length;
-        return { type: 'param', id: Number(m[0]) };
-      }
-      return null;
-    }
-    const numMatch = this.src.slice(this.pos).match(NUMBER_RE);
-    if (numMatch) {
-      this.pos += numMatch[0].length;
-      return numExpr(Number(numMatch[0]));
-    }
-    return null;
-  }
-
-  parseAddSub(): IgmExpr {
-    let left = this.parseMulDiv();
-    while (true) {
-      const ch = this.peek();
-      if (ch === '+' || ch === '-') {
-        this.pos += 1;
-        const right = this.parseMulDiv();
-        left = { type: 'binary', op: ch, left, right };
-      } else {
-        break;
-      }
-    }
-    return left;
-  }
-
-  private parseMulDiv(): IgmExpr {
-    let left = this.parsePow();
-    while (true) {
-      this.skipWs();
-      const rest = this.src.slice(this.pos);
-      if (rest.startsWith('MOD')) {
-        this.pos += 3;
-        const right = this.parsePow();
-        left = { type: 'binary', op: 'mod', left, right };
-      } else {
-        const ch = this.peek();
-        if (ch === '*' || ch === '/') {
-          this.pos += 1;
-          const right = this.parsePow();
-          left = { type: 'binary', op: ch, left, right };
-        } else {
-          break;
-        }
-      }
-    }
-    return left;
-  }
-
-  private parsePow(): IgmExpr {
-    let left = this.parseUnary();
-    this.skipWs();
-    if (this.src.slice(this.pos, this.pos + 2) === '**') {
-      this.pos += 2;
-      const right = this.parseUnary();
-      left = { type: 'binary', op: 'pow', left, right };
-    }
-    return left;
-  }
-
-  private parseUnary(): IgmExpr {
-    const ch = this.peek();
-    if (ch === '+') {
-      this.pos += 1;
-      return this.parseUnary();
-    }
-    if (ch === '-') {
-      this.pos += 1;
-      const operand = this.parseUnary();
-      return operand.type === 'number'
-        ? numExpr(-operand.value)
-        : { type: 'unary', op: '-', operand };
-    }
-    return this.parsePrimary();
-  }
-
-  private parsePrimary(): IgmExpr {
-    this.skipWs();
-    const ch = this.peek();
-    if (ch === '[') {
-      this.pos += 1;
-      const inner = this.parseAddSub();
-      if (this.peek() === ']') this.pos += 1;
-      return inner;
-    }
-    if (ch === '#') {
-      this.pos += 1;
-      const m = this.src.slice(this.pos).match(INT_RE);
-      if (m) {
-        this.pos += m[0].length;
-        return { type: 'param', id: Number(m[0]) };
-      }
-      return numExpr(0);
-    }
-
-    // RS274 math functions: SIN[...], COS[...], TAN[...], ASIN[...], ACOS[...], ATAN[...]/[...], SQRT[...], ABS[...], ROUND[...], FIX[...], FUP[...]
-    const fnMatch = this.src
-      .slice(this.pos)
-      .match(/^(ASIN|ACOS|ATAN|SQRT|ROUND|SIN|COS|TAN|ABS|FIX|FUP)\s*\[/i);
-    if (fnMatch) {
-      const fnName = fnMatch[1]!.toUpperCase();
-      this.pos += fnMatch[0].length;
-      const arg1 = this.parseAddSub();
-      if (this.peek() === ']') this.pos += 1;
-
-      if (fnName === 'ATAN' && this.peek() === '/') {
-        this.pos += 1;
-        if (this.peek() === '[') {
-          this.pos += 1;
-          const arg2 = this.parseAddSub();
-          if (this.peek() === ']') this.pos += 1;
-          return { type: 'call', fn: 'atan', args: [arg1, arg2] };
-        }
-      }
-
-      const fnMap: Record<string, IgmMathFn> = {
-        SIN: 'sin',
-        COS: 'cos',
-        TAN: 'tan',
-        ASIN: 'asin',
-        ACOS: 'acos',
-        ATAN: 'atan',
-        SQRT: 'sqrt',
-        ABS: 'abs',
-        ROUND: 'round',
-        FIX: 'floor',
-        FUP: 'ceil',
-      };
-      return { type: 'call', fn: fnMap[fnName] ?? 'abs', args: [arg1] };
-    }
-
-    const numMatch = this.src.slice(this.pos).match(NUMBER_RE);
-    if (numMatch) {
-      this.pos += numMatch[0].length;
-      return numExpr(Number(numMatch[0]));
-    }
-
-    return numExpr(0);
-  }
-}
-
-interface ParsedExprWord {
-  letter: string;
-  expr: IgmExpr;
-}
-
-function parseWordsWithExpr(line: string): ParsedExprWord[] {
-  const words: ParsedExprWord[] = [];
-  let i = 0;
-  while (i < line.length) {
-    while (i < line.length && /\s/.test(line.charAt(i))) i += 1;
-    if (i >= line.length) break;
-
-    const ch = line.charAt(i);
-    if (ch >= 'A' && ch <= 'Z') {
-      i += 1;
-      const sub = line.slice(i);
-      const parser = new Rs274ExprParser(sub);
-      const expr = parser.parseValue();
-      if (expr) {
-        words.push({ letter: ch, expr });
-        i += parser.position;
-      }
-    } else {
-      i += 1;
-    }
-  }
-  return words;
-}
-
 function staticNumber(expr: IgmExpr | undefined): number | undefined {
   return expr?.type === 'number' ? expr.value : undefined;
 }
 
 /**
- * Parses RS274NGC G-code into a structured `IgmProgram`, preserving subroutines (`O<n>` / `M98` / `M99`),
- * `#`-parameter assignments and expressions, drilling cycles (`G81`/`G82`/`G83`/`G73`),
- * tool changes (`T<n> M6`), spindle (`S`/`M3`/`M4`/`M5`), and cutter radius compensation (`G40`/`G41`/`G42`).
+ * Lowers a parsed RS274NGC AST (`Rs274Program`) into a dialect-neutral structured `IgmProgram`.
  */
-export function parseGcodeToProgram(
-  gcodeText: string,
+export function rs274AstToProgram(
+  ast: Rs274Program,
   options: GcodeProgramParseOptions = {},
 ): IgmProgram {
-  const blockDelete = options.blockDelete ?? false;
   const defaultUnits = options.defaultUnits ?? 'mm';
-  const lines = gcodeText.split(/\r?\n/);
-
   const main: IgmOp[] = [];
   const subroutines: IgmSubroutine[] = [];
   let currentSub: IgmSubroutine | null = null;
@@ -348,61 +61,52 @@ export function parseGcodeToProgram(
   let cycleZ: IgmExpr = numExpr(0);
   let cycleR: IgmExpr = numExpr(2);
   let cycleQ: IgmExpr = numExpr(0);
+  let cycleHasQ = false;
   let cycleP: IgmExpr = numExpr(0);
   let cycleHasP = false;
   let cycleRetractMode: 'initial' | 'r_plane' | undefined;
   let activeFeed: IgmExpr = numExpr(200);
+  let activeComp: RadiusCompMode = 'none';
+  let currentUnits: 'mm' | 'in' = options.defaultUnits ?? 'mm';
   let pendingTool: number | undefined;
+  const seenTools = new Set<number>();
+  const warnings: string[] = [];
 
   const pushOp = (op: IgmOp) => {
     if (currentSub) currentSub.body.push(op);
     else main.push(op);
   };
 
-  for (let idx = 0; idx < lines.length; idx++) {
-    const rawLine = lines[idx] ?? '';
-    const lineNum = idx + 1;
-    const sourceRef: SourceRef = { kind: 'gcode', line: lineNum };
-
-    // Stock comments
-    if (!stock && /STOCK\//i.test(rawLine)) {
-      const parsedStock = parseStockComment(rawLine, detectedUnits === 'in' ? 25.4 : 1);
-      if (parsedStock) stock = parsedStock;
+  let stockCursor = 0;
+  const consumeStockCommentsUpTo = (lineNum: number) => {
+    while (stockCursor < ast.rawStockLines.length && ast.rawStockLines[stockCursor]!.line <= lineNum) {
+      if (!stock) {
+        const parsedStock = parseStockComment(
+          ast.rawStockLines[stockCursor]!.rawLine,
+          detectedUnits === 'in' ? 25.4 : 1,
+        );
+        if (parsedStock) stock = parsedStock;
+      }
+      stockCursor += 1;
     }
+  };
 
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed === '%') continue;
-    if (trimmed.startsWith('/') && blockDelete) continue;
+  for (const block of ast.blocks) {
+    const sourceRef: SourceRef = { kind: 'gcode', line: block.line };
+    consumeStockCommentsUpTo(block.line);
 
-    const cleaned = stripComments(trimmed.startsWith('/') ? trimmed.slice(1) : trimmed)
-      .toUpperCase()
-      .trim();
-    if (!cleaned) continue;
-
-    // Strip optional line number N<n>
-    const withoutN = cleaned.replace(/^N\d+\s*/, '');
-    if (!withoutN) continue;
-
-    // Subroutine header: O<n>
-    const subMatch = withoutN.match(/^O(\d+)\b/);
-    if (subMatch) {
-      const subId = Number(subMatch[1]);
-      currentSub = { id: subId, body: [], sourceRef };
+    if (block.type === 'sub_header') {
+      currentSub = { id: block.id, body: [], sourceRef };
       subroutines.push(currentSub);
       continue;
     }
 
-    // Parameter assignment: #<n> = <expr>
-    const assignMatch = withoutN.match(/^#(\d+)\s*=\s*(.+)$/);
-    if (assignMatch) {
-      const target = Number(assignMatch[1]);
-      const parser = new Rs274ExprParser(assignMatch[2]!);
-      const expr = parser.parseAddSub();
-      pushOp({ type: 'param_assign', target, expr, sourceRef });
+    if (block.type === 'param_assign') {
+      pushOp({ type: 'param_assign', target: block.target, expr: block.expr, sourceRef });
       continue;
     }
 
-    const words = parseWordsWithExpr(withoutN);
+    const words = block.words;
     if (words.length === 0) continue;
 
     const gCodes: number[] = [];
@@ -521,18 +225,31 @@ export function parseGcodeToProgram(
     let blockComp: RadiusCompMode | undefined;
     for (const g of gCodes) {
       if (g === 20) {
+        if (activeComp !== 'none' && currentUnits !== 'in') {
+          warnings.push(`Line ${block.line}: Cannot change units with cutter radius comp.`);
+        }
+        currentUnits = 'in';
         if (!unitsSeen) {
           detectedUnits = 'in';
           unitsSeen = true;
         }
         pushOp({ type: 'units', unit: 'in', sourceRef });
       } else if (g === 21) {
+        if (activeComp !== 'none' && currentUnits !== 'mm') {
+          warnings.push(`Line ${block.line}: Cannot change units with cutter radius comp.`);
+        }
+        currentUnits = 'mm';
         if (!unitsSeen) {
           detectedUnits = 'mm';
           unitsSeen = true;
         }
         pushOp({ type: 'units', unit: 'mm', sourceRef });
       } else if (g === 17 || g === 18 || g === 19) {
+        if (g === 18 && activeComp !== 'none') {
+          warnings.push(`Line ${block.line}: Cannot use xz plane with cutter radius comp.`);
+        } else if (g === 19 && activeComp !== 'none') {
+          warnings.push(`Line ${block.line}: Cannot use yz plane with cutter radius comp.`);
+        }
         activePlane = g === 17 ? 'XY' : g === 18 ? 'ZX' : 'YZ';
         pushOp({ type: 'plane', plane: activePlane, sourceRef });
       } else if (g === 90) {
@@ -543,9 +260,14 @@ export function parseGcodeToProgram(
         pushOp({ type: 'distance_mode', mode: 'incremental', sourceRef });
       } else if (g === 40) {
         blockComp = 'none';
+        activeComp = 'none';
         pushOp({ type: 'radius_comp', mode: 'none', sourceRef });
       } else if (g === 41) {
+        if (activePlane !== 'XY') {
+          warnings.push(`Line ${block.line}: Cannot turn cutter radius comp on out of xy plane.`);
+        }
         blockComp = 'left';
+        activeComp = 'left';
         pushOp({
           type: 'radius_comp',
           mode: 'left',
@@ -553,7 +275,11 @@ export function parseGcodeToProgram(
           sourceRef,
         });
       } else if (g === 42) {
+        if (activePlane !== 'XY') {
+          warnings.push(`Line ${block.line}: Cannot turn cutter radius comp on out of xy plane.`);
+        }
         blockComp = 'right';
+        activeComp = 'right';
         pushOp({
           type: 'radius_comp',
           mode: 'right',
@@ -576,6 +302,9 @@ export function parseGcodeToProgram(
         g === 59.2 ||
         g === 59.3
       ) {
+        if (g === 53 && activeComp !== 'none') {
+          warnings.push(`Line ${block.line}: Cannot use g53 with cutter radius comp.`);
+        }
         pushOp({ type: 'work_offset', system: `G${g}`, sourceRef });
       } else if (g === 98) {
         cycleRetractMode = 'initial';
@@ -643,6 +372,9 @@ export function parseGcodeToProgram(
     }
     const homeCode = gCodes.includes(28) ? 28 : gCodes.includes(30) ? 30 : null;
     if (homeCode !== null) {
+      if (activeComp !== 'none') {
+        warnings.push(`Line ${block.line}: Cannot use g28 or g30 with cutter radius comp.`);
+      }
       const isInc = distanceMode === 'incremental';
       const axes: Partial<Record<AxisName, IgmAxisExpr>> = {};
       for (const [k, expr] of Object.entries(axisWords)) {
@@ -660,6 +392,7 @@ export function parseGcodeToProgram(
     // Tool change (T<n> M6 or standalone M6 with pending tool)
     if (mCodes.includes(6)) {
       const toolNum = tWord ?? pendingTool ?? 0;
+      if (toolNum > 0) seenTools.add(toolNum);
       pushOp({
         type: 'tool_change',
         tool: toolNum,
@@ -718,7 +451,16 @@ export function parseGcodeToProgram(
     if (isCycleBlock && activeCycleKind) {
       if (axisWords.z) cycleZ = axisWords.z;
       if (rWord) cycleR = rWord;
-      if (qWord) cycleQ = qWord;
+      if (qWord) {
+        const qVal = staticNumber(qWord);
+        if (activeCycleKind === 'G83' && qVal !== undefined && qVal <= 0) {
+          warnings.push(`Line ${block.line}: Invalid Q Value in G83 Canned Cycle.`);
+        }
+        cycleQ = qWord;
+        cycleHasQ = true;
+      } else if (activeCycleKind === 'G83' && !cycleHasQ) {
+        warnings.push(`Line ${block.line}: Q word missing with g83.`);
+      }
       if (pWord) {
         cycleP = pWord;
         cycleHasP = true;
@@ -792,6 +534,8 @@ export function parseGcodeToProgram(
         type: 'cycle',
         cycle,
         ...(Object.keys(at).length > 0 ? { at } : {}),
+        ...(lWord ? { repeat: lWord } : {}),
+        ...(distanceMode === 'incremental' ? { incrementalZ: true } : {}),
         sourceRef,
       });
       continue;
@@ -806,7 +550,13 @@ export function parseGcodeToProgram(
         if (axisWords.y) axes.y = { value: axisWords.y, incremental: isInc };
         if (axisWords.z) axes.z = { value: axisWords.z, incremental: isInc };
 
-        const useRadius = rWord !== undefined && Object.keys(centerWords).length === 0;
+        const hasIjk = Object.keys(centerWords).length > 0;
+        if (rWord !== undefined && hasIjk) {
+          warnings.push(`Line ${block.line}: Mixed radius ijk format for arc.`);
+        } else if (rWord === undefined && !hasIjk) {
+          warnings.push(`Line ${block.line}: R i j k words all missing for arc.`);
+        }
+        const useRadius = rWord !== undefined && !hasIjk;
         pushOp({
           type: 'arc',
           axes,
@@ -856,13 +606,48 @@ export function parseGcodeToProgram(
     }
   }
 
+  consumeStockCommentsUpTo(Number.MAX_SAFE_INTEGER);
+
+  if (activeComp !== 'none') {
+    warnings.push(
+      'Cutter radius compensation (G41/G42) still active at end of program — missing G40.',
+    );
+  }
+
+  const tools: IgmTool[] | undefined =
+    seenTools.size > 0
+      ? [...seenTools]
+          .sort((a, b) => a - b)
+          .map((n) => ({
+            number: n,
+            type: 'flat' as const,
+            diameter: 6,
+            length: 40,
+            name: `T${n}`,
+          }))
+      : undefined;
+
+  const resolvedName = options.programName ?? ast.name;
   return {
     version: 1,
-    ...(options.programName ? { name: options.programName } : {}),
+    ...(resolvedName ? { name: resolvedName } : {}),
     units: detectedUnits,
     sourceDialect: 'rs274',
     ...(stock ? { stock } : {}),
+    ...(tools ? { tools } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
     main,
     subroutines,
   };
+}
+
+/**
+ * Parse an RS274 / G-code program text into a typed `IgmProgram` AST.
+ */
+export function parseGcodeToProgram(
+  gcodeText: string,
+  options: GcodeProgramParseOptions = {},
+): IgmProgram {
+  const ast = parseRs274ToAst(gcodeText, options);
+  return rs274AstToProgram(ast, options);
 }

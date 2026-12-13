@@ -325,6 +325,10 @@ export type IgmOp =
       cycle: IgmCycleSpec;
       /** Optional positioning before executing the cycle (e.g. G81 X10 Y20 Z-15 R2). */
       at?: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>>;
+      /** Optional repeat count for the cycle block (e.g. RS274 G91 L2). */
+      repeat?: IgmExpr;
+      /** When true, retractZ is relative to initial Z and depth is relative to retractZ (RS274 G91 canned cycle). */
+      incrementalZ?: boolean;
       sourceRef?: SourceRef;
     };
 

@@ -1,31 +1,17 @@
-import type { IgmDocument } from '@kmxcnc/igm';
-import type { PostProcessorParams, RadiusCompStrategy } from '@kmxcnc/cam-engine';
-import type {
-  KmxPlugin,
-  PluginDialect,
-  PluginPostProcessor,
-} from '@kmxcnc/plugin-sdk';
+import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
+import type { KmxPlugin, PluginDialect } from '@kmxcnc/plugin-sdk';
 import { compileProgramToRs274 } from '@kmxcnc/plugin-rs274';
 import { evaluatePrototrakToIgm } from './evaluator.js';
 import { prototrakLanguageExtension } from './language.js';
 import { parsePrototrakToAst } from './parser.js';
-import { PrototrakPostProcessor } from './postprocessor.js';
+import { prototrakPostProcessor } from './postprocessor.js';
+import { prototrakAstToProgram } from './to-program.js';
 import {
   PROTOTRAK_MX3_CAPABILITIES,
   emitPrototrakFromProgram,
-  prototrakAstToProgram,
-} from './program-bridge.js';
+} from './emitter.js';
 
-export class PrototrakPluginPostProcessor
-  extends PrototrakPostProcessor
-  implements PluginPostProcessor
-{
-  process(doc: IgmDocument, params?: Record<string, unknown>): string {
-    return this.generate(doc, params as PostProcessorParams | undefined);
-  }
-}
-
-export const prototrakPostProcessor = new PrototrakPluginPostProcessor();
+export { prototrakPostProcessor };
 
 /**
  * ProtoTRAK MX3 cutter radius compensation strategy (diagonal lead-in and MX3 messages).

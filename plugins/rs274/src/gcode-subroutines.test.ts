@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseGcodeToIgm } from './gcode-to-igm';
+import { parseGcodeToIgm } from './evaluator';
+import { parseRs274ToAst } from './parser';
 
 describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', () => {
   describe('M98 / O / M99 subroutines & loops', () => {
@@ -319,6 +320,42 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
       expect(warnings.some((w) => w.includes('Q word missing with g83'))).toBe(true);
       expect(warnings.some((w) => w.includes('R less than z in cycle in xy plane'))).toBe(true);
       expect(warnings.some((w) => w.includes('missing G40'))).toBe(true);
+    });
+  });
+
+  describe('RS274 typed AST parser (parseRs274ToAst)', () => {
+    it('parses sub_header, param_assign, N-numbered words, blockDelete, and rawStockLines', () => {
+      const gcode = [
+        '(STOCK/BLOCK, 100, 80, 20, 0, 0, 20)',
+        'N10 #1 = [10 + 5]',
+        '/ N20 G0 X999',
+        'N30 G1 X#1 Y20 F300',
+        'O200 (Helper)',
+        'M99',
+      ].join('\n');
+
+      const ast = parseRs274ToAst(gcode, { blockDelete: true, programName: 'DEMO' });
+      expect(ast.name).toBe('DEMO');
+      expect(ast.rawStockLines).toHaveLength(1);
+      expect(ast.rawStockLines[0]?.line).toBe(1);
+
+      expect(ast.blocks).toHaveLength(4);
+      expect(ast.blocks[0]).toMatchObject({
+        type: 'param_assign',
+        line: 2,
+        lineNumber: 10,
+        target: 1,
+      });
+      expect(ast.blocks[1]).toMatchObject({
+        type: 'words',
+        line: 4,
+        lineNumber: 30,
+      });
+      if (ast.blocks[1]?.type === 'words') {
+        expect(ast.blocks[1].words.map((w) => w.letter)).toEqual(['G', 'X', 'Y', 'F']);
+      }
+      expect(ast.blocks[2]).toMatchObject({ type: 'sub_header', line: 5, id: 200 });
+      expect(ast.blocks[3]).toMatchObject({ type: 'words', line: 6 });
     });
   });
 });

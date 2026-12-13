@@ -2,7 +2,6 @@ import {
   getArcGeometry,
   type ArcSegment,
   type IgmSegment,
-  type LineSegment,
 } from '@kmxcnc/igm';
 import type { Point2D } from './types';
 

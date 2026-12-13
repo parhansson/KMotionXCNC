@@ -4,15 +4,19 @@ import type {
 } from '@kmxcnc/igm';
 import {
   compiledDocumentToProgram,
+  resolvePostJobDefaults,
+  resolvePostProgramName,
+  resolvePostToolNumber,
   type PostParamField,
   type PostProcessorParams,
   type PostProcessorResult,
 } from '@kmxcnc/cam-engine';
+import type { PluginPostProcessor } from '@kmxcnc/plugin-sdk';
 import {
   emitHeidenhainFromProgram,
   getHeidenhainCapabilities,
   resolveHeidenhainFlavour,
-} from './program-bridge';
+} from './emitter.js';
 
 export const HEIDENHAIN_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   {
@@ -84,35 +88,11 @@ export const HEIDENHAIN_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   },
 ] as const;
 
-function resolveProgramName(doc: IgmDocument, params: PostProcessorParams): string {
-  const raw =
-    params.custom?.programName ??
-    (params as Record<string, unknown>).programName ??
-    doc.metadata?.programName ??
-    doc.metadata?.name ??
-    doc.metadata?.filename ??
-    doc.metadata?.sourceFile ??
-    'PART';
-  const stripped = String(raw)
-    .replace(/^.*[\\/]/, '')
-    .replace(/\.[^.]+$/, '');
-  const cleaned = stripped.replace(/[^A-Za-z0-9_-]/g, '');
-  return cleaned.length > 0 ? cleaned.slice(0, 16) : 'PART';
-}
-
-function resolveToolNumber(params: PostProcessorParams): number | undefined {
-  const raw = params.custom?.toolNumber ?? (params as Record<string, unknown>).toolNumber;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    return Math.floor(raw);
-  }
-  return undefined;
-}
-
 /**
  * Heidenhain Klartext (.h) postprocessor.
  * All code emission goes through the unified `IgmProgram -> emitHeidenhainFromProgram` pipeline.
  */
-export class HeidenhainPostProcessor {
+export class HeidenhainPostProcessor implements PluginPostProcessor {
   readonly id = 'heidenhain';
   readonly name = 'Heidenhain Klartext (.h)';
   readonly description =
@@ -129,8 +109,8 @@ export class HeidenhainPostProcessor {
   ): PostProcessorResult {
     const flavour = resolveHeidenhainFlavour(params);
     const caps = getHeidenhainCapabilities(flavour);
-    const programName = resolveProgramName(doc, params);
-    const defaultToolNum = resolveToolNumber(params);
+    const programName = resolvePostProgramName(doc, params, 'PART', 16);
+    const defaultToolNum = resolvePostToolNumber(params);
 
     const nativeMirroringParam =
       params.custom?.nativeMirroring ?? (params as Record<string, unknown>).nativeMirroring;
@@ -141,15 +121,6 @@ export class HeidenhainPostProcessor {
     const mirrorY =
       nativeMirroringEnabled &&
       Boolean(params.custom?.mirrorY ?? (params as Record<string, unknown>).mirrorY);
-
-    const passCount =
-      params.passCount !== undefined && params.passCount >= 1 ? Math.floor(params.passCount) : 1;
-    const cutZ =
-      params.cutZ !== undefined
-        ? params.cutZ
-        : params.materialThickness !== undefined && params.materialThickness > 0
-          ? -Math.abs(params.materialThickness)
-          : undefined;
 
     const emitSemanticPocketCycles =
       caps.cycles.includes('rect_pocket') ||
@@ -163,14 +134,7 @@ export class HeidenhainPostProcessor {
 
     const program = compiledDocumentToProgram(
       doc,
-      {
-        safeZ: params.safeZ,
-        cutZ,
-        passCount,
-        feedRate: params.feedRate,
-        plungeFeedRate: params.plungeFeedRate,
-        spindleSpeed: params.spindleSpeed,
-      },
+      resolvePostJobDefaults(params),
       {
         programName,
         preserveExecutableZ: params.preserveExecutableZ ?? true,
@@ -190,6 +154,10 @@ export class HeidenhainPostProcessor {
     return this.generateResult(doc, params).code;
   }
 
+  process(doc: IgmDocument, params?: Record<string, unknown>): string {
+    return this.generate(doc, params as PostProcessorParams | undefined);
+  }
+
   generateFromProgram(
     program: IgmProgram,
     params: PostProcessorParams = {},
@@ -197,3 +165,5 @@ export class HeidenhainPostProcessor {
     return emitHeidenhainFromProgram(program, params);
   }
 }
+
+export const heidenhainPostProcessor = new HeidenhainPostProcessor();

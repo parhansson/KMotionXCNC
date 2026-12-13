@@ -32,6 +32,7 @@ export interface CompiledCamDocument extends Omit<IgmDocument, 'layers'> {
 }
 import { computeContourPassDepths } from './contour-lead';
 import { compileCamOperations, type CamJobDefaults } from './pocket-2d';
+import type { PostProcessorParams } from './post-sdk';
 
 const POS_EPS = 1e-4;
 
@@ -541,4 +542,62 @@ export function compileCamOperationsToProgram(
     compiledDocument: compiled.document,
     warnings: compiled.warnings,
   };
+}
+
+/**
+ * Extracts normalized `CamJobDefaults` from `PostProcessorParams` (handling `passCount`
+ * and `materialThickness -> -|materialThickness|` consistently across all postprocessors).
+ */
+export function resolvePostJobDefaults(params: PostProcessorParams = {}): CamJobDefaults {
+  const passCount =
+    params.passCount !== undefined && params.passCount >= 1 ? Math.floor(params.passCount) : 1;
+  const cutZ =
+    params.cutZ !== undefined
+      ? params.cutZ
+      : params.materialThickness !== undefined && params.materialThickness > 0
+        ? -Math.abs(params.materialThickness)
+        : undefined;
+  return {
+    safeZ: params.safeZ,
+    cutZ,
+    passCount,
+    feedRate: params.feedRate,
+    plungeFeedRate: params.plungeFeedRate,
+    spindleSpeed: params.spindleSpeed,
+  };
+}
+
+/**
+ * Resolves a sanitized alphanumeric program name from `params` or `doc.metadata`.
+ */
+export function resolvePostProgramName(
+  doc: IgmDocument,
+  params: PostProcessorParams = {},
+  fallback = 'PART',
+  maxLength = 16,
+): string {
+  const raw =
+    params.custom?.programName ??
+    (params as Record<string, unknown>).programName ??
+    doc.metadata?.programName ??
+    doc.metadata?.name ??
+    doc.metadata?.filename ??
+    doc.metadata?.sourceFile ??
+    fallback;
+  const stripped = String(raw)
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.[^.]+$/, '');
+  const cleaned = stripped.replace(/[^A-Za-z0-9_-]/g, '');
+  return cleaned.length > 0 ? cleaned.slice(0, maxLength) : fallback;
+}
+
+/**
+ * Resolves an optional explicit default tool number from `PostProcessorParams`.
+ */
+export function resolvePostToolNumber(params: PostProcessorParams = {}): number | undefined {
+  const raw = params.custom?.toolNumber ?? (params as Record<string, unknown>).toolNumber;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return Math.floor(raw);
+  }
+  return undefined;
 }

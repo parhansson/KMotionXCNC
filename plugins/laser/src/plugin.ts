@@ -1,5 +1,5 @@
 import type { KmxPlugin } from '@kmxcnc/plugin-sdk';
-import { laserPostProcessor } from './laser-postprocessor.js';
+import { laserPostProcessor } from './postprocessor.js';
 
 export const laserPlugin: KmxPlugin = {
   id: 'laser',

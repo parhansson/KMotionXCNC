@@ -1,11 +1,15 @@
 import type { IgmDocument, IgmProgram } from '@kmxcnc/igm';
 import {
   compiledDocumentToProgram,
+  resolvePostJobDefaults,
+  resolvePostProgramName,
+  resolvePostToolNumber,
   type PostParamField,
   type PostProcessorParams,
   type PostProcessorResult,
 } from '@kmxcnc/cam-engine';
-import { emitPrototrakFromProgram } from './program-bridge';
+import type { PluginPostProcessor } from '@kmxcnc/plugin-sdk';
+import { emitPrototrakFromProgram } from './emitter.js';
 
 export const PROTOTRAK_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   {
@@ -31,34 +35,11 @@ export const PROTOTRAK_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   },
 ] as const;
 
-function resolveProgramName(doc: IgmDocument, params: PostProcessorParams): string {
-  const raw =
-    params.custom?.programName ??
-    (params as Record<string, unknown>).programName ??
-    doc.metadata?.programName ??
-    doc.metadata?.sourceFile ??
-    doc.metadata?.name ??
-    '100';
-  const stripped = String(raw)
-    .replace(/^.*[\\/]/, '')
-    .replace(/\.[^.]+$/, '');
-  const cleaned = stripped.replace(/[^A-Za-z0-9_-]/g, '');
-  return cleaned.length > 0 ? cleaned.slice(0, 12) : '100';
-}
-
-function resolveToolNumber(params: PostProcessorParams): number {
-  const raw = params.custom?.toolNumber ?? (params as Record<string, unknown>).toolNumber;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    return Math.floor(raw);
-  }
-  return 1;
-}
-
 /**
  * Southwestern Industries ProtoTRAK MX3 (.mx3) postprocessor.
  * All code emission goes through the unified `IgmProgram -> emitPrototrakFromProgram` pipeline.
  */
-export class PrototrakPostProcessor {
+export class PrototrakPostProcessor implements PluginPostProcessor {
   readonly id = 'prototrak';
   readonly name = 'ProtoTRAK MX3 (.mx3)';
   readonly description =
@@ -72,27 +53,12 @@ export class PrototrakPostProcessor {
     doc: IgmDocument,
     params: PostProcessorParams = {},
   ): PostProcessorResult {
-    const programName = resolveProgramName(doc, params);
-    const defaultToolNum = resolveToolNumber(params);
-    const passCount =
-      params.passCount !== undefined && params.passCount >= 1 ? Math.floor(params.passCount) : 1;
-    const cutZ =
-      params.cutZ !== undefined
-        ? params.cutZ
-        : params.materialThickness !== undefined && params.materialThickness > 0
-          ? -Math.abs(params.materialThickness)
-          : undefined;
+    const programName = resolvePostProgramName(doc, params, '100', 12);
+    const defaultToolNum = resolvePostToolNumber(params) ?? 1;
 
     const program = compiledDocumentToProgram(
       doc,
-      {
-        safeZ: params.safeZ,
-        cutZ,
-        passCount,
-        feedRate: params.feedRate,
-        plungeFeedRate: params.plungeFeedRate,
-        spindleSpeed: params.spindleSpeed,
-      },
+      resolvePostJobDefaults(params),
       {
         programName,
         preserveExecutableZ: params.preserveExecutableZ ?? true,
@@ -109,6 +75,10 @@ export class PrototrakPostProcessor {
     return this.generateResult(doc, params).code;
   }
 
+  process(doc: IgmDocument, params?: Record<string, unknown>): string {
+    return this.generate(doc, params as PostProcessorParams | undefined);
+  }
+
   generateFromProgram(
     program: IgmProgram,
     params: PostProcessorParams = {},
@@ -116,3 +86,5 @@ export class PrototrakPostProcessor {
     return emitPrototrakFromProgram(program, params);
   }
 }
+
+export const prototrakPostProcessor = new PrototrakPostProcessor();

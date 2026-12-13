@@ -308,6 +308,9 @@ export function evaluateIgmProgram(
     scaleZ: 1,
   };
   let iterations = 0;
+  let warnedZeroLinearFeed = false;
+  let warnedZeroArcFeed = false;
+  const isRs274 = program.sourceDialect === 'rs274';
 
   const isRotaryAxis = (ax: AxisName): boolean => ax === 'a' || ax === 'b' || ax === 'c';
 
@@ -426,6 +429,8 @@ export function evaluateIgmProgram(
   const expandCycleToSegments = (
     cycle: IgmCycleSpec,
     ref: SourceRef | undefined,
+    incrementalZ = false,
+    initialCycleZ?: number,
   ) => {
     if (cycle.kind === 'hole_grid') {
       const startX = evalIgmExpr(cycle.startX, params) * unitScale;
@@ -982,13 +987,22 @@ export function evaluateIgmProgram(
       return;
     }
 
+    const startZ = initialCycleZ ?? pos.z;
     const surfaceZ = evalIgmExpr(cycle.surfaceZ, params) * unitScale;
     const depthRaw = evalIgmExpr(cycle.depth, params) * unitScale;
-    const depth = depthRaw <= 0 ? depthRaw : -depthRaw;
-    const retractZ = evalIgmExpr(cycle.retractZ, params) * unitScale;
+    const retractRaw = evalIgmExpr(cycle.retractZ, params) * unitScale;
+    const retractZ = incrementalZ ? startZ + retractRaw : retractRaw;
+    const finalZ = incrementalZ
+      ? retractZ + depthRaw
+      : isRs274
+        ? surfaceZ + depthRaw
+        : surfaceZ + (depthRaw <= 0 ? depthRaw : -depthRaw);
     const feed = Math.abs(evalIgmExpr(cycle.feed, params) * unitScale) || activeFeedMm || 200;
-    const finalZ = surfaceZ + depth;
-    const startZ = pos.z;
+
+    if (isRs274 && plane === 'XY' && retractZ < finalZ - 1e-6) {
+      const lineTag = ref && 'line' in ref ? `Line ${ref.line}: ` : '';
+      warnings.push(`${lineTag}R less than z in cycle in xy plane.`);
+    }
 
     // Rapid to retract plane
     if (Math.abs(pos.z - retractZ) > 1e-6) {
@@ -1058,13 +1072,15 @@ export function evaluateIgmProgram(
 
     // Peck drilling (G83 / G73 / CYCL DEF 200 with Q202)
     const peck = Math.abs(evalIgmExpr(cycle.peckDepth, params) * unitScale);
-    if (peck <= 1e-6 || peck >= Math.abs(depth) - 1e-6) {
+    const peckStartZ = isRs274 || incrementalZ ? retractZ : surfaceZ;
+    const totalPeckTravel = peckStartZ - finalZ;
+    if (peck <= 1e-6 || peck >= totalPeckTravel - 1e-6) {
       const bottom = cloneVec8(pos);
       bottom.z = finalZ;
       emitLine('cut', pos, bottom, feed, ref);
       pos = bottom;
     } else {
-      let currentDepthZ = surfaceZ;
+      let currentDepthZ = peckStartZ;
       let guard = 0;
       while (currentDepthZ > finalZ + 1e-6 && guard < 1000) {
         guard += 1;
@@ -1117,7 +1133,9 @@ export function evaluateIgmProgram(
     while (ip < ops.length) {
       iterations += 1;
       if (iterations > maxIterations) {
-        warnings.push(`Max iteration limit (${maxIterations}) exceeded — stopped evaluation.`);
+        warnings.push(
+          `Max iteration limit (maxIterations=${maxIterations}) exceeded — stopped evaluation.`,
+        );
         return;
       }
 
@@ -1166,6 +1184,11 @@ export function evaluateIgmProgram(
             const isInc = axExpr.incremental ?? distanceMode === 'incremental';
             next[ax] = isInc ? (pos[ax] ?? 0) + val : val;
           }
+          if (op.type === 'linear' && isRs274 && activeFeedMm === undefined && !warnedZeroLinearFeed) {
+            warnedZeroLinearFeed = true;
+            const lineTag = ref && 'line' in ref ? `Line ${ref.line}: ` : '';
+            warnings.push(`${lineTag}Cannot do g1 with zero feed rate.`);
+          }
           emitLine(op.type === 'rapid' ? 'rapid' : 'cut', pos, next, activeFeedMm, ref);
           if (op.cornerFeature && segments.length > 0) {
             const c = transformCenter({
@@ -1210,9 +1233,28 @@ export function evaluateIgmProgram(
             next[ax] = isInc ? pos[ax] + val : val;
           }
 
+          if (isRs274 && activeFeedMm === undefined && !warnedZeroArcFeed) {
+            warnedZeroArcFeed = true;
+            const lineTag = ref && 'line' in ref ? `Line ${ref.line}: ` : '';
+            warnings.push(`${lineTag}Cannot make arc with zero feed rate.`);
+          }
           let center: { x: number; y: number; z?: number };
           if (op.centerMode === 'radius' && op.radius) {
             const r = evalIgmExpr(op.radius, params) * unitScale;
+            if (isRs274) {
+              const chord =
+                plane === 'XY'
+                  ? Math.hypot(next.x - pos.x, next.y - pos.y)
+                  : plane === 'ZX'
+                    ? Math.hypot(next.x - pos.x, next.z - pos.z)
+                    : Math.hypot(next.y - pos.y, next.z - pos.z);
+              const lineTag = ref && 'line' in ref ? `Line ${ref.line}: ` : '';
+              if (chord < 1e-6) {
+                warnings.push(`${lineTag}Current point same as end point of arc.`);
+              } else if (Math.abs(r) * 2 < chord - 1e-4) {
+                warnings.push(`${lineTag}Arc radius too small to reach end point.`);
+              }
+            }
             center = solveArcCenterFromRadius(pos, next, r, op.clockwise, plane);
           } else if (op.centerMode === 'absolute') {
             center = {
@@ -1244,6 +1286,10 @@ export function evaluateIgmProgram(
                 ? Math.hypot(next.x - center.x, next.z - (center.z ?? next.z))
                 : Math.hypot(next.y - center.y, next.z - (center.z ?? next.z));
           const rDiff = Math.abs(rStart - rEnd);
+          if (isRs274 && op.centerMode !== 'radius' && rStart < 1e-6) {
+            const lineTag = ref && 'line' in ref ? `Line ${ref.line}: ` : '';
+            warnings.push(`${lineTag}Zero radius arc.`);
+          }
           if (rDiff > 0.01) {
             const lineTag =
               ref && 'line' in ref ? `Line ${ref.line}: ` : '';
@@ -1451,21 +1497,27 @@ export function evaluateIgmProgram(
           break;
         }
         case 'cycle': {
-          if (op.at) {
-            const rapidTarget = cloneVec8(pos);
-            for (const ax of ['x', 'y'] as const) {
-              const axExpr = op.at[ax];
-              if (!axExpr) continue;
-              const val = evalIgmExpr(axExpr.value, params) * unitScale;
-              const isInc = axExpr.incremental ?? distanceMode === 'incremental';
-              rapidTarget[ax] = isInc ? pos[ax] + val : val;
+          const repeatCount = op.repeat
+            ? Math.max(0, Math.floor(evalIgmExpr(op.repeat, params)))
+            : 1;
+          const initialCycleZ = pos.z;
+          for (let rep = 0; rep < repeatCount; rep++) {
+            if (op.at) {
+              const rapidTarget = cloneVec8(pos);
+              for (const ax of ['x', 'y'] as const) {
+                const axExpr = op.at[ax];
+                if (!axExpr) continue;
+                const val = evalIgmExpr(axExpr.value, params) * unitScale;
+                const isInc = axExpr.incremental ?? distanceMode === 'incremental';
+                rapidTarget[ax] = isInc ? pos[ax] + val : val;
+              }
+              if (Math.hypot(rapidTarget.x - pos.x, rapidTarget.y - pos.y) > 1e-6) {
+                emitLine('rapid', pos, rapidTarget, undefined, ref);
+                pos = rapidTarget;
+              }
             }
-            if (Math.hypot(rapidTarget.x - pos.x, rapidTarget.y - pos.y) > 1e-6) {
-              emitLine('rapid', pos, rapidTarget, undefined, ref);
-              pos = rapidTarget;
-            }
+            expandCycleToSegments(op.cycle, ref, op.incrementalZ, initialCycleZ);
           }
-          expandCycleToSegments(op.cycle, ref);
           syncPolarFromCartesian();
           break;
         }

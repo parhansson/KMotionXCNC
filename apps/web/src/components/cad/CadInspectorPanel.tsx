@@ -9,7 +9,7 @@ import {
   Trash2,
   Unlink,
 } from 'lucide-react';
-import type { IgmDocument, IgmParametricShape, IgmShapeObject } from '@kmxcnc/igm';
+import type { IgmDocument, IgmParametricShape } from '@kmxcnc/igm';
 import {
   analyzeSelection,
   polygonFlatToFlatToRadius,

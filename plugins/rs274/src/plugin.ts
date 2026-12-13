@@ -1,15 +1,15 @@
 import type { PostCapabilities } from '@kmxcnc/igm';
 import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
 import type { KmxPlugin, PluginDialect } from '@kmxcnc/plugin-sdk';
-import { parseGcodeToIgm } from './gcode-to-igm';
-import { parseGcodeToProgram } from './gcode-to-program';
+import { parseGcodeToIgm } from './evaluator';
+import { parseGcodeToProgram } from './to-program';
 import { gcodeLanguageExtension } from './language';
-import { millPostProcessor } from './mill-postprocessor';
+import { millPostProcessor } from './postprocessor';
 import {
   RS274_KMOTIONX_CAPABILITIES,
   emitRs274FromProgram,
   type Rs274EmitterHooks,
-} from './rs274-emitter';
+} from './emitter';
 
 /**
  * RS274NGC / EMC / KFLOP default cutter radius compensation strategy (`EMC_COMP_ENTRY_STYLE`).

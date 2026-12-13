@@ -2,7 +2,6 @@ import {
   computeBounds,
   type IgmDocument,
   type IgmLayer,
-  type IgmSegment,
   type LineSegment,
 } from '@kmxcnc/igm';
 import type * as OpenType from 'opentype.js';

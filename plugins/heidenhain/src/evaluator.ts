@@ -2,7 +2,7 @@ import type { IgmDocument, IgmOp, IgmProgram, IgmTool, StockBounds } from '@kmxc
 import { evalIgmExpr, evaluateIgmProgram } from '@kmxcnc/cam-engine';
 import type { HeidenhainExpr, HeidenhainProgram } from './ast.js';
 import { parseHeidenhainToAst } from './parser.js';
-import { heidenhainAstToProgram } from './program-bridge.js';
+import { heidenhainAstToProgram } from './to-program.js';
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;

@@ -1,6 +1,5 @@
 import type { CompiledCamLayer } from './cam-to-program';
 import {
-  type ArcSegment,
   type CamWorkOriginPreset,
   type IgmDocument,
   type IgmLayer,

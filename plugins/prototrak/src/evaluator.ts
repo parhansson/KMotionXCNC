@@ -1,7 +1,7 @@
 import type { IgmDocument } from '@kmxcnc/igm';
 import { evaluateIgmProgram } from '@kmxcnc/cam-engine';
 import type { PrototrakProgram } from './ast.js';
-import { prototrakAstToProgram } from './program-bridge.js';
+import { prototrakAstToProgram } from './to-program.js';
 
 export interface PrototrakEvaluateResult {
   document: IgmDocument;

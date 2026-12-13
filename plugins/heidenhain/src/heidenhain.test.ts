@@ -692,4 +692,31 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     expect(approach.end.y).toBeCloseTo(firstArc.start.y, 3);
     expect(Math.hypot(firstArc.start.x, firstArc.start.y)).toBeCloseTo(40, 2);
   });
+
+  it('lowers static CC + CP IPA after a drilling cycle to clean G2/G3 without SQRT/ATAN scratch registers', () => {
+    const src = [
+      '0 BEGIN PGM POLAR_AFTER_CYCLE MM',
+      '1 TOOL DEF 1 L+0 R+2.5',
+      '2 TOOL CALL 1 Z S2500',
+      '3 CYCL DEF 1.0 PECKING',
+      '4 CYCL DEF 1.1 SET UP 2',
+      '5 CYCL DEF 1.2 DEPTH -16',
+      '6 CYCL DEF 1.3 PECKG 4',
+      '7 CYCL DEF 1.4 DWELL 0',
+      '8 CYCL DEF 1.5 F200',
+      '9 L X+26 Y-52 R0 FMAX M99',
+      '10 L X+35 Y+85 Z+20 R0 FMAX',
+      '11 L Z-12 R0 F200',
+      '12 CC X+42.5 Y+90',
+      '13 CP IPA-50 DR- R0 F300',
+      '14 L Z+20 R0 FMAX M30',
+      '15 END PGM POLAR_AFTER_CYCLE MM',
+    ].join('\n');
+
+    const res = heidenhainDialect.compileToRs274!(src, 'structured');
+    expect(res.gcode).not.toContain('SQRT[');
+    expect(res.gcode).not.toContain('ATAN[');
+    expect(res.gcode).not.toContain('#4901');
+    expect(res.gcode).toMatch(/G2\s+X33\.849\s+Y92\.531\s+I7\.5\s+J5/);
+  });
 });

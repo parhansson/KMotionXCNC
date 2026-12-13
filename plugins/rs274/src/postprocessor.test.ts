@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { applyRadiusCompensation, compileCamOperations } from '@kmxcnc/cam-engine';
 import { computeBounds, createEmptyDocument } from '@kmxcnc/igm';
-import { parseGcodeToIgm } from './gcode-to-igm';
-import { MillPostProcessor } from './mill-postprocessor';
+import { parseGcodeToIgm } from './evaluator';
+import { MillPostProcessor } from './postprocessor';
 
 describe('MillPostProcessor', () => {
   it('emits T<n> M6 tool changes on 2D CAD contour layers when toolNumber > 0', () => {

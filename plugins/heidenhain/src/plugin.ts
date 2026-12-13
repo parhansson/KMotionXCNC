@@ -1,35 +1,21 @@
-import type { IgmDocument, IgmStock } from '@kmxcnc/igm';
-import type { PostProcessorParams, RadiusCompStrategy } from '@kmxcnc/cam-engine';
-import type {
-  KmxPlugin,
-  PluginDialect,
-  PluginPostProcessor,
-} from '@kmxcnc/plugin-sdk';
+import type { IgmStock } from '@kmxcnc/igm';
+import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
+import type { KmxPlugin, PluginDialect } from '@kmxcnc/plugin-sdk';
 import { evaluateHeidenhainToIgm } from './evaluator.js';
 import { heidenhainLanguageExtension } from './language.js';
 import { parseHeidenhainToAst } from './parser.js';
-import { HeidenhainPostProcessor } from './postprocessor.js';
+import { heidenhainPostProcessor } from './postprocessor.js';
 import {
   compileProgramToRs274,
   type CompileProgramToRs274Mode,
 } from '@kmxcnc/plugin-rs274';
+import { heidenhainAstToProgram, lowerStaticPolarOps } from './to-program.js';
 import {
   HEIDENHAIN_KLARTEXT_CAPABILITIES,
   emitHeidenhainFromProgram,
-  heidenhainAstToProgram,
-  lowerStaticPolarOps,
-} from './program-bridge.js';
+} from './emitter.js';
 
-export class HeidenhainPluginPostProcessor
-  extends HeidenhainPostProcessor
-  implements PluginPostProcessor
-{
-  process(doc: IgmDocument, params?: Record<string, unknown>): string {
-    return this.generate(doc, params as PostProcessorParams | undefined);
-  }
-}
-
-export const heidenhainPostProcessor = new HeidenhainPluginPostProcessor();
+export { heidenhainPostProcessor };
 
 function applyBlkFormStock(
   source: string,

@@ -4,7 +4,6 @@ import {
   type ArcSegment,
   type IgmDocument,
   type IgmLayer,
-  type IgmSegment,
   type LineSegment,
   computeBounds,
 } from '@kmxcnc/igm';

@@ -10,7 +10,6 @@ import {
   CB_USER_M_CODE,
   axisNameToIndex,
   createZeroAxes8,
-  type Axes8,
   type AxisName,
   type ConnectionState,
   type ControlMessage,

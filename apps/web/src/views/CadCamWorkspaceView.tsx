@@ -52,7 +52,6 @@ import {
   type IgmProgram,
   type IgmProjectFile,
   type IgmSegment,
-  type IgmTool,
 } from '@kmxcnc/igm';
 import {
   addSegmentsToLayer,
@@ -104,7 +103,7 @@ import {
   type HistoryState,
 } from '@kmxcnc/cad-editor';
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
-import type { LaserLayerOverride, LaserMaterialPreset } from '@kmxcnc/plugin-laser';
+import type { LaserMaterialPreset } from '@kmxcnc/plugin-laser';
 import {
   LaserPostAssistant,
   loadLaserMaterials,
