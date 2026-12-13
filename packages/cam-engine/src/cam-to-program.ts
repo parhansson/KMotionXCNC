@@ -19,6 +19,7 @@ import {
  */
 export interface CompiledCamLayer extends IgmLayer {
   cutZ?: number;
+  clearanceZ?: number;
   passCount?: number;
   spindleSpeed?: number;
   coolant?: 'off' | 'flood' | 'mist';
@@ -438,7 +439,8 @@ export function compiledDocumentToProgram(
       layer.semanticCyclePositions &&
       layer.semanticCyclePositions.length > 0
     ) {
-      emitRetractToSafeZ();
+      const opClearanceZ = layer.clearanceZ ?? clearanceZ;
+      emitRetractToSafeZ(opClearanceZ);
       for (const pos of layer.semanticCyclePositions) {
         main.push({
           type: 'cycle',
@@ -447,7 +449,7 @@ export function compiledDocumentToProgram(
         });
         curX = pos.x;
         curY = pos.y;
-        curZ = clearanceZ;
+        curZ = opClearanceZ;
         hasXY = true;
         hasZ = true;
       }
@@ -462,7 +464,8 @@ export function compiledDocumentToProgram(
         layer.semanticCycle.kind === 'circ_pocket' ||
         layer.semanticCycle.kind === 'slot')
     ) {
-      emitRetractToSafeZ();
+      const opClearanceZ = layer.clearanceZ ?? clearanceZ;
+      emitRetractToSafeZ(opClearanceZ);
       main.push({
         type: 'cycle',
         cycle: layer.semanticCycle,

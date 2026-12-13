@@ -738,7 +738,10 @@ export function detectSemanticPocketCycle(
   const toolD = Math.max(0.1, opts.toolDiameter);
   const depth = Math.max(0.05, Math.abs(opts.depth));
   const surfaceZ = opts.surfaceZ ?? 0;
-  const retractZ = opts.retractZ ?? 5;
+  const rawClearance = opts.clearanceZ ?? Math.max(surfaceZ + 5, 5);
+  const defaultRetract =
+    rawClearance > surfaceZ + 0.5 ? Math.min(rawClearance, surfaceZ + 2) : surfaceZ + 2;
+  const retractZ = opts.retractZ ?? defaultRetract;
   const stepDown = Math.max(0.05, opts.stepDown ?? depth);
   const stepOverPct = Math.min(95, Math.max(10, opts.stepOverPct ?? 50));
   const feed = Math.max(1, opts.feed ?? 400);
@@ -1247,6 +1250,9 @@ function applyContourLayerOp(
       return {
         layer: {
           ...layer,
+          ...(contour.arcFormat && contour.arcFormat !== 'auto'
+            ? { arcFormat: contour.arcFormat }
+            : {}),
           segments: res3d.segments,
         },
         warnings,
@@ -2027,6 +2033,7 @@ export function compileCamOperations(
           name: opName,
           visible: true,
           ...opLayerMeta,
+          ...(op.pocket.clearanceZ !== undefined ? { clearanceZ: op.pocket.clearanceZ } : {}),
           ...(detectedCycle ? { semanticCycle: detectedCycle } : {}),
           segments: res.segments,
         });
@@ -2095,6 +2102,7 @@ export function compileCamOperations(
           name: opName,
           visible: true,
           ...opLayerMeta,
+          ...(drillParams.clearanceZ !== undefined ? { clearanceZ: drillParams.clearanceZ } : {}),
           ...(res.holes.length > 0
             ? {
                 semanticCycle: drillSemanticCycle,
