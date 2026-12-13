@@ -166,7 +166,7 @@ export const GeneratorsView: React.FC<GeneratorsViewProps> = ({
           laserOnCode,
           laserOffCode,
         })
-      : selectedPost.generate(opt, { feedRate, safeZ: 5, cutZ });
+      : selectedPost.generate(opt, { feedRate, clearanceZ: 5, cutZ });
     const ext = selectedPost.fileExtension ?? '.ngc';
     const baseName = (generated.suggestedFilename ?? `${activeGen.id}.svg`).replace(/\.svg$/i, '');
     onLoadGcode(`${baseName}${ext}`, output);

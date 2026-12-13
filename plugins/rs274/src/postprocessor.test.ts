@@ -44,7 +44,7 @@ describe('MillPostProcessor', () => {
     doc.bounds = computeBounds(doc);
 
     const pp = new MillPostProcessor();
-    const gcode = pp.generate(doc, { feedRate: 600, cutZ: -2, safeZ: 5 });
+    const gcode = pp.generate(doc, { feedRate: 600, cutZ: -2, clearanceZ: 5 });
 
     expect(gcode).toContain('T2 M6');
     expect(gcode).toContain('T5 M6');
@@ -71,7 +71,7 @@ describe('MillPostProcessor', () => {
     doc.bounds = computeBounds(doc);
 
     const pp = new MillPostProcessor();
-    const gcode = pp.generate(doc, { feedRate: 600, cutZ: -1, safeZ: 5 });
+    const gcode = pp.generate(doc, { feedRate: 600, cutZ: -1, clearanceZ: 5 });
     expect(gcode).not.toContain('M6');
   });
 
@@ -150,14 +150,14 @@ describe('MillPostProcessor', () => {
     expect(processed.executable).toBe(true);
 
     const pp = new MillPostProcessor();
-    // Omit cutZ/safeZ just like CadCamWorkspaceView does when preserveExecutableZ is active for pocket layers
+    // Omit cutZ/clearanceZ just like CadCamWorkspaceView does when preserveExecutableZ is active for pocket layers
     const gcode = pp.generate(processed, { feedRate: 600 });
 
     // Pocket layer preserves its multi-step Z depths (-2, -4)
     expect(gcode).toContain('Z-2');
     expect(gcode).toContain('Z-4');
 
-    // Both 2D contour holes must have rapid approach at safeZ + plunge at cutZ before their G3 circle
+    // Both 2D contour holes must have rapid approach at clearanceZ + plunge at cutZ before their G3 circle
     expect(gcode).toContain('G0 X13 Y15');
     expect(gcode).toContain('G1 Z-1');
     expect(gcode).toContain('G3 X13 Y15 I-3 J0');
@@ -204,7 +204,7 @@ describe('MillPostProcessor', () => {
     ]);
 
     const pp = new MillPostProcessor();
-    const gcode = pp.generate(processed, { feedRate: 600, cutZ: -2, safeZ: 5 });
+    const gcode = pp.generate(processed, { feedRate: 600, cutZ: -2, clearanceZ: 5 });
     expect(gcode).toContain('T2 M6');
     expect(gcode).toContain('G41 D2');
     expect(gcode).toContain('G40');
@@ -255,13 +255,13 @@ describe('MillPostProcessor', () => {
           contour: { cutZ: -6, passCount: 2, feed: 400 },
         },
       ],
-      { safeZ: 8 },
+      { clearanceZ: 8 },
     );
 
     const pp = new MillPostProcessor();
     const gcode = pp.generate(processed, {
       feedRate: 600,
-      safeZ: 8,
+      clearanceZ: 8,
       cutZ: -1,
       passCount: 1,
       preserveExecutableZ: true,
@@ -315,7 +315,7 @@ describe('MillPostProcessor', () => {
           },
         },
       ],
-      { safeZ: 6, feedRate: 500, plungeFeedRate: 120 },
+      { clearanceZ: 6, feedRate: 500, plungeFeedRate: 120 },
     );
     expect(warnings).toHaveLength(0);
 
@@ -323,7 +323,7 @@ describe('MillPostProcessor', () => {
     const gcode = pp.generate(processed, {
       feedRate: 500,
       plungeFeedRate: 120,
-      safeZ: 6,
+      clearanceZ: 6,
       preserveExecutableZ: true,
     });
 
@@ -387,11 +387,11 @@ describe('MillPostProcessor', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 100 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 100 },
     );
 
     const pp = new MillPostProcessor();
-    const gcode = pp.generate(processed, { feedRate: 400, safeZ: 5, preserveExecutableZ: true });
+    const gcode = pp.generate(processed, { feedRate: 400, clearanceZ: 5, preserveExecutableZ: true });
     expect(gcode).toContain('G0 Z25');
     expect(gcode).toContain('G0 X80 Y50');
     expect(gcode).toContain('G1 Z10 F300');
@@ -431,11 +431,11 @@ describe('MillPostProcessor', () => {
         { id: 'op-small', name: 'Small Ø2', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'small' }, contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 2, cutZ: -2 } },
         { id: 'op-large', name: 'Large Ø10', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'large' }, contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 10, cutZ: -2 } },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const pp = new MillPostProcessor();
-    const gcode = pp.generate(compiled, { feedRate: 400, plungeFeedRate: 120, safeZ: 5, preserveExecutableZ: true });
+    const gcode = pp.generate(compiled, { feedRate: 400, plungeFeedRate: 120, clearanceZ: 5, preserveExecutableZ: true });
     expect(gcode).toContain('T1 M6');
     expect(gcode).toContain('G41 D1');
     expect(gcode).toContain('T2 M6');
@@ -451,7 +451,7 @@ describe('MillPostProcessor', () => {
     expect(Math.max(...largeSegs.flatMap((s) => [s.start.x, s.end.x]))).toBeCloseTo(85, 2);
   });
 
-  it('travels horizontally at Safe Transfer Z before dropping to safeZ when approaching a 2D contour', () => {
+  it('travels horizontally at Safe Transfer Z before dropping to clearanceZ when approaching a 2D contour', () => {
     const doc = createEmptyDocument(false);
     doc.layers.push(
       {
@@ -480,11 +480,11 @@ describe('MillPostProcessor', () => {
         { id: 'op-transfer', name: 'Safe Transfer', enabled: true, kind: 'move', target: { type: 'segments', segmentIds: [] }, move: { waypoints: [{ z: 40, rapid: true }] } },
         { id: 'op-right', name: 'Right', enabled: true, kind: 'contour', target: { type: 'layer', layerId: 'right' }, contour: { cutSide: 'on' } },
       ],
-      { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const pp = new MillPostProcessor();
-    const gcode = pp.generate(compiled, { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120, preserveExecutableZ: true });
+    const gcode = pp.generate(compiled, { clearanceZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120, preserveExecutableZ: true });
     const lines = gcode.split('\n');
     const idxLift = lines.findIndex((l) => l.includes('G0 Z40'));
     const idxTravel = lines.findIndex((l, i) => i > idxLift && l.includes('G0 X100 Y50'));
@@ -540,11 +540,11 @@ describe('MillPostProcessor', () => {
           contour: { cutSide: 'on', cutZ: -2 },
         },
       ],
-      { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const pp = new MillPostProcessor();
-    const gcode = pp.generate(compiled, { safeZ: 5, cutZ: -2, feedRate: 400, preserveExecutableZ: true });
+    const gcode = pp.generate(compiled, { clearanceZ: 5, cutZ: -2, feedRate: 400, preserveExecutableZ: true });
     expect(gcode).toContain('S8000 M3');
     expect(gcode).toContain('M8');
     expect(gcode).toContain('S16000');
@@ -572,7 +572,7 @@ describe('MillPostProcessor', () => {
 
     const pp = new MillPostProcessor();
     const gcode = pp.generate(doc, {
-      safeZ: 5,
+      clearanceZ: 5,
       cutZ: -2,
       feedRate: 400,
       custom: { arcFormat: 'r' },
@@ -657,11 +657,11 @@ describe('MillPostProcessor', () => {
           contour: { cutSide: 'on', cutZ: -2, arcFormat: 'r' },
         },
       ],
-      { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const pp = new MillPostProcessor();
-    const gcode = pp.generate(compiled, { safeZ: 5, feedRate: 400, preserveExecutableZ: true });
+    const gcode = pp.generate(compiled, { clearanceZ: 5, feedRate: 400, preserveExecutableZ: true });
     expect(gcode).toContain('G3 X0 Y10 I-10 J0');
     expect(gcode).toContain('G3 X40 Y10 R10');
   });

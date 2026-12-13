@@ -91,12 +91,12 @@ describe('HeidenhainPostProcessor', () => {
     ]);
   });
 
-  it('posts CAD/SVG geometry IGM with multipass, safeZ, cutZ, lines & arcs and round-trips through parser+evaluator', () => {
+  it('posts CAD/SVG geometry IGM with multipass, clearanceZ, cutZ, lines & arcs and round-trips through parser+evaluator', () => {
     const doc = makeCadGeometryDoc();
     const pp = new HeidenhainPostProcessor();
     const result = pp.generateResult(doc, {
       feedRate: 500,
-      safeZ: 5,
+      clearanceZ: 5,
       cutZ: -4,
       passCount: 2,
       spindleSpeed: 8000,
@@ -414,7 +414,7 @@ describe('HeidenhainPostProcessor', () => {
     doc.bounds = computeBounds(doc);
 
     const pp = new HeidenhainPostProcessor();
-    const code = pp.generate(doc, { feedRate: 600, cutZ: -2, safeZ: 5 });
+    const code = pp.generate(doc, { feedRate: 600, cutZ: -2, clearanceZ: 5 });
     expect(code).toContain('TOOL CALL 3 Z');
     expect(code).toContain('F500');
   });
@@ -560,7 +560,7 @@ describe('HeidenhainPostProcessor', () => {
     ]);
 
     const pp = new HeidenhainPostProcessor();
-    const code = pp.generate(processed, { feedRate: 500, cutZ: -2, safeZ: 5 });
+    const code = pp.generate(processed, { feedRate: 500, cutZ: -2, clearanceZ: 5 });
     expect(code).toContain('TOOL CALL 1 Z');
     expect(code).toContain(' RL F500');
     expect(code).toContain('R0 FMAX');
@@ -601,7 +601,7 @@ describe('HeidenhainPostProcessor', () => {
     doc.bounds = computeBounds(doc);
 
     const pp = new HeidenhainPostProcessor();
-    const nativeCode = pp.generate(doc, { feedRate: 500, cutZ: -2, safeZ: 5 });
+    const nativeCode = pp.generate(doc, { feedRate: 500, cutZ: -2, clearanceZ: 5 });
     expect(nativeCode).toContain('L X+50 Y+0 R0');
     expect(nativeCode).toContain('RND R5');
     expect(nativeCode).toContain('L X+50 Y+40 R0');
@@ -618,7 +618,7 @@ describe('HeidenhainPostProcessor', () => {
     const loweredCode = pp.generate(doc, {
       feedRate: 500,
       cutZ: -2,
-      safeZ: 5,
+      clearanceZ: 5,
       custom: { nativeCorners: false },
     });
     expect(loweredCode).not.toContain('RND ');
@@ -632,7 +632,7 @@ describe('HeidenhainPostProcessor', () => {
     const code = pp.generate(doc, {
       feedRate: 500,
       cutZ: -2,
-      safeZ: 5,
+      clearanceZ: 5,
       custom: { mirrorX: true, mirrorY: false },
     });
     expect(code).toContain('CYCL DEF 8.0 MIRRORING');
@@ -692,7 +692,7 @@ describe('HeidenhainPostProcessor', () => {
           },
         },
       ],
-      { safeZ: 8, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 8, feedRate: 400, plungeFeedRate: 120 },
     );
     expect(warnings).toHaveLength(0);
 
@@ -700,7 +700,7 @@ describe('HeidenhainPostProcessor', () => {
     const res = pp.generateResult(processed, {
       feedRate: 400,
       plungeFeedRate: 120,
-      safeZ: 8,
+      clearanceZ: 8,
       preserveExecutableZ: true,
       custom: { controllerFlavour: 'tnc155', nativeCorners: true },
     });
@@ -771,13 +771,13 @@ describe('HeidenhainPostProcessor', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 100 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 100 },
     );
 
     const pp = new HeidenhainPostProcessor();
     const res = pp.generateResult(processed, {
       feedRate: 400,
-      safeZ: 5,
+      clearanceZ: 5,
       preserveExecutableZ: true,
       custom: { controllerFlavour: 'tnc155' },
     });
@@ -835,7 +835,7 @@ describe('HeidenhainPostProcessor', () => {
           contour: { cutSide: 'outside', compMode: 'controller', toolDiameter: 10, cutZ: -2 },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
     expect(warnings).toHaveLength(0);
 
@@ -843,7 +843,7 @@ describe('HeidenhainPostProcessor', () => {
     const res = pp.generateResult(compiled, {
       feedRate: 400,
       plungeFeedRate: 120,
-      safeZ: 5,
+      clearanceZ: 5,
       preserveExecutableZ: true,
       custom: { controllerFlavour: 'tnc155' },
     });
@@ -917,13 +917,13 @@ describe('HeidenhainPostProcessor', () => {
           pocket: { toolDiameter: 6, depth: 4, stepDown: 2, retractZ: 5 },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const pp = new HeidenhainPostProcessor();
     const res = pp.generateResult(compiled, {
       feedRate: 400,
-      safeZ: 5,
+      clearanceZ: 5,
       preserveExecutableZ: true,
       custom: { controllerFlavour: 'tnc155' },
     });
@@ -977,7 +977,7 @@ describe('HeidenhainPostProcessor', () => {
     const pp = new HeidenhainPostProcessor();
     const out = pp.generateResult(compiled.document, {
       feedRate: extracted.jobDefaults.feedRate,
-      safeZ: extracted.jobDefaults.safeZ,
+      clearanceZ: extracted.jobDefaults.clearanceZ,
       preserveExecutableZ: true,
       custom: { controllerFlavour: 'tnc155', nativeCorners: true },
     });
@@ -1033,14 +1033,14 @@ describe('HeidenhainPostProcessor', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const pp = new HeidenhainPostProcessor();
 
     // TNC 155: single CYCL DEF 1.0 PECKING followed by two M99 hole calls
     const tnc155 = pp.generateResult(compiled.document, {
-      safeZ: 5,
+      clearanceZ: 5,
       custom: { controllerFlavour: 'tnc155' },
     });
     expect(tnc155.code).toContain('CYCL DEF 1.0 PECKING');
@@ -1055,7 +1055,7 @@ describe('HeidenhainPostProcessor', () => {
 
     // TNC 640: single CYCL DEF 200 DRILLING followed by two M99 hole calls
     const tnc640 = pp.generateResult(compiled.document, {
-      safeZ: 5,
+      clearanceZ: 5,
       custom: { controllerFlavour: 'tnc640' },
     });
     expect(tnc640.code).toContain('CYCL DEF 200 DRILLING ~');
@@ -1150,12 +1150,12 @@ describe('HeidenhainPostProcessor', () => {
           contour: { cutSide: 'on', cutZ: -4, arcFormat: 'cartesian' },
         },
       ],
-      { safeZ: 5, cutZ: -4, feedRate: 300, plungeFeedRate: 120 },
+      { clearanceZ: 5, cutZ: -4, feedRate: 300, plungeFeedRate: 120 },
     );
 
     const pp = new HeidenhainPostProcessor();
     const out = pp.generateResult(compiled.document, {
-      safeZ: 5,
+      clearanceZ: 5,
       custom: { controllerFlavour: 'tnc155' },
     });
     expect(out.code).toContain('CC X+26 Y-10');

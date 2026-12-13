@@ -297,7 +297,7 @@ describe('post-sdk walkIgmDocument & IgmPostWalker', () => {
 
     walkIgmDocument(
       doc,
-      { safeZ: 5, materialThickness: 4, passCount: 2, supportArcs: false },
+      { clearanceZ: 5, materialThickness: 4, passCount: 2, supportArcs: false },
       {
         onPassStart: (e) => kinds.push(`pass:${e.passZ}`),
         onRapid: (e) => kinds.push(`rapid:${e.syntheticKind ?? 'raw'}`),

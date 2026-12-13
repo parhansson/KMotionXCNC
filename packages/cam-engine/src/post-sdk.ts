@@ -56,7 +56,7 @@ export interface PostProcessorParams {
   /** Plunge feed rate in mm/min (defaults to feedRate). */
   plungeFeedRate?: number;
   /** Safe retract Z height in mm (default: 5). */
-  safeZ?: number;
+  clearanceZ?: number;
   /** Target cut Z depth in mm (default: -1). */
   cutZ?: number;
   /** Total material thickness in mm for multipass (positive number, optional). */
@@ -77,7 +77,7 @@ export interface PostProcessorParams {
   spindleSpeed?: number;
   /**
    * Explicitly preserve 3D Z levels on executable layers (e.g. 2.5D pockets or imported G-code)
-   * while still allowing `safeZ`/`cutZ`/`passCount` to apply to any un-lowered 2D geometry layers.
+   * while still allowing `clearanceZ`/`cutZ`/`passCount` to apply to any un-lowered 2D geometry layers.
    */
   preserveExecutableZ?: boolean;
   /** Arbitrary plugin-specific parameters (e.g., laser power/PPI). */
@@ -506,7 +506,7 @@ export interface WalkContext {
   readonly mode: WalkMode;
   readonly preserveExecutable: boolean;
   readonly supportArcs: boolean;
-  readonly safeZ: number;
+  readonly clearanceZ: number;
   readonly feedRate: number;
   readonly plungeFeedRate: number;
   readonly passDepths: readonly number[];
@@ -541,7 +541,7 @@ export interface WalkMoveEvent {
   readonly segment?: IgmSegment;
   readonly layer?: IgmLayer;
   readonly sourceLine?: number;
-  /** True for synthesized moves in geometry mode (safeZ retract, rapid approach, plunge). */
+  /** True for synthesized moves in geometry mode (clearanceZ retract, rapid approach, plunge). */
   readonly synthetic: boolean;
   /** Kind of synthesized move when `synthetic === true`. */
   readonly syntheticKind?: SyntheticMoveKind;
@@ -576,7 +576,7 @@ export interface IgmPostHooks {
 export interface WalkOptions {
   /** Override auto-detected walk mode (`executable` vs `geometry`). */
   mode?: WalkMode;
-  /** Emit synthetic safeZ retracts and Z plunges in geometry mode (default: true). Set false for 2D laser/plasma. */
+  /** Emit synthetic clearanceZ retracts and Z plunges in geometry mode (default: true). Set false for 2D laser/plasma. */
   emitZPlunge?: boolean;
   /** XY distance tolerance in mm for treating consecutive segments as connected in geometry mode (default: 1e-3). */
   connectedTolerance?: number;
@@ -598,7 +598,7 @@ export function walkIgmDocument(
       : isPreserveExecutable(doc, params);
   const mode: WalkMode = preserveExecutable ? 'executable' : 'geometry';
   const supportArcs = options.supportArcs ?? params.supportArcs ?? true;
-  const safeZ = params.safeZ ?? 5;
+  const clearanceZ = params.clearanceZ ?? 5;
   const feedRate = params.feedRate ?? 600;
   const plungeFeedRate = params.plungeFeedRate ?? feedRate;
   const emitZPlunge = options.emitZPlunge ?? true;
@@ -623,7 +623,7 @@ export function walkIgmDocument(
     mode,
     preserveExecutable,
     supportArcs,
-    safeZ,
+    clearanceZ,
     feedRate,
     plungeFeedRate,
     passDepths,
@@ -671,7 +671,7 @@ export function walkIgmDocument(
           hooks.onRapid?.(
             {
               from: { x: state.curX, y: state.curY, z: passZ },
-              to: { x: state.curX, y: state.curY, z: safeZ },
+              to: { x: state.curX, y: state.curY, z: clearanceZ },
               layer,
               synthetic: true,
               syntheticKind: 'retract',
@@ -703,7 +703,7 @@ export function walkIgmDocument(
           hooks.onRapid?.(
             {
               from: { x: state.curX, y: state.curY, z: passZ },
-              to: { x: state.curX, y: state.curY, z: safeZ },
+              to: { x: state.curX, y: state.curY, z: clearanceZ },
               layer,
               synthetic: true,
               syntheticKind: 'retract',
@@ -714,9 +714,9 @@ export function walkIgmDocument(
         const approachFrom: Vec8 = {
           x: Number.isNaN(state.curX) ? 0 : state.curX,
           y: Number.isNaN(state.curY) ? 0 : state.curY,
-          z: emitZPlunge ? (state.curZ ?? safeZ) : passZ,
+          z: emitZPlunge ? (state.curZ ?? clearanceZ) : passZ,
         };
-        if (emitZPlunge && state.curZ !== undefined && state.curZ > safeZ + 1e-6) {
+        if (emitZPlunge && state.curZ !== undefined && state.curZ > clearanceZ + 1e-6) {
           const travelZ = state.curZ;
           if (
             Number.isNaN(state.curX) ||
@@ -739,7 +739,7 @@ export function walkIgmDocument(
           hooks.onRapid?.(
             {
               from: { x: seg.start.x, y: seg.start.y, z: travelZ },
-              to: { x: seg.start.x, y: seg.start.y, z: safeZ },
+              to: { x: seg.start.x, y: seg.start.y, z: clearanceZ },
               segment: seg,
               layer,
               sourceLine,
@@ -748,12 +748,12 @@ export function walkIgmDocument(
             },
             ctx,
           );
-          state.curZ = safeZ;
+          state.curZ = clearanceZ;
         } else {
           const approachTo: Vec8 = {
             x: seg.start.x,
             y: seg.start.y,
-            z: emitZPlunge ? safeZ : passZ,
+            z: emitZPlunge ? clearanceZ : passZ,
           };
           hooks.onRapid?.(
             {
@@ -771,7 +771,7 @@ export function walkIgmDocument(
         if (emitZPlunge) {
           hooks.onLinear?.(
             {
-              from: { x: seg.start.x, y: seg.start.y, z: safeZ },
+              from: { x: seg.start.x, y: seg.start.y, z: clearanceZ },
               to: { x: seg.start.x, y: seg.start.y, z: passZ },
               feedRate: plungeFeedRate,
               segment: seg,
@@ -884,18 +884,18 @@ export function walkIgmDocument(
         layer.segments.length > 0 && layer.segments.every((s) => s.kind === 'geometry');
 
       if (isGeometryOnlyLayer) {
-        if (emitZPlunge && lastPos && lastPos.z < safeZ - 1e-6) {
+        if (emitZPlunge && lastPos && lastPos.z < clearanceZ - 1e-6) {
           hooks.onRapid?.(
             {
               from: { x: lastPos.x, y: lastPos.y, z: lastPos.z },
-              to: { x: lastPos.x, y: lastPos.y, z: safeZ },
+              to: { x: lastPos.x, y: lastPos.y, z: clearanceZ },
               layer,
               synthetic: true,
               syntheticKind: 'retract',
             },
             ctx,
           );
-          lastPos = { x: lastPos.x, y: lastPos.y, z: safeZ };
+          lastPos = { x: lastPos.x, y: lastPos.y, z: clearanceZ };
         }
 
         const layerPassDepths = resolveLayerPassDepths(layer);
@@ -903,7 +903,7 @@ export function walkIgmDocument(
           const state = {
             curX: lastPos ? lastPos.x : Number.NaN,
             curY: lastPos ? lastPos.y : Number.NaN,
-            curZ: lastPos ? lastPos.z : safeZ,
+            curZ: lastPos ? lastPos.z : clearanceZ,
             isDown: false,
           };
           walkGeometryLayerPass(layer, passZ, state);
@@ -911,7 +911,7 @@ export function walkIgmDocument(
             hooks.onRapid?.(
               {
                 from: { x: state.curX, y: state.curY, z: passZ },
-                to: { x: state.curX, y: state.curY, z: safeZ },
+                to: { x: state.curX, y: state.curY, z: clearanceZ },
                 layer,
                 synthetic: true,
                 syntheticKind: 'final-retract',
@@ -921,7 +921,7 @@ export function walkIgmDocument(
             state.isDown = false;
           }
           if (!Number.isNaN(state.curX) && !Number.isNaN(state.curY)) {
-            lastPos = { x: state.curX, y: state.curY, z: emitZPlunge ? safeZ : passZ };
+            lastPos = { x: state.curX, y: state.curY, z: emitZPlunge ? clearanceZ : passZ };
           }
         }
       } else {
@@ -1006,12 +1006,12 @@ export function walkIgmDocument(
 
     hooks.onPassEnd?.(passEvent, ctx);
   } else {
-    // CAD / CAM geometry mode with safeZ, plunge, and multipass Z
+    // CAD / CAM geometry mode with clearanceZ, plunge, and multipass Z
     if (emitZPlunge) {
       hooks.onRapid?.(
         {
-          from: { x: 0, y: 0, z: safeZ },
-          to: { x: 0, y: 0, z: safeZ },
+          from: { x: 0, y: 0, z: clearanceZ },
+          to: { x: 0, y: 0, z: clearanceZ },
           synthetic: true,
           syntheticKind: 'retract',
         },
@@ -1050,7 +1050,7 @@ export function walkIgmDocument(
             hooks.onRapid?.(
               {
                 from: { x: state.curX, y: state.curY, z: passZ },
-                to: { x: state.curX, y: state.curY, z: safeZ },
+                to: { x: state.curX, y: state.curY, z: clearanceZ },
                 layer,
                 synthetic: true,
                 syntheticKind: 'final-retract',
@@ -1091,7 +1091,7 @@ export function walkIgmDocument(
           hooks.onRapid?.(
             {
               from: { x: state.curX, y: state.curY, z: passZ },
-              to: { x: state.curX, y: state.curY, z: safeZ },
+              to: { x: state.curX, y: state.curY, z: clearanceZ },
               synthetic: true,
               syntheticKind: 'final-retract',
             },

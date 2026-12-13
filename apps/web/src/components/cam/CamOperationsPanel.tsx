@@ -44,7 +44,7 @@ export interface CamOperationsPanelProps {
   toolTable: readonly IgmTool[];
   millPresets: readonly MillCuttingPreset[];
   jobDefaults: {
-    safeZ: number;
+    clearanceZ: number;
     cutZ: number;
     passCount: number;
     feedRate: number;
@@ -403,7 +403,6 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                               toolDiameter: defaultToolDia,
                               toolNumber: toolTable[0]?.number,
                               depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
-                              retractZ: jobDefaults.safeZ,
                               cycle: 'peck',
                               peckDepth: 2,
                               plungeFeed: jobDefaults.plungeFeedRate,
@@ -411,7 +410,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                           }
                         : {}),
                       ...(nextKind === 'move' && !cur.move
-                        ? { move: { waypoints: [{ z: Math.max(jobDefaults.safeZ, 15), rapid: true }] } }
+                        ? { move: { waypoints: [{ z: Math.max(jobDefaults.clearanceZ, 15), rapid: true }] } }
                         : {}),
                     }));
                   }}
@@ -903,11 +902,29 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 </label>
 
                 <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder={`Default (${jobDefaults.clearanceZ})`}
+                    value={c.clearanceZ ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, clearanceZ: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
                   <input
                     type="number"
                     step="any"
-                    placeholder={String((c.topZ ?? 0) + 2)}
+                    placeholder={`Auto (${(c.topZ ?? 0) + 2})`}
                     value={c.retractZ ?? ''}
                     onChange={(e) => {
                       const v = e.target.value === '' ? undefined : Number(e.target.value);
@@ -1401,6 +1418,42 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 </label>
 
                 <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder={`Default (${jobDefaults.clearanceZ})`}
+                    value={p.clearanceZ ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, clearanceZ: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder={`Auto (${(p.surfaceZ ?? 0) + 2})`}
+                    value={p.retractZ ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, retractZ: v },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Step Down (mm)</span>
                   <input
                     type="number"
@@ -1508,7 +1561,6 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 toolDiameter: defaultToolDia,
                 toolNumber: toolTable[0]?.number,
                 depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
-                retractZ: jobDefaults.safeZ,
                 cycle: 'peck' as const,
                 peckDepth: 2,
                 plungeFeed: jobDefaults.plungeFeedRate,
@@ -1622,17 +1674,36 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
+                      <input
+                        type="number"
+                        step="any"
+                        placeholder={`Default (${jobDefaults.clearanceZ})`}
+                        value={d.clearanceZ ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value === '' ? undefined : Number(e.target.value);
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, clearanceZ: v },
+                          }));
+                        }}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
                       <input
                         type="number"
-                        step={1}
-                        value={d.retractZ ?? jobDefaults.safeZ}
-                        onChange={(e) =>
+                        step="any"
+                        placeholder={`Auto (${(d.surfaceZ ?? 0) + 2})`}
+                        value={d.retractZ ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value === '' ? undefined : Number(e.target.value);
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
-                            drill: { ...d, retractZ: Number(e.target.value) || 0 },
-                          }))
-                        }
+                            drill: { ...d, retractZ: v },
+                          }));
+                        }}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                       />
                     </label>

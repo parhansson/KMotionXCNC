@@ -76,7 +76,7 @@ describe('headless CAM pipeline & operation helpers', () => {
       ],
     });
 
-    const defaults = { safeZ: 5, cutZ: -1, feedRate: 500, plungeFeedRate: 120 };
+    const defaults = { clearanceZ: 5, cutZ: -1, feedRate: 500, plungeFeedRate: 120 };
     const pocketDefaults = {
       toolDiameter: 6,
       strategy: 'offset' as const,
@@ -149,7 +149,7 @@ describe('headless CAM pipeline & operation helpers', () => {
         },
       ],
       jobDefaults: {
-        safeZ: 5,
+        clearanceZ: 5,
         cutZ: -2,
         passCount: 1,
         feedRate: 400,
@@ -177,7 +177,7 @@ describe('headless CAM pipeline & operation helpers', () => {
     });
 
     const mockPost = { id: 'mill', dialect: 'rs274', generate: () => 'G21\nM2' };
-    const defaults = { safeZ: 5, cutZ: -1, passCount: 1, feedRate: 400, plungeFeedRate: 120, spindleSpeed: 0 };
+    const defaults = { clearanceZ: 5, cutZ: -1, passCount: 1, feedRate: 400, plungeFeedRate: 120, spindleSpeed: 0 };
 
     const centerRes = evaluateCamPipeline({
       workingIgm: doc,
@@ -262,7 +262,7 @@ describe('headless CAM pipeline & operation helpers', () => {
       postProcessor: laserLikePost,
       postParams: { ppiMcode: 'M100 P1000 Q100' },
       jobDefaults: {
-        safeZ: 10,
+        clearanceZ: 10,
         cutZ: -2,
         passCount: 2,
         feedRate: 500,
@@ -278,7 +278,7 @@ describe('headless CAM pipeline & operation helpers', () => {
     expect(capturedParams?.layerOverrides).toEqual({
       engrave: { presetName: 'Wood', ppiMcode: 'M100 P400 Q40', feedRate: 800, passes: 1 },
     });
-    expect(capturedParams?.safeZ).toBeUndefined();
+    expect(capturedParams?.clearanceZ).toBeUndefined();
     expect(capturedParams?.cutZ).toBeUndefined();
     expect(capturedParams?.spindleSpeed).toBeUndefined();
   });
@@ -337,7 +337,7 @@ describe('headless CAM pipeline & operation helpers', () => {
       workingIgm: doc,
       operations: ops,
       jobDefaults: {
-        safeZ: 5,
+        clearanceZ: 5,
         cutZ: -2,
         passCount: 1,
         feedRate: 500,

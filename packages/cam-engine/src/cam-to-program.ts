@@ -93,7 +93,7 @@ export function compiledDocumentToProgram(
   jobDefaults: CamJobDefaults = {},
   options: CompileCamToProgramOptions = {},
 ): IgmProgram {
-  const safeZ = jobDefaults.safeZ ?? 5;
+  const clearanceZ = jobDefaults.clearanceZ ?? 5;
   const defaultCutZ = jobDefaults.cutZ ?? -1;
   const defaultPassCount = Math.max(1, Math.floor(jobDefaults.passCount ?? 1));
   const defaultFeed = jobDefaults.feedRate ?? 400;
@@ -121,7 +121,7 @@ export function compiledDocumentToProgram(
 
   let curX = 0;
   let curY = 0;
-  let curZ = safeZ;
+  let curZ = clearanceZ;
   let hasXY = false;
   let hasZ = false;
   let activeTool: number | undefined;
@@ -130,7 +130,7 @@ export function compiledDocumentToProgram(
   let activeCoolant: 'off' | 'flood' | 'mist' = 'off';
   let activeComp: RadiusCompMode = 'none';
 
-  const emitRetractToSafeZ = (targetSafeZ = safeZ) => {
+  const emitRetractToSafeZ = (targetSafeZ = clearanceZ) => {
     if (!hasZ || curZ < targetSafeZ - POS_EPS) {
       if (activeComp !== 'none') {
         main.push({ type: 'radius_comp', mode: 'none' });
@@ -255,13 +255,13 @@ export function compiledDocumentToProgram(
       curX = sx;
       curY = sy;
       hasXY = true;
-      // If we travelled above safeZ (e.g. after a Safe Transfer Move at Z=40), rapid down to safeZ first
-      if (curZ > safeZ + POS_EPS && sz < safeZ - POS_EPS) {
+      // If we travelled above clearanceZ (e.g. after a Safe Transfer Move at Z=40), rapid down to clearanceZ first
+      if (curZ > clearanceZ + POS_EPS && sz < clearanceZ - POS_EPS) {
         main.push({
           type: 'rapid',
-          axes: { z: axisAbs(safeZ) },
+          axes: { z: axisAbs(clearanceZ) },
         });
-        curZ = safeZ;
+        curZ = clearanceZ;
         hasZ = true;
       }
       if (!near(sz, curZ)) {
@@ -447,7 +447,7 @@ export function compiledDocumentToProgram(
         });
         curX = pos.x;
         curY = pos.y;
-        curZ = safeZ;
+        curZ = clearanceZ;
         hasXY = true;
         hasZ = true;
       }
@@ -558,7 +558,7 @@ export function resolvePostJobDefaults(params: PostProcessorParams = {}): CamJob
         ? -Math.abs(params.materialThickness)
         : undefined;
   return {
-    safeZ: params.safeZ,
+    clearanceZ: params.clearanceZ,
     cutZ,
     passCount,
     feedRate: params.feedRate,

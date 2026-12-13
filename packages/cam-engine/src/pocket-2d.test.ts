@@ -504,7 +504,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           contour: { cutSide: 'right', compMode: 'controller', toolDiameter: 6, cutZ: -3 },
         },
       ],
-      { safeZ: 5, feedRate: 500, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 500, plungeFeedRate: 120 },
     );
     expect(rightCtrl.warnings).toHaveLength(0);
     const ctrlSegs = rightCtrl.document.layers[0]!.segments;
@@ -559,7 +559,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 10, feedRate: 400, plungeFeedRate: 100 },
+      { clearanceZ: 10, feedRate: 400, plungeFeedRate: 100 },
     );
     expect(zRes.warnings).toHaveLength(0);
     const segs = zRes.document.layers[0]!.segments;
@@ -599,7 +599,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 100 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 100 },
     );
     expect(arcRes.warnings.some((w) => w.includes('exceed tool radius'))).toBe(true);
     const arcSegs = arcRes.document.layers[0]!.segments;
@@ -669,7 +669,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
     expect(boxRes.warnings).toHaveLength(0);
     const boxPrev = boxRes.previewsByOpId['op-box']?.[0]!;
@@ -752,7 +752,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           move: { waypoints: [] },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
 
     expect(res.document.executable).toBe(true);
@@ -807,7 +807,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 10, feedRate: 600, plungeFeedRate: 120 },
+      { clearanceZ: 10, feedRate: 600, plungeFeedRate: 120 },
     );
 
     expect(outsideRes.warnings).toHaveLength(0);
@@ -898,7 +898,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 10, feedRate: 600, plungeFeedRate: 120 },
+      { clearanceZ: 10, feedRate: 600, plungeFeedRate: 120 },
     );
 
     expect(res.warnings).toHaveLength(0);
@@ -1083,7 +1083,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const pocketSegs = resPocket.document.layers[2]!.segments;
@@ -1129,7 +1129,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           contour: { topZ: 0, cutZ: -2, clearanceZ: 5 },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const rightSegs = resContour.document.layers[2]!.segments;
@@ -1188,7 +1188,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 100 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 100 },
     );
 
     expect(res.warnings).toHaveLength(0);
@@ -1232,7 +1232,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
 
     const segs = res.document.layers[0]!.segments;
@@ -1291,7 +1291,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
     const cutXs = finRes.document.layers[0]!.segments
       .filter((s) => s.kind === 'cut' && Math.abs(s.end.z - -4) < 1e-3)
@@ -1356,7 +1356,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
     expect(compiled.warnings).toHaveLength(0);
     const drillCuts = compiled.document.layers[0]!.segments.filter((s) => s.kind === 'cut');
@@ -1436,7 +1436,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           },
         },
       ],
-      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+      { clearanceZ: 5, feedRate: 400, plungeFeedRate: 120 },
     );
     expect(compiled.warnings).toHaveLength(0);
     const cuts = compiled.document.layers[0]!.segments.filter((s) => s.kind === 'cut');

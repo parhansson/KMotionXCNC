@@ -59,7 +59,7 @@ export const JobCamParamsSchema = z.object({
   postProcessorId: z.string().default('mill'),
   feedRate: z.number().positive().optional(),
   plungeFeedRate: z.number().positive().optional(),
-  safeZ: z.number().optional(),
+  clearanceZ: z.number().optional(),
   cutZ: z.number().optional(),
   materialThickness: z.number().nonnegative().optional(),
   passCount: z.number().int().positive().optional(),

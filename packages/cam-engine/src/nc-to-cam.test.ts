@@ -46,7 +46,7 @@ describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
       entryPlane: 'above-part',
       plungeFeed: 200,
     });
-    expect(res.jobDefaults.safeZ).toBe(10);
+    expect(res.jobDefaults.clearanceZ).toBe(10);
     expect(res.jobDefaults.plungeFeedRate).toBe(200);
   });
 

@@ -66,7 +66,7 @@ describe('@kmxcnc/plugin-heidenhain', () => {
       <circle cx="20" cy="20" r="10" />
     </svg>`;
     const igm = parseSvgToIgm(svg);
-    const klartext = heidenhainPostProcessor.process(igm, { feedRate: 500, safeZ: 5, cutZ: -1 });
+    const klartext = heidenhainPostProcessor.process(igm, { feedRate: 500, clearanceZ: 5, cutZ: -1 });
     expect(klartext).toContain('0 BEGIN PGM');
     expect(klartext).toContain('CC X');
     expect(klartext).toContain('END PGM');

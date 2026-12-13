@@ -52,7 +52,7 @@ export interface CamOperationContourParams {
   cutZ?: number;
   /** Local retract / approach plane Z in mm between passes & for `above-part` lead-in (default: topZ + 2). */
   retractZ?: number;
-  /** Safe clearance Z in mm for operation entry/exit moves (default: jobDefaults.safeZ). */
+  /** Safe clearance Z in mm for operation entry/exit moves (default: jobDefaults.clearanceZ). */
   clearanceZ?: number;
   passCount?: number;
   /**
@@ -91,6 +91,9 @@ export interface CamOperationPocketParams {
   strategy?: 'offset' | 'zigzag';
   surfaceZ?: number;
   depth: number;
+  /** Safe clearance Z in mm for operation entry/exit moves (default: jobDefaults.clearanceZ). */
+  clearanceZ?: number;
+  /** Local retract / approach plane Z in mm above surfaceZ (default: surfaceZ + 2). */
   retractZ?: number;
   stepDown?: number;
   stepOverPct?: number;
@@ -122,7 +125,9 @@ export interface CamOperationDrillParams {
   surfaceZ?: number;
   /** Positive total drill depth below surfaceZ in mm (e.g. 8 drills down to surfaceZ - 8). */
   depth: number;
-  /** Safe retract Z in mm (default: jobDefaults.safeZ ?? 5). */
+  /** Safe clearance Z in mm between holes / initial Z plane (default: jobDefaults.clearanceZ). */
+  clearanceZ?: number;
+  /** Local R-plane / approach Z in mm above surfaceZ where drilling feed begins (default: surfaceZ + 2). */
   retractZ?: number;
   /** 'simple' = single plunge, 'peck' = chip-breaking peck drill (default: 'peck'). */
   cycle?: 'simple' | 'peck';
@@ -159,7 +164,7 @@ export interface CamOperation {
 }
 
 export interface IgmProjectJobDefaults {
-  safeZ?: number;
+  clearanceZ?: number;
   cutZ?: number;
   passCount?: number;
   feedRate?: number;

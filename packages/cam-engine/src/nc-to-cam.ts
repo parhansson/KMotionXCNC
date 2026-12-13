@@ -34,7 +34,7 @@ export interface ExtractedCamProject {
   operations: CamOperation[];
   /** Extracted job defaults. */
   jobDefaults: {
-    safeZ: number;
+    clearanceZ: number;
     cutZ: number;
     passCount: number;
     feedRate: number;
@@ -406,7 +406,7 @@ export function extractCamFromIgm(
     return {
       document: { ...doc, executable: false, layers: [] },
       operations: [],
-      jobDefaults: { safeZ: 5, cutZ: -1, passCount: 1, feedRate: 400, plungeFeedRate: 120 },
+      jobDefaults: { clearanceZ: 5, cutZ: -1, passCount: 1, feedRate: 400, plungeFeedRate: 120 },
       warnings,
     };
   }
@@ -434,7 +434,7 @@ export function extractCamFromIgm(
     }
   }
 
-  const safeZ = Math.round(Math.max(topZ + 2, Math.min(maxAirZ, topZ + 100)) * 100) / 100;
+  const clearanceZ = Math.round(Math.max(topZ + 2, Math.min(maxAirZ, topZ + 100)) * 100) / 100;
   const defaultFeed = cutFeeds[0] ?? 400;
   const defaultPlungeFeed = plungeFeeds[0] ?? Math.min(150, defaultFeed);
 
@@ -632,7 +632,7 @@ export function extractCamFromIgm(
           toolDiameter: holeDia,
           surfaceZ: topZ,
           depth,
-          retractZ: safeZ,
+          clearanceZ,
           cycle: maxPecks > 1 ? 'peck' : 'simple',
           ...(maxPecks > 1 ? { peckDepth: Math.round((depth / maxPecks) * 100) / 100 } : {}),
           plungeFeed: item.hole.plungeFeed ?? defaultPlungeFeed,
@@ -699,7 +699,7 @@ export function extractCamFromIgm(
         ...(tool && tool.diameter > 0 ? { toolDiameter: tool.diameter } : {}),
         topZ,
         cutZ: deepestZ,
-        clearanceZ: safeZ,
+        clearanceZ,
         passCount,
         ...(bestFeed ? { feed: bestFeed } : {}),
         ...(bestPlunge ? { plungeFeed: bestPlunge } : {}),
@@ -733,7 +733,7 @@ export function extractCamFromIgm(
     document: nextDoc,
     operations,
     jobDefaults: {
-      safeZ,
+      clearanceZ,
       cutZ: foundCutZ ? globalMinCutZ : -1,
       passCount: 1,
       feedRate: defaultFeed,

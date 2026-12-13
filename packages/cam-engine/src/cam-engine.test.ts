@@ -217,7 +217,7 @@ describe('@kmxcnc/cam-engine svg-to-igm', () => {
     expect(noFlipArcs.every((a) => a.type === 'arc' && !a.clockwise)).toBe(true);
 
     // Post-processing emits native G2/G3 (RS274)
-    const gcode = igmToGcode(doc, { feedRate: 600, safeZ: 5, cutZ: -1 }, 'mill', millRegistry);
+    const gcode = igmToGcode(doc, { feedRate: 600, clearanceZ: 5, cutZ: -1 }, 'mill', millRegistry);
     expect(gcode).toMatch(/\bG[23]\b/);
   });
 });
@@ -372,7 +372,7 @@ describe('@kmxcnc/cam-engine postprocessor & roundtrip', () => {
       {
         feedRate: 800,
         plungeFeedRate: 200,
-        safeZ: 5,
+        clearanceZ: 5,
         materialThickness: 6,
         passCount: 3,
         fractionalDigits: 3,
@@ -474,7 +474,7 @@ describe('@kmxcnc/cam-engine job-schema', () => {
       visibleLayers: ['cut', 'engrave'],
       materialPreset: { id: 'ply-3mm', name: 'Birch Ply 3mm', thicknessMm: 3, feedRate: 800, passCount: 2 },
       optimize: { translateToOrigin: true, shortestPath: true },
-      cam: { postProcessorId: 'mill', feedRate: 800, safeZ: 5, materialThickness: 3, passCount: 2 },
+      cam: { postProcessorId: 'mill', feedRate: 800, clearanceZ: 5, materialThickness: 3, passCount: 2 },
     });
     expect(valid.version).toBe(1);
     expect(valid.cam.postProcessorId).toBe('mill');

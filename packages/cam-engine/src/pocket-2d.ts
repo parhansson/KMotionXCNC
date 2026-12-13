@@ -49,7 +49,9 @@ export interface ContourPocketOptions {
   surfaceZ?: number;
   /** Total cut depth below surfaceZ in mm (positive value, e.g. 6 cuts down to -6). */
   depth: number;
-  /** Safe retract Z in mm (default: 5). */
+  /** Safe clearance Z in mm for operation entry/exit moves (default: 5). */
+  clearanceZ?: number;
+  /** Local retract / approach plane Z in mm above surfaceZ (default: surfaceZ + 2). */
   retractZ?: number;
   /** Max Z depth per pass in mm (default: depth). */
   stepDown?: number;
@@ -344,7 +346,12 @@ export function generateContourPocket(
   const strategy = options.strategy ?? 'offset';
   const surfaceZ = options.surfaceZ ?? 0;
   const totalDepth = Math.abs(options.depth);
-  const retractZ = options.retractZ ?? Math.max(surfaceZ + 5, 5);
+  const rawClearance = options.clearanceZ ?? Math.max(surfaceZ + 5, 5);
+  const defaultRetract =
+    rawClearance > surfaceZ + 0.5 ? Math.min(rawClearance, surfaceZ + 2) : surfaceZ + 2;
+  const retractZ = options.retractZ ?? defaultRetract;
+  const clearanceZ =
+    options.clearanceZ !== undefined ? options.clearanceZ : Math.max(rawClearance, retractZ);
   const stepDown = Math.max(0.05, options.stepDown ?? totalDepth);
   const stepOverPct = Math.max(5, Math.min(95, options.stepOverPct ?? 50));
   const stepOverMm = Math.max(0.05, (toolD * stepOverPct) / 100);
@@ -458,27 +465,40 @@ export function generateContourPocket(
   const out: IgmSegment[] = [];
   let curPos = options.initialPos
     ? { ...options.initialPos }
-    : { x: 0, y: 0, z: retractZ };
+    : { x: 0, y: 0, z: clearanceZ };
   let hasStarted = Boolean(options.initialPos);
 
   const rapidToXY = (x: number, y: number) => {
     if (!hasStarted) {
       out.push(
         makeLine(
-          { x, y, z: retractZ },
-          { x, y, z: retractZ },
+          { x, y, z: clearanceZ },
+          { x, y, z: clearanceZ },
           'rapid',
           layerId,
           undefined,
           toolNumber,
         ),
       );
-      curPos = { x, y, z: retractZ };
+      curPos = { x, y, z: clearanceZ };
+      if (Math.abs(curPos.z - retractZ) > EPS) {
+        out.push(
+          makeLine(
+            curPos,
+            { x, y, z: retractZ },
+            'rapid',
+            layerId,
+            undefined,
+            toolNumber,
+          ),
+        );
+        curPos = { x, y, z: retractZ };
+      }
       hasStarted = true;
       return;
     }
 
-    const travelZ = Math.max(curPos.z, retractZ);
+    const travelZ = Math.max(curPos.z, clearanceZ);
     if (curPos.z < travelZ - EPS) {
       out.push(
         makeLine(
@@ -617,10 +637,10 @@ export function generateContourPocket(
     prevZ = z;
   }
 
-  // Final retract to safe Z
-  if (hasStarted && Math.abs(curPos.z - retractZ) > EPS) {
+  // Final retract to clearance Z
+  if (hasStarted && Math.abs(curPos.z - clearanceZ) > EPS) {
     out.push(
-      makeLine(curPos, { x: curPos.x, y: curPos.y, z: retractZ }, 'rapid', layerId, undefined, toolNumber),
+      makeLine(curPos, { x: curPos.x, y: curPos.y, z: clearanceZ }, 'rapid', layerId, undefined, toolNumber),
     );
   }
 
@@ -1329,7 +1349,7 @@ function applyContourLayerOp(
       ? {
           x: roughLast.end.x,
           y: roughLast.end.y,
-          z: roughRes.executable ? roughLast.end.z : (jobDefaults?.safeZ ?? 5),
+          z: roughRes.executable ? roughLast.end.z : (jobDefaults?.clearanceZ ?? 5),
         }
       : initialPos;
     const finishRes = applyContourLayerOp(
@@ -1610,7 +1630,12 @@ export function generateDrillToolpath(
   const surfaceZ = params.surfaceZ ?? 0;
   const totalDepth = Math.max(0.05, Math.abs(params.depth));
   const targetZ = surfaceZ - totalDepth;
-  const retractZ = params.retractZ ?? jobDefaults?.safeZ ?? Math.max(surfaceZ + 5, 5);
+  const rawClearance = params.clearanceZ ?? jobDefaults?.clearanceZ ?? Math.max(surfaceZ + 5, 5);
+  const defaultRetract =
+    rawClearance > surfaceZ + 0.5 ? Math.min(rawClearance, surfaceZ + 2) : surfaceZ + 2;
+  const retractZ = params.retractZ ?? defaultRetract;
+  const clearanceZ =
+    params.clearanceZ !== undefined ? params.clearanceZ : Math.max(rawClearance, retractZ);
   const cycle = params.cycle ?? 'peck';
   const peckDepth = Math.max(0.1, params.peckDepth ?? 2);
   const plungeFeed =
@@ -1620,25 +1645,38 @@ export function generateDrillToolpath(
   const toolNumber = params.toolNumber;
 
   const out: IgmSegment[] = [];
-  let curPos = initialPos ? { ...initialPos } : { x: holes[0]!.x, y: holes[0]!.y, z: retractZ };
+  let curPos = initialPos ? { ...initialPos } : { x: holes[0]!.x, y: holes[0]!.y, z: clearanceZ };
   let hasStarted = Boolean(initialPos);
 
   for (const hole of holes) {
     if (!hasStarted) {
       out.push(
         makeLine(
-          { x: hole.x, y: hole.y, z: retractZ },
-          { x: hole.x, y: hole.y, z: retractZ },
+          { x: hole.x, y: hole.y, z: clearanceZ },
+          { x: hole.x, y: hole.y, z: clearanceZ },
           'rapid',
           layerId,
           undefined,
           toolNumber,
         ),
       );
-      curPos = { x: hole.x, y: hole.y, z: retractZ };
+      curPos = { x: hole.x, y: hole.y, z: clearanceZ };
+      if (Math.abs(curPos.z - retractZ) > EPS) {
+        out.push(
+          makeLine(
+            curPos,
+            { x: hole.x, y: hole.y, z: retractZ },
+            'rapid',
+            layerId,
+            undefined,
+            toolNumber,
+          ),
+        );
+        curPos = { x: hole.x, y: hole.y, z: retractZ };
+      }
       hasStarted = true;
     } else {
-      const travelZ = Math.max(curPos.z, retractZ);
+      const travelZ = Math.max(curPos.z, clearanceZ);
       if (curPos.z < travelZ - EPS) {
         out.push(
           makeLine(
@@ -1703,13 +1741,19 @@ export function generateDrillToolpath(
       );
       curPos = { x: hole.x, y: hole.y, z: retractZ };
     }
+    if (Math.abs(curPos.z - clearanceZ) > EPS) {
+      out.push(
+        makeLine(curPos, { x: hole.x, y: hole.y, z: clearanceZ }, 'rapid', layerId, undefined, toolNumber),
+      );
+      curPos = { x: hole.x, y: hole.y, z: clearanceZ };
+    }
   }
 
   return { segments: out, holes, warnings };
 }
 
 export interface CamJobDefaults {
-  safeZ?: number;
+  clearanceZ?: number;
   cutZ?: number;
   passCount?: number;
   feedRate?: number;
@@ -1746,7 +1790,7 @@ export function compileCamOperations(
   let lastPos: { x: number; y: number; z: number } = {
     x: 0,
     y: 0,
-    z: jobDefaults?.safeZ ?? 5,
+    z: jobDefaults?.clearanceZ ?? 5,
   };
 
   const trackLastPos = (segs: readonly IgmSegment[], overrideZ?: number) => {
@@ -1962,8 +2006,8 @@ export function compileCamOperations(
       const pocketOpts: ContourPocketOptions = {
         ...op.pocket,
         ...(autoToolNum !== undefined && !op.pocket.toolNumber ? { toolNumber: autoToolNum } : {}),
-        ...(op.pocket.retractZ === undefined && jobDefaults?.safeZ !== undefined
-          ? { retractZ: jobDefaults.safeZ }
+        ...(op.pocket.clearanceZ === undefined && jobDefaults?.clearanceZ !== undefined
+          ? { clearanceZ: jobDefaults.clearanceZ }
           : {}),
         ...(hasPrevOp ? { initialPos: { ...lastPos } } : {}),
       };
@@ -2013,7 +2057,10 @@ export function compileCamOperations(
         trackLastPos(res.segments);
         const surfZ = drillParams.surfaceZ ?? 0;
         const depthAbs = Math.max(0.05, Math.abs(drillParams.depth));
-        const retZ = drillParams.retractZ ?? jobDefaults?.safeZ ?? surfZ + 2;
+        const rawClrZ =
+          drillParams.clearanceZ ?? jobDefaults?.clearanceZ ?? Math.max(surfZ + 5, 5);
+        const defRetZ = rawClrZ > surfZ + 0.5 ? Math.min(rawClrZ, surfZ + 2) : surfZ + 2;
+        const retZ = drillParams.retractZ ?? defRetZ;
         const feed =
           drillParams.plungeFeed && drillParams.plungeFeed > 0
             ? drillParams.plungeFeed
@@ -2089,13 +2136,13 @@ export function compileCamOperations(
       }
       trackLastPos(
         res.layer.segments,
-        res.executable ? undefined : (jobDefaults?.safeZ ?? 5),
+        res.executable ? undefined : (jobDefaults?.clearanceZ ?? 5),
       );
       outLayers.push(res.layer);
       continue;
     }
 
-    trackLastPos(baseLayer.segments, jobDefaults?.safeZ ?? 5);
+    trackLastPos(baseLayer.segments, jobDefaults?.clearanceZ ?? 5);
     outLayers.push(baseLayer);
   }
 

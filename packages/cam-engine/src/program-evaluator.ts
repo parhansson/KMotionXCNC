@@ -443,7 +443,7 @@ export function evaluateIgmProgram(
       const rad = angleDeg * DEG_TO_RAD;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
-      const safeZ = Math.max(pos.z, evalIgmExpr(cycle.drill.retractZ, params) * unitScale);
+      const clearanceZ = Math.max(pos.z, evalIgmExpr(cycle.drill.retractZ, params) * unitScale);
 
       for (let iy = 0; iy < countY; iy++) {
         for (let ix = 0; ix < countX; ix++) {
@@ -452,9 +452,9 @@ export function evaluateIgmProgram(
           const hx = startX + dx * cos - dy * sin;
           const hy = startY + dx * sin + dy * cos;
 
-          if (pos.z < safeZ - CYCLE_EPS) {
+          if (pos.z < clearanceZ - CYCLE_EPS) {
             const up = cloneVec8(pos);
-            up.z = safeZ;
+            up.z = clearanceZ;
             emitLine('rapid', pos, up, undefined, ref);
             pos = up;
           }
@@ -767,16 +767,16 @@ export function evaluateIgmProgram(
       const holeCount = Math.max(1, Math.min(500, Math.round(evalIgmExpr(cycle.holeCount, params))));
       const stepRaw = cycle.angleStepDeg ? evalIgmExpr(cycle.angleStepDeg, params) : 0;
       const angleStep = Math.abs(stepRaw) > 1e-9 ? stepRaw : 360 / holeCount;
-      const safeZ = Math.max(pos.z, evalIgmExpr(cycle.drill.retractZ, params) * unitScale);
+      const clearanceZ = Math.max(pos.z, evalIgmExpr(cycle.drill.retractZ, params) * unitScale);
 
       for (let i = 0; i < holeCount; i++) {
         const rad = (startAngle + i * angleStep) * DEG_TO_RAD;
         const hx = cx + radius * Math.cos(rad);
         const hy = cy + radius * Math.sin(rad);
 
-        if (pos.z < safeZ - CYCLE_EPS) {
+        if (pos.z < clearanceZ - CYCLE_EPS) {
           const up = cloneVec8(pos);
-          up.z = safeZ;
+          up.z = clearanceZ;
           emitLine('rapid', pos, up, undefined, ref);
           pos = up;
         }

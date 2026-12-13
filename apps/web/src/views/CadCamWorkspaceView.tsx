@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
+  Check,
+  Code2,
+  Copy,
   Download,
   FilePlus2,
   FileUp,
@@ -248,7 +251,7 @@ function saveMillPresets(presets: MillCuttingPreset[]): void {
 }
 
 const DEFAULT_JOB_DEFAULTS = {
-  safeZ: 5,
+  clearanceZ: 5,
   cutZ: -1,
   passCount: 1,
   feedRate: 600,
@@ -265,7 +268,7 @@ function extractLegacyJobDefaults(
     postParamsById?.mill ??
     {};
   return {
-    safeZ: typeof src.safeZ === 'number' ? src.safeZ : DEFAULT_JOB_DEFAULTS.safeZ,
+    clearanceZ: typeof src.clearanceZ === 'number' ? src.clearanceZ : DEFAULT_JOB_DEFAULTS.clearanceZ,
     cutZ: typeof src.cutZ === 'number' ? src.cutZ : DEFAULT_JOB_DEFAULTS.cutZ,
     passCount: typeof src.passCount === 'number' ? Math.max(1, Math.floor(src.passCount)) : DEFAULT_JOB_DEFAULTS.passCount,
     feedRate: typeof src.feedRate === 'number' && src.feedRate > 0 ? src.feedRate : DEFAULT_JOB_DEFAULTS.feedRate,
@@ -314,6 +317,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   );
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(workspaceMode === 'cam' ? 'cam' : 'design');
   const [viewportMode, setViewportMode] = useState<ViewportMode>('3d');
+  const [showCodePreview, setShowCodePreview] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   // Sync sidebar & parametric tool when switching between top-level CAD and CAM views
   useEffect(() => {
@@ -680,7 +685,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         setSelectedOpId(extracted.operations[0]?.id ?? null);
         setJobDefaults((prev) => ({
           ...prev,
-          safeZ: extracted.jobDefaults.safeZ,
+          clearanceZ: extracted.jobDefaults.clearanceZ,
           cutZ: extracted.jobDefaults.cutZ,
           feedRate: extracted.jobDefaults.feedRate,
           plungeFeedRate: extracted.jobDefaults.plungeFeedRate,
@@ -887,7 +892,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     setOperations((prev) => [...prev, newOp]);
     setSelectedOpId(id);
     if (kind === 'move') {
-      const safeLiftZ = newOp.move?.waypoints[0]?.z ?? Math.max(jobDefaults.safeZ, 15);
+      const safeLiftZ = newOp.move?.waypoints[0]?.z ?? Math.max(jobDefaults.clearanceZ, 15);
       flashNotice(`Added Move / Safe Transfer operation (Z+${safeLiftZ})`);
     } else {
       const kindLabel =
@@ -1439,13 +1444,13 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 </div>
                 <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                   <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Safe Z</span>
+                    <span className="text-[var(--text-muted)]">Clearance Z</span>
                     <input
                       type="number"
                       step="any"
-                      value={jobDefaults.safeZ}
+                      value={jobDefaults.clearanceZ}
                       onChange={(e) =>
-                        setJobDefaults((prev) => ({ ...prev, safeZ: Number(e.target.value) || 0 }))
+                        setJobDefaults((prev) => ({ ...prev, clearanceZ: Number(e.target.value) || 0 }))
                       }
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                     />
@@ -1846,6 +1851,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5 text-xs">
           <div className="flex items-center gap-2">
             {workspaceMode === 'cam' ? (
+              <>
               <div className="flex overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
                 <button
                   type="button"
@@ -1872,6 +1878,20 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   2D Target Picker
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowCodePreview((v) => !v)}
+                className={`flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-bold transition ${
+                  showCodePreview
+                    ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+                title="Toggle live postprocessor code preview alongside the viewport"
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                Code Preview
+              </button>
+              </>
             ) : (
               <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                 <PenTool className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
@@ -1899,7 +1919,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           )}
         </div>
 
-        <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-[var(--border-default)]">
+        <div className="flex min-h-0 flex-1 gap-2 overflow-hidden">
+          <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-lg border border-[var(--border-default)]">
           {workspaceMode === 'cad' || viewportMode === '2d' ? (
             <CadCanvas2D
               isActive={isActive}
@@ -2036,6 +2057,47 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               theme={theme}
               rotary4thAxis={false}
             />
+          )}
+          </div>
+
+          {workspaceMode === 'cam' && showCodePreview && (
+            <div className="flex w-[340px] shrink-0 flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] xl:w-[420px]">
+              <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px]">
+                <div className="flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
+                  <Code2 className="h-3.5 w-3.5 text-[var(--accent-cyan)]" />
+                  <span>{selectedPost?.name ?? 'Output'}</span>
+                  <span className="font-mono-tabular font-normal text-[var(--text-muted)]">
+                    ({outputExtension} · {generatedCode ? generatedCode.split('\n').length : 0} lines)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!generatedCode}
+                  onClick={() => {
+                    if (!generatedCode) return;
+                    void navigator.clipboard?.writeText(generatedCode);
+                    setCopiedCode(true);
+                    window.setTimeout(() => setCopiedCode(false), 1500);
+                  }}
+                  className="flex items-center gap-1 rounded border border-[var(--border-default)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  {copiedCode ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-400" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      Copy
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="min-h-0 flex-1 overflow-auto bg-[var(--bg-input)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-primary)] select-text">
+                {generatedCode || '; No code generated yet'}
+              </pre>
+            </div>
           )}
         </div>
       </div>

@@ -136,7 +136,7 @@ describe('compileCamOperationsToProgram', () => {
     const res = compileCamOperationsToProgram(
       doc,
       ops,
-      { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120, spindleSpeed: 6000 },
+      { clearanceZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120, spindleSpeed: 6000 },
       { programName: 'BRACKET' },
     );
 

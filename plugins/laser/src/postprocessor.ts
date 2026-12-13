@@ -47,8 +47,8 @@ export interface LaserPostProcessorOptions {
   zStepPerPassMm?: number;
   /** Optional starting Z focus height in mm. */
   cutZ?: number;
-  /** Optional safe Z height in mm. */
-  safeZ?: number;
+  /** Optional clearance Z height in mm. */
+  clearanceZ?: number;
   /** Optional extra header G-code lines. */
   initCode?: string | string[];
   /** End-of-program M-code (default 'M2'). */

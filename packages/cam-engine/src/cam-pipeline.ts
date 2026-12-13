@@ -168,7 +168,7 @@ export interface GenerateCamCodeOptions {
   postProcessor: CamPostProcessorLike | null | undefined;
   postParams?: Record<string, unknown>;
   jobDefaults: Required<
-    Pick<CamJobDefaults, 'safeZ' | 'cutZ' | 'passCount' | 'feedRate' | 'plungeFeedRate' | 'spindleSpeed'>
+    Pick<CamJobDefaults, 'clearanceZ' | 'cutZ' | 'passCount' | 'feedRate' | 'plungeFeedRate' | 'spindleSpeed'>
   >;
   preserveExecutableZ?: boolean;
   mirrorX?: boolean;
@@ -210,7 +210,7 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
       params.layerOverrides = laserLayerOverrides;
     }
   } else {
-    params.safeZ = jobDefaults.safeZ;
+    params.clearanceZ = jobDefaults.clearanceZ;
     params.cutZ = jobDefaults.cutZ;
     params.passCount = Math.max(1, Math.floor(jobDefaults.passCount));
     params.feedRate = jobDefaults.feedRate;
@@ -435,7 +435,7 @@ export interface EvaluateCamPipelineOptions {
   workingIgm: IgmDocument;
   operations: readonly CamOperation[];
   jobDefaults: Required<
-    Pick<CamJobDefaults, 'safeZ' | 'cutZ' | 'passCount' | 'feedRate' | 'plungeFeedRate' | 'spindleSpeed'>
+    Pick<CamJobDefaults, 'clearanceZ' | 'cutZ' | 'passCount' | 'feedRate' | 'plungeFeedRate' | 'spindleSpeed'>
   >;
   toolTable?: readonly IgmTool[];
   optimize?: CamOptimizeSettings;

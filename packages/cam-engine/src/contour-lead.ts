@@ -65,7 +65,7 @@ export interface BuildContour3DOptions {
   /** Optional starting tool position from a previous CAM operation (e.g., Safe Transfer). */
   initialPos?: { x: number; y: number; z: number };
   jobDefaults?: {
-    safeZ?: number;
+    clearanceZ?: number;
     cutZ?: number;
     passCount?: number;
     feedRate?: number;
@@ -478,7 +478,7 @@ export function resolveContourZStack(
   const topZ = contour.topZ ?? 0;
   const cutZ = contour.cutZ ?? jobDefaults?.cutZ ?? -1;
   const passCount = Math.max(1, Math.floor(contour.passCount ?? jobDefaults?.passCount ?? 1));
-  const rawClearance = contour.clearanceZ ?? jobDefaults?.safeZ ?? Math.max(topZ + 5, 5);
+  const rawClearance = contour.clearanceZ ?? jobDefaults?.clearanceZ ?? Math.max(topZ + 5, 5);
   const defaultRetract =
     rawClearance > topZ + 0.5 ? Math.min(rawClearance, topZ + 2) : topZ + 2;
   const retractZ = contour.retractZ ?? defaultRetract;

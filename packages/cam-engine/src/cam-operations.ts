@@ -45,7 +45,7 @@ export interface CreateCamOperationOptions {
   target: CamOperationTarget;
   label: string;
   doc: IgmDocument;
-  jobDefaults: Required<Pick<CamJobDefaults, 'safeZ' | 'cutZ' | 'feedRate' | 'plungeFeedRate'>>;
+  jobDefaults: Required<Pick<CamJobDefaults, 'clearanceZ' | 'cutZ' | 'feedRate' | 'plungeFeedRate'>>;
   defaultPocketConfig: CamOperationPocketParams;
 }
 
@@ -57,7 +57,7 @@ export function createCamOperation(options: CreateCamOperationOptions): CamOpera
   const { id, kind, target, label, doc, jobDefaults, defaultPocketConfig } = options;
 
   if (kind === 'move') {
-    const safeLiftZ = Math.max(jobDefaults.safeZ, 15);
+    const safeLiftZ = Math.max(jobDefaults.clearanceZ, 15);
     return {
       id,
       name: 'Safe Transfer',
@@ -99,7 +99,6 @@ export function createCamOperation(options: CreateCamOperationOptions): CamOpera
           : {}),
         ...(elevationZ !== undefined ? { surfaceZ: elevationZ } : {}),
         depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
-        retractZ: jobDefaults.safeZ,
         cycle: 'peck',
         peckDepth: 2,
         plungeFeed: jobDefaults.plungeFeedRate,
