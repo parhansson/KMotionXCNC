@@ -400,6 +400,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   ]);
   const [selectedOpId, setSelectedOpId] = useState<string | null>(null);
   const [camPickMode, setCamPickMode] = useState<'none' | 'start' | 'approach'>('none');
+  const [cadInteractiveAction, setCadInteractiveAction] = useState<
+    { kind: 'move-2pt' } | { kind: 'mirror-line'; keepOriginal: boolean } | null
+  >(null);
   const [jobDefaults, setJobDefaults] = useState(DEFAULT_JOB_DEFAULTS);
   const [workOrigin, setWorkOrigin] = useState<CamWorkOriginPreset>('cad');
   const translateToOrigin = workOrigin !== 'cad';
@@ -1363,13 +1366,27 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   commitDoc(updateCornerFeature(workingIgm, id, val))
                 }
                 onMoveSelection={(dx, dy) => commitDoc(moveSegments(workingIgm, selectedIds, dx, dy))}
-                onRotateSelection={(deg) => commitDoc(rotateSegments(workingIgm, selectedIds, deg))}
-                onMirrorSelection={(axis, keepOriginal) => {
-                  const res = mirrorSegments(workingIgm, selectedIds, { axis, keepOriginal });
+                onStartMove2Pt={() => {
+                  setViewportMode('2d');
+                  setCadInteractiveAction({ kind: 'move-2pt' });
+                }}
+                onRotateSelection={(deg, pivot) =>
+                  commitDoc(rotateSegments(workingIgm, selectedIds, deg, pivot))
+                }
+                onMirrorSelection={(axis, keepOriginal, pivot) => {
+                  const res = mirrorSegments(workingIgm, selectedIds, {
+                    axis,
+                    keepOriginal,
+                    ...(pivot ? { pivot } : {}),
+                  });
                   commitDoc(res.doc);
                   if (res.mirroredIds.length > 0) {
                     setSelectedIds(new Set(res.mirroredIds));
                   }
+                }}
+                onStartMirrorLine={(keepOriginal) => {
+                  setViewportMode('2d');
+                  setCadInteractiveAction({ kind: 'mirror-line', keepOriginal });
                 }}
                 onGroupSelection={() => {
                   const res = groupSegments(workingIgm, selectedIds);
@@ -1954,6 +1971,20 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 );
               }}
               onCancelCamPick={() => setCamPickMode('none')}
+              interactiveAction={workspaceMode === 'cad' ? cadInteractiveAction : null}
+              onCancelInteractiveAction={() => setCadInteractiveAction(null)}
+              onMirrorAcrossLine={(a, b, keepOriginal) => {
+                const res = mirrorSegments(workingIgm, selectedIds, {
+                  axis: { p1: a, p2: b },
+                  keepOriginal,
+                });
+                commitDoc(res.doc);
+                if (res.mirroredIds.length > 0) {
+                  setSelectedIds(new Set(res.mirroredIds));
+                }
+                setCadInteractiveAction(null);
+                flashNotice(keepOriginal ? 'Mirrored copy across line' : 'Mirrored across line');
+              }}
               generators={pluginGenerators}
               activeParametricTool={activeParametricTool}
               onSelectParametricTool={handleSelectParametricTool}

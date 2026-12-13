@@ -98,6 +98,13 @@ export interface CadCanvas2DProps {
   onCamPickPoint?: (mode: 'start' | 'approach', point: Point2D) => void;
   /** Called when the user presses Esc to cancel CAM pick mode. */
   onCancelCamPick?: () => void;
+  /** Optional interactive 2-point CAD action (Move 2-Pt or Mirror across line). */
+  interactiveAction?:
+    | { kind: 'move-2pt' }
+    | { kind: 'mirror-line'; keepOriginal: boolean }
+    | null;
+  onCancelInteractiveAction?: () => void;
+  onMirrorAcrossLine?: (a: Point2D, b: Point2D, keepOriginal: boolean) => void;
   /** Plugin generators available in the toolbar menu. */
   generators?: readonly PluginGenerator[];
   /** Currently active parametric/plugin tool (Pocket or Generator). */
@@ -210,6 +217,9 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   camPickMode = 'none',
   onCamPickPoint,
   onCancelCamPick,
+  interactiveAction = null,
+  onCancelInteractiveAction,
+  onMirrorAcrossLine,
   generators = [],
   activeParametricTool = null,
   onSelectParametricTool,
@@ -241,7 +251,15 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   const [size, setSize] = useState({ width: 640, height: 420 });
   const [camera, setCamera] = useState<Camera2D>({ cx: 60, cy: 40, zoom: 4 });
   const [tool, setTool] = useState<CadToolId>('select');
+  const [actionAnchor, setActionAnchor] = useState<Point2D | null>(null);
   const isCamMode = mode === 'cam';
+
+  useEffect(() => {
+    if (!interactiveAction) {
+      setActionAnchor(null);
+      setDragDelta(null);
+    }
+  }, [interactiveAction]);
 
   useEffect(() => {
     if (isCamMode && tool !== 'select' && tool !== 'measure' && tool !== 'pan') {
@@ -414,6 +432,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         enabled: snapEnabled,
         gridStepMm,
         snapRadiusMm: Math.max(0.5, 12 / camera.zoom),
+        ...(orthoAnchor ? { anchorPoint: orthoAnchor } : {}),
       };
       return findSnapPoint(doc, target, snapOpts);
     },
@@ -444,7 +463,11 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         setCornerFirstSegId(null);
         setTypedLength('');
         setMeasurePts(null);
-        if (isCamMode && camPickMode !== 'none') {
+        if (interactiveAction) {
+          setActionAnchor(null);
+          setDragDelta(null);
+          onCancelInteractiveAction?.();
+        } else if (isCamMode && camPickMode !== 'none') {
           onCancelCamPick?.();
         } else if (activeParametricTool) {
           onSelectParametricTool?.(null);
@@ -453,6 +476,26 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         } else {
           onSelectIds(new Set());
         }
+        return;
+      }
+
+      // Arrow-key nudge on selected geometry in Select mode (Shift = 0.1 mm, Alt = 10 mm, default = gridStep)
+      if (
+        !isCamMode &&
+        tool === 'select' &&
+        !interactiveAction &&
+        selectedIds.size > 0 &&
+        draftPoints.length === 0 &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.1 : e.altKey ? 10 : Math.max(0.1, gridStepMm);
+        const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
+        const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0;
+        onMoveSelection(dx, dy);
         return;
       }
 
@@ -600,6 +643,31 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       return;
     }
 
+    // Interactive 2-point CAD actions (Move 2-Pt or Mirror across line)
+    if (!isCamMode && interactiveAction) {
+      if (!actionAnchor) {
+        setActionAnchor(pt);
+        return;
+      }
+      if (interactiveAction.kind === 'move-2pt') {
+        const dx = pt.x - actionAnchor.x;
+        const dy = pt.y - actionAnchor.y;
+        setActionAnchor(null);
+        setDragDelta(null);
+        if (Math.hypot(dx, dy) > 1e-6) {
+          onMoveSelection(dx, dy);
+        }
+        onCancelInteractiveAction?.();
+      } else if (interactiveAction.kind === 'mirror-line') {
+        if (Math.hypot(pt.x - actionAnchor.x, pt.y - actionAnchor.y) > 1e-4) {
+          onMirrorAcrossLine?.(actionAnchor, pt, interactiveAction.keepOriginal);
+          setActionAnchor(null);
+          onCancelInteractiveAction?.();
+        }
+      }
+      return;
+    }
+
     // Interactive CAM Start / Approach point picking in CAM 2D Target Picker
     if (isCamMode && camPickMode !== 'none' && onCamPickPoint) {
       onCamPickPoint(camPickMode, rawWorld);
@@ -652,6 +720,24 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
                 splineIndex: idx,
                 point: cp,
               });
+              return;
+            }
+          }
+        }
+      }
+
+      // Check draggable center handle on selected circles / arcs so users can grab the center directly
+      if (!isCamMode && selectedIds.size > 0) {
+        const centerHitPx = 11;
+        for (const layer of doc.layers) {
+          if (!layer.visible) continue;
+          for (const seg of layer.segments) {
+            if (!seg.id || !selectedIds.has(seg.id) || seg.type !== 'arc') continue;
+            const cSc = worldToScreen(seg.center);
+            if (Math.hypot(sc.x - cSc.x, sc.y - cSc.y) <= centerHitPx) {
+              const centerPt = { x: seg.center.x, y: seg.center.y };
+              dragMoveRef.current = { start: centerPt, current: centerPt };
+              setDragDelta({ x: 0, y: 0 });
               return;
             }
           }
@@ -992,6 +1078,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         y: snap.point.y - dragMoveRef.current.start.y,
       });
       return;
+    }
+
+    if (!isCamMode && interactiveAction?.kind === 'move-2pt' && actionAnchor) {
+      setDragDelta({
+        x: snap.point.x - actionAnchor.x,
+        y: snap.point.y - actionAnchor.y,
+      });
     }
 
     if (tool === 'select') {
@@ -1533,9 +1626,12 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         const sPt = worldToScreen({ x: seg.start.x + ox, y: seg.start.y + oy });
         const ePt = worldToScreen({ x: seg.end.x + ox, y: seg.end.y + oy });
 
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillRect(sPt.x - 3, sPt.y - 3, 6, 6);
-        ctx.fillRect(ePt.x - 3, ePt.y - 3, 6, 6);
+        // Omit start/end square on full circles (center handle is the natural move grip)
+        if (!(m.type === 'arc' && m.isFullCircle)) {
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(sPt.x - 3, sPt.y - 3, 6, 6);
+          ctx.fillRect(ePt.x - 3, ePt.y - 3, 6, 6);
+        }
 
         if (m.type === 'line') {
           const mid = worldToScreen({ x: m.midpoint.x + ox, y: m.midpoint.y + oy });
@@ -1549,14 +1645,21 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           );
         } else if (m.type === 'arc') {
           const cPt = worldToScreen({ x: m.center.x + ox, y: m.center.y + oy });
+          ctx.save();
+          ctx.fillStyle = isDark ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.9)';
           ctx.strokeStyle = '#fbbf24';
-          ctx.lineWidth = 1;
+          ctx.lineWidth = 1.75;
           ctx.beginPath();
-          ctx.moveTo(cPt.x - 5, cPt.y);
-          ctx.lineTo(cPt.x + 5, cPt.y);
-          ctx.moveTo(cPt.x, cPt.y - 5);
-          ctx.lineTo(cPt.x, cPt.y + 5);
+          ctx.arc(cPt.x, cPt.y, 5.5, 0, Math.PI * 2);
+          ctx.fill();
           ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(cPt.x - 3.5, cPt.y);
+          ctx.lineTo(cPt.x + 3.5, cPt.y);
+          ctx.moveTo(cPt.x, cPt.y - 3.5);
+          ctx.lineTo(cPt.x, cPt.y + 3.5);
+          ctx.stroke();
+          ctx.restore();
 
           const label = m.isFullCircle
             ? `Ø${m.diameter.toFixed(2)} (R${m.radius.toFixed(2)})`
@@ -1599,6 +1702,39 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     }
 
     // 4. Draft preview while drawing
+    if (!isCamMode && interactiveAction && actionAnchor) {
+      const aSc = worldToScreen(actionAnchor);
+      const bSc = worldToScreen(activeSnap.point);
+      const isMirror = interactiveAction.kind === 'mirror-line';
+      ctx.save();
+      ctx.strokeStyle = isMirror ? '#22d3ee' : '#fbbf24';
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(aSc.x, aSc.y);
+      ctx.lineTo(bSc.x, bSc.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = isMirror ? '#22d3ee' : '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(aSc.x, aSc.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      const midX = (aSc.x + bSc.x) / 2;
+      const midY = (aSc.y + bSc.y) / 2;
+      const dx = activeSnap.point.x - actionAnchor.x;
+      const dy = activeSnap.point.y - actionAnchor.y;
+      drawBadge(
+        ctx,
+        isMirror
+          ? `Mirror axis (${Math.hypot(dx, dy).toFixed(1)} mm)`
+          : `ΔX ${dx.toFixed(2)}, ΔY ${dy.toFixed(2)}`,
+        midX,
+        midY - 12,
+        '#0f172a',
+        isMirror ? '#22d3ee' : '#fbbf24',
+      );
+      ctx.restore();
+    }
     if (draftPoints.length > 0) {
       const previewEnd =
         typedLength && Number(typedLength) > 0
@@ -2400,6 +2536,17 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
 
       {/* Canvas area */}
       <div ref={containerRef} className="relative min-h-0 flex-1 overflow-hidden">
+        {!isCamMode && interactiveAction && (
+          <div className="pointer-events-none absolute left-1/2 top-2 z-20 -translate-x-1/2 rounded-full border border-cyan-500/50 bg-slate-900/90 px-3 py-1 text-[11px] font-medium text-cyan-200 shadow-md">
+            {interactiveAction.kind === 'move-2pt'
+              ? actionAnchor
+                ? 'Move (2-Pt): Click destination point (Esc to cancel)'
+                : 'Move (2-Pt): Click base point (Esc to cancel)'
+              : actionAnchor
+                ? 'Mirror Line: Click 2nd axis point (Esc to cancel)'
+                : 'Mirror Line: Click 1st axis point (Esc to cancel)'}
+          </div>
+        )}
         <canvas
           ref={canvasRef}
           onPointerDown={handlePointerDown}
@@ -2410,7 +2557,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           title="Middle/right-button drag to pan; scroll or pinch to zoom"
           onContextMenu={(event) => event.preventDefault()}
           className={`h-full w-full block ${
-            activeParametricTool || (isCamMode && camPickMode !== 'none')
+            interactiveAction || activeParametricTool || (isCamMode && camPickMode !== 'none')
               ? 'cursor-crosshair'
               : tool === 'pan'
                 ? 'cursor-grab active:cursor-grabbing'

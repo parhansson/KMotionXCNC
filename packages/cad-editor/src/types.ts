@@ -24,7 +24,7 @@ export type CadToolId =
   | 'measure'
   | 'pan';
 
-export type SnapKind = 'endpoint' | 'intersection' | 'midpoint' | 'center' | 'grid' | 'none';
+export type SnapKind = 'endpoint' | 'intersection' | 'midpoint' | 'center' | 'tangent' | 'grid' | 'none';
 
 export interface SnapResult {
   point: Point2D;
@@ -38,6 +38,10 @@ export interface SnapOptions {
   intersection?: boolean;
   midpoint: boolean;
   center: boolean;
+  /** Snap to exact tangent points on circles/arcs from `anchorPoint` (default true). */
+  tangent?: boolean;
+  /** Optional anchor point (e.g. start of line being drawn) used for tangent snapping. */
+  anchorPoint?: Point2D;
   grid: boolean;
   gridStepMm: number;
   /** Maximum snap capture radius in mm (typically scaled from screen pixels). */

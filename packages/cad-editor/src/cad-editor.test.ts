@@ -700,4 +700,20 @@ describe('@kmxcnc/cad-editor', () => {
     expect(newIds).toHaveLength(1);
     expect(findSegmentById(dupDoc, newIds[0]!)!.segment.start).toMatchObject({ x: 30, y: 20 });
   });
+
+  it('snaps to exact tangent points on circles from an anchor point', () => {
+    // Circle at (20, 0) with R = 10; from anchor (0, 0), d = 20, cos(phi) = 10/20 = 0.5 => phi = 60°
+    // Exact tangent points: (20 - 10*cos(60°), ±10*sin(60°)) = (15, ±8.66025)
+    const circle = createCircleSegment({ x: 20, y: 0 }, 10, 'c');
+    const doc = addSegmentsToLayer(createEmptyDocument(false), 'c', [circle], 'C');
+
+    const snap = findSnapPoint(
+      doc,
+      { x: 15.3, y: 8.4 },
+      { ...DEFAULT_SNAP_OPTIONS, anchorPoint: { x: 0, y: 0 }, snapRadiusMm: 2 },
+    );
+    expect(snap.kind).toBe('tangent');
+    expect(snap.point.x).toBeCloseTo(15, 4);
+    expect(snap.point.y).toBeCloseTo(Math.sqrt(75), 4);
+  });
 });

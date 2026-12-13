@@ -1,4 +1,9 @@
-import { computeSegmentBounds, type IgmDocument, type IgmSegment } from '@kmxcnc/igm';
+import {
+  computeSegmentBounds,
+  getArcGeometry,
+  type IgmDocument,
+  type IgmSegment,
+} from '@kmxcnc/igm';
 import { getArcMetrics, getCurveMetrics } from './geometry';
 import { intersectSegments2D } from './intersections';
 import type { Point2D, SnapOptions, SnapResult } from './types';
@@ -9,6 +14,7 @@ export const DEFAULT_SNAP_OPTIONS: SnapOptions = {
   intersection: true,
   midpoint: true,
   center: true,
+  tangent: true,
   grid: true,
   gridStepMm: 5,
   snapRadiusMm: 3,
@@ -31,7 +37,7 @@ export function findSnapPoint(
 
   const tryCandidate = (
     pt: Point2D,
-    kind: 'endpoint' | 'intersection' | 'midpoint' | 'center',
+    kind: 'endpoint' | 'intersection' | 'midpoint' | 'center' | 'tangent',
     priorityBias: number,
     segmentId?: string,
   ) => {
@@ -47,8 +53,9 @@ export function findSnapPoint(
 
   const nearbyForIntersection: IgmSegment[] = [];
   const checkIntersection = options.intersection !== false;
+  const checkTangent = options.tangent !== false && Boolean(options.anchorPoint);
 
-  if (options.endpoint || options.midpoint || options.center || checkIntersection) {
+  if (options.endpoint || options.midpoint || options.center || checkIntersection || checkTangent) {
     for (const layer of doc.layers) {
       if (!layer.visible) continue;
       for (const seg of layer.segments) {
@@ -92,6 +99,41 @@ export function findSnapPoint(
           if (options.midpoint) {
             const m = getArcMetrics(seg);
             tryCandidate(m.midpoint, 'midpoint', 0.05, seg.id);
+          }
+          if (checkTangent && options.anchorPoint) {
+            const g = getArcGeometry(seg);
+            if (g.radius > 1e-4) {
+              const dx = options.anchorPoint.x - g.cu;
+              const dy = options.anchorPoint.y - g.cv;
+              const d = Math.hypot(dx, dy);
+              if (d > g.radius + 1e-4) {
+                const baseAngle = Math.atan2(dy, dx);
+                const phi = Math.acos(Math.min(1, g.radius / d));
+                const isFull = Math.abs(g.sweep) >= Math.PI * 2 - 1e-5;
+                const TWO_PI = Math.PI * 2;
+                const norm = (a: number) => ((a % TWO_PI) + TWO_PI) % TWO_PI;
+                for (const sign of [1, -1] as const) {
+                  const ang = baseAngle + sign * phi;
+                  let onArc = isFull;
+                  if (!onArc) {
+                    const delta =
+                      g.sweep >= 0 ? norm(ang - g.startAngle) : norm(g.startAngle - ang);
+                    onArc = delta <= Math.abs(g.sweep) + 1e-4;
+                  }
+                  if (onArc) {
+                    tryCandidate(
+                      {
+                        x: g.cu + g.radius * Math.cos(ang),
+                        y: g.cv + g.radius * Math.sin(ang),
+                      },
+                      'tangent',
+                      0.015,
+                      seg.id,
+                    );
+                  }
+                }
+              }
+            }
           }
         } else if (seg.type === 'point') {
           if (options.endpoint || options.center) {

@@ -42,8 +42,10 @@ export interface CadInspectorPanelProps {
   onToggleSplineClosed?: (segmentId: string) => void;
   onUpdateCornerFeature?: (segmentId: string, newValue: number) => void;
   onMoveSelection: (dx: number, dy: number) => void;
-  onRotateSelection: (angleDeg: number) => void;
-  onMirrorSelection?: (axis: 'x' | 'y', keepOriginal: boolean) => void;
+  onStartMove2Pt?: () => void;
+  onRotateSelection: (angleDeg: number, pivot?: Point2D) => void;
+  onMirrorSelection?: (axis: 'x' | 'y', keepOriginal: boolean, pivot?: Point2D) => void;
+  onStartMirrorLine?: (keepOriginal: boolean) => void;
   onGroupSelection?: () => void;
   onUngroupSelection?: () => void;
   onJoinCollinear?: () => void;
@@ -52,6 +54,7 @@ export interface CadInspectorPanelProps {
   onMoveToLayer: (targetLayerId: string) => void;
   onCreatePocketOpFromSelection?: () => void;
   onCreateContourOpFromSelection?: () => void;
+  onCreateDrillOpFromSelection?: () => void;
   onUpdateShapeObject?: (shapeId: string, shape: IgmParametricShape) => void;
   onDetachShapeObject?: (shapeId: string) => void;
   onSelectShapeSegments?: (shapeId: string) => void;
@@ -78,8 +81,10 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onToggleSplineClosed,
   onUpdateCornerFeature,
   onMoveSelection,
+  onStartMove2Pt,
   onRotateSelection,
   onMirrorSelection,
+  onStartMirrorLine,
   onGroupSelection,
   onUngroupSelection,
   onJoinCollinear,
@@ -88,6 +93,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onMoveToLayer,
   onCreatePocketOpFromSelection,
   onCreateContourOpFromSelection,
+  onCreateDrillOpFromSelection,
   onUpdateShapeObject,
   onDetachShapeObject,
   onSelectShapeSegments,
@@ -538,6 +544,144 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
     const singleGroupId = isSingleGroup ? Array.from(shapeIds)[0]! : null;
     return { anyGrouped, isSingleGroup, singleGroupId, hasMultipleLines: lineCount > 1 };
   }, [doc, selectedIds]);
+
+  const selectionCaps = useMemo(() => {
+    const isSingleCornerFeature = Boolean(
+      singleEntry &&
+        (singleEntry.segment.type === 'line' || singleEntry.segment.type === 'arc') &&
+        singleEntry.segment.cornerFeature,
+    );
+    if (isSingleCornerFeature) {
+      return {
+        canMove: false,
+        canRotate: false,
+        canFlipInPlace: false,
+        canMirrorLine: false,
+        canScale: false,
+        canGroup: false,
+        canUngroup: false,
+        canJoinLines: false,
+        canMoveToLayer: false,
+        canCreatePocket: false,
+        canCreateContour: false,
+        canCreateDrill: false,
+      };
+    }
+
+    const isSinglePoint = Boolean(singleEntry && singleEntry.segment.type === 'point');
+    if (isSinglePoint) {
+      return {
+        canMove: true,
+        canRotate: false,
+        canFlipInPlace: false,
+        canMirrorLine: true,
+        canScale: false,
+        canGroup: false,
+        canUngroup: false,
+        canJoinLines: false,
+        canMoveToLayer: true,
+        canCreatePocket: false,
+        canCreateContour: false,
+        canCreateDrill: true,
+      };
+    }
+
+    const isParametricShape = Boolean(selectedShapeEntry);
+    const shapeKind = selectedShapeEntry?.shapeObj.shape.kind;
+    const isSingleFullCircle = Boolean(
+      singleEntry && singleMetrics?.type === 'arc' && singleMetrics.isFullCircle,
+    );
+
+    if (shapeKind === 'circle' || isSingleFullCircle) {
+      return {
+        canMove: true,
+        canRotate: false,
+        canFlipInPlace: false,
+        canMirrorLine: true,
+        canScale: false,
+        canGroup: false,
+        canUngroup: false,
+        canJoinLines: false,
+        canMoveToLayer: true,
+        canCreatePocket: true,
+        canCreateContour: true,
+        canCreateDrill: true,
+      };
+    }
+
+    if (isParametricShape) {
+      return {
+        canMove: true,
+        canRotate: true,
+        canFlipInPlace: shapeKind !== 'rect',
+        canMirrorLine: true,
+        canScale: false,
+        canGroup: false,
+        canUngroup: false,
+        canJoinLines: false,
+        canMoveToLayer: true,
+        canCreatePocket: true,
+        canCreateContour: true,
+        canCreateDrill: false,
+      };
+    }
+
+    if (singleEntry) {
+      const seg = singleEntry.segment;
+      const isCurve = seg.type === 'bezier' || seg.type === 'spline';
+      const isClosedCurve = seg.type === 'spline' && Boolean(seg.closed);
+      return {
+        canMove: true,
+        canRotate: true,
+        canFlipInPlace: true,
+        canMirrorLine: true,
+        canScale: isCurve,
+        canGroup: false,
+        canUngroup: false,
+        canJoinLines: false,
+        canMoveToLayer: true,
+        canCreatePocket: isClosedCurve,
+        canCreateContour: true,
+        canCreateDrill: false,
+      };
+    }
+
+    // Multi-selection or non-parametric Group
+    let allPoints = true;
+    let hasPointOrCircle = false;
+    for (const layer of doc.layers) {
+      for (const seg of layer.segments) {
+        if (!seg.id || !selectedIds.has(seg.id)) continue;
+        if (seg.type !== 'point') allPoints = false;
+        if (seg.type === 'point') {
+          hasPointOrCircle = true;
+        } else if (seg.type === 'arc') {
+          const m = getSegmentMetrics(seg);
+          if (m.type === 'arc' && m.isFullCircle) hasPointOrCircle = true;
+        }
+      }
+    }
+    const has2DExtent = Boolean(
+      selBounds &&
+        !selBounds.empty &&
+        (selBounds.max.x - selBounds.min.x > 1e-3 || selBounds.max.y - selBounds.min.y > 1e-3),
+    );
+
+    return {
+      canMove: true,
+      canRotate: true,
+      canFlipInPlace: true,
+      canMirrorLine: true,
+      canScale: has2DExtent && !allPoints,
+      canGroup: selectedIds.size > 1 && !selectionGroupInfo.isSingleGroup,
+      canUngroup: selectionGroupInfo.anyGrouped,
+      canJoinLines: selectionGroupInfo.hasMultipleLines,
+      canMoveToLayer: true,
+      canCreatePocket: !allPoints,
+      canCreateContour: !allPoints,
+      canCreateDrill: hasPointOrCircle,
+    };
+  }, [doc.layers, selectedIds, singleEntry, singleMetrics, selectedShapeEntry, selectionGroupInfo, selBounds]);
 
   if (selectedIds.size === 0) {
     return (
@@ -1101,8 +1245,8 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
         </div>
       )}
 
-      {/* Multi-selection size / transform (hidden when parametric Shape editor already owns dimensions) */}
-      {selectedIds.size > 1 && !selectedShapeEntry && selBounds && !selBounds.empty && (
+      {/* Selection size / scale (only when selectionCaps.canScale) */}
+      {selectionCaps.canScale && selBounds && !selBounds.empty && (
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
@@ -1167,121 +1311,170 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
         </div>
       )}
 
-      {/* Common Transform actions (Move, Rotate, Layer) */}
+      {/* Common Transform actions driven by selectionCaps matrix */}
+      {(selectionCaps.canMove ||
+        selectionCaps.canRotate ||
+        selectionCaps.canFlipInPlace ||
+        selectionCaps.canMirrorLine ||
+        selectionCaps.canGroup ||
+        selectionCaps.canUngroup ||
+        selectionCaps.canJoinLines ||
+        (selectionCaps.canMoveToLayer && doc.layers.length > 1) ||
+        (selectionCaps.canCreatePocket && onCreatePocketOpFromSelection) ||
+        (selectionCaps.canCreateContour && onCreateContourOpFromSelection) ||
+        (selectionCaps.canCreateDrill && onCreateDrillOpFromSelection)) && (
       <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2">
-        <div className="flex items-end gap-1.5">
-          <label className="flex flex-1 flex-col gap-0.5">
-            <span className="text-[10px] text-[var(--text-muted)]">Move ΔX</span>
-            <input
-              type="number"
-              step="any"
-              value={moveDx}
-              onChange={(e) => setMoveDx(e.target.value)}
-              className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
-            />
-          </label>
-          <label className="flex flex-1 flex-col gap-0.5">
-            <span className="text-[10px] text-[var(--text-muted)]">Move ΔY</span>
-            <input
-              type="number"
-              step="any"
-              value={moveDy}
-              onChange={(e) => setMoveDy(e.target.value)}
-              className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => {
-              onMoveSelection(Number(moveDx) || 0, Number(moveDy) || 0);
-            }}
-            className="btn-workshop !min-h-7 !px-2 !text-[11px]"
-          >
-            <Move className="h-3 w-3" />
-            Move
-          </button>
-        </div>
+        {selectionCaps.canMove && (
+          <div className="flex items-end gap-1.5">
+            <label className="flex flex-1 flex-col gap-0.5">
+              <span className="text-[10px] text-[var(--text-muted)]">Move ΔX</span>
+              <input
+                type="number"
+                step="any"
+                value={moveDx}
+                onChange={(e) => setMoveDx(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    onMoveSelection(Number(moveDx) || 0, Number(moveDy) || 0);
+                  }
+                }}
+                className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+              />
+            </label>
+            <label className="flex flex-1 flex-col gap-0.5">
+              <span className="text-[10px] text-[var(--text-muted)]">Move ΔY</span>
+              <input
+                type="number"
+                step="any"
+                value={moveDy}
+                onChange={(e) => setMoveDy(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    onMoveSelection(Number(moveDx) || 0, Number(moveDy) || 0);
+                  }
+                }}
+                className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                onMoveSelection(Number(moveDx) || 0, Number(moveDy) || 0);
+              }}
+              className="btn-workshop !min-h-7 !px-2 !text-[11px]"
+            >
+              <Move className="h-3 w-3" />
+              Move
+            </button>
+            {onStartMove2Pt && (
+              <button
+                type="button"
+                onClick={onStartMove2Pt}
+                title="Move by picking base point and destination point in 2D canvas"
+                className="btn-workshop !min-h-7 !px-1.5 !text-[10px]"
+              >
+                2-Pt
+              </button>
+            )}
+          </div>
+        )}
 
-        {(() => {
-          const isSinglePoint = Boolean(singleEntry && singleEntry.segment.type === 'point');
-          const isSingleFullCircle = Boolean(
-            singleEntry && singleMetrics?.type === 'arc' && singleMetrics.isFullCircle,
-          );
-          const isSingleCornerFeature = Boolean(
-            singleEntry &&
-              (singleEntry.segment.type === 'line' || singleEntry.segment.type === 'arc') &&
-              singleEntry.segment.cornerFeature,
-          );
-          const showRotate = !isSinglePoint && !isSingleFullCircle && !isSingleCornerFeature;
-          const showInPlaceMirror = !isSinglePoint && !isSingleFullCircle && !isSingleCornerFeature;
+        {selectionCaps.canRotate && (
+          <div className="space-y-1">
+            <div className="flex items-end gap-1.5">
+              <label className="flex flex-1 flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-muted)]">Rotate (°)</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={rotDeg}
+                  onChange={(e) => setRotDeg(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      onRotateSelection(Number(rotDeg) || 0);
+                    }
+                  }}
+                  className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => onRotateSelection(Number(rotDeg) || 0)}
+                className="btn-workshop !min-h-7 !px-2 !text-[11px]"
+              >
+                <RotateCw className="h-3 w-3" />
+                Rotate
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {[-90, 90, 180].map((deg) => (
+                <button
+                  key={deg}
+                  type="button"
+                  onClick={() => onRotateSelection(deg)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  {deg > 0 ? `+${deg}°` : `${deg}°`}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
-          return (
-            <>
-              {showRotate && (
-                <div className="flex items-end gap-1.5">
-                  <label className="flex flex-1 flex-col gap-0.5">
-                    <span className="text-[10px] text-[var(--text-muted)]">Rotate (°)</span>
-                    <input
-                      type="number"
-                      step="any"
-                      value={rotDeg}
-                      onChange={(e) => setRotDeg(e.target.value)}
-                      className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
-                    />
-                  </label>
+        {((selectionCaps.canFlipInPlace && onMirrorSelection) ||
+          (selectionCaps.canMirrorLine && onStartMirrorLine)) && (
+          <div className="flex items-center justify-between gap-1.5">
+            <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={mirrorKeepOrig}
+                onChange={(e) => setMirrorKeepOrig(e.target.checked)}
+                className="accent-amber-500"
+              />
+              <span>Copy</span>
+            </label>
+            <div className="flex flex-1 gap-1">
+              {selectionCaps.canFlipInPlace && onMirrorSelection && (
+                <>
                   <button
                     type="button"
-                    onClick={() => onRotateSelection(Number(rotDeg) || 0)}
-                    className="btn-workshop !min-h-7 !px-2 !text-[11px]"
+                    onClick={() => onMirrorSelection('x', mirrorKeepOrig)}
+                    title="Flip horizontally in place"
+                    className="btn-workshop flex-1 !min-h-7 !px-1.5 !text-[11px]"
                   >
-                    <RotateCw className="h-3 w-3" />
-                    Rotate
+                    <FlipHorizontal2 className="h-3 w-3" />
+                    Flip H
                   </button>
-                </div>
+                  <button
+                    type="button"
+                    onClick={() => onMirrorSelection('y', mirrorKeepOrig)}
+                    title="Flip vertically in place"
+                    className="btn-workshop flex-1 !min-h-7 !px-1.5 !text-[11px]"
+                  >
+                    <FlipHorizontal2 className="h-3 w-3 rotate-90" />
+                    Flip V
+                  </button>
+                </>
               )}
-
-              {onMirrorSelection && showInPlaceMirror && (
-                <div className="flex items-center justify-between gap-1.5">
-                  <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={mirrorKeepOrig}
-                      onChange={(e) => setMirrorKeepOrig(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    <span>Copy</span>
-                  </label>
-                  <div className="flex flex-1 gap-1">
-                    <button
-                      type="button"
-                      onClick={() => onMirrorSelection('x', mirrorKeepOrig)}
-                      title="Mirror horizontally (flip X)"
-                      className="btn-workshop flex-1 !min-h-7 !px-2 !text-[11px]"
-                    >
-                      <FlipHorizontal2 className="h-3 w-3" />
-                      Mirror X
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onMirrorSelection('y', mirrorKeepOrig)}
-                      title="Mirror vertically (flip Y)"
-                      className="btn-workshop flex-1 !min-h-7 !px-2 !text-[11px]"
-                    >
-                      <FlipHorizontal2 className="h-3 w-3 rotate-90" />
-                      Mirror Y
-                    </button>
-                  </div>
-                </div>
+              {selectionCaps.canMirrorLine && onStartMirrorLine && (
+                <button
+                  type="button"
+                  onClick={() => onStartMirrorLine(mirrorKeepOrig)}
+                  title="Mirror across an arbitrary 2-point axis line in the 2D canvas"
+                  className="btn-workshop flex-1 !min-h-7 !px-1.5 !text-[11px]"
+                >
+                  Mirror Line
+                </button>
               )}
-            </>
-          );
-        })()}
+            </div>
+          </div>
+        )}
 
-        {((onGroupSelection && selectedIds.size > 1 && !selectionGroupInfo.isSingleGroup) ||
-          (onUngroupSelection && selectionGroupInfo.anyGrouped) ||
-          (onJoinCollinear && selectionGroupInfo.hasMultipleLines)) && (
+        {((onGroupSelection && selectionCaps.canGroup) ||
+          (onUngroupSelection && selectionCaps.canUngroup) ||
+          (onJoinCollinear && selectionCaps.canJoinLines)) && (
           <div className="flex flex-wrap gap-1 pt-0.5">
-            {onGroupSelection && selectedIds.size > 1 && !selectionGroupInfo.isSingleGroup && (
+            {onGroupSelection && selectionCaps.canGroup && (
               <button
                 type="button"
                 onClick={onGroupSelection}
@@ -1291,7 +1484,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                 Group
               </button>
             )}
-            {onUngroupSelection && selectionGroupInfo.anyGrouped && (
+            {onUngroupSelection && selectionCaps.canUngroup && (
               <button
                 type="button"
                 onClick={onUngroupSelection}
@@ -1301,7 +1494,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                 Ungroup
               </button>
             )}
-            {onJoinCollinear && selectionGroupInfo.hasMultipleLines && (
+            {onJoinCollinear && selectionCaps.canJoinLines && (
               <button
                 type="button"
                 onClick={onJoinCollinear}
@@ -1314,7 +1507,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           </div>
         )}
 
-        {doc.layers.length > 1 && (
+        {selectionCaps.canMoveToLayer && doc.layers.length > 1 && (
           <label className="flex items-center justify-between gap-2 text-[11px]">
             <span className="text-[var(--text-secondary)]">Move to Layer</span>
             <select
@@ -1333,31 +1526,43 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             </select>
           </label>
         )}
-        {(onCreatePocketOpFromSelection || onCreateContourOpFromSelection) && (
-          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-            {onCreatePocketOpFromSelection && (
+        {((selectionCaps.canCreatePocket && onCreatePocketOpFromSelection) ||
+          (selectionCaps.canCreateContour && onCreateContourOpFromSelection) ||
+          (selectionCaps.canCreateDrill && onCreateDrillOpFromSelection)) && (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {selectionCaps.canCreatePocket && onCreatePocketOpFromSelection && (
               <button
                 type="button"
                 onClick={onCreatePocketOpFromSelection}
-                className="btn-workshop !min-h-7 !border-cyan-500/40 !bg-cyan-500/10 !text-[11px] !text-cyan-300 hover:!bg-cyan-500/20"
+                className="btn-workshop flex-1 !min-h-7 !border-cyan-500/40 !bg-cyan-500/10 !text-[11px] !text-cyan-300 hover:!bg-cyan-500/20"
               >
                 <Box className="h-3.5 w-3.5" />
                 + Pocket Op
               </button>
             )}
-            {onCreateContourOpFromSelection && (
+            {selectionCaps.canCreateContour && onCreateContourOpFromSelection && (
               <button
                 type="button"
                 onClick={onCreateContourOpFromSelection}
-                className="btn-workshop !min-h-7 !border-amber-500/40 !bg-amber-500/10 !text-[11px] !text-amber-300 hover:!bg-amber-500/20"
+                className="btn-workshop flex-1 !min-h-7 !border-amber-500/40 !bg-amber-500/10 !text-[11px] !text-amber-300 hover:!bg-amber-500/20"
               >
                 <Ruler className="h-3.5 w-3.5" />
                 + Contour Op
               </button>
             )}
+            {selectionCaps.canCreateDrill && onCreateDrillOpFromSelection && (
+              <button
+                type="button"
+                onClick={onCreateDrillOpFromSelection}
+                className="btn-workshop flex-1 !min-h-7 !border-emerald-500/40 !bg-emerald-500/10 !text-[11px] !text-emerald-300 hover:!bg-emerald-500/20"
+              >
+                + Drill Op
+              </button>
+            )}
           </div>
         )}
       </div>
+      )}
     </section>
   );
 };
