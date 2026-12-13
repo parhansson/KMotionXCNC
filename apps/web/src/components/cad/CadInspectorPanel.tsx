@@ -12,6 +12,9 @@ import {
 import type { IgmDocument, IgmParametricShape, IgmShapeObject } from '@kmxcnc/igm';
 import {
   findSegmentById,
+  getGroupSegmentIds,
+  getOutermostGroupId,
+  getSegmentDirectGroupId,
   getSegmentMetrics,
   getSelectionBounds,
   type BezierHandleKey,
@@ -522,27 +525,56 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   };
 
   const selectionGroupInfo = useMemo(() => {
-    const shapeIds = new Set<string>();
+    const outerGroupIds = new Set<string>();
     let anyGrouped = false;
     let allGrouped = selectedIds.size > 0;
     let lineCount = 0;
+    let matchedGroupName: string | null = null;
+    let matchedGroupSegCount = 0;
 
     for (const layer of doc.layers) {
+      const shapeIdsInLayer = new Set((layer.shapes ?? []).map((s) => s.id));
       for (const seg of layer.segments) {
         if (!seg.id || !selectedIds.has(seg.id)) continue;
         if (seg.type === 'line') lineCount++;
-        if (seg.shapeId) {
+        const directGroupId = getSegmentDirectGroupId(layer, seg);
+        if (directGroupId) {
+          const outerId = getOutermostGroupId(layer, directGroupId);
           anyGrouped = true;
-          shapeIds.add(seg.shapeId);
+          outerGroupIds.add(outerId);
+          if (outerGroupIds.size === 1) {
+            const gObj = layer.groups?.find((g) => g.id === outerId);
+            matchedGroupName = gObj?.name ?? outerId;
+            matchedGroupSegCount = getGroupSegmentIds(layer, outerId).length;
+          }
+        } else if (seg.shapeId && !shapeIdsInLayer.has(seg.shapeId)) {
+          // Legacy non-parametric shapeId group
+          anyGrouped = true;
+          outerGroupIds.add(seg.shapeId);
+          if (outerGroupIds.size === 1) {
+            matchedGroupName = seg.shapeId;
+            matchedGroupSegCount = layer.segments.filter((s) => s.shapeId === seg.shapeId).length;
+          }
         } else {
           allGrouped = false;
         }
       }
     }
 
-    const isSingleGroup = allGrouped && shapeIds.size === 1 && selectedIds.size > 1;
-    const singleGroupId = isSingleGroup ? Array.from(shapeIds)[0]! : null;
-    return { anyGrouped, isSingleGroup, singleGroupId, hasMultipleLines: lineCount > 1 };
+    const isSingleGroup =
+      allGrouped &&
+      outerGroupIds.size === 1 &&
+      selectedIds.size > 0 &&
+      selectedIds.size === matchedGroupSegCount;
+    const singleGroupId = isSingleGroup ? Array.from(outerGroupIds)[0]! : null;
+    const singleGroupName = isSingleGroup ? matchedGroupName : null;
+    return {
+      anyGrouped,
+      isSingleGroup,
+      singleGroupId,
+      singleGroupName,
+      hasMultipleLines: lineCount > 1,
+    };
   }, [doc, selectedIds]);
 
   const selectionCaps = useMemo(() => {
@@ -743,7 +775,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
       {selectionGroupInfo.isSingleGroup && !selectedShapeEntry && (
         <div className="flex items-center justify-between gap-2 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[11px] text-cyan-200">
           <span className="truncate font-mono-tabular font-semibold" title={selectionGroupInfo.singleGroupId ?? undefined}>
-            {selectionGroupInfo.singleGroupId}
+            {selectionGroupInfo.singleGroupName ?? selectionGroupInfo.singleGroupId}
           </span>
           <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
             Alt+click for segment

@@ -20,6 +20,7 @@ import {
   deleteShapeObject,
   detachShapeObject,
   duplicateSegments,
+  ensureLayer,
   extendSegmentToBoundary,
   filletCorner,
   findConnectedContourIds,
@@ -37,6 +38,7 @@ import {
   pointAtDistance,
   pushHistory,
   redoHistory,
+  renameShapeGroup,
   rotateSegments,
   scaleSegments,
   scaleSelectionToSize,
@@ -468,20 +470,22 @@ describe('@kmxcnc/cad-editor', () => {
     let doc = addSegmentsToLayer(createEmptyDocument(false), 'g', [l1, l2, l3], 'G');
 
     const grouped = groupSegments(doc, new Set([l1.id!, l2.id!, l3.id!]));
-    expect(grouped.shapeId).not.toBeNull();
+    expect(grouped.groupId).not.toBeNull();
     doc = grouped.doc;
-    expect(doc.layers[0]!.segments.every((s) => s.shapeId === grouped.shapeId)).toBe(true);
+    expect(doc.layers[0]!.groups).toHaveLength(1);
+    expect(doc.layers[0]!.segments.every((s) => s.groupId === grouped.groupId)).toBe(true);
 
-    // 2. Join collinear adjacent lines (l1 + l2 -> single 25 mm line, preserving shared shapeId)
+    // 2. Join collinear adjacent lines (l1 + l2 -> single 25 mm line, preserving shared groupId)
     const joined = joinAdjacentSegments(doc, new Set([l1.id!, l2.id!, l3.id!]));
     expect(joined.mergedCount).toBe(1);
     doc = joined.doc;
     expect(doc.layers[0]!.segments).toHaveLength(2);
-    expect(doc.layers[0]!.segments.every((s) => s.shapeId === grouped.shapeId)).toBe(true);
+    expect(doc.layers[0]!.segments.every((s) => s.groupId === grouped.groupId)).toBe(true);
 
-    // Ungroup clears shapeId
+    // Ungroup clears groupId and removes empty group
     doc = ungroupSegments(doc, new Set(joined.resultIds));
-    expect(doc.layers[0]!.segments.every((s) => s.shapeId === undefined)).toBe(true);
+    expect(doc.layers[0]!.groups).toBeUndefined();
+    expect(doc.layers[0]!.segments.every((s) => s.groupId === undefined)).toBe(true);
 
     // 3. Intersection Osnap + Trim + Extend
     const horiz = createLineSegment({ x: 0, y: 10 }, { x: 30, y: 10 }, 'te');
@@ -512,25 +516,25 @@ describe('@kmxcnc/cad-editor', () => {
   });
 
   it('inherits shapeId in filletCorner/chamferCorner and auto-detaches IgmShapeObject into a group on individual edits', () => {
-    // 1. Rect group (4 lines sharing shapeId) -> fillet & chamfer inherit that shapeId
+    // 1. Rect group (4 lines sharing groupId) -> fillet & chamfer inherit that groupId
     const rectSegs = createRectSegments({ x: 0, y: 0 }, { x: 40, y: 20 }, 'sketch');
     let doc = addSegmentsToLayer(createEmptyDocument(false), 'sketch', rectSegs, 'Sketch');
     const grouped = groupSegments(doc, new Set(rectSegs.map((s) => s.id!)));
-    const sharedGroupId = grouped.shapeId!;
+    const sharedGroupId = grouped.groupId!;
     expect(sharedGroupId).toBeTruthy();
     doc = grouped.doc;
     const fRes = filletCorner(doc, rectSegs[0]!.id!, rectSegs[1]!.id!, 4);
     expect(fRes.cornerSegmentId).toBeTruthy();
     doc = fRes.doc;
     const filletSeg = findSegmentById(doc, fRes.cornerSegmentId!)!.segment;
-    expect(filletSeg.shapeId).toBe(sharedGroupId);
+    expect(filletSeg.groupId).toBe(sharedGroupId);
 
     const cRes = chamferCorner(doc, rectSegs[2]!.id!, rectSegs[3]!.id!, 3);
     expect(cRes.cornerSegmentId).toBeTruthy();
     doc = cRes.doc;
     const chamferSeg = findSegmentById(doc, cRes.cornerSegmentId!)!.segment;
-    expect(chamferSeg.shapeId).toBe(sharedGroupId);
-    expect(doc.layers[0]!.segments.every((s) => s.shapeId === sharedGroupId)).toBe(true);
+    expect(chamferSeg.groupId).toBe(sharedGroupId);
+    expect(doc.layers[0]!.segments.every((s) => s.groupId === sharedGroupId)).toBe(true);
 
     // 2. Parametric IgmShapeObject -> filleting one corner drops the parametric recipe while keeping shapeId group
     const rectLines = [
@@ -715,5 +719,82 @@ describe('@kmxcnc/cad-editor', () => {
     expect(snap.kind).toBe('tangent');
     expect(snap.point.x).toBeCloseTo(15, 4);
     expect(snap.point.y).toBeCloseTo(Math.sqrt(75), 4);
+  });
+
+  it('supports hierarchical nested IgmGroupObjects preserving parametric shapes, ungrouping outer only, and moving across layers', () => {
+    // 1. Add a parametric Rect and a parametric Polygon on layer 'src'
+    const rectSegs = createRectSegments({ x: 0, y: 0 }, { x: 20, y: 10 }, 'src');
+    let { doc, shapeId: rectId, segmentIds: rectIds } = addShapeToLayer(
+      createEmptyDocument(false),
+      'src',
+      {
+        id: 'rect-1',
+        name: 'Rect 20×10',
+        shape: { kind: 'rect', centerX: 10, centerY: 5, lengthX: 20, widthY: 10, cornerRadius: 0 },
+      },
+      rectSegs,
+      'Source',
+    );
+    const polySegs = createRectSegments({ x: 30, y: 0 }, { x: 40, y: 10 }, 'src');
+    const addedPoly = addShapeToLayer(
+      doc,
+      'src',
+      {
+        id: 'hex-1',
+        name: 'Hexagon',
+        shape: { kind: 'polygon', centerX: 35, centerY: 5, sides: 6, radius: 5, angleDeg: 0, cornerRadius: 0 },
+      },
+      polySegs,
+      'Source',
+    );
+    doc = addedPoly.doc;
+    const polyId = addedPoly.shapeId;
+    const polyIds = addedPoly.segmentIds;
+
+    // 2. Group Rect + Polygon -> BOTH parametric shapes must remain intact with shape.groupId = g1
+    const g1Res = groupSegments(doc, new Set([...rectIds, ...polyIds]), 'Inner Group');
+    expect(g1Res.groupId).toBeTruthy();
+    doc = g1Res.doc;
+    const g1Id = g1Res.groupId!;
+    expect(doc.layers[0]!.shapes).toHaveLength(2);
+    expect(doc.layers[0]!.shapes!.every((s) => s.groupId === g1Id)).toBe(true);
+    expect(doc.layers[0]!.groups).toEqual([{ id: g1Id, name: 'Inner Group' }]);
+    // Parametric segment shapeIds must NOT be overwritten
+    expect(rectIds.every((id) => findSegmentById(doc, id)!.segment.shapeId === rectId)).toBe(true);
+    expect(polyIds.every((id) => findSegmentById(doc, id)!.segment.shapeId === polyId)).toBe(true);
+
+    // 3. Add a loose point and nest Inner Group + Point into an Outer Group
+    const pt = createPointSegment({ x: 50, y: 5 }, 'src', { diameter: 6 });
+    doc = addSegmentsToLayer(doc, 'src', [pt], 'Source');
+    const g2Res = groupSegments(doc, new Set([...rectIds, ...polyIds, pt.id!]), 'Outer Group');
+    expect(g2Res.groupId).toBeTruthy();
+    doc = g2Res.doc;
+    const g2Id = g2Res.groupId!;
+    const innerGroup = doc.layers[0]!.groups!.find((g) => g.id === g1Id)!;
+    expect(innerGroup.parentGroupId).toBe(g2Id);
+    expect(findSegmentById(doc, pt.id!)!.segment.groupId).toBe(g2Id);
+
+    // 4. Rename Outer Group & move to a new layer -> groups, shapes, and segments all move together
+    doc = renameShapeGroup(doc, 'src', g2Id, 'Assembly A');
+    expect(doc.layers[0]!.groups!.find((g) => g.id === g2Id)!.name).toBe('Assembly A');
+    doc = ensureLayer(doc, 'dst', 'Dest');
+    const allIds = [...rectIds, ...polyIds, pt.id!];
+    doc = moveSegmentsToLayer(doc, new Set(allIds), 'dst');
+    const srcLayer = doc.layers.find((l) => l.id === 'src')!;
+    const dstLayer = doc.layers.find((l) => l.id === 'dst')!;
+    expect(srcLayer.segments).toHaveLength(0);
+    expect(srcLayer.shapes).toBeUndefined();
+    expect(srcLayer.groups).toBeUndefined();
+    expect(dstLayer.segments).toHaveLength(allIds.length);
+    expect(dstLayer.shapes).toHaveLength(2);
+    expect(dstLayer.groups).toHaveLength(2);
+
+    // 5. Ungroup dissolves ONLY the Outer Group; Inner Group + both parametric shapes survive
+    doc = ungroupSegments(doc, new Set(allIds));
+    const afterUngroup = doc.layers.find((l) => l.id === 'dst')!;
+    expect(afterUngroup.groups).toEqual([{ id: g1Id, name: 'Inner Group' }]);
+    expect(afterUngroup.shapes).toHaveLength(2);
+    expect(afterUngroup.shapes!.every((s) => s.groupId === g1Id)).toBe(true);
+    expect(findSegmentById(doc, pt.id!)!.segment.groupId).toBeUndefined();
   });
 });

@@ -43,6 +43,9 @@ import {
   createCircleSegment,
   createLineSegment,
   createPointSegment,
+  getGroupSegmentIds,
+  getOutermostGroupId,
+  getSegmentDirectGroupId,
   createRectSegments,
   createSplineSegment,
   findConnectedContourIds,
@@ -747,16 +750,24 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       const tol = Math.max(0.5, 8 / camera.zoom);
       const hit = hitTestDocument(doc, rawWorld, tol);
       if (hit) {
-        // If the clicked segment belongs to a grouped shape (`shapeId`), plain click
-        // selects the whole group; Alt+click isolates the individual sub-segment.
+        // Plain click selects the outermost IgmGroupObject (if grouped), or the
+        // parametric/legacy shapeId (if part of a shape); Alt+click isolates the
+        // individual sub-segment.
         const hitLayer = doc.layers.find((l) => l.id === hit.layerId);
-        const shapeId = !e.altKey ? hit.segment.shapeId : undefined;
-        const unitIds =
-          shapeId && hitLayer
-            ? hitLayer.segments
-                .filter((s) => s.shapeId === shapeId && s.id)
-                .map((s) => s.id!)
-            : [hit.segmentId];
+        let unitIds: string[] = [hit.segmentId];
+        if (!e.altKey && hitLayer) {
+          const directGroupId = getSegmentDirectGroupId(hitLayer, hit.segment);
+          if (directGroupId) {
+            const outerId = getOutermostGroupId(hitLayer, directGroupId);
+            const gIds = getGroupSegmentIds(hitLayer, outerId);
+            if (gIds.length > 0) unitIds = gIds;
+          } else if (hit.segment.shapeId) {
+            const sIds = hitLayer.segments
+              .filter((s) => s.shapeId === hit.segment.shapeId && s.id)
+              .map((s) => s.id!);
+            if (sIds.length > 0) unitIds = sIds;
+          }
+        }
 
         if (e.shiftKey) {
           const next = new Set(selectedIds);

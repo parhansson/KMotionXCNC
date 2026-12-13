@@ -648,8 +648,43 @@ export function resolveOperationSegments(
     const out: IgmSegment[] = [];
     for (const layer of doc.layers) {
       if (!isMachinableLayer(layer)) continue;
+
+      // Expand any targeted IgmGroupObject IDs recursively through parentGroupId
+      const matchedGroupIds = new Set<string>();
+      const layerGroups = layer.groups ?? [];
+      for (const g of layerGroups) {
+        if (idSet.has(g.id)) matchedGroupIds.add(g.id);
+      }
+      if (matchedGroupIds.size > 0) {
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const g of layerGroups) {
+            if (g.parentGroupId && matchedGroupIds.has(g.parentGroupId) && !matchedGroupIds.has(g.id)) {
+              matchedGroupIds.add(g.id);
+              grew = true;
+            }
+          }
+        }
+      }
+
+      // Collect shapeIds belonging to any matched group (in addition to directly targeted shapeIds)
+      const matchedShapeIds = new Set<string>(idSet);
+      if (matchedGroupIds.size > 0) {
+        for (const sh of layer.shapes ?? []) {
+          if (sh.groupId && matchedGroupIds.has(sh.groupId)) {
+            matchedShapeIds.add(sh.id);
+          }
+        }
+      }
+
       for (const seg of layer.segments) {
-        if (seg.shapeId && idSet.has(seg.shapeId)) out.push(seg);
+        if (
+          (seg.shapeId && matchedShapeIds.has(seg.shapeId)) ||
+          (seg.groupId && matchedGroupIds.has(seg.groupId))
+        ) {
+          out.push(seg);
+        }
       }
     }
     return out;

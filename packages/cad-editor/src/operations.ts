@@ -8,6 +8,7 @@ import {
   type Bounds8,
   type ContourElement2D,
   type IgmDocument,
+  type IgmGroupObject,
   type IgmLayer,
   type IgmParametricShape,
   type IgmSegment,
@@ -218,6 +219,93 @@ function dropParametricShapes(layer: IgmLayer, touchedShapeIds: ReadonlySet<stri
   };
 }
 
+/**
+ * Walks up `parentGroupId` to find the outermost `IgmGroupObject` containing `groupId`.
+ */
+export function getOutermostGroupId(layer: IgmLayer, groupId: string): string {
+  const byId = new Map((layer.groups ?? []).map((g) => [g.id, g]));
+  let cur = groupId;
+  const visited = new Set<string>([cur]);
+  while (true) {
+    const g = byId.get(cur);
+    if (!g?.parentGroupId || visited.has(g.parentGroupId) || !byId.has(g.parentGroupId)) {
+      return cur;
+    }
+    cur = g.parentGroupId;
+    visited.add(cur);
+  }
+}
+
+/**
+ * Returns the direct `groupId` of a segment (either `seg.groupId` or via its owning `IgmShapeObject.groupId`).
+ */
+export function getSegmentDirectGroupId(layer: IgmLayer, seg: IgmSegment): string | undefined {
+  if (seg.groupId) return seg.groupId;
+  if (seg.shapeId) {
+    const sh = layer.shapes?.find((s) => s.id === seg.shapeId);
+    if (sh?.groupId) return sh.groupId;
+  }
+  return undefined;
+}
+
+/**
+ * Collects all segment IDs belonging to `groupId` and all its nested descendant groups on `layer`.
+ */
+export function getGroupSegmentIds(layer: IgmLayer, groupId: string): string[] {
+  const groups = layer.groups ?? [];
+  const matched = new Set<string>([groupId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const g of groups) {
+      if (g.parentGroupId && matched.has(g.parentGroupId) && !matched.has(g.id)) {
+        matched.add(g.id);
+        grew = true;
+      }
+    }
+  }
+  const matchedShapes = new Set<string>();
+  for (const sh of layer.shapes ?? []) {
+    if (sh.groupId && matched.has(sh.groupId)) matchedShapes.add(sh.id);
+  }
+  const ids: string[] = [];
+  for (const seg of layer.segments) {
+    if (!seg.id) continue;
+    if (
+      (seg.groupId && matched.has(seg.groupId)) ||
+      (seg.shapeId && matchedShapes.has(seg.shapeId))
+    ) {
+      ids.push(seg.id);
+    }
+  }
+  return ids;
+}
+
+function pruneEmptyGroups(layer: IgmLayer): IgmLayer {
+  if (!layer.groups || layer.groups.length === 0) return layer;
+  let groups = [...layer.groups];
+  while (true) {
+    const usedIds = new Set<string>();
+    for (const seg of layer.segments) {
+      if (seg.groupId) usedIds.add(seg.groupId);
+    }
+    for (const sh of layer.shapes ?? []) {
+      if (sh.groupId) usedIds.add(sh.groupId);
+    }
+    for (const g of groups) {
+      if (g.parentGroupId) usedIds.add(g.parentGroupId);
+    }
+    const next = groups.filter((g) => usedIds.has(g.id));
+    if (next.length === groups.length) break;
+    groups = next;
+  }
+  const { groups: _old, ...rest } = layer;
+  return {
+    ...rest,
+    ...(groups.length > 0 ? { groups } : {}),
+  };
+}
+
 export function deleteSegments(
   doc: IgmDocument,
   segmentIds: ReadonlySet<string>,
@@ -235,18 +323,18 @@ export function deleteSegments(
     }
     if (remaining.length === layer.segments.length) return layer;
     if (!layer.shapes || layer.shapes.length === 0) {
-      return { ...layer, segments: remaining };
+      return pruneEmptyGroups({ ...layer, segments: remaining });
     }
     const remainingShapeIds = new Set(remaining.map((s) => s.shapeId).filter(Boolean));
     const nextShapes = layer.shapes.filter(
       (sh) => remainingShapeIds.has(sh.id) && !deletedShapeIds.has(sh.id),
     );
     const { shapes: _old, ...rest } = layer;
-    return {
+    return pruneEmptyGroups({
       ...rest,
       ...(nextShapes.length > 0 ? { shapes: nextShapes } : {}),
       segments: remaining,
-    };
+    });
   });
   return rebuildDoc(doc, layers);
 }
@@ -260,6 +348,7 @@ export function moveSegmentsToLayer(
 
   const moved: IgmSegment[] = [];
   const movedShapes: IgmShapeObject[] = [];
+  const movedGroups: IgmGroupObject[] = [];
 
   const stripped = doc.layers.map((l) => {
     if (l.id === targetLayerId) {
@@ -290,30 +379,63 @@ export function moveSegmentsToLayer(
       }
     }
 
-    for (const seg of layerMoved) {
-      if (seg.shapeId && !fullyMovedShapeIds.has(seg.shapeId)) {
-        const { shapeId: _drop, ...detached } = seg;
-        moved.push({ ...detached, layer: targetLayerId });
-      } else {
-        moved.push({ ...seg, layer: targetLayerId });
+    // Groups whose every descendant segment was moved travel intact to the target layer.
+    const fullyMovedGroupIds = new Set<string>();
+    for (const g of l.groups ?? []) {
+      const gSegIds = getGroupSegmentIds(l, g.id);
+      if (gSegIds.length > 0 && gSegIds.every((id) => segmentIds.has(id))) {
+        fullyMovedGroupIds.add(g.id);
       }
+    }
+
+    for (const seg of layerMoved) {
+      let nextSeg: IgmSegment = { ...seg, layer: targetLayerId };
+      if (nextSeg.shapeId && !fullyMovedShapeIds.has(nextSeg.shapeId)) {
+        const { shapeId: _drop, ...detached } = nextSeg;
+        nextSeg = detached as IgmSegment;
+      }
+      if (nextSeg.groupId && !fullyMovedGroupIds.has(nextSeg.groupId)) {
+        const { groupId: _dropG, ...detached } = nextSeg;
+        nextSeg = detached as IgmSegment;
+      }
+      moved.push(nextSeg);
     }
 
     const keptShapes: IgmShapeObject[] = [];
     for (const sh of l.shapes ?? []) {
       if (fullyMovedShapeIds.has(sh.id)) {
-        movedShapes.push(sh);
+        if (sh.groupId && !fullyMovedGroupIds.has(sh.groupId)) {
+          const { groupId: _dropG, ...detachedSh } = sh;
+          movedShapes.push(detachedSh);
+        } else {
+          movedShapes.push(sh);
+        }
       } else if (remainingShapeIds.has(sh.id) || !movedShapeIds.has(sh.id)) {
         keptShapes.push(sh);
       }
     }
 
-    const { shapes: _prevShapes, ...rest } = l;
-    return {
+    const keptGroups: IgmGroupObject[] = [];
+    for (const g of l.groups ?? []) {
+      if (fullyMovedGroupIds.has(g.id)) {
+        if (g.parentGroupId && !fullyMovedGroupIds.has(g.parentGroupId)) {
+          const { parentGroupId: _dropP, ...rootG } = g;
+          movedGroups.push(rootG);
+        } else {
+          movedGroups.push(g);
+        }
+      } else {
+        keptGroups.push(g);
+      }
+    }
+
+    const { shapes: _prevShapes, groups: _prevGroups, ...rest } = l;
+    return pruneEmptyGroups({
       ...rest,
       ...(keptShapes.length > 0 ? { shapes: keptShapes } : {}),
+      ...(keptGroups.length > 0 ? { groups: keptGroups } : {}),
       segments: kept,
-    };
+    });
   });
 
   if (moved.length === 0) return doc;
@@ -321,14 +443,20 @@ export function moveSegmentsToLayer(
   const ensured = ensureLayer(rebuildDoc(doc, stripped), targetLayerId);
   const layers = ensured.layers.map((l) => {
     if (l.id !== targetLayerId) return l;
-    const existingIds = new Set((l.shapes ?? []).map((s) => s.id));
+    const existingShapeIds = new Set((l.shapes ?? []).map((s) => s.id));
     const mergedShapes = [
       ...(l.shapes ?? []),
-      ...movedShapes.filter((s) => !existingIds.has(s.id)),
+      ...movedShapes.filter((s) => !existingShapeIds.has(s.id)),
+    ];
+    const existingGroupIds = new Set((l.groups ?? []).map((g) => g.id));
+    const mergedGroups = [
+      ...(l.groups ?? []),
+      ...movedGroups.filter((g) => !existingGroupIds.has(g.id)),
     ];
     return {
       ...l,
       ...(mergedShapes.length > 0 ? { shapes: mergedShapes } : {}),
+      ...(mergedGroups.length > 0 ? { groups: mergedGroups } : {}),
       segments: [...l.segments, ...moved],
     };
   });
@@ -754,6 +882,8 @@ export function filletCorner(
 
     const inheritedShapeId =
       rawA.shapeId && rawA.shapeId === rawB.shapeId ? rawA.shapeId : undefined;
+    const inheritedGroupId =
+      rawA.groupId && rawA.groupId === rawB.groupId ? rawA.groupId : undefined;
     const touchedShapeIds = new Set<string>();
     if (rawA.shapeId) touchedShapeIds.add(rawA.shapeId);
     if (rawB.shapeId) touchedShapeIds.add(rawB.shapeId);
@@ -771,6 +901,7 @@ export function filletCorner(
       plane: 'XY',
       layer: layer.id,
       ...(inheritedShapeId ? { shapeId: inheritedShapeId } : {}),
+      ...(inheritedGroupId ? { groupId: inheritedGroupId } : {}),
       cornerFeature: {
         kind: 'fillet',
         radius: sol.radius,
@@ -846,6 +977,8 @@ export function chamferCorner(
 
     const inheritedShapeId =
       rawA.shapeId && rawA.shapeId === rawB.shapeId ? rawA.shapeId : undefined;
+    const inheritedGroupId =
+      rawA.groupId && rawA.groupId === rawB.groupId ? rawA.groupId : undefined;
     const touchedShapeIds = new Set<string>();
     if (rawA.shapeId) touchedShapeIds.add(rawA.shapeId);
     if (rawB.shapeId) touchedShapeIds.add(rawB.shapeId);
@@ -860,6 +993,7 @@ export function chamferCorner(
       end: { x: sol.trimStartX, y: sol.trimStartY, z },
       layer: layer.id,
       ...(inheritedShapeId ? { shapeId: inheritedShapeId } : {}),
+      ...(inheritedGroupId ? { groupId: inheritedGroupId } : {}),
       cornerFeature: {
         kind: 'chamfer',
         size: sol.size,
@@ -1714,48 +1848,91 @@ export function mirrorSegments(
 // --- Grouping (`shapeId`), Collinear Join, Trim & Extend ---
 
 /**
- * Assigns a shared `shapeId` to all selected segments so single-click in 2D CAD
- * treats them as one cohesive object/contour.
+ * Creates a hierarchical `IgmGroupObject` containing the selected segments, parametric shapes,
+ * and/or existing groups (supporting arbitrary nesting without ever overwriting parametric `shapeId`s).
  */
 export function groupSegments(
   doc: IgmDocument,
   segmentIds: ReadonlySet<string>,
-): { doc: IgmDocument; shapeId: string | null } {
-  if (segmentIds.size < 2) return { doc, shapeId: null };
-  const shapeId = createSegmentId('group');
-  let grouped = 0;
+  name?: string,
+): { doc: IgmDocument; shapeId: string | null; groupId: string | null } {
+  if (segmentIds.size < 2) return { doc, shapeId: null, groupId: null };
+  const newGroupId = createSegmentId('group');
+  let totalGroupedSegs = 0;
 
   const layers = doc.layers.map((layer) => {
-    let changed = false;
-    const segments = layer.segments.map((seg) => {
-      if (!seg.id || !segmentIds.has(seg.id)) return seg;
-      changed = true;
-      grouped++;
-      return { ...seg, shapeId };
-    });
-    return changed ? { ...layer, segments } : layer;
+    const selectedSegs = layer.segments.filter((s) => s.id && segmentIds.has(s.id));
+    if (selectedSegs.length === 0) return layer;
+
+    const shapeById = new Map((layer.shapes ?? []).map((sh) => [sh.id, sh]));
+    const outerGroupsToNest = new Set<string>();
+    const shapesToAssign = new Set<string>();
+    const looseSegIdsToAssign = new Set<string>();
+
+    for (const seg of selectedSegs) {
+      totalGroupedSegs++;
+      const directGroup = getSegmentDirectGroupId(layer, seg);
+      if (directGroup) {
+        outerGroupsToNest.add(getOutermostGroupId(layer, directGroup));
+      } else if (seg.shapeId && shapeById.has(seg.shapeId)) {
+        shapesToAssign.add(seg.shapeId);
+      } else if (seg.id) {
+        looseSegIdsToAssign.add(seg.id);
+      }
+    }
+
+    const existingGroups = layer.groups ?? [];
+    const groupName = name?.trim() || `Group ${existingGroups.length + 1}`;
+    const nextGroups: IgmGroupObject[] = [
+      ...existingGroups.map((g) =>
+        outerGroupsToNest.has(g.id) ? { ...g, parentGroupId: newGroupId } : g,
+      ),
+      { id: newGroupId, name: groupName },
+    ];
+
+    const nextShapes = layer.shapes?.map((sh) =>
+      shapesToAssign.has(sh.id) ? { ...sh, groupId: newGroupId } : sh,
+    );
+
+    const nextSegments = layer.segments.map((seg) =>
+      seg.id && looseSegIdsToAssign.has(seg.id) ? { ...seg, groupId: newGroupId } : seg,
+    );
+
+    return {
+      ...layer,
+      groups: nextGroups,
+      ...(nextShapes ? { shapes: nextShapes } : {}),
+      segments: nextSegments,
+    };
   });
 
-  if (grouped < 2) return { doc, shapeId: null };
-  return { doc: rebuildDoc(doc, layers), shapeId };
+  if (totalGroupedSegs < 2) return { doc, shapeId: null, groupId: null };
+  return { doc: rebuildDoc(doc, layers), shapeId: newGroupId, groupId: newGroupId };
 }
 
 /**
- * Renames a `shapeId` group within a layer (updates `shapeId` on all matching segments).
+ * Renames an `IgmGroupObject` (by `id`) or legacy `shapeId` group within a layer.
  */
 export function renameShapeGroup(
   doc: IgmDocument,
   layerId: string,
-  oldShapeId: string,
-  newShapeId: string,
+  oldGroupId: string,
+  newName: string,
 ): IgmDocument {
-  const trimmed = newShapeId.trim();
-  if (!trimmed || trimmed === oldShapeId) return doc;
+  const trimmed = newName.trim();
+  if (!trimmed || trimmed === oldGroupId) return doc;
   let changed = false;
   const layers = doc.layers.map((layer) => {
     if (layer.id !== layerId) return layer;
+    if (layer.groups?.some((g) => g.id === oldGroupId)) {
+      changed = true;
+      return {
+        ...layer,
+        groups: layer.groups.map((g) => (g.id === oldGroupId ? { ...g, name: trimmed } : g)),
+      };
+    }
     const segments = layer.segments.map((seg) => {
-      if (seg.shapeId !== oldShapeId) return seg;
+      if (seg.shapeId !== oldGroupId) return seg;
       changed = true;
       return { ...seg, shapeId: trimmed };
     });
@@ -1765,33 +1942,75 @@ export function renameShapeGroup(
 }
 
 /**
- * Removes `shapeId` grouping from selected segments so each segment can be edited independently.
+ * Dissolves the outermost `IgmGroupObject`(s) containing the selected segments while keeping
+ * all parametric `IgmShapeObject`s and child sub-groups completely intact.
+ * Also supports legacy unowned `shapeId` groups for backwards compatibility.
  */
 export function ungroupSegments(
   doc: IgmDocument,
   segmentIds: ReadonlySet<string>,
 ): IgmDocument {
   if (segmentIds.size === 0) return doc;
-  const detachedShapeIds = new Set<string>();
 
   const layers = doc.layers.map((layer) => {
+    const outerGroupsToDissolve = new Set<string>();
+    const shapeIdsInLayer = new Set((layer.shapes ?? []).map((sh) => sh.id));
+
+    for (const seg of layer.segments) {
+      if (!seg.id || !segmentIds.has(seg.id)) continue;
+      const directGroup = getSegmentDirectGroupId(layer, seg);
+      if (directGroup) {
+        outerGroupsToDissolve.add(getOutermostGroupId(layer, directGroup));
+      }
+    }
+
+    if (outerGroupsToDissolve.size > 0) {
+      const nextGroups = (layer.groups ?? [])
+        .filter((g) => !outerGroupsToDissolve.has(g.id))
+        .map((g) => {
+          if (g.parentGroupId && outerGroupsToDissolve.has(g.parentGroupId)) {
+            const { parentGroupId: _drop, ...promoted } = g;
+            return promoted;
+          }
+          return g;
+        });
+
+      const nextShapes = layer.shapes?.map((sh) => {
+        if (sh.groupId && outerGroupsToDissolve.has(sh.groupId)) {
+          const { groupId: _drop, ...promoted } = sh;
+          return promoted;
+        }
+        return sh;
+      });
+
+      const nextSegments = layer.segments.map((seg) => {
+        if (seg.groupId && outerGroupsToDissolve.has(seg.groupId)) {
+          const { groupId: _drop, ...promoted } = seg;
+          return promoted as IgmSegment;
+        }
+        return seg;
+      });
+
+      const { groups: _oldG, shapes: _oldS, ...rest } = layer;
+      return {
+        ...rest,
+        ...(nextShapes && nextShapes.length > 0 ? { shapes: nextShapes } : {}),
+        ...(nextGroups.length > 0 ? { groups: nextGroups } : {}),
+        segments: nextSegments,
+      };
+    }
+
+    // Legacy fallback: clear non-parametric `seg.shapeId` groups
     let changed = false;
     const segments = layer.segments.map((seg) => {
-      if (!seg.id || !segmentIds.has(seg.id) || !seg.shapeId) return seg;
+      if (!seg.id || !segmentIds.has(seg.id) || !seg.shapeId || shapeIdsInLayer.has(seg.shapeId)) {
+        return seg;
+      }
       changed = true;
-      detachedShapeIds.add(seg.shapeId);
       const { shapeId: _drop, ...rest } = seg;
       return rest as IgmSegment;
     });
-    if (!changed) return layer;
-    const remainingShapes = layer.shapes?.filter((s) => !detachedShapeIds.has(s.id));
-    return {
-      ...layer,
-      segments,
-      ...(remainingShapes && remainingShapes.length > 0
-        ? { shapes: remainingShapes }
-        : { shapes: undefined }),
-    };
+    return changed ? { ...layer, segments } : layer;
   });
 
   return rebuildDoc(doc, layers);
@@ -1835,7 +2054,12 @@ export function joinAdjacentSegments(
   const tryMergeTwo = (a: LineSegment, b: LineSegment): LineSegment | null => {
     if (!canMergeCollinear(a, b)) return null;
     const sharedShapeId = a.shapeId && a.shapeId === b.shapeId ? a.shapeId : undefined;
-    const base = { ...a, ...(sharedShapeId ? { shapeId: sharedShapeId } : { shapeId: undefined }) };
+    const sharedGroupId = a.groupId && a.groupId === b.groupId ? a.groupId : undefined;
+    const base = {
+      ...a,
+      ...(sharedShapeId ? { shapeId: sharedShapeId } : { shapeId: undefined }),
+      ...(sharedGroupId ? { groupId: sharedGroupId } : { groupId: undefined }),
+    };
 
     if (near3(a.end, b.start)) {
       return { ...base, end: { ...b.end } };
@@ -2482,12 +2706,14 @@ export function updateShapeObject(
  */
 export function detachShapeObject(doc: IgmDocument, shapeId: string): IgmDocument {
   const layers = doc.layers.map((layer) => {
-    if (!layer.shapes?.some((s) => s.id === shapeId)) return layer;
-    const nextShapes = layer.shapes.filter((s) => s.id !== shapeId);
+    const targetShape = layer.shapes?.find((s) => s.id === shapeId);
+    if (!targetShape) return layer;
+    const inheritedGroupId = targetShape.groupId;
+    const nextShapes = layer.shapes!.filter((s) => s.id !== shapeId);
     const nextSegments = layer.segments.map((seg) => {
       if (seg.shapeId !== shapeId) return seg;
       const { shapeId: _drop, ...restSeg } = seg;
-      return restSeg;
+      return inheritedGroupId ? { ...restSeg, groupId: inheritedGroupId } : restSeg;
     });
     const { shapes: _old, ...rest } = layer;
     return {
@@ -2508,11 +2734,11 @@ export function deleteShapeObject(doc: IgmDocument, shapeId: string): IgmDocumen
     const nextShapes = layer.shapes.filter((s) => s.id !== shapeId);
     const nextSegments = layer.segments.filter((seg) => seg.shapeId !== shapeId);
     const { shapes: _old, ...rest } = layer;
-    return {
+    return pruneEmptyGroups({
       ...rest,
       ...(nextShapes.length > 0 ? { shapes: nextShapes } : {}),
       segments: nextSegments,
-    };
+    });
   });
   return rebuildDoc(doc, layers);
 }

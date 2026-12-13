@@ -245,6 +245,7 @@ export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
           })),
         }
       : {}),
+    ...(layer.groups ? { groups: layer.groups.map((g) => ({ ...g })) } : {}),
     ...(layer.semanticCycle
       ? { semanticCycle: JSON.parse(JSON.stringify(layer.semanticCycle)) }
       : {}),
@@ -366,6 +367,12 @@ function validateIgmDocument(raw: unknown): IgmDocument {
             isRecord(s.shape),
         )
       : undefined;
+    const groups = Array.isArray(l.groups)
+      ? (l.groups as IgmLayer['groups'])?.filter(
+          (g): g is NonNullable<IgmLayer['groups']>[number] =>
+            isRecord(g) && typeof g.id === 'string' && typeof g.name === 'string',
+        )
+      : undefined;
     const semanticCycle = isRecord(l.semanticCycle)
       ? (l.semanticCycle as IgmLayer['semanticCycle'])
       : undefined;
@@ -383,6 +390,7 @@ function validateIgmDocument(raw: unknown): IgmDocument {
       ...(cutZ !== undefined ? { cutZ } : {}),
       ...(passCount !== undefined ? { passCount } : {}),
       ...(shapes && shapes.length > 0 ? { shapes } : {}),
+      ...(groups && groups.length > 0 ? { groups } : {}),
       ...(semanticCycle ? { semanticCycle } : {}),
       ...(semanticCyclePositions && semanticCyclePositions.length > 0
         ? { semanticCyclePositions }

@@ -12,7 +12,8 @@ import {
   Spline as SplineIcon,
   Trash2,
 } from 'lucide-react';
-import type { IgmDocument, IgmLayer, IgmSegment, IgmShapeObject } from '@kmxcnc/igm';
+import type { IgmDocument, IgmGroupObject, IgmLayer, IgmSegment, IgmShapeObject } from '@kmxcnc/igm';
+import { getGroupSegmentIds } from '@kmxcnc/cad-editor';
 
 const INITIAL_SEGMENT_RENDER_CAP = 50;
 const LOOSE_GROUP_THRESHOLD = 8;
@@ -34,6 +35,12 @@ export interface CadGeometryTreeProps {
   onDeleteSegments: (segmentIds: Set<string>) => void;
 }
 
+interface ParametricShapeEntry {
+  shape: IgmShapeObject;
+  segments: IgmSegment[];
+  ids: string[];
+}
+
 interface SegmentGroup {
   shapeId: string;
   segments: IgmSegment[];
@@ -41,8 +48,12 @@ interface SegmentGroup {
 }
 
 interface LayerBreakdown {
-  parametricShapes: Array<{ shape: IgmShapeObject; segments: IgmSegment[]; ids: string[] }>;
-  groups: SegmentGroup[];
+  rootGroups: IgmGroupObject[];
+  childGroupsByParent: Map<string, IgmGroupObject[]>;
+  shapesByGroup: Map<string, ParametricShapeEntry[]>;
+  looseSegsByGroup: Map<string, IgmSegment[]>;
+  rootShapes: ParametricShapeEntry[];
+  legacyGroups: SegmentGroup[];
   looseSegments: IgmSegment[];
   allIds: string[];
 }
@@ -137,9 +148,14 @@ function buildLayerBreakdown(layer: IgmLayer): LayerBreakdown {
   for (const sh of layer.shapes ?? []) {
     shapeById.set(sh.id, sh);
   }
+  const groupById = new Map<string, IgmGroupObject>();
+  for (const g of layer.groups ?? []) {
+    groupById.set(g.id, g);
+  }
 
   const shapeSegs = new Map<string, IgmSegment[]>();
-  const groupSegs = new Map<string, IgmSegment[]>();
+  const legacyGroupSegs = new Map<string, IgmSegment[]>();
+  const looseSegsByGroup = new Map<string, IgmSegment[]>();
   const looseSegments: IgmSegment[] = [];
   const allIds: string[] = [];
 
@@ -149,31 +165,65 @@ function buildLayerBreakdown(layer: IgmLayer): LayerBreakdown {
       const list = shapeSegs.get(seg.shapeId) ?? [];
       list.push(seg);
       shapeSegs.set(seg.shapeId, list);
-    } else if (seg.shapeId) {
-      const list = groupSegs.get(seg.shapeId) ?? [];
+    } else if (seg.groupId && groupById.has(seg.groupId)) {
+      const list = looseSegsByGroup.get(seg.groupId) ?? [];
       list.push(seg);
-      groupSegs.set(seg.shapeId, list);
+      looseSegsByGroup.set(seg.groupId, list);
+    } else if (seg.shapeId) {
+      const list = legacyGroupSegs.get(seg.shapeId) ?? [];
+      list.push(seg);
+      legacyGroupSegs.set(seg.shapeId, list);
     } else {
       looseSegments.push(seg);
     }
   }
 
-  const parametricShapes = (layer.shapes ?? []).map((shape) => {
+  const rootShapes: ParametricShapeEntry[] = [];
+  const shapesByGroup = new Map<string, ParametricShapeEntry[]>();
+  for (const shape of layer.shapes ?? []) {
     const segs = shapeSegs.get(shape.id) ?? [];
-    return {
+    const entry: ParametricShapeEntry = {
       shape,
       segments: segs,
       ids: segs.map((s) => s.id).filter((id): id is string => Boolean(id)),
     };
-  });
+    if (shape.groupId && groupById.has(shape.groupId)) {
+      const list = shapesByGroup.get(shape.groupId) ?? [];
+      list.push(entry);
+      shapesByGroup.set(shape.groupId, list);
+    } else {
+      rootShapes.push(entry);
+    }
+  }
 
-  const groups: SegmentGroup[] = Array.from(groupSegs.entries()).map(([shapeId, segs]) => ({
+  const rootGroups: IgmGroupObject[] = [];
+  const childGroupsByParent = new Map<string, IgmGroupObject[]>();
+  for (const g of layer.groups ?? []) {
+    if (g.parentGroupId && groupById.has(g.parentGroupId)) {
+      const list = childGroupsByParent.get(g.parentGroupId) ?? [];
+      list.push(g);
+      childGroupsByParent.set(g.parentGroupId, list);
+    } else {
+      rootGroups.push(g);
+    }
+  }
+
+  const legacyGroups: SegmentGroup[] = Array.from(legacyGroupSegs.entries()).map(([shapeId, segs]) => ({
     shapeId,
     segments: segs,
     ids: segs.map((s) => s.id).filter((id): id is string => Boolean(id)),
   }));
 
-  return { parametricShapes, groups, looseSegments, allIds };
+  return {
+    rootGroups,
+    childGroupsByParent,
+    shapesByGroup,
+    looseSegsByGroup,
+    rootShapes,
+    legacyGroups,
+    looseSegments,
+    allIds,
+  };
 }
 
 export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
@@ -330,6 +380,168 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
     );
   };
 
+  const renderShapeNode = (entry: ParametricShapeEntry, layerId: string) => {
+    const { shape, segments, ids } = entry;
+    const nodeKey = `shape:${layerId}:${shape.id}`;
+    const nodeExpanded = expandedNodes.has(nodeKey);
+    const isAllSelected = ids.length > 0 && ids.every((id) => selectedIds.has(id));
+    const isPartialSelected = !isAllSelected && ids.some((id) => selectedIds.has(id));
+
+    return (
+      <div key={shape.id} className="space-y-0.5">
+        <div
+          className={`group flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[11px] ${
+            isAllSelected
+              ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => segments.length > 0 && toggleNodeExpanded(nodeKey)}
+            className={`shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] ${
+              segments.length > 0 ? '' : 'invisible'
+            }`}
+          >
+            {nodeExpanded ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={(e) =>
+              applySelection(ids, e.shiftKey || e.metaKey || e.ctrlKey, layerId)
+            }
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          >
+            <Box className="h-3 w-3 shrink-0 text-cyan-400" />
+            <span className="truncate">{shape.name}</span>
+          </button>
+          {!nodeExpanded && isPartialSelected && (
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-400" />
+          )}
+          <button
+            type="button"
+            onClick={() => onDeleteShapeObject(shape.id)}
+            title="Delete shape"
+            className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 text-[var(--text-muted)] hover:text-red-400"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        </div>
+        {nodeExpanded && segments.length > 0 && (
+          <div className="ml-3.5 border-l border-[var(--border-subtle)] pl-1.5">
+            {renderSegmentList(segments, layerId, nodeKey)}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderGroupNode = (
+    group: IgmGroupObject,
+    layer: IgmLayer,
+    breakdown: LayerBreakdown,
+  ): React.ReactNode => {
+    const nodeKey = `igm-group:${layer.id}:${group.id}`;
+    const editKey = `rename-group:${layer.id}:${group.id}`;
+    const nodeExpanded = expandedNodes.has(nodeKey);
+    const allIds = getGroupSegmentIds(layer, group.id);
+    const isAllSelected = allIds.length > 0 && allIds.every((id) => selectedIds.has(id));
+    const isPartialSelected = !isAllSelected && allIds.some((id) => selectedIds.has(id));
+
+    const childGroups = breakdown.childGroupsByParent.get(group.id) ?? [];
+    const childShapes = breakdown.shapesByGroup.get(group.id) ?? [];
+    const childSegs = breakdown.looseSegsByGroup.get(group.id) ?? [];
+    const childItemCount = childGroups.length + childShapes.length + childSegs.length;
+
+    return (
+      <div key={group.id} className="space-y-0.5">
+        <div
+          className={`group flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[11px] ${
+            isAllSelected
+              ? 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-500/40'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => childItemCount > 0 && toggleNodeExpanded(nodeKey)}
+            className={`shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] ${
+              childItemCount > 0 ? '' : 'invisible'
+            }`}
+            title={nodeExpanded ? 'Collapse group' : 'Expand group contents'}
+          >
+            {nodeExpanded ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+          </button>
+
+          {editingKey === editKey ? (
+            <input
+              autoFocus
+              value={editingValue}
+              onChange={(e) => setEditingValue(e.target.value)}
+              onBlur={() => commitRename((v) => onRenameGroup(layer.id, group.id, v))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  commitRename((v) => onRenameGroup(layer.id, group.id, v));
+                }
+                if (e.key === 'Escape') setEditingKey(null);
+              }}
+              className="min-w-0 flex-1 rounded border border-[var(--accent-primary)] bg-[var(--bg-input)] px-1 py-0 text-[11px] text-[var(--text-primary)] outline-none"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={(e) =>
+                applySelection(allIds, e.shiftKey || e.metaKey || e.ctrlKey, layer.id)
+              }
+              onDoubleClick={() => startRename(editKey, group.name)}
+              title="Click to select group · Double-click to rename"
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            >
+              <Folder className="h-3 w-3 shrink-0 text-amber-400" />
+              <span className="truncate">{group.name}</span>
+            </button>
+          )}
+
+          {!nodeExpanded && isPartialSelected && (
+            <span
+              title="Contains selected geometry"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
+            />
+          )}
+
+          <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+            {childItemCount} {childItemCount === 1 ? 'item' : 'items'}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => onDeleteSegments(new Set(allIds))}
+            title="Delete group"
+            className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 text-[var(--text-muted)] hover:text-red-400"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        </div>
+
+        {nodeExpanded && childItemCount > 0 && (
+          <div className="ml-3.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-1.5">
+            {childGroups.map((cg) => renderGroupNode(cg, layer, breakdown))}
+            {childShapes.map((entry) => renderShapeNode(entry, layer.id))}
+            {childSegs.length > 0 && renderSegmentList(childSegs, layer.id, nodeKey)}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
       <div className="flex items-center justify-between">
@@ -354,8 +566,9 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
           const isExpanded = !collapsedLayers.has(layer.id);
           const breakdown = breakdowns.get(layer.id)!;
           const hasChildren =
-            breakdown.parametricShapes.length > 0 ||
-            breakdown.groups.length > 0 ||
+            breakdown.rootGroups.length > 0 ||
+            breakdown.rootShapes.length > 0 ||
+            breakdown.legacyGroups.length > 0 ||
             breakdown.looseSegments.length > 0;
           const hasSelectedChild = breakdown.allIds.some((id) => selectedIds.has(id));
           const layerEditKey = `layer:${layer.id}`;
@@ -548,69 +761,14 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
               {/* Level 2: Children of expanded layer */}
               {isExpanded && hasChildren && (
                 <div className="ml-3.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
-                  {/* Parametric Shapes */}
-                  {breakdown.parametricShapes.map(({ shape, segments, ids }) => {
-                    const nodeKey = `shape:${layer.id}:${shape.id}`;
-                    const nodeExpanded = expandedNodes.has(nodeKey);
-                    const isAllSelected = ids.length > 0 && ids.every((id) => selectedIds.has(id));
-                    const isPartialSelected =
-                      !isAllSelected && ids.some((id) => selectedIds.has(id));
+                  {/* Hierarchical Groups (IgmGroupObject) */}
+                  {breakdown.rootGroups.map((grp) => renderGroupNode(grp, layer, breakdown))}
 
-                    return (
-                      <div key={shape.id} className="space-y-0.5">
-                        <div
-                          className={`group flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[11px] ${
-                            isAllSelected
-                              ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40'
-                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => segments.length > 0 && toggleNodeExpanded(nodeKey)}
-                            className={`shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] ${
-                              segments.length > 0 ? '' : 'invisible'
-                            }`}
-                          >
-                            {nodeExpanded ? (
-                              <ChevronDown className="h-3 w-3" />
-                            ) : (
-                              <ChevronRight className="h-3 w-3" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) =>
-                              applySelection(ids, e.shiftKey || e.metaKey || e.ctrlKey, layer.id)
-                            }
-                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                          >
-                            <Box className="h-3 w-3 shrink-0 text-cyan-400" />
-                            <span className="truncate">{shape.name}</span>
-                          </button>
-                          {!nodeExpanded && isPartialSelected && (
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-400" />
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onDeleteShapeObject(shape.id)}
-                            title="Delete shape"
-                            className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 text-[var(--text-muted)] hover:text-red-400"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                        {nodeExpanded && segments.length > 0 && (
-                          <div className="ml-3.5 border-l border-[var(--border-subtle)] pl-1.5">
-                            {renderSegmentList(segments, layer.id, nodeKey)}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {/* Root-level Parametric Shapes */}
+                  {breakdown.rootShapes.map((entry) => renderShapeNode(entry, layer.id))}
 
-                  {/* shapeId Groups */}
-                  {breakdown.groups.map((grp) => {
+                  {/* Legacy shapeId Groups */}
+                  {breakdown.legacyGroups.map((grp) => {
                     const nodeKey = `group:${layer.id}:${grp.shapeId}`;
                     const editKey = `rename-group:${layer.id}:${grp.shapeId}`;
                     const nodeExpanded = expandedNodes.has(nodeKey);

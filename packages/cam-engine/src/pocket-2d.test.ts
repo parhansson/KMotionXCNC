@@ -1367,4 +1367,80 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       true,
     );
   });
+
+  it('recursively resolves nested IgmGroupObjects when targeted by CAM operations', () => {
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: false,
+      layers: [
+        {
+          id: 'nested',
+          name: 'Nested',
+          visible: true,
+          groups: [
+            { id: 'grp-outer', name: 'Outer' },
+            { id: 'grp-inner', name: 'Inner', parentGroupId: 'grp-outer' },
+          ],
+          shapes: [
+            {
+              id: 'circ-1',
+              name: 'Hole 1',
+              groupId: 'grp-inner',
+              shape: { kind: 'circle', centerX: 10, centerY: 10, diameter: 8 },
+            },
+          ],
+          segments: [
+            {
+              id: 'c1',
+              type: 'arc',
+              kind: 'geometry',
+              start: { x: 14, y: 10, z: 0 },
+              end: { x: 14, y: 10, z: 0 },
+              center: { x: 10, y: 10, z: 0 },
+              clockwise: false,
+              plane: 'XY',
+              layer: 'nested',
+              shapeId: 'circ-1',
+            },
+            {
+              id: 'p1',
+              type: 'point',
+              kind: 'geometry',
+              start: { x: 30, y: 10, z: 0 },
+              end: { x: 30, y: 10, z: 0 },
+              layer: 'nested',
+              groupId: 'grp-outer',
+            },
+          ],
+        },
+      ],
+      bounds: { empty: false, min: { x: 6, y: 6, z: 0 }, max: { x: 30, y: 14, z: 0 } },
+    };
+
+    const compiled = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-nested-drill',
+          name: 'Drill Outer Group',
+          enabled: true,
+          kind: 'drill',
+          target: { type: 'shapes', shapeIds: ['grp-outer'] },
+          drill: {
+            toolDiameter: 5,
+            depth: 8,
+            cycle: 'standard',
+            retractZ: 2,
+            plungeFeed: 120,
+          },
+        },
+      ],
+      { safeZ: 5, feedRate: 400, plungeFeedRate: 120 },
+    );
+    expect(compiled.warnings).toHaveLength(0);
+    const cuts = compiled.document.layers[0]!.segments.filter((s) => s.kind === 'cut');
+    expect(cuts.some((s) => Math.abs(s.end.x - 10) < 1e-3 && Math.abs(s.end.y - 10) < 1e-3)).toBe(true);
+    expect(cuts.some((s) => Math.abs(s.end.x - 30) < 1e-3 && Math.abs(s.end.y - 10) < 1e-3)).toBe(true);
+  });
 });

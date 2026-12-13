@@ -122,6 +122,8 @@ export interface LineSegment {
   layer: string;
   /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
   shapeId?: string;
+  /** Optional ID of the `IgmGroupObject` on this layer that directly contains this loose segment. */
+  groupId?: string;
   /** Optional first-class corner metadata when this line was created by a chamfer. */
   cornerFeature?: IgmCornerFeature;
   sourceRef?: SourceRef;
@@ -149,6 +151,8 @@ export interface ArcSegment {
   layer: string;
   /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
   shapeId?: string;
+  /** Optional ID of the `IgmGroupObject` on this layer that directly contains this loose segment. */
+  groupId?: string;
   /** Optional first-class corner metadata when this arc was created by a fillet. */
   cornerFeature?: IgmCornerFeature;
   sourceRef?: SourceRef;
@@ -176,6 +180,8 @@ export interface BezierSegment {
   layer: string;
   /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
   shapeId?: string;
+  /** Optional ID of the `IgmGroupObject` on this layer that directly contains this loose segment. */
+  groupId?: string;
   sourceRef?: SourceRef;
 }
 
@@ -207,6 +213,8 @@ export interface SplineSegment {
   layer: string;
   /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
   shapeId?: string;
+  /** Optional ID of the `IgmGroupObject` on this layer that directly contains this loose segment. */
+  groupId?: string;
   sourceRef?: SourceRef;
 }
 
@@ -233,6 +241,8 @@ export interface PointSegment {
   layer: string;
   /** Optional ID of the `IgmShapeObject` on this layer that owns this segment. */
   shapeId?: string;
+  /** Optional ID of the `IgmGroupObject` on this layer that directly contains this loose segment. */
+  groupId?: string;
   sourceRef?: SourceRef;
 }
 
@@ -280,10 +290,19 @@ export type IgmParametricShape =
       cornerRadius: number;
     };
 
+export interface IgmGroupObject {
+  id: string;
+  name: string;
+  /** Optional parent group ID for arbitrarily nested groups on this layer. */
+  parentGroupId?: string;
+}
+
 export interface IgmShapeObject {
   id: string;
   name: string;
   shape: IgmParametricShape;
+  /** Optional ID of the `IgmGroupObject` on this layer that contains this parametric shape. */
+  groupId?: string;
 }
 
 export type IgmLayerRole = 'geometry' | 'reference';
@@ -311,6 +330,11 @@ export interface IgmLayer {
    * grouped on this CAD layer. Their segments reference `shape.id` via `segment.shapeId`.
    */
   shapes?: IgmShapeObject[];
+  /**
+   * Named hierarchical groups on this CAD layer (supports arbitrary nesting via `parentGroupId`).
+   * Parametric shapes (`shape.groupId`) and loose segments (`segment.groupId`) reference `group.id`.
+   */
+  groups?: IgmGroupObject[];
   /**
    * Optional semantic machining cycle (e.g. `rect_pocket`, `circ_pocket`, `slot`)
    * preserved on compiled CAM layers so dialect postprocessors (Heidenhain,
