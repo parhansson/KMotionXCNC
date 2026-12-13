@@ -18,7 +18,7 @@ import {
   compileCamOperations,
   resolveOperationSegments,
   type CamJobDefaults,
-} from './pocket-2d';
+} from './cam-compiler';
 import {
   PROGRAMMED_CONTOUR_LAYER_ID,
   applyRadiusCompensation,

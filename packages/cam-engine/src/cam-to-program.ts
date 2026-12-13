@@ -32,7 +32,7 @@ export interface CompiledCamDocument extends Omit<IgmDocument, 'layers'> {
   layers: CompiledCamLayer[];
 }
 import { computeContourPassDepths } from './contour-lead';
-import { compileCamOperations, type CamJobDefaults } from './pocket-2d';
+import { compileCamOperations, type CamJobDefaults } from './cam-compiler';
 import type { PostProcessorParams } from './post-sdk';
 
 const POS_EPS = 1e-4;

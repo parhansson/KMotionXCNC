@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyDocument, type IgmDocument, type IgmSegment } from '@kmxcnc/igm';
-import {
-  compileCamOperations,
-  extractClosedLoops,
-  extractDrillCenters,
-  generateContourPocket,
-} from './pocket-2d';
+import { compileCamOperations } from './cam-compiler';
+import { extractDrillCenters } from './drill-op';
+import { extractClosedLoops, generateContourPocket } from './pocket-2d';
 import { optimizeIgm } from './optimizer';
 import {
   buildEditablePocketDocument,

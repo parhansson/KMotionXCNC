@@ -1,0 +1,506 @@
+import {
+  computeBounds,
+  ensureSegmentIds,
+  type CamOperation,
+  type CamOperationContourParams,
+  type CamOperationDrillParams,
+  type CamOperationTarget,
+  type IgmCycleSpec,
+  type IgmDocument,
+  type IgmLayer,
+  type IgmSegment,
+  type IgmTool,
+} from '@kmxcnc/igm';
+import type { CompiledCamLayer } from './cam-to-program';
+import type { ContourLeadPreview } from './contour-lead';
+import { applyContourLayerOp } from './contour-op';
+import { generateDrillToolpath } from './drill-op';
+import { generateContourPocket, type ContourPocketOptions } from './pocket-2d';
+import { detectSemanticPocketCycle } from './pocket-detect';
+
+const EPS = 1e-6;
+
+export interface CamJobDefaults {
+  clearanceZ?: number;
+  cutZ?: number;
+  passCount?: number;
+  feedRate?: number;
+  plungeFeedRate?: number;
+  spindleSpeed?: number;
+}
+
+export interface CompileCamOperationsResult {
+  document: IgmDocument;
+  warnings: string[];
+  warningsByOpId: Record<string, string[]>;
+  previewsByOpId: Record<string, ContourLeadPreview[]>;
+}
+
+/**
+ * Resolves a `CamOperationTarget` (`layer`, `shapes`, or `segments`) against
+ * the visible CAD layers of `doc`, returning the matching 2D segments.
+ */
+export function resolveOperationSegments(
+  doc: IgmDocument,
+  target: CamOperationTarget,
+): IgmSegment[] {
+  const isMachinableLayer = (l: IgmLayer) => l.visible && l.role !== 'reference';
+  if (target.type === 'layer') {
+    const layer = doc.layers.find((l) => l.id === target.layerId && isMachinableLayer(l));
+    return layer ? [...layer.segments] : [];
+  }
+  if (target.type === 'shapes') {
+    const idSet = new Set(target.shapeIds);
+    if (idSet.size === 0) return [];
+    const out: IgmSegment[] = [];
+    for (const layer of doc.layers) {
+      if (!isMachinableLayer(layer)) continue;
+
+      // Expand any targeted IgmGroupObject IDs recursively through parentGroupId
+      const matchedGroupIds = new Set<string>();
+      const layerGroups = layer.groups ?? [];
+      for (const g of layerGroups) {
+        if (idSet.has(g.id)) matchedGroupIds.add(g.id);
+      }
+      if (matchedGroupIds.size > 0) {
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const g of layerGroups) {
+            if (g.parentGroupId && matchedGroupIds.has(g.parentGroupId) && !matchedGroupIds.has(g.id)) {
+              matchedGroupIds.add(g.id);
+              grew = true;
+            }
+          }
+        }
+      }
+
+      // Collect shapeIds belonging to any matched group (in addition to directly targeted shapeIds)
+      const matchedShapeIds = new Set<string>(idSet);
+      if (matchedGroupIds.size > 0) {
+        for (const sh of layer.shapes ?? []) {
+          if (sh.groupId && matchedGroupIds.has(sh.groupId)) {
+            matchedShapeIds.add(sh.id);
+          }
+        }
+      }
+
+      for (const seg of layer.segments) {
+        if (
+          (seg.shapeId && matchedShapeIds.has(seg.shapeId)) ||
+          (seg.groupId && matchedGroupIds.has(seg.groupId))
+        ) {
+          out.push(seg);
+        }
+      }
+    }
+    return out;
+  }
+  const segSet = new Set(target.segmentIds);
+  if (segSet.size === 0) return [];
+  const out: IgmSegment[] = [];
+  for (const layer of doc.layers) {
+    if (!isMachinableLayer(layer)) continue;
+    for (const seg of layer.segments) {
+      if (seg.id && segSet.has(seg.id)) out.push(seg);
+    }
+  }
+  return out;
+}
+
+/**
+ * Compiles an ordered list of `CamOperation`s against a CAD `IgmDocument`,
+ * emitting one evaluated `IgmLayer` per enabled operation in exact execution order.
+ *
+ * The resulting `IgmDocument` is directly consumable by all postprocessors
+ * (RS274, Heidenhain, ProtoTRAK, Laser), 3D Toolpath Preview, and Cut Sim.
+ */
+export function compileCamOperations(
+  doc: IgmDocument,
+  operations: readonly CamOperation[],
+  jobDefaults?: CamJobDefaults,
+  toolTable?: readonly IgmTool[],
+): CompileCamOperationsResult {
+  const warnings: string[] = [];
+  const warningsByOpId: Record<string, string[]> = {};
+  const previewsByOpId: Record<string, ContourLeadPreview[]> = {};
+  let anyExecutable = false;
+  const outLayers: IgmLayer[] = [];
+  let hasPrevOp = false;
+  let lastPos: { x: number; y: number; z: number } = {
+    x: 0,
+    y: 0,
+    z: jobDefaults?.clearanceZ ?? 5,
+  };
+
+  const trackLastPos = (segs: readonly IgmSegment[], overrideZ?: number) => {
+    const last = segs[segs.length - 1];
+    if (last) {
+      lastPos = {
+        x: last.end.x,
+        y: last.end.y,
+        z: overrideZ !== undefined ? overrideZ : last.end.z,
+      };
+      hasPrevOp = true;
+    }
+  };
+
+  const pushWarning = (opId: string, opName: string, msg: string) => {
+    const formatted = `[${opName}] ${msg}`;
+    warnings.push(formatted);
+    (warningsByOpId[opId] ??= []).push(msg);
+  };
+
+  // --- Per-operation tool resolution ---
+  const tableByNum = new Map<number, IgmTool>();
+  for (const t of doc.tools ?? []) tableByNum.set(t.number, t);
+  for (const t of toolTable ?? []) tableByNum.set(t.number, t);
+
+  const resolvedToolsMap = new Map<number, IgmTool>();
+  const usedToolNums = new Set<number>();
+  const explicitSeen = new Map<number, { diameter: number; opName: string }>();
+  const distinctDiaKeys = new Set<string>();
+
+  for (const op of operations) {
+    if (!op.enabled || op.kind === 'move') continue;
+    const rawNum =
+      op.kind === 'pocket'
+        ? op.pocket?.toolNumber
+        : op.kind === 'drill'
+          ? op.drill?.toolNumber
+          : op.contour?.toolNumber;
+    const rawDia =
+      op.kind === 'pocket'
+        ? op.pocket?.toolDiameter
+        : op.kind === 'drill'
+          ? op.drill?.toolDiameter
+          : op.contour?.toolDiameter;
+    const explicitNum =
+      rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
+        ? Math.floor(rawNum)
+        : undefined;
+    const opDia =
+      rawDia !== undefined && Number.isFinite(rawDia) && rawDia > 0 ? rawDia : undefined;
+    const tableTool = explicitNum !== undefined ? tableByNum.get(explicitNum) : undefined;
+    const effectiveDia = opDia ?? (tableTool && tableTool.diameter > 0 ? tableTool.diameter : undefined);
+
+    if (effectiveDia !== undefined) {
+      distinctDiaKeys.add(effectiveDia.toFixed(3));
+    }
+
+    if (explicitNum !== undefined) {
+      usedToolNums.add(explicitNum);
+      if (effectiveDia !== undefined) {
+        const prev = explicitSeen.get(explicitNum);
+        if (prev && Math.abs(prev.diameter - effectiveDia) > 0.01) {
+          pushWarning(
+            op.id,
+            op.name || op.id,
+            `Tool T${explicitNum} has conflicting diameters (${prev.diameter} mm on "${prev.opName}" vs ${effectiveDia} mm) — select a distinct tool number for each diameter.`,
+          );
+        } else if (!prev) {
+          explicitSeen.set(explicitNum, { diameter: effectiveDia, opName: op.name || op.id });
+          resolvedToolsMap.set(
+            explicitNum,
+            tableTool
+              ? { ...tableTool, number: explicitNum, diameter: effectiveDia }
+              : {
+                  number: explicitNum,
+                  type: 'flat',
+                  diameter: effectiveDia,
+                  length: 0,
+                  name: `T${explicitNum}`,
+                },
+          );
+        }
+      } else if (tableTool) {
+        resolvedToolsMap.set(explicitNum, { ...tableTool });
+      }
+    }
+  }
+
+  const hasMultipleDiameters = distinctDiaKeys.size >= 2;
+  const autoToolByDiaKey = new Map<string, number>();
+  const resolvedToolNumByOpId = new Map<string, number>();
+
+  const allocateFreeToolNum = (): number => {
+    let n = 1;
+    while (usedToolNums.has(n)) n++;
+    usedToolNums.add(n);
+    return n;
+  };
+
+  for (const op of operations) {
+    if (!op.enabled || op.kind === 'move') continue;
+    const rawNum =
+      op.kind === 'pocket'
+        ? op.pocket?.toolNumber
+        : op.kind === 'drill'
+          ? op.drill?.toolNumber
+          : op.contour?.toolNumber;
+    const explicitNum =
+      rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
+        ? Math.floor(rawNum)
+        : undefined;
+    if (explicitNum !== undefined) continue;
+
+    const rawDia =
+      op.kind === 'pocket'
+        ? op.pocket?.toolDiameter
+        : op.kind === 'drill'
+          ? op.drill?.toolDiameter
+          : op.contour?.toolDiameter;
+    const opDia =
+      rawDia !== undefined && Number.isFinite(rawDia) && rawDia > 0 ? rawDia : undefined;
+    const isControllerComp =
+      op.kind === 'contour' &&
+      (op.contour?.cutSide ?? 'on') !== 'on' &&
+      (op.contour?.compMode ?? 'cam') === 'controller';
+
+    if (opDia !== undefined && (isControllerComp || hasMultipleDiameters)) {
+      const key = opDia.toFixed(3);
+      let assigned = autoToolByDiaKey.get(key);
+      if (assigned === undefined) {
+        assigned = allocateFreeToolNum();
+        autoToolByDiaKey.set(key, assigned);
+        resolvedToolsMap.set(assigned, {
+          number: assigned,
+          type: 'flat',
+          diameter: opDia,
+          length: 0,
+          name: `T${assigned}`,
+        });
+      }
+      resolvedToolNumByOpId.set(op.id, assigned);
+    }
+  }
+
+  for (const op of operations) {
+    if (!op.enabled) continue;
+    const opName = op.name || op.id;
+    const opLayerMeta: Partial<Pick<CompiledCamLayer, 'spindleSpeed' | 'coolant'>> = {
+      ...(op.spindleSpeed !== undefined && Number.isFinite(op.spindleSpeed) && op.spindleSpeed > 0
+        ? { spindleSpeed: op.spindleSpeed }
+        : {}),
+      ...(op.coolant !== undefined ? { coolant: op.coolant } : {}),
+    };
+
+    // Explicit Move / Safe Transfer operation (does not require CAD target geometry)
+    if (op.kind === 'move') {
+      const waypoints = op.move?.waypoints ?? [];
+      if (waypoints.length === 0) {
+        pushWarning(op.id, opName, 'Move operation has no waypoints.');
+        continue;
+      }
+      const moveSegs: IgmSegment[] = [];
+      let cur = { ...lastPos };
+      for (const wp of waypoints) {
+        const next = {
+          x: wp.x !== undefined && Number.isFinite(wp.x) ? wp.x : cur.x,
+          y: wp.y !== undefined && Number.isFinite(wp.y) ? wp.y : cur.y,
+          z: wp.z !== undefined && Number.isFinite(wp.z) ? wp.z : cur.z,
+        };
+        const feedRate = !wp.rapid
+          ? wp.feed && wp.feed > 0
+            ? wp.feed
+            : jobDefaults?.feedRate
+          : undefined;
+        moveSegs.push({
+          type: 'line',
+          kind: wp.rapid ? 'rapid' : 'cut',
+          start: { ...cur },
+          end: { ...next },
+          comp: 'none',
+          layer: op.id,
+          ...(feedRate !== undefined ? { feedRate } : {}),
+        });
+        cur = next;
+      }
+      if (moveSegs.length > 0) {
+        anyExecutable = true;
+        trackLastPos(moveSegs);
+        outLayers.push({
+          id: op.id,
+          name: opName,
+          visible: true,
+          segments: moveSegs,
+        });
+      }
+      continue;
+    }
+
+    const targetSegments = resolveOperationSegments(doc, op.target);
+
+    if (targetSegments.length === 0) {
+      pushWarning(op.id, opName, 'Target has no visible geometry.');
+      continue;
+    }
+
+    const autoToolNum = resolvedToolNumByOpId.get(op.id);
+
+    if (op.kind === 'pocket' && op.pocket) {
+      const pocketOpts: ContourPocketOptions = {
+        ...op.pocket,
+        ...(autoToolNum !== undefined && !op.pocket.toolNumber ? { toolNumber: autoToolNum } : {}),
+        ...(op.pocket.clearanceZ === undefined && jobDefaults?.clearanceZ !== undefined
+          ? { clearanceZ: jobDefaults.clearanceZ }
+          : {}),
+        ...(hasPrevOp ? { initialPos: { ...lastPos } } : {}),
+      };
+      const res = generateContourPocket(targetSegments, pocketOpts, op.id);
+      for (const w of res.warnings) {
+        pushWarning(op.id, opName, w);
+      }
+      if (res.segments.length > 0) {
+        anyExecutable = true;
+        trackLastPos(res.segments);
+        const detectedCycle =
+          res.islandCount === 0 && res.loopCount === 1
+            ? detectSemanticPocketCycle(targetSegments, pocketOpts)
+            : undefined;
+        outLayers.push({
+          id: op.id,
+          name: opName,
+          visible: true,
+          ...opLayerMeta,
+          ...(op.pocket.clearanceZ !== undefined ? { clearanceZ: op.pocket.clearanceZ } : {}),
+          ...(detectedCycle ? { semanticCycle: detectedCycle } : {}),
+          segments: res.segments,
+        });
+      }
+      continue;
+    }
+
+    if (op.kind === 'drill') {
+      const drillParams: CamOperationDrillParams = {
+        depth: 6,
+        cycle: 'peck',
+        peckDepth: 2,
+        ...op.drill,
+        ...(autoToolNum !== undefined && !op.drill?.toolNumber ? { toolNumber: autoToolNum } : {}),
+      };
+      const res = generateDrillToolpath(
+        targetSegments,
+        drillParams,
+        op.id,
+        jobDefaults,
+        hasPrevOp ? { ...lastPos } : undefined,
+      );
+      for (const w of res.warnings) {
+        pushWarning(op.id, opName, w);
+      }
+      if (res.segments.length > 0) {
+        anyExecutable = true;
+        trackLastPos(res.segments);
+        const surfZ = drillParams.surfaceZ ?? 0;
+        const depthAbs = Math.max(0.05, Math.abs(drillParams.depth));
+        const rawClrZ =
+          drillParams.clearanceZ ?? jobDefaults?.clearanceZ ?? Math.max(surfZ + 5, 5);
+        const defRetZ = rawClrZ > surfZ + 0.5 ? Math.min(rawClrZ, surfZ + 2) : surfZ + 2;
+        const retZ = drillParams.retractZ ?? defRetZ;
+        const feed =
+          drillParams.plungeFeed && drillParams.plungeFeed > 0
+            ? drillParams.plungeFeed
+            : (jobDefaults?.plungeFeedRate ?? 120);
+        const cycleMode = drillParams.cycle ?? 'peck';
+        const peckStep = Math.max(0.1, Math.abs(drillParams.peckDepth ?? 2));
+        const dwellSec = Math.max(0, drillParams.dwellSec ?? 0);
+        const drillSemanticCycle: IgmCycleSpec =
+          cycleMode === 'peck' && peckStep < depthAbs - EPS
+            ? {
+                kind: 'peck_drill',
+                surfaceZ: { type: 'number', value: surfZ },
+                depth: { type: 'number', value: -depthAbs },
+                retractZ: { type: 'number', value: retZ },
+                peckDepth: { type: 'number', value: peckStep },
+                feed: { type: 'number', value: feed },
+                retractMode: 'initial',
+              }
+            : {
+                kind: 'drill',
+                surfaceZ: { type: 'number', value: surfZ },
+                depth: { type: 'number', value: -depthAbs },
+                retractZ: { type: 'number', value: retZ },
+                feed: { type: 'number', value: feed },
+                ...(dwellSec > 0
+                  ? { dwellSec: { type: 'number', value: dwellSec } }
+                  : {}),
+                retractMode: 'initial',
+              };
+        outLayers.push({
+          id: op.id,
+          name: opName,
+          visible: true,
+          ...opLayerMeta,
+          ...(drillParams.clearanceZ !== undefined ? { clearanceZ: drillParams.clearanceZ } : {}),
+          ...(res.holes.length > 0
+            ? {
+                semanticCycle: drillSemanticCycle,
+                semanticCyclePositions: res.holes.map((h) => ({ x: h.x, y: h.y })),
+              }
+            : {}),
+          segments: res.segments,
+        });
+      }
+      continue;
+    }
+
+    // Contour
+    const baseLayer: IgmLayer = {
+      id: op.id,
+      name: opName,
+      visible: true,
+      ...opLayerMeta,
+      segments: targetSegments.map((s) => ({ ...s, layer: op.id })),
+    };
+
+    if (op.contour) {
+      const effectiveContour: CamOperationContourParams =
+        autoToolNum !== undefined && !op.contour.toolNumber
+          ? { ...op.contour, toolNumber: autoToolNum }
+          : op.contour;
+      const res = applyContourLayerOp(
+        baseLayer,
+        effectiveContour,
+        jobDefaults,
+        hasPrevOp ? { ...lastPos } : undefined,
+      );
+      for (const w of res.warnings) {
+        pushWarning(op.id, opName, w);
+      }
+      if (res.executable) anyExecutable = true;
+      if (res.previews.length > 0) {
+        previewsByOpId[op.id] = res.previews;
+      }
+      trackLastPos(
+        res.layer.segments,
+        res.executable ? undefined : (jobDefaults?.clearanceZ ?? 5),
+      );
+      outLayers.push(res.layer);
+      continue;
+    }
+
+    trackLastPos(baseLayer.segments, jobDefaults?.clearanceZ ?? 5);
+    outLayers.push(baseLayer);
+  }
+
+  const finalToolsMap = new Map<number, IgmTool>();
+  for (const t of doc.tools ?? []) finalToolsMap.set(t.number, t);
+  for (const [num, tool] of resolvedToolsMap) finalToolsMap.set(num, tool);
+  const compiledTools = Array.from(finalToolsMap.values()).sort((a, b) => a.number - b.number);
+
+  const nextDoc: IgmDocument = {
+    ...doc,
+    executable: doc.executable || anyExecutable,
+    layers: outLayers,
+    bounds: computeBounds(outLayers),
+    ...(compiledTools.length > 0 ? { tools: compiledTools } : {}),
+  };
+
+  return {
+    document: ensureSegmentIds(nextDoc),
+    warnings,
+    warningsByOpId,
+    previewsByOpId,
+  };
+}

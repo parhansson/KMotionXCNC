@@ -5,7 +5,7 @@ import type {
   IgmDocument,
 } from '@kmxcnc/igm';
 import type { MillCuttingPreset } from './mill-presets';
-import type { CamJobDefaults } from './pocket-2d';
+import type { CamJobDefaults } from './cam-compiler';
 
 /**
  * Resolves the 2.5D CAD `elevationZ` of the layer containing the given CAM operation target.
