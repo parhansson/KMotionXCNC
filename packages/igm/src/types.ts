@@ -317,13 +317,22 @@ export interface IgmLayer {
   /** Layer role: `'geometry'` (default, machinable) or `'reference'` (construction/fixture lines, never cut). */
   role?: IgmLayerRole;
   segments: IgmSegment[];
-  /** Optional per-layer target cut Z (mm) emitted on compiled CAM output layers. */
+  /**
+   * @deprecated Executable CAM metadata — use `compileCamOperationsToProgram()` (`IgmProgram`)
+   * instead of storing machining state on CAD `IgmLayer`s. Kept for legacy `PostProcessor.generate(doc)`.
+   */
   cutZ?: number;
-  /** Optional per-layer pass count emitted on compiled CAM output layers. */
+  /**
+   * @deprecated Executable CAM metadata — use `compileCamOperationsToProgram()` (`IgmProgram`).
+   */
   passCount?: number;
-  /** Optional per-layer spindle speed (RPM) emitted on compiled CAM output layers. */
+  /**
+   * @deprecated Executable CAM metadata — use `tool_change` / `spindle` ops in `IgmProgram`.
+   */
   spindleSpeed?: number;
-  /** Optional per-layer coolant mode emitted on compiled CAM output layers. */
+  /**
+   * @deprecated Executable CAM metadata — use `coolant` ops in `IgmProgram`.
+   */
   coolant?: 'off' | 'flood' | 'mist';
   /**
    * Named editable parametric 2D objects (e.g. rounded rect, circle, angled slot)
@@ -336,12 +345,12 @@ export interface IgmLayer {
    */
   groups?: IgmGroupObject[];
   /**
-   * Optional semantic machining cycle (e.g. `rect_pocket`, `circ_pocket`, `slot`)
-   * preserved on compiled CAM layers so dialect postprocessors (Heidenhain,
-   * ProtoTRAK) can emit native cycles when supported by the target controller flavour.
+   * @deprecated Executable CAM metadata — use `{ type: 'cycle' }` ops in `IgmProgram`.
    */
   semanticCycle?: IgmCycleSpec;
-  /** Optional XY hole/call positions for multi-location semantic cycles (e.g. Drill operations). */
+  /**
+   * @deprecated Executable CAM metadata — use `{ type: 'cycle', at: { x, y } }` ops in `IgmProgram`.
+   */
   semanticCyclePositions?: Array<{ x: number; y: number }>;
 }
 

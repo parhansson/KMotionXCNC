@@ -623,4 +623,11 @@ export class HeidenhainPostProcessor {
   generate(doc: IgmDocument, params: PostProcessorParams = {}): string {
     return this.generateResult(doc, params).code;
   }
+
+  generateFromProgram(
+    program: IgmProgram,
+    params: PostProcessorParams = {},
+  ): PostProcessorResult {
+    return emitHeidenhainFromProgram(program, params);
+  }
 }

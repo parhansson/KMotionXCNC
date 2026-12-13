@@ -1,0 +1,392 @@
+import {
+  flattenSegment,
+  numExpr,
+  type CamOperation,
+  type IgmAxisExpr,
+  type IgmDocument,
+  type IgmOp,
+  type IgmProgram,
+  type IgmSegment,
+  type RadiusCompMode,
+} from '@kmxcnc/igm';
+import { computeContourPassDepths } from './contour-lead';
+import { compileCamOperations, type CamJobDefaults } from './pocket-2d';
+
+const POS_EPS = 1e-4;
+
+export interface CompileCamToProgramOptions {
+  /** Program name placed in `IgmProgram.name`. */
+  programName?: string;
+  /** Keep explicit Z coordinates from executable CAM segments (default: `true`). */
+  preserveExecutableZ?: boolean;
+  /** Emit native `transform: mirror` ops in the program header/footer. */
+  mirrorX?: boolean;
+  mirrorY?: boolean;
+  /**
+   * When true (default), drill layers with `semanticCycle` + `semanticCyclePositions`
+   * emit high-level `{ type: 'cycle' }` ops so dialects with `capabilities.cycles`
+   * emit native G81/G83 or CYCL DEF 1/200 while others auto-lower via `lowerIgmProgram`.
+   */
+  emitSemanticDrillCycles?: boolean;
+  /**
+   * When true (default: false), pocket layers with `semanticCycle` emit high-level
+   * `{ type: 'cycle' }` ops instead of the compiled XY/Z toolpath segments.
+   */
+  emitSemanticPocketCycles?: boolean;
+}
+
+export interface CompileCamToProgramResult {
+  program: IgmProgram;
+  /** Compiled intermediate document (useful during transition for legacy callers). */
+  compiledDocument: IgmDocument;
+  warnings: ReturnType<typeof compileCamOperations>['warnings'];
+}
+
+function axisAbs(v: number): IgmAxisExpr {
+  return { value: numExpr(Math.round(v * 10000) / 10000) };
+}
+
+function near(a: number, b: number): boolean {
+  return Math.abs(a - b) <= POS_EPS;
+}
+
+/**
+ * Converts an already-compiled (or raw 2D) `IgmDocument` into a clean, executable
+ * `IgmProgram` with `operation_marker`, modal `tool_change`/`spindle`/`coolant`,
+ * semantic `cycle` ops, and `rapid`/`linear`/`arc` motions.
+ */
+export function compiledDocumentToProgram(
+  doc: IgmDocument,
+  jobDefaults: CamJobDefaults = {},
+  options: CompileCamToProgramOptions = {},
+): IgmProgram {
+  const safeZ = jobDefaults.safeZ ?? 5;
+  const defaultCutZ = jobDefaults.cutZ ?? -1;
+  const defaultPassCount = Math.max(1, Math.floor(jobDefaults.passCount ?? 1));
+  const defaultFeed = jobDefaults.feedRate ?? 400;
+  const defaultPlungeFeed = jobDefaults.plungeFeedRate ?? Math.min(defaultFeed, 150);
+  const defaultSpindle = jobDefaults.spindleSpeed ?? 0;
+  const preserveExecutableZ = options.preserveExecutableZ ?? true;
+  const emitSemanticDrillCycles = options.emitSemanticDrillCycles ?? true;
+  const emitSemanticPocketCycles = options.emitSemanticPocketCycles ?? false;
+
+  const main: IgmOp[] = [
+    { type: 'units', unit: doc.units },
+    { type: 'plane', plane: 'XY' },
+    { type: 'distance_mode', mode: 'absolute' },
+  ];
+
+  const mirrorAxes: Array<'x' | 'y'> = [];
+  if (options.mirrorX) mirrorAxes.push('x');
+  if (options.mirrorY) mirrorAxes.push('y');
+  if (mirrorAxes.length > 0) {
+    main.push({ type: 'transform', kind: 'mirror', axes: mirrorAxes });
+  }
+
+  let curX = 0;
+  let curY = 0;
+  let curZ = safeZ;
+  let hasPosition = false;
+  let activeTool: number | undefined;
+  let activeSpindle = 0;
+  let spindleRunning = false;
+  let activeCoolant: 'off' | 'flood' | 'mist' = 'off';
+  let activeComp: RadiusCompMode = 'none';
+
+  const emitRetractToSafeZ = (targetSafeZ = safeZ) => {
+    if (!hasPosition || curZ < targetSafeZ - POS_EPS) {
+      if (activeComp !== 'none') {
+        main.push({ type: 'radius_comp', mode: 'none' });
+        activeComp = 'none';
+      }
+      main.push({ type: 'rapid', axes: { z: axisAbs(targetSafeZ) } });
+      curZ = targetSafeZ;
+      hasPosition = true;
+    }
+  };
+
+  const syncToolSpindleCoolant = (
+    layerToolNum: number | undefined,
+    layerSpindle: number | undefined,
+    layerCoolant: 'off' | 'flood' | 'mist' | undefined,
+  ) => {
+    const desiredSpindle =
+      layerSpindle !== undefined && layerSpindle > 0
+        ? layerSpindle
+        : defaultSpindle > 0
+          ? defaultSpindle
+          : activeSpindle;
+
+    if (layerToolNum !== undefined && layerToolNum !== activeTool) {
+      emitRetractToSafeZ();
+      main.push({
+        type: 'tool_change',
+        tool: layerToolNum,
+        ...(desiredSpindle > 0 ? { spindleSpeed: numExpr(desiredSpindle) } : {}),
+      });
+      activeTool = layerToolNum;
+      if (desiredSpindle > 0) {
+        activeSpindle = desiredSpindle;
+        spindleRunning = true;
+      }
+    } else if (desiredSpindle > 0 && (!spindleRunning || desiredSpindle !== activeSpindle)) {
+      main.push({ type: 'spindle', state: 'cw', speed: numExpr(desiredSpindle) });
+      activeSpindle = desiredSpindle;
+      spindleRunning = true;
+    }
+
+    const desiredCoolant = layerCoolant ?? 'off';
+    if (desiredCoolant !== activeCoolant) {
+      main.push({ type: 'coolant', mode: desiredCoolant });
+      activeCoolant = desiredCoolant;
+    }
+  };
+
+  const emitSegmentMotion = (seg: IgmSegment, zOverride?: number) => {
+    const segComp: RadiusCompMode = seg.comp ?? 'none';
+
+    if (seg.type === 'point') {
+      return;
+    }
+
+    if (seg.type === 'bezier' || seg.type === 'spline') {
+      const flat = flattenSegment(seg, { toleranceMm: 0.05 });
+      for (const line of flat) {
+        emitSegmentMotion(line, zOverride);
+      }
+      return;
+    }
+
+    const sx = seg.start.x;
+    const sy = seg.start.y;
+    const sz = zOverride !== undefined ? zOverride : seg.start.z;
+    const ex = seg.end.x;
+    const ey = seg.end.y;
+    const ez = zOverride !== undefined ? zOverride : seg.end.z;
+
+    if (seg.kind === 'rapid') {
+      const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
+      if (!hasPosition || !near(ex, curX)) axes.x = axisAbs(ex);
+      if (!hasPosition || !near(ey, curY)) axes.y = axisAbs(ey);
+      if (!hasPosition || !near(ez, curZ)) axes.z = axisAbs(ez);
+      if (Object.keys(axes).length > 0 || segComp !== activeComp) {
+        main.push({
+          type: 'rapid',
+          axes,
+          ...(segComp !== activeComp ? { comp: segComp } : {}),
+        });
+        activeComp = segComp;
+      }
+      curX = ex;
+      curY = ey;
+      curZ = ez;
+      hasPosition = true;
+      return;
+    }
+
+    // Cut / geometry segment: if disconnected from current position, rapid over & plunge
+    const disconnectedXY = !hasPosition || !near(sx, curX) || !near(sy, curY);
+    const disconnectedZ = !hasPosition || !near(sz, curZ);
+
+    if (disconnectedXY) {
+      emitRetractToSafeZ();
+      main.push({
+        type: 'rapid',
+        axes: { x: axisAbs(sx), y: axisAbs(sy) },
+      });
+      curX = sx;
+      curY = sy;
+      hasPosition = true;
+      if (!near(sz, curZ)) {
+        main.push({
+          type: 'linear',
+          axes: { z: axisAbs(sz) },
+          feed: numExpr(defaultPlungeFeed),
+        });
+        curZ = sz;
+      }
+    } else if (disconnectedZ) {
+      main.push({
+        type: 'linear',
+        axes: { z: axisAbs(sz) },
+        feed: numExpr(seg.feedRate ?? defaultPlungeFeed),
+      });
+      curZ = sz;
+    }
+
+    const feed = seg.feedRate ?? defaultFeed;
+    const compPatch = segComp !== activeComp ? { comp: segComp } : {};
+
+    if (seg.type === 'line') {
+      const axes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {};
+      if (!near(ex, curX)) axes.x = axisAbs(ex);
+      if (!near(ey, curY)) axes.y = axisAbs(ey);
+      if (!near(ez, curZ)) axes.z = axisAbs(ez);
+      if (Object.keys(axes).length > 0 || segComp !== activeComp) {
+        main.push({
+          type: 'linear',
+          axes,
+          feed: numExpr(feed),
+          ...compPatch,
+          ...(seg.cornerFeature ? { cornerFeature: seg.cornerFeature } : {}),
+        });
+        activeComp = segComp;
+      }
+      curX = ex;
+      curY = ey;
+      curZ = ez;
+      hasPosition = true;
+      return;
+    }
+
+    if (seg.type === 'arc') {
+      const endAxes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {
+        x: axisAbs(ex),
+        y: axisAbs(ey),
+        ...(!near(ez, curZ) ? { z: axisAbs(ez) } : {}),
+      };
+      const i = seg.center.x - sx;
+      const j = seg.center.y - sy;
+      main.push({
+        type: 'arc',
+        clockwise: seg.clockwise,
+        axes: endAxes,
+        centerMode: 'offset',
+        center: {
+          x: numExpr(Math.round(i * 10000) / 10000),
+          y: numExpr(Math.round(j * 10000) / 10000),
+        },
+        plane: seg.plane ?? 'XY',
+        feed: numExpr(feed),
+        ...compPatch,
+        ...(seg.cornerFeature ? { cornerFeature: seg.cornerFeature } : {}),
+      });
+      activeComp = segComp;
+      curX = ex;
+      curY = ey;
+      curZ = ez;
+      hasPosition = true;
+    }
+  };
+
+  for (const layer of doc.layers) {
+    if (!layer.visible || layer.role === 'reference') continue;
+    if (layer.segments.length === 0 && !layer.semanticCycle) continue;
+
+    main.push({
+      type: 'operation_marker',
+      operationId: layer.id,
+      name: layer.name || layer.id,
+    });
+
+    const layerToolNum = layer.segments.find((s) => s.toolNumber !== undefined)?.toolNumber;
+    syncToolSpindleCoolant(layerToolNum, layer.spindleSpeed, layer.coolant);
+
+    // 1. Semantic Drill / Peck-Drill cycles
+    if (
+      emitSemanticDrillCycles &&
+      layer.semanticCycle &&
+      (layer.semanticCycle.kind === 'drill' || layer.semanticCycle.kind === 'peck_drill') &&
+      layer.semanticCyclePositions &&
+      layer.semanticCyclePositions.length > 0
+    ) {
+      emitRetractToSafeZ();
+      for (const pos of layer.semanticCyclePositions) {
+        main.push({
+          type: 'cycle',
+          cycle: layer.semanticCycle,
+          at: { x: axisAbs(pos.x), y: axisAbs(pos.y) },
+        });
+        curX = pos.x;
+        curY = pos.y;
+        curZ = safeZ;
+        hasPosition = true;
+      }
+      continue;
+    }
+
+    // 2. Optional Semantic Pocket / Slot cycles
+    if (
+      emitSemanticPocketCycles &&
+      layer.semanticCycle &&
+      (layer.semanticCycle.kind === 'rect_pocket' ||
+        layer.semanticCycle.kind === 'circ_pocket' ||
+        layer.semanticCycle.kind === 'slot')
+    ) {
+      emitRetractToSafeZ();
+      main.push({
+        type: 'cycle',
+        cycle: layer.semanticCycle,
+      });
+      continue;
+    }
+
+    // 3. Explicit executable toolpath segments vs 2D contour layers
+    const layerHasExplicitZ =
+      preserveExecutableZ &&
+      (doc.executable || layer.segments.some((s) => s.kind === 'rapid' || s.kind === 'cut'));
+
+    if (layerHasExplicitZ) {
+      for (const seg of layer.segments) {
+        emitSegmentMotion(seg);
+      }
+    } else {
+      const targetCutZ = layer.cutZ ?? defaultCutZ;
+      const passes = Math.max(1, Math.floor(layer.passCount ?? defaultPassCount));
+      const topZ = layer.elevationZ ?? 0;
+      const depths = computeContourPassDepths(topZ, targetCutZ, passes);
+      for (const z of depths) {
+        for (const seg of layer.segments) {
+          emitSegmentMotion(seg, z);
+        }
+      }
+    }
+  }
+
+  // Safe program footer
+  if (activeComp !== 'none') {
+    main.push({ type: 'radius_comp', mode: 'none' });
+  }
+  if (activeCoolant !== 'off') {
+    main.push({ type: 'coolant', mode: 'off' });
+  }
+  emitRetractToSafeZ();
+  if (spindleRunning) {
+    main.push({ type: 'spindle', state: 'off' });
+  }
+  if (mirrorAxes.length > 0) {
+    main.push({ type: 'transform', kind: 'mirror', axes: [] });
+  }
+  main.push({ type: 'm_code', code: 30 });
+
+  return {
+    version: 1,
+    ...(options.programName ? { name: options.programName } : {}),
+    units: doc.units,
+    sourceDialect: 'cam',
+    ...(doc.stock ? { stock: doc.stock } : {}),
+    ...(doc.tools && doc.tools.length > 0 ? { tools: doc.tools } : {}),
+    main,
+    subroutines: [],
+  };
+}
+
+/**
+ * Compiles a CAD `IgmDocument` + `CamOperation[]` directly into a clean, dialect-neutral
+ * `IgmProgram` ready for `validateIgmProgram`, `evaluateIgmProgram`, and any dialect's
+ * `emitFromProgram`.
+ */
+export function compileCamOperationsToProgram(
+  doc: IgmDocument,
+  operations: readonly CamOperation[],
+  jobDefaults?: CamJobDefaults,
+  options?: CompileCamToProgramOptions,
+): CompileCamToProgramResult {
+  const compiled = compileCamOperations(doc, operations, jobDefaults);
+  const program = compiledDocumentToProgram(compiled.document, jobDefaults, options);
+  return {
+    program,
+    compiledDocument: compiled.document,
+    warnings: compiled.warnings,
+  };
+}

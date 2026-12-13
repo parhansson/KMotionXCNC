@@ -312,6 +312,13 @@ export type IgmOp =
     }
   | { type: 'coolant'; mode: 'flood' | 'mist' | 'off'; sourceRef?: SourceRef }
   | {
+      type: 'operation_marker';
+      operationId: string;
+      name: string;
+      kind?: string;
+      sourceRef?: SourceRef;
+    }
+  | {
       type: 'cycle';
       cycle: IgmCycleSpec;
       /** Optional positioning before executing the cycle (e.g. G81 X10 Y20 Z-15 R2). */

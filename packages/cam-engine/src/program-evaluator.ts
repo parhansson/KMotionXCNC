@@ -270,6 +270,9 @@ export function evaluateIgmProgram(
 
   const warnings: string[] = [...(program.warnings ?? [])];
   const segments: IgmSegment[] = [];
+  let currentLayerId = layerId;
+  const operationOrder: Array<{ id: string; name: string }> = [];
+  const seenOpIds = new Set<string>();
   const params: Record<string, number> = {};
   if (options.initialParams) {
     for (const [k, v] of Object.entries(options.initialParams)) {
@@ -385,7 +388,7 @@ export function evaluateIgmProgram(
       ...(kind === 'cut' && feed !== undefined ? { feedRate: feed } : {}),
       ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
       ...(comp !== 'none' ? { comp } : {}),
-      layer: layerId,
+      layer: currentLayerId,
       ...(ref ? { sourceRef: ref } : {}),
     };
     segments.push(seg);
@@ -412,7 +415,7 @@ export function evaluateIgmProgram(
       ...(feed !== undefined ? { feedRate: feed } : {}),
       ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
       ...(comp !== 'none' ? { comp } : {}),
-      layer: layerId,
+      layer: currentLayerId,
       ...(ref ? { sourceRef: ref } : {}),
     };
     segments.push(seg);
@@ -1282,7 +1285,7 @@ export function evaluateIgmProgram(
             ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
             ...(comp !== 'none' ? { comp } : {}),
             ...(transformedCorner ? { cornerFeature: transformedCorner } : {}),
-            layer: layerId,
+            layer: currentLayerId,
             ...(ref ? { sourceRef: ref } : {}),
           };
           segments.push(seg);
@@ -1536,6 +1539,13 @@ export function evaluateIgmProgram(
           }
           break;
         }
+        case 'operation_marker':
+          currentLayerId = op.operationId || layerId;
+          if (!seenOpIds.has(currentLayerId)) {
+            seenOpIds.add(currentLayerId);
+            operationOrder.push({ id: currentLayerId, name: op.name || currentLayerId });
+          }
+          break;
         case 'label':
         case 'spindle':
         case 'm_code':
@@ -1553,14 +1563,39 @@ export function evaluateIgmProgram(
 
   execOps(program.main, [], 0);
 
-  const layers = [
-    {
-      id: layerId,
-      name: program.name || layerId,
-      visible: true,
-      segments,
-    },
-  ];
+  const layers =
+    operationOrder.length > 0
+      ? (() => {
+          const buckets = new Map<string, IgmSegment[]>();
+          for (const seg of segments) {
+            const key = seg.layer || layerId;
+            const list = buckets.get(key) ?? [];
+            list.push(seg);
+            buckets.set(key, list);
+          }
+          const out: Array<{ id: string; name: string; visible: boolean; segments: IgmSegment[] }> = [];
+          const preSegs = buckets.get(layerId);
+          if (preSegs && preSegs.length > 0 && !seenOpIds.has(layerId)) {
+            out.push({ id: layerId, name: program.name || layerId, visible: true, segments: preSegs });
+          }
+          for (const entry of operationOrder) {
+            out.push({
+              id: entry.id,
+              name: entry.name,
+              visible: true,
+              segments: buckets.get(entry.id) ?? [],
+            });
+          }
+          return out;
+        })()
+      : [
+          {
+            id: layerId,
+            name: program.name || layerId,
+            visible: true,
+            segments,
+          },
+        ];
 
   const doc: IgmDocument = {
     version: 1,

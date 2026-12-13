@@ -1,13 +1,17 @@
 import {
   analyzePreflight,
   computeSegmentLength,
+  validateIgmProgram,
   type CamOperation,
   type CamWorkOriginPreset,
+  type IgmDiagnostic,
   type IgmDocument,
+  type IgmProgram,
   type IgmTool,
   type MachineLimits,
   type PreflightResult,
 } from '@kmxcnc/igm';
+import { compiledDocumentToProgram } from './cam-to-program';
 import type { ContourLeadPreview } from './contour-lead';
 import { optimizeIgm } from './optimizer';
 import {
@@ -29,6 +33,10 @@ export interface CamPostProcessorLike {
   readonly processType?: PostProcessType;
   readonly supportsNativeMirroring?: boolean;
   generate(doc: IgmDocument, params?: Record<string, unknown>): string;
+  generateFromProgram?(
+    program: IgmProgram,
+    params?: Record<string, unknown>,
+  ): { code: string; warnings?: string[] };
 }
 
 export interface CamOptimizeSettings {
@@ -166,6 +174,11 @@ export interface GenerateCamCodeOptions {
   mirrorX?: boolean;
   mirrorY?: boolean;
   laserLayerOverrides?: Record<string, CamLaserLayerOverride>;
+  /**
+   * When true and `postProcessor.generateFromProgram` is available, compiles the
+   * document to an executable `IgmProgram` and emits via `generateFromProgram`.
+   */
+  useProgramPipeline?: boolean;
 }
 
 /**
@@ -183,6 +196,7 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
     mirrorX = false,
     mirrorY = false,
     laserLayerOverrides,
+    useProgramPipeline = false,
   } = options;
 
   if (!postProcessor) return '';
@@ -224,6 +238,14 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
   }
 
   try {
+    if (useProgramPipeline && postProcessor.generateFromProgram) {
+      const program = compiledDocumentToProgram(optimizedIgm, jobDefaults, {
+        preserveExecutableZ: params.preserveExecutableZ !== false,
+        ...(canNativeMirror && mirrorX ? { mirrorX: true } : {}),
+        ...(canNativeMirror && mirrorY ? { mirrorY: true } : {}),
+      });
+      return postProcessor.generateFromProgram(program, params).code;
+    }
     return postProcessor.generate(optimizedIgm, params);
   } catch {
     return '';
@@ -418,12 +440,18 @@ export interface EvaluateCamPipelineOptions {
   laserLayerOverrides?: Record<string, CamLaserLayerOverride>;
   parseOutputToIgm?: (code: string) => IgmDocument;
   machineBounds?: MachineLimits;
+  /** Route code generation through `compiledDocumentToProgram -> generateFromProgram` when supported. */
+  useProgramPipeline?: boolean;
 }
 
 export interface EvaluateCamPipelineResult
   extends EvaluateCamGeometryResult,
     EvaluateCamPreviewResult {
   generatedCode: string;
+  /** Structured executable `IgmProgram` compiled from the CAM operations. */
+  compiledProgram: IgmProgram;
+  /** Validation diagnostics from `validateIgmProgram(compiledProgram)`. */
+  programDiagnostics: IgmDiagnostic[];
   preflight: PreflightResult;
 }
 
@@ -445,6 +473,7 @@ export function evaluateCamPipeline(
     laserLayerOverrides,
     parseOutputToIgm,
     machineBounds,
+    useProgramPipeline = false,
   } = options;
 
   const geom = evaluateCamGeometry({
@@ -459,6 +488,15 @@ export function evaluateCamPipeline(
 
   const hasLayerPocketOps = operations.some((op) => op.enabled && op.kind === 'pocket');
 
+  const canNativeMirror =
+    postProcessor?.supportsNativeMirroring ?? postProcessor?.dialect === 'heidenhain';
+  const compiledProgram = compiledDocumentToProgram(geom.optimizedIgm, jobDefaults, {
+    preserveExecutableZ,
+    ...(canNativeMirror && optimize.mirrorX ? { mirrorX: true } : {}),
+    ...(canNativeMirror && optimize.mirrorY ? { mirrorY: true } : {}),
+  });
+  const programDiagnostics = validateIgmProgram(compiledProgram).diagnostics;
+
   const generatedCode = generateCamCode({
     optimizedIgm: geom.optimizedIgm,
     workingIgmExecutable: workingIgm.executable,
@@ -470,6 +508,7 @@ export function evaluateCamPipeline(
     mirrorX: optimize.mirrorX,
     mirrorY: optimize.mirrorY,
     laserLayerOverrides,
+    useProgramPipeline,
   });
 
   const preview = parseOutputToIgm
@@ -501,6 +540,8 @@ export function evaluateCamPipeline(
   return {
     ...geom,
     generatedCode,
+    compiledProgram,
+    programDiagnostics,
     ...preview,
     preflight,
   };

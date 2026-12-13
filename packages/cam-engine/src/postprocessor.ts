@@ -1,4 +1,4 @@
-import type { IgmDocument } from '@kmxcnc/igm';
+import type { IgmDocument, IgmProgram } from '@kmxcnc/igm';
 import type {
   PostDialect,
   PostParamField,
@@ -32,6 +32,7 @@ export interface PostProcessor {
   readonly paramsSchema?: readonly PostParamField[];
   generate(doc: IgmDocument, params?: PostProcessorParams): string;
   generateResult?(doc: IgmDocument, params?: PostProcessorParams): PostProcessorResult;
+  generateFromProgram?(program: IgmProgram, params?: PostProcessorParams): PostProcessorResult;
 }
 
 export class PostProcessorRegistry {

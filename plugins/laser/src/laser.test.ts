@@ -290,4 +290,27 @@ describe('Laser materials & postprocessor', () => {
     expect(gcode).toContain('M3');
     expect(gcode).toContain('X40');
   });
+
+  it('supports generateFromProgram on an IgmProgram with operation_marker', () => {
+    const res = laserPostProcessor.generateFromProgram(
+      {
+        version: 1,
+        units: 'mm',
+        main: [
+          { type: 'units', unit: 'mm' },
+          { type: 'operation_marker', operationId: 'engrave', name: 'Engrave Op' },
+          { type: 'rapid', axes: { x: { value: { type: 'number', value: 0 } }, y: { value: { type: 'number', value: 0 } } } },
+          { type: 'linear', axes: { x: { value: { type: 'number', value: 25 } }, y: { value: { type: 'number', value: 0 } } }, feed: { type: 'number', value: 600 } },
+        ],
+        subroutines: [],
+      },
+      { ppiMcode: 'M100 P400 Q40', feedRate: 600, passes: 1 },
+    );
+
+    expect(res.code).toContain('M100 P400 Q40');
+    expect(res.code).toContain('(Layer: Engrave Op)');
+    expect(res.code).toContain('G1 X25 Y0');
+    expect(res.code).toContain('M3');
+    expect(res.code).toContain('M5');
+  });
 });

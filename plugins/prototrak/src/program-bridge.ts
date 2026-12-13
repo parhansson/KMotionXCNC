@@ -1208,6 +1208,12 @@ export function emitPrototrakFromProgram(
         writer.writeLine(`(${op.text})`, srcLine);
         break;
 
+      case 'operation_marker':
+        if (op.name.trim()) {
+          writer.writeLine(`(${op.name.replace(/[()]/g, ' ').trim()})`, srcLine);
+        }
+        break;
+
       case 'rapid': {
         const nextX = evalAxis(op.axes.x, curX);
         const nextY = evalAxis(op.axes.y, curY);

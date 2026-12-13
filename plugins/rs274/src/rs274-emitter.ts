@@ -317,6 +317,7 @@ function collectOpParams(op: IgmOp, used: Set<number>): void {
     case 'work_offset':
     case 'tool_length_comp':
     case 'coolant':
+    case 'operation_marker':
       return;
   }
 }
@@ -857,6 +858,11 @@ function emitLoweredRs274(
           break;
         case 'comment':
           writer.writeLine(`(${op.text.replace(/[()]/g, ' ').trim()})`, srcLine);
+          break;
+        case 'operation_marker':
+          if (op.name.trim()) {
+            writer.writeLine(`(${op.name.replace(/[()]/g, ' ').trim()})`, srcLine);
+          }
           break;
         case 'work_offset':
           writer.writeLine(op.system, srcLine);

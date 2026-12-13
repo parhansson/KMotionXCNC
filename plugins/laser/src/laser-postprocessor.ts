@@ -1,5 +1,6 @@
-import { flattenCurves, type IgmDocument, type Vec8 } from '@kmxcnc/igm';
+import { flattenCurves, type IgmDocument, type IgmProgram, type Vec8 } from '@kmxcnc/igm';
 import {
+  evaluateIgmProgram,
   getSourceLine,
   type PostProcessor,
   type PostProcessorParams,
@@ -341,6 +342,19 @@ export class LaserPostProcessor implements PostProcessor, PluginPostProcessor {
     params?: PostProcessorParams | LaserPostProcessorOptions,
   ): PostProcessorResult {
     return laserIgmToResult(doc, params as LaserPostProcessorOptions | undefined);
+  }
+
+  generateFromProgram(
+    program: IgmProgram,
+    params?: PostProcessorParams | LaserPostProcessorOptions,
+  ): PostProcessorResult {
+    const evaluated = evaluateIgmProgram(program);
+    const res = this.generateResult(evaluated.document, params);
+    if (evaluated.warnings.length === 0) return res;
+    return {
+      ...res,
+      warnings: [...evaluated.warnings, ...res.warnings],
+    };
   }
 }
 

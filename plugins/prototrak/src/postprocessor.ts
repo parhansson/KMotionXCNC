@@ -1,4 +1,4 @@
-import type { IgmDocument, IgmLayer, RadiusCompMode } from '@kmxcnc/igm';
+import type { IgmDocument, IgmLayer, IgmProgram, RadiusCompMode } from '@kmxcnc/igm';
 import {
   MM_PER_INCH,
   type PostParamField,
@@ -10,6 +10,7 @@ import {
   linearizeArc,
   walkIgmDocument,
 } from '@kmxcnc/cam-engine';
+import { emitPrototrakFromProgram } from './program-bridge';
 
 export const PROTOTRAK_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
   {
@@ -326,5 +327,12 @@ export class PrototrakPostProcessor {
 
   generate(doc: IgmDocument, params?: PostProcessorParams): string {
     return this.generateResult(doc, params).code;
+  }
+
+  generateFromProgram(
+    program: IgmProgram,
+    params: PostProcessorParams = {},
+  ): PostProcessorResult {
+    return emitPrototrakFromProgram(program, params);
   }
 }

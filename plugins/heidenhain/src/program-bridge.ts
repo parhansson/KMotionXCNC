@@ -2687,6 +2687,11 @@ export function emitHeidenhainFromProgram(
         case 'comment':
           writer.writeLine(`; ${op.text}`, srcLine);
           break;
+        case 'operation_marker':
+          if (op.name.trim()) {
+            writer.writeLine(`; ${op.name.trim()}`, srcLine);
+          }
+          break;
         case 'pole': {
           const parts: Array<string | null> = ['CC'];
           if (op.x) {

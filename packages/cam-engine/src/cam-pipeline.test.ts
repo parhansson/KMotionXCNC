@@ -280,4 +280,75 @@ describe('headless CAM pipeline & operation helpers', () => {
     expect(capturedParams?.cutZ).toBeUndefined();
     expect(capturedParams?.spindleSpeed).toBeUndefined();
   });
+
+  it('produces compiledProgram + diagnostics and routes code generation via generateFromProgram when useProgramPipeline is enabled', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'outer',
+      name: 'Outer',
+      visible: true,
+      segments: [
+        {
+          id: 's1',
+          type: 'line',
+          kind: 'geometry',
+          start: { x: 0, y: 0, z: 0 },
+          end: { x: 30, y: 0, z: 0 },
+          layer: 'outer',
+        },
+        {
+          id: 's2',
+          type: 'line',
+          kind: 'geometry',
+          start: { x: 30, y: 0, z: 0 },
+          end: { x: 30, y: 20, z: 0 },
+          layer: 'outer',
+        },
+      ],
+    });
+    const ops: CamOperation[] = [
+      {
+        id: 'op-c',
+        name: 'Profile Cut',
+        enabled: true,
+        kind: 'contour',
+        spindleSpeed: 9000,
+        coolant: 'flood',
+        target: { type: 'layer', layerId: 'outer' },
+        contour: { cutSide: 'on', cutZ: -2, toolNumber: 1 },
+      },
+    ];
+
+    let capturedProgramOps = 0;
+    const programAwarePost = {
+      id: 'program-aware',
+      dialect: 'rs274',
+      processType: 'mill' as const,
+      generate: () => 'LEGACY_GENERATE',
+      generateFromProgram: (program: { main: unknown[] }) => {
+        capturedProgramOps = program.main.length;
+        return { code: 'G21\n(Profile Cut)\nM30' };
+      },
+    };
+
+    const res = evaluateCamPipeline({
+      workingIgm: doc,
+      operations: ops,
+      jobDefaults: {
+        safeZ: 5,
+        cutZ: -2,
+        passCount: 1,
+        feedRate: 500,
+        plungeFeedRate: 150,
+        spindleSpeed: 9000,
+      },
+      postProcessor: programAwarePost,
+      useProgramPipeline: true,
+    });
+
+    expect(res.generatedCode).toBe('G21\n(Profile Cut)\nM30');
+    expect(capturedProgramOps).toBeGreaterThan(0);
+    expect(res.compiledProgram.main.some((op) => op.type === 'operation_marker')).toBe(true);
+    expect(res.programDiagnostics.filter((d) => d.severity === 'error')).toHaveLength(0);
+  });
 });
