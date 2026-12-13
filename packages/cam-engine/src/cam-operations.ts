@@ -228,3 +228,187 @@ export function applyPresetToCamOperation(
     },
   };
 }
+
+/**
+ * Collects all segment IDs belonging to an `IgmGroupObject` (recursively across nested sub-groups).
+ */
+function collectGroupSegmentIds(layer: IgmDocument['layers'][number], rootGroupId: string): string[] {
+  const groups = layer.groups ?? [];
+  const memberGroupIds = new Set<string>([rootGroupId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const g of groups) {
+      if (g.parentGroupId && memberGroupIds.has(g.parentGroupId) && !memberGroupIds.has(g.id)) {
+        memberGroupIds.add(g.id);
+        grew = true;
+      }
+    }
+  }
+  const memberShapeIds = new Set<string>();
+  for (const sh of layer.shapes ?? []) {
+    if (sh.groupId && memberGroupIds.has(sh.groupId)) {
+      memberShapeIds.add(sh.id);
+    }
+  }
+  const ids: string[] = [];
+  for (const seg of layer.segments) {
+    if (!seg.id) continue;
+    if (
+      (seg.groupId && memberGroupIds.has(seg.groupId)) ||
+      (seg.shapeId && memberShapeIds.has(seg.shapeId))
+    ) {
+      ids.push(seg.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Builds the most semantic `CamOperationTarget` (hierarchical `IgmGroupObject`, parametric
+ * `IgmShapeObject`, explicit `segments`, or fallback `layer`) and a human-readable label
+ * from the current selection in a headless-compatible way.
+ */
+export function buildCamTargetFromSelection(
+  doc: IgmDocument,
+  selectedIds: ReadonlySet<string>,
+  fallbackLayerId?: string,
+): { target: CamOperationTarget; label: string } {
+  if (selectedIds.size > 0) {
+    // 1. Check if selection exactly matches one or more complete IgmGroupObjects
+    const matchedGroups: Array<{ id: string; name: string }> = [];
+    const coveredByGroups = new Set<string>();
+    for (const layer of doc.layers) {
+      const groups = layer.groups ?? [];
+      if (groups.length === 0) continue;
+      const fullySelected = new Set<string>();
+      const segsByGroup = new Map<string, string[]>();
+      for (const g of groups) {
+        const gSegs = collectGroupSegmentIds(layer, g.id);
+        segsByGroup.set(g.id, gSegs);
+        if (gSegs.length > 0 && gSegs.every((id) => selectedIds.has(id))) {
+          fullySelected.add(g.id);
+        }
+      }
+      const groupById = new Map(groups.map((g) => [g.id, g]));
+      for (const gId of fullySelected) {
+        let ancestor = groupById.get(gId)?.parentGroupId;
+        let hasSelectedAncestor = false;
+        const seen = new Set<string>([gId]);
+        while (ancestor && !seen.has(ancestor)) {
+          seen.add(ancestor);
+          if (fullySelected.has(ancestor)) {
+            hasSelectedAncestor = true;
+            break;
+          }
+          ancestor = groupById.get(ancestor)?.parentGroupId;
+        }
+        if (!hasSelectedAncestor) {
+          const gObj = groupById.get(gId)!;
+          matchedGroups.push({ id: gObj.id, name: gObj.name });
+          for (const sId of segsByGroup.get(gId) ?? []) coveredByGroups.add(sId);
+        }
+      }
+    }
+    if (matchedGroups.length > 0 && coveredByGroups.size === selectedIds.size) {
+      const label =
+        matchedGroups.length === 1
+          ? matchedGroups[0]!.name
+          : `${matchedGroups.length} Groups`;
+      return {
+        target: { type: 'shapes', shapeIds: matchedGroups.map((g) => g.id) },
+        label,
+      };
+    }
+
+    // 2. Check if all selected segments belong to one or more IgmShapeObjects / shapeId groups
+    const shapeIds = new Set<string>();
+    let allBelongToShapes = true;
+    for (const layer of doc.layers) {
+      for (const seg of layer.segments) {
+        if (!seg.id || !selectedIds.has(seg.id)) continue;
+        if (seg.shapeId) shapeIds.add(seg.shapeId);
+        else allBelongToShapes = false;
+      }
+    }
+    if (allBelongToShapes && shapeIds.size > 0) {
+      const ids = Array.from(shapeIds);
+      const allShapes = doc.layers.flatMap((l) => l.shapes ?? []);
+      const label =
+        ids.length === 1
+          ? (allShapes.find((s) => s.id === ids[0])?.name ?? 'Shape')
+          : `${ids.length} Shapes`;
+      return { target: { type: 'shapes', shapeIds: ids }, label };
+    }
+
+    // 3. Explicit segment list
+    return {
+      target: { type: 'segments', segmentIds: Array.from(selectedIds) },
+      label: `Selection (${selectedIds.size})`,
+    };
+  }
+
+  const targetLayer =
+    (fallbackLayerId ? doc.layers.find((l) => l.id === fallbackLayerId) : undefined) ??
+    doc.layers[0];
+  return {
+    target: { type: 'layer', layerId: targetLayer?.id ?? fallbackLayerId ?? '' },
+    label: targetLayer?.name || targetLayer?.id || 'Layer',
+  };
+}
+
+export interface CreatePresetFromOpOptions {
+  id: string;
+  name: string;
+  material?: string;
+  defaultToolDiameter?: number;
+  jobDefaults: Pick<CamJobDefaults, 'feedRate' | 'plungeFeedRate' | 'spindleSpeed'>;
+}
+
+/**
+ * Extracts a sanitized `MillCuttingPreset` from an existing `CamOperation` (headless-compatible).
+ */
+export function createPresetFromCamOperation(
+  op: CamOperation,
+  options: CreatePresetFromOpOptions,
+): MillCuttingPreset {
+  const defaultDia = options.defaultToolDiameter ?? 6;
+  const p = op.pocket;
+  const c = op.contour;
+  const d = op.drill;
+  const toolDiameter =
+    op.kind === 'pocket'
+      ? (p?.toolDiameter ?? defaultDia)
+      : op.kind === 'drill'
+        ? (d?.toolDiameter ?? defaultDia)
+        : (c?.toolDiameter ?? defaultDia);
+  const toolNumber =
+    op.kind === 'pocket' ? p?.toolNumber : op.kind === 'drill' ? d?.toolNumber : c?.toolNumber;
+  const feedRate =
+    op.kind === 'pocket'
+      ? (p?.feed ?? options.jobDefaults.feedRate ?? 400)
+      : op.kind === 'drill'
+        ? (d?.plungeFeed ?? options.jobDefaults.plungeFeedRate ?? 120)
+        : (c?.feed ?? options.jobDefaults.feedRate ?? 400);
+  const spindleSpeed =
+    op.spindleSpeed !== undefined && op.spindleSpeed > 0
+      ? op.spindleSpeed
+      : options.jobDefaults.spindleSpeed && options.jobDefaults.spindleSpeed > 0
+        ? options.jobDefaults.spindleSpeed
+        : 12000;
+
+  return {
+    id: options.id,
+    name: options.name.trim() || op.name || 'Custom Preset',
+    material: options.material ?? 'Custom',
+    toolDiameter: Math.max(0.1, toolDiameter),
+    ...(toolNumber && toolNumber > 0 ? { toolNumber: Math.floor(toolNumber) } : {}),
+    spindleSpeed: Math.max(0, spindleSpeed),
+    feedRate: Math.max(1, feedRate),
+    plungeFeed: Math.max(1, p?.plungeFeed ?? d?.plungeFeed ?? options.jobDefaults.plungeFeedRate ?? 120),
+    stepDown: Math.max(0.05, p?.stepDown ?? 2),
+    stepOverPct: Math.min(95, Math.max(5, p?.stepOverPct ?? 50)),
+    clockwise: op.kind === 'pocket' ? Boolean(p?.clockwise) : Boolean(c?.clockwise),
+    finishAllowance: Math.max(0, p?.finishAllowance ?? c?.finishAllowance ?? 0),
+  };
+}

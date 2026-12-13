@@ -4,7 +4,9 @@ import {
   DEFAULT_SNAP_OPTIONS,
   addSegmentsToLayer,
   addShapeToLayer,
+  analyzeSelection,
   applyOrthoConstraint,
+  buildLayerHierarchy,
   canRedo,
   canUndo,
   chamferCorner,
@@ -37,9 +39,13 @@ import {
   moveSegmentsToLayer,
   pointAtDistance,
   pushHistory,
+  polygonFlatToFlatToRadius,
+  polygonRadiusToFlatToFlat,
   redoHistory,
   renameShapeGroup,
+  resolveClickSelectionIds,
   rotateSegments,
+  sanitizeParametricShape,
   scaleSegments,
   scaleSelectionToSize,
   setLayerElevation,
@@ -814,5 +820,74 @@ describe('@kmxcnc/cad-editor', () => {
     expect(afterUngroup.shapes).toHaveLength(2);
     expect(afterUngroup.shapes!.every((s) => s.groupId === g1Id)).toBe(true);
     expect(findSegmentById(doc, pt.id!)!.segment.groupId).toBeUndefined();
+  });
+
+  it('provides headless analyzeSelection, resolveClickSelectionIds, buildLayerHierarchy, and sanitizeParametricShape', () => {
+    const rectSegs = createRectSegments({ x: 0, y: 0 }, { x: 20, y: 10 }, 'l1');
+    let { doc, segmentIds: rectIds } = addShapeToLayer(
+      createEmptyDocument(false),
+      'l1',
+      {
+        id: 'rect-a',
+        name: 'Rect A',
+        shape: { kind: 'rect', centerX: 10, centerY: 5, lengthX: 20, widthY: 10, cornerRadius: 0 },
+      },
+      rectSegs,
+      'Layer 1',
+    );
+    const pt = createPointSegment({ x: 30, y: 5 }, 'l1', { diameter: 5 });
+    doc = addSegmentsToLayer(doc, 'l1', [pt], 'Layer 1');
+    const grp = groupSegments(doc, new Set([...rectIds, pt.id!]), 'Bracket Group');
+    doc = grp.doc;
+
+    // 1. resolveClickSelectionIds selects whole group on plain click, single segment on isolate
+    const plainClick = resolveClickSelectionIds(doc, 'l1', rectIds[0]!, false);
+    expect(new Set(plainClick)).toEqual(new Set([...rectIds, pt.id!]));
+    expect(resolveClickSelectionIds(doc, 'l1', rectIds[0]!, true)).toEqual([rectIds[0]!]);
+
+    // 2. buildLayerHierarchy places the group at root with Rect A + Point inside
+    const hierarchy = buildLayerHierarchy(doc.layers[0]!);
+    expect(hierarchy.rootGroups).toHaveLength(1);
+    expect(hierarchy.rootShapes).toHaveLength(0);
+    expect(hierarchy.shapesByGroup.get(grp.groupId!) ?? []).toHaveLength(1);
+    expect(hierarchy.looseSegsByGroup.get(grp.groupId!) ?? []).toHaveLength(1);
+
+    // 3. analyzeSelection computes capabilities for group vs single parametric shape vs single point
+    const grpAnalysis = analyzeSelection(doc, new Set(plainClick));
+    expect(grpAnalysis.groupInfo.isSingleGroup).toBe(true);
+    expect(grpAnalysis.groupInfo.singleGroupName).toBe('Bracket Group');
+    expect(grpAnalysis.capabilities.canUngroup).toBe(true);
+    expect(grpAnalysis.capabilities.canGroup).toBe(false);
+    expect(grpAnalysis.capabilities.canCreateDrill).toBe(true);
+
+    const ptAnalysis = analyzeSelection(doc, new Set([pt.id!]));
+    expect(ptAnalysis.capabilities.canMove).toBe(true);
+    expect(ptAnalysis.capabilities.canRotate).toBe(false);
+    expect(ptAnalysis.capabilities.canCreateDrill).toBe(true);
+
+    // 4. sanitizeParametricShape clamps oversized cornerRadius and polygon sides/flat-to-flat
+    const clampedRect = sanitizeParametricShape({
+      kind: 'rect',
+      centerX: 0,
+      centerY: 0,
+      lengthX: 20,
+      widthY: 10,
+      cornerRadius: 99,
+    });
+    expect(clampedRect.kind === 'rect' && clampedRect.cornerRadius).toBe(5);
+
+    const hexRadius = polygonFlatToFlatToRadius(20, 6);
+    expect(polygonRadiusToFlatToFlat(hexRadius, 6)).toBeCloseTo(20, 6);
+    const clampedPoly = sanitizeParametricShape({
+      kind: 'polygon',
+      centerX: 0,
+      centerY: 0,
+      sides: 2,
+      radius: 10,
+      angleDeg: 0,
+      cornerRadius: 50,
+    });
+    expect(clampedPoly.kind === 'polygon' && clampedPoly.sides).toBe(3);
+    expect(clampedPoly.kind === 'polygon' && clampedPoly.cornerRadius).toBeCloseTo(5, 5);
   });
 });

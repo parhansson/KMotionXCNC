@@ -11,13 +11,10 @@ import {
 } from 'lucide-react';
 import type { IgmDocument, IgmParametricShape, IgmShapeObject } from '@kmxcnc/igm';
 import {
-  findSegmentById,
-  getGroupSegmentIds,
-  getOutermostGroupId,
-  getSegmentDirectGroupId,
-  getSelectedGroupIds,
-  getSegmentMetrics,
-  getSelectionBounds,
+  analyzeSelection,
+  polygonFlatToFlatToRadius,
+  polygonRadiusToFlatToFlat,
+  sanitizeParametricShape,
   type BezierHandleKey,
   type LineLengthAnchor,
   type Point2D,
@@ -103,45 +100,15 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onSelectShapeSegments,
   onDeleteSelection,
 }) => {
-  const singleId = selectedIds.size === 1 ? Array.from(selectedIds)[0]! : null;
-  const singleEntry = useMemo(
-    () => (singleId ? findSegmentById(doc, singleId) : null),
-    [doc, singleId],
-  );
-  const singleMetrics = useMemo(
-    () => (singleEntry ? getSegmentMetrics(singleEntry.segment) : null),
-    [singleEntry],
-  );
-  const selBounds = useMemo(
-    () => (selectedIds.size > 0 ? getSelectionBounds(doc, selectedIds) : null),
-    [doc, selectedIds],
-  );
-
-  // Detect if all selected segments belong to a single IgmShapeObject
-  const selectedShapeEntry = useMemo<{
-    shapeObj: IgmShapeObject;
-    segmentIds: string[];
-  } | null>(() => {
-    if (selectedIds.size === 0) return null;
-    let foundShapeId: string | null = null;
-    let foundLayer: (typeof doc.layers)[number] | null = null;
-    for (const layer of doc.layers) {
-      for (const seg of layer.segments) {
-        if (!seg.id || !selectedIds.has(seg.id)) continue;
-        if (!seg.shapeId) return null;
-        if (foundShapeId && foundShapeId !== seg.shapeId) return null;
-        foundShapeId = seg.shapeId;
-        foundLayer = layer;
-      }
-    }
-    if (!foundShapeId || !foundLayer?.shapes) return null;
-    const shapeObj = foundLayer.shapes.find((s) => s.id === foundShapeId);
-    if (!shapeObj) return null;
-    const segmentIds = foundLayer.segments
-      .filter((s) => s.shapeId === foundShapeId && s.id)
-      .map((s) => s.id!);
-    return { shapeObj, segmentIds };
-  }, [doc.layers, selectedIds]);
+  const analysis = useMemo(() => analyzeSelection(doc, selectedIds), [doc, selectedIds]);
+  const {
+    singleEntry,
+    singleMetrics,
+    selectedShapeEntry,
+    bounds: selBounds,
+    groupInfo: selectionGroupInfo,
+    capabilities: selectionCaps,
+  } = analysis;
 
   // Line form state
   const [anchor, setAnchor] = useState<LineLengthAnchor>('start');
@@ -195,7 +162,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
     const { shapeObj, segmentIds } = selectedShapeEntry;
     const shape = shapeObj.shape;
     const update = (next: IgmParametricShape) =>
-      onUpdateShapeObject(shapeObj.id, next);
+      onUpdateShapeObject(shapeObj.id, sanitizeParametricShape(next));
     const allShapeSelected =
       segmentIds.length > 0 && segmentIds.every((id) => selectedIds.has(id));
 
@@ -348,9 +315,8 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
 
           {shape.kind === 'polygon' && (() => {
             const n = Math.max(3, Math.round(shape.sides));
-            const cosHalf = Math.cos(Math.PI / n);
-            const flatToFlat = 2 * shape.radius * cosHalf;
-            const maxCr = shape.radius * cosHalf;
+            const flatToFlat = polygonRadiusToFlatToFlat(shape.radius, n);
+            const maxCr = flatToFlat / 2;
             return (
               <>
                 <label className="flex flex-col gap-0.5">
@@ -365,12 +331,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                       onChange={(e) => {
                         const v = Math.round(Number(e.target.value));
                         if (Number.isFinite(v) && v >= 3 && v <= 64) {
-                          const nextMaxCr = shape.radius * Math.cos(Math.PI / v);
-                          update({
-                            ...shape,
-                            sides: v,
-                            cornerRadius: Math.min(shape.cornerRadius, nextMaxCr),
-                          });
+                          update({ ...shape, sides: v });
                         }
                       }}
                       className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
@@ -379,14 +340,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                       <button
                         key={preset}
                         type="button"
-                        onClick={() => {
-                          const nextMaxCr = shape.radius * Math.cos(Math.PI / preset);
-                          update({
-                            ...shape,
-                            sides: preset,
-                            cornerRadius: Math.min(shape.cornerRadius, nextMaxCr),
-                          });
-                        }}
+                        onClick={() => update({ ...shape, sides: preset })}
                         className={`rounded px-1 py-0.5 font-mono text-[10px] ${
                           n === preset
                             ? 'bg-cyan-500/30 text-cyan-200'
@@ -420,14 +374,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                     value={Number(shape.radius.toFixed(3))}
                     onChange={(e) => {
                       const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v > 0.05) {
-                        const nextMaxCr = v * cosHalf;
-                        update({
-                          ...shape,
-                          radius: v,
-                          cornerRadius: Math.min(shape.cornerRadius, nextMaxCr),
-                        });
-                      }
+                      if (Number.isFinite(v) && v > 0.05) update({ ...shape, radius: v });
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                   />
@@ -442,13 +389,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       if (Number.isFinite(v) && v > 0.05) {
-                        const nextR = v / (2 * cosHalf);
-                        const nextMaxCr = nextR * cosHalf;
-                        update({
-                          ...shape,
-                          radius: nextR,
-                          cornerRadius: Math.min(shape.cornerRadius, nextMaxCr),
-                        });
+                        update({ ...shape, radius: polygonFlatToFlatToRadius(v, n) });
                       }
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
@@ -524,219 +465,6 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
       </div>
     );
   };
-
-  const selectionGroupInfo = useMemo(() => {
-    const outerGroupIds = new Set<string>();
-    let anyGrouped = false;
-    let allGrouped = selectedIds.size > 0;
-    let lineCount = 0;
-    let matchedGroupId: string | null = null;
-    let matchedGroupName: string | null = null;
-    let matchedGroupSegCount = 0;
-    const exactSelectedGroups: Array<{ id: string; name: string; segCount: number }> = [];
-
-    for (const layer of doc.layers) {
-      const shapeIdsInLayer = new Set((layer.shapes ?? []).map((s) => s.id));
-      for (const gId of getSelectedGroupIds(layer, selectedIds)) {
-        const gObj = layer.groups?.find((g) => g.id === gId);
-        exactSelectedGroups.push({
-          id: gId,
-          name: gObj?.name ?? gId,
-          segCount: getGroupSegmentIds(layer, gId).length,
-        });
-      }
-      for (const seg of layer.segments) {
-        if (!seg.id || !selectedIds.has(seg.id)) continue;
-        if (seg.type === 'line') lineCount++;
-        const directGroupId = getSegmentDirectGroupId(layer, seg);
-        if (directGroupId) {
-          const outerId = getOutermostGroupId(layer, directGroupId);
-          anyGrouped = true;
-          outerGroupIds.add(outerId);
-        } else if (seg.shapeId && !shapeIdsInLayer.has(seg.shapeId)) {
-          // Legacy non-parametric shapeId group
-          anyGrouped = true;
-          outerGroupIds.add(seg.shapeId);
-          if (outerGroupIds.size === 1) {
-            matchedGroupId = seg.shapeId;
-            matchedGroupName = seg.shapeId;
-            matchedGroupSegCount = layer.segments.filter((s) => s.shapeId === seg.shapeId).length;
-          }
-        } else {
-          allGrouped = false;
-        }
-      }
-    }
-
-    // Exact single IgmGroupObject selected (works for both outer groups and nested sub-groups)
-    const isExactIgmGroup =
-      exactSelectedGroups.length === 1 &&
-      selectedIds.size > 0 &&
-      selectedIds.size === exactSelectedGroups[0]!.segCount;
-    const isSingleLegacyGroup =
-      !isExactIgmGroup &&
-      allGrouped &&
-      outerGroupIds.size === 1 &&
-      selectedIds.size > 0 &&
-      selectedIds.size === matchedGroupSegCount;
-
-    const isSingleGroup = isExactIgmGroup || isSingleLegacyGroup;
-    const singleGroupId = isExactIgmGroup
-      ? exactSelectedGroups[0]!.id
-      : isSingleLegacyGroup
-        ? matchedGroupId
-        : null;
-    const singleGroupName = isExactIgmGroup
-      ? exactSelectedGroups[0]!.name
-      : isSingleLegacyGroup
-        ? matchedGroupName
-        : null;
-    return {
-      anyGrouped,
-      isSingleGroup,
-      singleGroupId,
-      singleGroupName,
-      hasMultipleLines: lineCount > 1,
-    };
-  }, [doc, selectedIds]);
-
-  const selectionCaps = useMemo(() => {
-    const isSingleCornerFeature = Boolean(
-      singleEntry &&
-        (singleEntry.segment.type === 'line' || singleEntry.segment.type === 'arc') &&
-        singleEntry.segment.cornerFeature,
-    );
-    if (isSingleCornerFeature) {
-      return {
-        canMove: false,
-        canRotate: false,
-        canFlipInPlace: false,
-        canMirrorLine: false,
-        canScale: false,
-        canGroup: false,
-        canUngroup: false,
-        canJoinLines: false,
-        canMoveToLayer: false,
-        canCreatePocket: false,
-        canCreateContour: false,
-        canCreateDrill: false,
-      };
-    }
-
-    const isSinglePoint = Boolean(singleEntry && singleEntry.segment.type === 'point');
-    if (isSinglePoint) {
-      return {
-        canMove: true,
-        canRotate: false,
-        canFlipInPlace: false,
-        canMirrorLine: true,
-        canScale: false,
-        canGroup: false,
-        canUngroup: false,
-        canJoinLines: false,
-        canMoveToLayer: true,
-        canCreatePocket: false,
-        canCreateContour: false,
-        canCreateDrill: true,
-      };
-    }
-
-    const isParametricShape = Boolean(selectedShapeEntry);
-    const shapeKind = selectedShapeEntry?.shapeObj.shape.kind;
-    const isSingleFullCircle = Boolean(
-      singleEntry && singleMetrics?.type === 'arc' && singleMetrics.isFullCircle,
-    );
-
-    if (shapeKind === 'circle' || isSingleFullCircle) {
-      return {
-        canMove: true,
-        canRotate: false,
-        canFlipInPlace: false,
-        canMirrorLine: true,
-        canScale: false,
-        canGroup: false,
-        canUngroup: false,
-        canJoinLines: false,
-        canMoveToLayer: true,
-        canCreatePocket: true,
-        canCreateContour: true,
-        canCreateDrill: true,
-      };
-    }
-
-    if (isParametricShape) {
-      return {
-        canMove: true,
-        canRotate: true,
-        canFlipInPlace: shapeKind !== 'rect',
-        canMirrorLine: true,
-        canScale: false,
-        canGroup: false,
-        canUngroup: false,
-        canJoinLines: false,
-        canMoveToLayer: true,
-        canCreatePocket: true,
-        canCreateContour: true,
-        canCreateDrill: false,
-      };
-    }
-
-    if (singleEntry) {
-      const seg = singleEntry.segment;
-      const isCurve = seg.type === 'bezier' || seg.type === 'spline';
-      const isClosedCurve = seg.type === 'spline' && Boolean(seg.closed);
-      return {
-        canMove: true,
-        canRotate: true,
-        canFlipInPlace: true,
-        canMirrorLine: true,
-        canScale: isCurve,
-        canGroup: false,
-        canUngroup: false,
-        canJoinLines: false,
-        canMoveToLayer: true,
-        canCreatePocket: isClosedCurve,
-        canCreateContour: true,
-        canCreateDrill: false,
-      };
-    }
-
-    // Multi-selection or non-parametric Group
-    let allPoints = true;
-    let hasPointOrCircle = false;
-    for (const layer of doc.layers) {
-      for (const seg of layer.segments) {
-        if (!seg.id || !selectedIds.has(seg.id)) continue;
-        if (seg.type !== 'point') allPoints = false;
-        if (seg.type === 'point') {
-          hasPointOrCircle = true;
-        } else if (seg.type === 'arc') {
-          const m = getSegmentMetrics(seg);
-          if (m.type === 'arc' && m.isFullCircle) hasPointOrCircle = true;
-        }
-      }
-    }
-    const has2DExtent = Boolean(
-      selBounds &&
-        !selBounds.empty &&
-        (selBounds.max.x - selBounds.min.x > 1e-3 || selBounds.max.y - selBounds.min.y > 1e-3),
-    );
-
-    return {
-      canMove: true,
-      canRotate: true,
-      canFlipInPlace: true,
-      canMirrorLine: true,
-      canScale: has2DExtent && !allPoints,
-      canGroup: selectedIds.size > 1 && !selectionGroupInfo.isSingleGroup,
-      canUngroup: selectionGroupInfo.anyGrouped,
-      canJoinLines: selectionGroupInfo.hasMultipleLines,
-      canMoveToLayer: true,
-      canCreatePocket: !allPoints,
-      canCreateContour: !allPoints,
-      canCreateDrill: hasPointOrCircle,
-    };
-  }, [doc.layers, selectedIds, singleEntry, singleMetrics, selectedShapeEntry, selectionGroupInfo, selBounds]);
 
   if (selectedIds.size === 0) {
     return (

@@ -1,3 +1,4 @@
+import { sanitizeParametricShape } from './selection';
 import {
   computeBounds,
   createSegmentId,
@@ -2734,6 +2735,7 @@ export function updateShapeObject(
   segments: readonly IgmSegment[],
   nextName?: string,
 ): { doc: IgmDocument; segmentIds: string[] } {
+  const cleanShape = sanitizeParametricShape(shape);
   const segmentIds: string[] = [];
   const layers = doc.layers.map((layer) => {
     if (!layer.shapes?.some((s) => s.id === shapeId)) return layer;
@@ -2745,7 +2747,7 @@ export function updateShapeObject(
     });
     const nextShapes = layer.shapes.map((sh) =>
       sh.id === shapeId
-        ? { ...sh, ...(nextName ? { name: nextName } : {}), shape: { ...shape } }
+        ? { ...sh, ...(nextName ? { name: nextName } : {}), shape: { ...cleanShape } }
         : sh,
     );
     return {

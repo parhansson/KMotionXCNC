@@ -13,8 +13,10 @@ import {
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
   applyPresetToCamOperation,
+  buildCamTargetFromSelection,
   buildParametricPocketContour,
   createCamOperation,
+  createPresetFromCamOperation,
   DEFAULT_MILL_PRESETS,
   defaultPostProcessorRegistry,
   duplicateCamOperation,
@@ -864,39 +866,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     plungeFeed: jobDefaults.plungeFeedRate,
   });
 
-  const buildTargetFromSelectionOrLayer = (): { target: CamOperationTarget; label: string } => {
-    if (selectedIds.size > 0) {
-      // Check if all selected segments belong to one or more IgmShapeObjects
-      const shapeIds = new Set<string>();
-      let allBelongToShapes = true;
-      for (const layer of workingIgm.layers) {
-        for (const seg of layer.segments) {
-          if (!seg.id || !selectedIds.has(seg.id)) continue;
-          if (seg.shapeId) shapeIds.add(seg.shapeId);
-          else allBelongToShapes = false;
-        }
-      }
-      if (allBelongToShapes && shapeIds.size > 0) {
-        const ids = Array.from(shapeIds);
-        const allShapes = workingIgm.layers.flatMap((l) => l.shapes ?? []);
-        const label =
-          ids.length === 1
-            ? (allShapes.find((s) => s.id === ids[0])?.name ?? 'Shape')
-            : `${ids.length} Shapes`;
-        return { target: { type: 'shapes', shapeIds: ids }, label };
-      }
-      return {
-        target: { type: 'segments', segmentIds: Array.from(selectedIds) },
-        label: `Selection (${selectedIds.size})`,
-      };
-    }
-    const targetLayer =
-      workingIgm.layers.find((l) => l.id === activeLayerId) ?? workingIgm.layers[0];
-    return {
-      target: { type: 'layer', layerId: targetLayer?.id ?? activeLayerId },
-      label: targetLayer?.name || targetLayer?.id || 'Layer',
-    };
-  };
+  const buildTargetFromSelectionOrLayer = (): { target: CamOperationTarget; label: string } =>
+    buildCamTargetFromSelection(workingIgm, selectedIds, activeLayerId);
 
   const handleAddOperation = (kind: 'pocket' | 'contour' | 'drill' | 'move') => {
     const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -971,32 +942,22 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const handleSavePresetFromOp = (opId: string) => {
     const op = operations.find((o) => o.id === opId);
     if (!op) return;
-    const defaultLabel = `${op.name} Ø${op.kind === 'pocket' ? (op.pocket?.toolDiameter ?? defaultToolDia) : (op.contour?.toolDiameter ?? defaultToolDia)}mm`;
-    const rawName = window.prompt('Save Mill Cutting Preset as:', defaultLabel);
+    const dia =
+      op.kind === 'pocket'
+        ? (op.pocket?.toolDiameter ?? defaultToolDia)
+        : op.kind === 'drill'
+          ? (op.drill?.toolDiameter ?? defaultToolDia)
+          : (op.contour?.toolDiameter ?? defaultToolDia);
+    const rawName = window.prompt('Save Mill Cutting Preset as:', `${op.name} Ø${dia}mm`);
     const name = rawName?.trim();
     if (!name) return;
-    const p = op.pocket;
-    const c = op.contour;
-    const toolDiameter =
-      op.kind === 'pocket' ? (p?.toolDiameter ?? defaultToolDia) : (c?.toolDiameter ?? defaultToolDia);
-    const toolNumber = op.kind === 'pocket' ? p?.toolNumber : c?.toolNumber;
-    const feedRate =
-      op.kind === 'pocket' ? (p?.feed ?? jobDefaults.feedRate) : (c?.feed ?? jobDefaults.feedRate);
     const id = `custom-${Date.now().toString(36)}`;
-    const nextPreset: MillCuttingPreset = {
+    const nextPreset = createPresetFromCamOperation(op, {
       id,
       name,
-      material: 'Custom',
-      toolDiameter: Math.max(0.1, toolDiameter),
-      ...(toolNumber && toolNumber > 0 ? { toolNumber } : {}),
-      spindleSpeed: Math.max(0, jobDefaults.spindleSpeed || 12000),
-      feedRate: Math.max(1, feedRate),
-      plungeFeed: Math.max(1, p?.plungeFeed ?? jobDefaults.plungeFeedRate),
-      stepDown: Math.max(0.05, p?.stepDown ?? 2),
-      stepOverPct: Math.min(95, Math.max(5, p?.stepOverPct ?? 50)),
-      clockwise: op.kind === 'pocket' ? Boolean(p?.clockwise) : Boolean(c?.clockwise),
-      finishAllowance: Math.max(0, p?.finishAllowance ?? 0),
-    };
+      defaultToolDiameter: defaultToolDia,
+      jobDefaults,
+    });
     const updated = [...millPresets, nextPreset];
     setMillPresets(updated);
     saveMillPresets(updated);

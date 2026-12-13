@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyDocument, type CamOperation, type IgmTool } from '@kmxcnc/igm';
 import {
+  buildCamTargetFromSelection,
   createCamOperation,
+  createPresetFromCamOperation,
   duplicateCamOperation,
   estimateOperationTimes,
   evaluateCamPipeline,
@@ -350,5 +352,88 @@ describe('headless CAM pipeline & operation helpers', () => {
     expect(capturedProgramOps).toBeGreaterThan(0);
     expect(res.compiledProgram.main.some((op) => op.type === 'operation_marker')).toBe(true);
     expect(res.programDiagnostics.filter((d) => d.severity === 'error')).toHaveLength(0);
+  });
+
+  it('builds semantic CAM targets from hierarchical IgmGroupObjects and creates sanitized presets headlessly', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push({
+      id: 'l1',
+      name: 'Layer 1',
+      visible: true,
+      groups: [{ id: 'grp-1', name: 'Bolt Pattern' }],
+      segments: [
+        {
+          id: 'p1',
+          type: 'point',
+          kind: 'geometry',
+          start: { x: 10, y: 10, z: 0 },
+          end: { x: 10, y: 10, z: 0 },
+          layer: 'l1',
+          groupId: 'grp-1',
+        },
+        {
+          id: 'p2',
+          type: 'point',
+          kind: 'geometry',
+          start: { x: 30, y: 10, z: 0 },
+          end: { x: 30, y: 10, z: 0 },
+          layer: 'l1',
+          groupId: 'grp-1',
+        },
+      ],
+    });
+
+    const grpTarget = buildCamTargetFromSelection(doc, new Set(['p1', 'p2']), 'l1');
+    expect(grpTarget).toEqual({
+      target: { type: 'shapes', shapeIds: ['grp-1'] },
+      label: 'Bolt Pattern',
+    });
+
+    const partialTarget = buildCamTargetFromSelection(doc, new Set(['p1']), 'l1');
+    expect(partialTarget).toEqual({
+      target: { type: 'segments', segmentIds: ['p1'] },
+      label: 'Selection (1)',
+    });
+
+    const preset = createPresetFromCamOperation(
+      {
+        id: 'op-1',
+        name: 'Pocket Alu',
+        enabled: true,
+        kind: 'pocket',
+        spindleSpeed: 14000,
+        target: grpTarget.target,
+        pocket: {
+          toolDiameter: 8,
+          toolNumber: 3,
+          strategy: 'offset',
+          depth: 6,
+          stepDown: 1.5,
+          stepOverPct: 120, // should clamp to 95
+          finishAllowance: 0.2,
+          entry: 'helix',
+          clockwise: false,
+          feed: 900,
+          plungeFeed: 200,
+        },
+      },
+      {
+        id: 'custom-1',
+        name: 'Alu 8mm',
+        jobDefaults: { feedRate: 400, plungeFeedRate: 120, spindleSpeed: 10000 },
+      },
+    );
+    expect(preset).toMatchObject({
+      id: 'custom-1',
+      name: 'Alu 8mm',
+      toolDiameter: 8,
+      toolNumber: 3,
+      spindleSpeed: 14000,
+      feedRate: 900,
+      plungeFeed: 200,
+      stepDown: 1.5,
+      stepOverPct: 95,
+      finishAllowance: 0.2,
+    });
   });
 });

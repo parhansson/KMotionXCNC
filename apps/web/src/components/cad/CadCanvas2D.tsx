@@ -43,9 +43,7 @@ import {
   createCircleSegment,
   createLineSegment,
   createPointSegment,
-  getGroupSegmentIds,
-  getOutermostGroupId,
-  getSegmentDirectGroupId,
+  resolveClickSelectionIds,
   createRectSegments,
   createSplineSegment,
   findConnectedContourIds,
@@ -753,21 +751,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         // Plain click selects the outermost IgmGroupObject (if grouped), or the
         // parametric/legacy shapeId (if part of a shape); Alt+click isolates the
         // individual sub-segment.
-        const hitLayer = doc.layers.find((l) => l.id === hit.layerId);
-        let unitIds: string[] = [hit.segmentId];
-        if (!e.altKey && hitLayer) {
-          const directGroupId = getSegmentDirectGroupId(hitLayer, hit.segment);
-          if (directGroupId) {
-            const outerId = getOutermostGroupId(hitLayer, directGroupId);
-            const gIds = getGroupSegmentIds(hitLayer, outerId);
-            if (gIds.length > 0) unitIds = gIds;
-          } else if (hit.segment.shapeId) {
-            const sIds = hitLayer.segments
-              .filter((s) => s.shapeId === hit.segment.shapeId && s.id)
-              .map((s) => s.id!);
-            if (sIds.length > 0) unitIds = sIds;
-          }
-        }
+        const unitIds = resolveClickSelectionIds(doc, hit.layerId, hit.segmentId, e.altKey);
 
         if (e.shiftKey) {
           const next = new Set(selectedIds);

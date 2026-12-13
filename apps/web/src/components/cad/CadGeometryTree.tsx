@@ -12,8 +12,13 @@ import {
   Spline as SplineIcon,
   Trash2,
 } from 'lucide-react';
-import type { IgmDocument, IgmGroupObject, IgmLayer, IgmSegment, IgmShapeObject } from '@kmxcnc/igm';
-import { getGroupSegmentIds } from '@kmxcnc/cad-editor';
+import type { IgmDocument, IgmGroupObject, IgmLayer, IgmSegment } from '@kmxcnc/igm';
+import {
+  buildLayerHierarchy,
+  getGroupSegmentIds,
+  type LayerHierarchy,
+  type ParametricShapeTreeEntry,
+} from '@kmxcnc/cad-editor';
 
 const INITIAL_SEGMENT_RENDER_CAP = 50;
 const LOOSE_GROUP_THRESHOLD = 8;
@@ -35,28 +40,8 @@ export interface CadGeometryTreeProps {
   onDeleteSegments: (segmentIds: Set<string>) => void;
 }
 
-interface ParametricShapeEntry {
-  shape: IgmShapeObject;
-  segments: IgmSegment[];
-  ids: string[];
-}
-
-interface SegmentGroup {
-  shapeId: string;
-  segments: IgmSegment[];
-  ids: string[];
-}
-
-interface LayerBreakdown {
-  rootGroups: IgmGroupObject[];
-  childGroupsByParent: Map<string, IgmGroupObject[]>;
-  shapesByGroup: Map<string, ParametricShapeEntry[]>;
-  looseSegsByGroup: Map<string, IgmSegment[]>;
-  rootShapes: ParametricShapeEntry[];
-  legacyGroups: SegmentGroup[];
-  looseSegments: IgmSegment[];
-  allIds: string[];
-}
+type ParametricShapeEntry = ParametricShapeTreeEntry;
+type LayerBreakdown = LayerHierarchy;
 
 function fmtMm(v: number): string {
   const rounded = Math.round(v * 100) / 100;
@@ -144,86 +129,7 @@ function summarizeGroupTypes(segments: IgmSegment[]): string {
 }
 
 function buildLayerBreakdown(layer: IgmLayer): LayerBreakdown {
-  const shapeById = new Map<string, IgmShapeObject>();
-  for (const sh of layer.shapes ?? []) {
-    shapeById.set(sh.id, sh);
-  }
-  const groupById = new Map<string, IgmGroupObject>();
-  for (const g of layer.groups ?? []) {
-    groupById.set(g.id, g);
-  }
-
-  const shapeSegs = new Map<string, IgmSegment[]>();
-  const legacyGroupSegs = new Map<string, IgmSegment[]>();
-  const looseSegsByGroup = new Map<string, IgmSegment[]>();
-  const looseSegments: IgmSegment[] = [];
-  const allIds: string[] = [];
-
-  for (const seg of layer.segments) {
-    if (seg.id) allIds.push(seg.id);
-    if (seg.shapeId && shapeById.has(seg.shapeId)) {
-      const list = shapeSegs.get(seg.shapeId) ?? [];
-      list.push(seg);
-      shapeSegs.set(seg.shapeId, list);
-    } else if (seg.groupId && groupById.has(seg.groupId)) {
-      const list = looseSegsByGroup.get(seg.groupId) ?? [];
-      list.push(seg);
-      looseSegsByGroup.set(seg.groupId, list);
-    } else if (seg.shapeId) {
-      const list = legacyGroupSegs.get(seg.shapeId) ?? [];
-      list.push(seg);
-      legacyGroupSegs.set(seg.shapeId, list);
-    } else {
-      looseSegments.push(seg);
-    }
-  }
-
-  const rootShapes: ParametricShapeEntry[] = [];
-  const shapesByGroup = new Map<string, ParametricShapeEntry[]>();
-  for (const shape of layer.shapes ?? []) {
-    const segs = shapeSegs.get(shape.id) ?? [];
-    const entry: ParametricShapeEntry = {
-      shape,
-      segments: segs,
-      ids: segs.map((s) => s.id).filter((id): id is string => Boolean(id)),
-    };
-    if (shape.groupId && groupById.has(shape.groupId)) {
-      const list = shapesByGroup.get(shape.groupId) ?? [];
-      list.push(entry);
-      shapesByGroup.set(shape.groupId, list);
-    } else {
-      rootShapes.push(entry);
-    }
-  }
-
-  const rootGroups: IgmGroupObject[] = [];
-  const childGroupsByParent = new Map<string, IgmGroupObject[]>();
-  for (const g of layer.groups ?? []) {
-    if (g.parentGroupId && groupById.has(g.parentGroupId)) {
-      const list = childGroupsByParent.get(g.parentGroupId) ?? [];
-      list.push(g);
-      childGroupsByParent.set(g.parentGroupId, list);
-    } else {
-      rootGroups.push(g);
-    }
-  }
-
-  const legacyGroups: SegmentGroup[] = Array.from(legacyGroupSegs.entries()).map(([shapeId, segs]) => ({
-    shapeId,
-    segments: segs,
-    ids: segs.map((s) => s.id).filter((id): id is string => Boolean(id)),
-  }));
-
-  return {
-    rootGroups,
-    childGroupsByParent,
-    shapesByGroup,
-    looseSegsByGroup,
-    rootShapes,
-    legacyGroups,
-    looseSegments,
-    allIds,
-  };
+  return buildLayerHierarchy(layer);
 }
 
 export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
