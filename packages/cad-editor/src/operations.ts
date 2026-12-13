@@ -1839,30 +1839,63 @@ export function groupSegments(
     const selectedSegs = layer.segments.filter((s) => s.id && segmentIds.has(s.id));
     if (selectedSegs.length === 0) return layer;
 
+    const existingGroups = layer.groups ?? [];
+    const groupById = new Map(existingGroups.map((g) => [g.id, g]));
     const shapeById = new Map((layer.shapes ?? []).map((sh) => [sh.id, sh]));
-    const outerGroupsToNest = new Set<string>();
+
+    // 1. Only nest groups whose ENTIRE contents are selected (never pull in unselected siblings!)
+    const fullGroupsToNest = new Set<string>(getSelectedGroupIds(layer, segmentIds));
+    const coveredByNestedGroup = new Set<string>();
+    for (const gId of fullGroupsToNest) {
+      for (const sId of getGroupSegmentIds(layer, gId)) {
+        coveredByNestedGroup.add(sId);
+      }
+    }
+
+    // 2. Remaining selected segments: assign their parametric shape or loose segment directly
     const shapesToAssign = new Set<string>();
     const looseSegIdsToAssign = new Set<string>();
 
     for (const seg of selectedSegs) {
       totalGroupedSegs++;
-      const directGroup = getSegmentDirectGroupId(layer, seg);
-      if (directGroup) {
-        outerGroupsToNest.add(getOutermostGroupId(layer, directGroup));
-      } else if (seg.shapeId && shapeById.has(seg.shapeId)) {
+      if (seg.id && coveredByNestedGroup.has(seg.id)) continue;
+      if (seg.shapeId && shapeById.has(seg.shapeId)) {
         shapesToAssign.add(seg.shapeId);
       } else if (seg.id) {
         looseSegIdsToAssign.add(seg.id);
       }
     }
 
-    const existingGroups = layer.groups ?? [];
+    // 3. Determine common parent group: if all selected top-level items share the same
+    //    parent group (e.g. grouping 2 of 3 items inside Group A), place the new group
+    //    inside that parent group so the 3rd item stays as a sibling!
+    const parentCandidates = new Set<string | undefined>();
+    for (const gId of fullGroupsToNest) {
+      parentCandidates.add(groupById.get(gId)?.parentGroupId);
+    }
+    for (const shId of shapesToAssign) {
+      parentCandidates.add(shapeById.get(shId)?.groupId);
+    }
+    for (const seg of selectedSegs) {
+      if (seg.id && looseSegIdsToAssign.has(seg.id)) {
+        parentCandidates.add(seg.groupId);
+      }
+    }
+    const commonParentId =
+      parentCandidates.size === 1 ? Array.from(parentCandidates)[0] : undefined;
+
     const groupName = name?.trim() || `Group ${existingGroups.length + 1}`;
+    const newGroupObj: IgmGroupObject = {
+      id: newGroupId,
+      name: groupName,
+      ...(commonParentId ? { parentGroupId: commonParentId } : {}),
+    };
+
     const nextGroups: IgmGroupObject[] = [
       ...existingGroups.map((g) =>
-        outerGroupsToNest.has(g.id) ? { ...g, parentGroupId: newGroupId } : g,
+        fullGroupsToNest.has(g.id) ? { ...g, parentGroupId: newGroupId } : g,
       ),
-      { id: newGroupId, name: groupName },
+      newGroupObj,
     ];
 
     const nextShapes = layer.shapes?.map((sh) =>
@@ -1873,12 +1906,12 @@ export function groupSegments(
       seg.id && looseSegIdsToAssign.has(seg.id) ? { ...seg, groupId: newGroupId } : seg,
     );
 
-    return {
+    return pruneEmptyGroups({
       ...layer,
       groups: nextGroups,
       ...(nextShapes ? { shapes: nextShapes } : {}),
       segments: nextSegments,
-    };
+    });
   });
 
   if (totalGroupedSegs < 2) return { doc, shapeId: null, groupId: null };
@@ -1917,8 +1950,55 @@ export function renameShapeGroup(
 }
 
 /**
- * Dissolves the outermost `IgmGroupObject`(s) containing the selected segments while keeping
- * all parametric `IgmShapeObject`s and child sub-groups completely intact.
+ * Returns the IDs of the outermost `IgmGroupObject`s on `layer` whose descendant
+ * segments are ALL contained in `segmentIds`.
+ * - If an entire outer group is selected, returns `[outerGroupId]`.
+ * - If only a specific nested sub-group is selected (e.g. via Geometry Tree), returns `[subGroupId]`.
+ */
+export function getSelectedGroupIds(
+  layer: IgmLayer,
+  segmentIds: ReadonlySet<string>,
+): string[] {
+  const groups = layer.groups;
+  if (!groups || groups.length === 0 || segmentIds.size === 0) return [];
+
+  const fullySelected = new Set<string>();
+  for (const g of groups) {
+    const gIds = getGroupSegmentIds(layer, g.id);
+    if (gIds.length > 0 && gIds.every((id) => segmentIds.has(id))) {
+      fullySelected.add(g.id);
+    }
+  }
+  if (fullySelected.size === 0) return [];
+
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const result: string[] = [];
+  for (const id of fullySelected) {
+    let ancestor = groupById.get(id)?.parentGroupId;
+    let coveredBySelectedAncestor = false;
+    const seen = new Set<string>([id]);
+    while (ancestor && !seen.has(ancestor)) {
+      seen.add(ancestor);
+      if (fullySelected.has(ancestor)) {
+        coveredBySelectedAncestor = true;
+        break;
+      }
+      ancestor = groupById.get(ancestor)?.parentGroupId;
+    }
+    if (!coveredBySelectedAncestor) {
+      result.push(id);
+    }
+  }
+  return result;
+}
+
+/**
+ * Dissolves the selected `IgmGroupObject`(s) while keeping all parametric
+ * `IgmShapeObject`s and child sub-groups intact.
+ * - If a nested sub-group is selected, only that sub-group is dissolved and its
+ *   children are promoted into its parent group (`parentGroupId`).
+ * - If an outer group is selected, the outer group is dissolved and its direct
+ *   children are promoted to root level.
  * Also supports legacy unowned `shapeId` groups for backwards compatibility.
  */
 export function ungroupSegments(
@@ -1928,40 +2008,63 @@ export function ungroupSegments(
   if (segmentIds.size === 0) return doc;
 
   const layers = doc.layers.map((layer) => {
-    const outerGroupsToDissolve = new Set<string>();
     const shapeIdsInLayer = new Set((layer.shapes ?? []).map((sh) => sh.id));
+    const groupById = new Map((layer.groups ?? []).map((g) => [g.id, g]));
 
-    for (const seg of layer.segments) {
-      if (!seg.id || !segmentIds.has(seg.id)) continue;
-      const directGroup = getSegmentDirectGroupId(layer, seg);
-      if (directGroup) {
-        outerGroupsToDissolve.add(getOutermostGroupId(layer, directGroup));
+    // Prefer the exact outermost fully-selected groups (handles nested sub-group selection).
+    const groupsToDissolve = new Set<string>(getSelectedGroupIds(layer, segmentIds));
+
+    // Fallback for partial selection (e.g. Alt+click on a single segment inside a group):
+    // dissolve the direct containing group of each selected segment.
+    if (groupsToDissolve.size === 0) {
+      for (const seg of layer.segments) {
+        if (!seg.id || !segmentIds.has(seg.id)) continue;
+        const directGroup = getSegmentDirectGroupId(layer, seg);
+        if (directGroup) {
+          groupsToDissolve.add(directGroup);
+        }
       }
     }
 
-    if (outerGroupsToDissolve.size > 0) {
+    if (groupsToDissolve.size > 0) {
+      // Resolve the surviving ancestor for any dissolved group (handles nested dissolution cleanly)
+      const resolvePromotedParent = (dissolvedId: string): string | undefined => {
+        let cur = groupById.get(dissolvedId)?.parentGroupId;
+        const seen = new Set<string>([dissolvedId]);
+        while (cur && groupsToDissolve.has(cur) && !seen.has(cur)) {
+          seen.add(cur);
+          cur = groupById.get(cur)?.parentGroupId;
+        }
+        return cur && groupById.has(cur) ? cur : undefined;
+      };
+
       const nextGroups = (layer.groups ?? [])
-        .filter((g) => !outerGroupsToDissolve.has(g.id))
+        .filter((g) => !groupsToDissolve.has(g.id))
         .map((g) => {
-          if (g.parentGroupId && outerGroupsToDissolve.has(g.parentGroupId)) {
+          if (g.parentGroupId && groupsToDissolve.has(g.parentGroupId)) {
+            const promotedParent = resolvePromotedParent(g.parentGroupId);
             const { parentGroupId: _drop, ...promoted } = g;
-            return promoted;
+            return promotedParent ? { ...promoted, parentGroupId: promotedParent } : promoted;
           }
           return g;
         });
 
       const nextShapes = layer.shapes?.map((sh) => {
-        if (sh.groupId && outerGroupsToDissolve.has(sh.groupId)) {
+        if (sh.groupId && groupsToDissolve.has(sh.groupId)) {
+          const promotedParent = resolvePromotedParent(sh.groupId);
           const { groupId: _drop, ...promoted } = sh;
-          return promoted;
+          return promotedParent ? { ...promoted, groupId: promotedParent } : promoted;
         }
         return sh;
       });
 
       const nextSegments = layer.segments.map((seg) => {
-        if (seg.groupId && outerGroupsToDissolve.has(seg.groupId)) {
+        if (seg.groupId && groupsToDissolve.has(seg.groupId)) {
+          const promotedParent = resolvePromotedParent(seg.groupId);
           const { groupId: _drop, ...promoted } = seg;
-          return promoted as IgmSegment;
+          return (
+            promotedParent ? { ...promoted, groupId: promotedParent } : promoted
+          ) as IgmSegment;
         }
         return seg;
       });

@@ -789,7 +789,25 @@ describe('@kmxcnc/cad-editor', () => {
     expect(dstLayer.shapes).toHaveLength(2);
     expect(dstLayer.groups).toHaveLength(2);
 
-    // 5. Ungroup dissolves ONLY the Outer Group; Inner Group + both parametric shapes survive
+    // 5. Ungrouping ONLY the selected Inner Group dissolves Inner Group and promotes its shapes into Outer Group
+    const afterSubUngroupDoc = ungroupSegments(doc, new Set([...rectIds, ...polyIds]));
+    const afterSubUngroup = afterSubUngroupDoc.layers.find((l) => l.id === 'dst')!;
+    expect(afterSubUngroup.groups).toEqual([{ id: g2Id, name: 'Assembly A' }]);
+    expect(afterSubUngroup.shapes).toHaveLength(2);
+    expect(afterSubUngroup.shapes!.every((s) => s.groupId === g2Id)).toBe(true);
+    expect(findSegmentById(afterSubUngroupDoc, pt.id!)!.segment.groupId).toBe(g2Id);
+
+    // 5b. Grouping ONLY 2 of the 3 items inside Assembly A creates a sub-group INSIDE Assembly A
+    //     and leaves the 3rd item (pt) untouched as a sibling inside Assembly A!
+    const subGroupRes = groupSegments(afterSubUngroupDoc, new Set([...rectIds, ...polyIds]), 'Pair');
+    expect(subGroupRes.groupId).toBeTruthy();
+    const afterSubGroup = subGroupRes.doc.layers.find((l) => l.id === 'dst')!;
+    const pairGroup = afterSubGroup.groups!.find((g) => g.id === subGroupRes.groupId)!;
+    expect(pairGroup).toEqual({ id: subGroupRes.groupId, name: 'Pair', parentGroupId: g2Id });
+    expect(afterSubGroup.shapes!.every((s) => s.groupId === subGroupRes.groupId)).toBe(true);
+    expect(findSegmentById(subGroupRes.doc, pt.id!)!.segment.groupId).toBe(g2Id);
+
+    // 6. Ungrouping the entire Outer Group dissolves ONLY Outer Group; Inner Group + both parametric shapes survive
     doc = ungroupSegments(doc, new Set(allIds));
     const afterUngroup = doc.layers.find((l) => l.id === 'dst')!;
     expect(afterUngroup.groups).toEqual([{ id: g1Id, name: 'Inner Group' }]);

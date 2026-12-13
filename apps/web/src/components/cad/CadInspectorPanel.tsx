@@ -15,6 +15,7 @@ import {
   getGroupSegmentIds,
   getOutermostGroupId,
   getSegmentDirectGroupId,
+  getSelectedGroupIds,
   getSegmentMetrics,
   getSelectionBounds,
   type BezierHandleKey,
@@ -529,11 +530,21 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
     let anyGrouped = false;
     let allGrouped = selectedIds.size > 0;
     let lineCount = 0;
+    let matchedGroupId: string | null = null;
     let matchedGroupName: string | null = null;
     let matchedGroupSegCount = 0;
+    const exactSelectedGroups: Array<{ id: string; name: string; segCount: number }> = [];
 
     for (const layer of doc.layers) {
       const shapeIdsInLayer = new Set((layer.shapes ?? []).map((s) => s.id));
+      for (const gId of getSelectedGroupIds(layer, selectedIds)) {
+        const gObj = layer.groups?.find((g) => g.id === gId);
+        exactSelectedGroups.push({
+          id: gId,
+          name: gObj?.name ?? gId,
+          segCount: getGroupSegmentIds(layer, gId).length,
+        });
+      }
       for (const seg of layer.segments) {
         if (!seg.id || !selectedIds.has(seg.id)) continue;
         if (seg.type === 'line') lineCount++;
@@ -542,16 +553,12 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           const outerId = getOutermostGroupId(layer, directGroupId);
           anyGrouped = true;
           outerGroupIds.add(outerId);
-          if (outerGroupIds.size === 1) {
-            const gObj = layer.groups?.find((g) => g.id === outerId);
-            matchedGroupName = gObj?.name ?? outerId;
-            matchedGroupSegCount = getGroupSegmentIds(layer, outerId).length;
-          }
         } else if (seg.shapeId && !shapeIdsInLayer.has(seg.shapeId)) {
           // Legacy non-parametric shapeId group
           anyGrouped = true;
           outerGroupIds.add(seg.shapeId);
           if (outerGroupIds.size === 1) {
+            matchedGroupId = seg.shapeId;
             matchedGroupName = seg.shapeId;
             matchedGroupSegCount = layer.segments.filter((s) => s.shapeId === seg.shapeId).length;
           }
@@ -561,13 +568,29 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
       }
     }
 
-    const isSingleGroup =
+    // Exact single IgmGroupObject selected (works for both outer groups and nested sub-groups)
+    const isExactIgmGroup =
+      exactSelectedGroups.length === 1 &&
+      selectedIds.size > 0 &&
+      selectedIds.size === exactSelectedGroups[0]!.segCount;
+    const isSingleLegacyGroup =
+      !isExactIgmGroup &&
       allGrouped &&
       outerGroupIds.size === 1 &&
       selectedIds.size > 0 &&
       selectedIds.size === matchedGroupSegCount;
-    const singleGroupId = isSingleGroup ? Array.from(outerGroupIds)[0]! : null;
-    const singleGroupName = isSingleGroup ? matchedGroupName : null;
+
+    const isSingleGroup = isExactIgmGroup || isSingleLegacyGroup;
+    const singleGroupId = isExactIgmGroup
+      ? exactSelectedGroups[0]!.id
+      : isSingleLegacyGroup
+        ? matchedGroupId
+        : null;
+    const singleGroupName = isExactIgmGroup
+      ? exactSelectedGroups[0]!.name
+      : isSingleLegacyGroup
+        ? matchedGroupName
+        : null;
     return {
       anyGrouped,
       isSingleGroup,
