@@ -233,10 +233,21 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
 
   try {
     if (postProcessor.generateFromProgram) {
+      const rawArcFmt =
+        (params.custom as Record<string, unknown> | undefined)?.arcFormat ?? params.arcFormat;
+      const arcFormat =
+        rawArcFmt === 'polar' ||
+        rawArcFmt === 'cartesian' ||
+        rawArcFmt === 'ijk' ||
+        rawArcFmt === 'r' ||
+        rawArcFmt === 'auto'
+          ? rawArcFmt
+          : undefined;
       const program = compiledDocumentToProgram(optimizedIgm, jobDefaults, {
         preserveExecutableZ: params.preserveExecutableZ !== false,
         ...(canNativeMirror && mirrorX ? { mirrorX: true } : {}),
         ...(canNativeMirror && mirrorY ? { mirrorY: true } : {}),
+        ...(arcFormat ? { arcFormat } : {}),
       });
       return postProcessor.generateFromProgram(program, params).code;
     }

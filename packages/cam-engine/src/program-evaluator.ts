@@ -402,6 +402,7 @@ export function evaluateIgmProgram(
     clockwise: boolean,
     feed: number | undefined,
     ref: SourceRef | undefined,
+    polarHint?: ArcSegment['polarHint'],
   ) => {
     const comp = effectiveComp();
     const seg: ArcSegment = {
@@ -415,6 +416,7 @@ export function evaluateIgmProgram(
       ...(feed !== undefined ? { feedRate: feed } : {}),
       ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
       ...(comp !== 'none' ? { comp } : {}),
+      ...(polarHint ? { polarHint } : {}),
       layer: currentLayerId,
       ...(ref ? { sourceRef: ref } : {}),
     };
@@ -1366,7 +1368,10 @@ export function evaluateIgmProgram(
               const nextZ = curZ + ((endZ - prev.z) * 360) / totalSweep;
               const fromPt = { ...prev, z: curZ };
               const toPt = { ...prev, z: nextZ };
-              emitArcXY(fromPt, toPt, poleX, poleY, op.clockwise, activeFeedMm, ref);
+              emitArcXY(fromPt, toPt, poleX, poleY, op.clockwise, activeFeedMm, ref, {
+                mode: 'incremental',
+                angleDeg: 360,
+              });
               curZ = nextZ;
             }
             if (Math.abs(remDeg) > 1e-6) {
@@ -1393,7 +1398,10 @@ export function evaluateIgmProgram(
             next.x = poleX + r * Math.cos(endA * DEG_TO_RAD);
             next.y = poleY + r * Math.sin(endA * DEG_TO_RAD);
             next.z = endZ;
-            emitArcXY(prev, next, poleX, poleY, op.clockwise, activeFeedMm, ref);
+            emitArcXY(prev, next, poleX, poleY, op.clockwise, activeFeedMm, ref, {
+              mode: isIncA ? 'incremental' : 'absolute',
+              angleDeg: isIncA ? Math.abs(aVal) : endA,
+            });
             pos = next;
             polarR = r;
             polarAngleDeg = endA;

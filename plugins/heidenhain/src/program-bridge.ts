@@ -2825,7 +2825,7 @@ export function emitHeidenhainFromProgram(
           }
           const parts: Array<string | null> = ['CP'];
           if (op.angle) {
-            parts.push(`${op.angle.incremental ? 'I' : ''}PA${formatHhAtom(op.angle.value, sFmt)}`);
+            parts.push(`${op.angle.incremental ? 'I' : ''}PA${formatHhAtom(op.angle.value, rawSFmt)}`);
           }
           if (op.z) {
             const zInc = op.z.incremental ?? currentDistMode === 'incremental';

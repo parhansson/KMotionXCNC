@@ -128,6 +128,13 @@ export interface LineSegment {
   sourceRef?: SourceRef;
 }
 
+export interface ArcPolarHint {
+  /** `'incremental'` = Heidenhain `CP IPA±...`, `'absolute'` = Heidenhain `CP PA...`. */
+  mode: 'incremental' | 'absolute';
+  /** Sweep angle (for `'incremental'`) or target polar angle (for `'absolute'`) in degrees. */
+  angleDeg: number;
+}
+
 export interface ArcSegment {
   /** Optional stable identifier for interactive CAD editing & selection. */
   id?: string;
@@ -154,6 +161,8 @@ export interface ArcSegment {
   groupId?: string;
   /** Optional first-class corner metadata when this arc was created by a fillet. */
   cornerFeature?: IgmCornerFeature;
+  /** Optional polar arc hint preserved across NC import -> CAD -> CAM (e.g. Heidenhain `CP IPA+180`). */
+  polarHint?: ArcPolarHint;
   sourceRef?: SourceRef;
 }
 

@@ -461,7 +461,8 @@ function emitLoweredRs274(
   const rawFmt = (v: number) => rawFmtObj.format(v);
   const arcFormatRaw =
     params.custom?.arcFormat ?? (params as Record<string, unknown>).arcFormat;
-  const preferRadiusArcs = arcFormatRaw === 'r';
+  const defaultPreferRadiusArcs = arcFormatRaw === 'r';
+  let preferRadiusArcs = defaultPreferRadiusArcs;
 
   const writer = new PostWriter();
   for (const w of initialWarnings) {
@@ -922,6 +923,12 @@ function emitLoweredRs274(
           writer.writeLine(`(${op.text.replace(/[()]/g, ' ').trim()})`, srcLine);
           break;
         case 'operation_marker':
+          preferRadiusArcs =
+            op.arcFormat === 'r'
+              ? true
+              : op.arcFormat === 'ijk'
+                ? false
+                : defaultPreferRadiusArcs;
           if (op.name.trim()) {
             writer.writeLine(`(${op.name.replace(/[()]/g, ' ').trim()})`, srcLine);
           }

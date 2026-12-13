@@ -316,6 +316,8 @@ export type IgmOp =
       operationId: string;
       name: string;
       kind?: string;
+      /** Optional per-operation RS274 arc output override (`'ijk'` or `'r'`). */
+      arcFormat?: 'ijk' | 'r';
       sourceRef?: SourceRef;
     }
   | {

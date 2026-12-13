@@ -83,6 +83,7 @@ import {
   scaleSelectionToSize,
   setArcCenter,
   setArcRadius,
+  setArcSweepAngle,
   setBezierPoint,
   setLayerElevation,
   setLayerRole,
@@ -1315,6 +1316,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 onSetLineEndpoints={(id, s, e) => commitDoc(setLineEndpoints(workingIgm, id, s, e))}
                 onSetArcRadius={(id, r) => commitDoc(setArcRadius(workingIgm, id, r))}
                 onSetArcCenter={(id, cx, cy) => commitDoc(setArcCenter(workingIgm, id, cx, cy))}
+                onSetArcSweepAngle={(id, deg) => commitDoc(setArcSweepAngle(workingIgm, id, deg))}
                 onToggleArcDirection={(id) => commitDoc(toggleArcDirection(workingIgm, id))}
                 onSetBezierPoint={(id, handle, pt) =>
                   commitDoc(setBezierPoint(workingIgm, id, handle, pt))

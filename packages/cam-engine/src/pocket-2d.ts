@@ -1196,11 +1196,12 @@ function applyContourLayerOp(
     ...(comp !== undefined ? { comp } : {}),
   });
 
-  const layerDepthMeta: Partial<Pick<CompiledCamLayer, 'cutZ' | 'passCount'>> = {
+  const layerDepthMeta: Partial<Pick<CompiledCamLayer, 'cutZ' | 'passCount' | 'arcFormat'>> = {
     ...(contour.cutZ !== undefined ? { cutZ: contour.cutZ } : {}),
     ...(contour.passCount !== undefined && contour.passCount >= 1
       ? { passCount: Math.floor(contour.passCount) }
       : {}),
+    ...(contour.arcFormat && contour.arcFormat !== 'auto' ? { arcFormat: contour.arcFormat } : {}),
   };
 
   const finalize = (

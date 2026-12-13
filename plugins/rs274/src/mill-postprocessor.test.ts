@@ -594,4 +594,75 @@ describe('MillPostProcessor', () => {
       expect(arcs[2]!.center.y).toBeCloseTo(0, 3);
     }
   });
+
+  it('supports per-operation RS274 arcFormat override (mixing I/J and R in the same program)', () => {
+    const doc = createEmptyDocument(false);
+    doc.layers.push(
+      {
+        id: 'l-ijk',
+        name: 'IJK Arc',
+        visible: true,
+        segments: [
+          {
+            id: 'a1',
+            type: 'arc',
+            kind: 'geometry',
+            start: { x: 10, y: 0, z: 0 },
+            end: { x: 0, y: 10, z: 0 },
+            center: { x: 0, y: 0 },
+            clockwise: false,
+            plane: 'XY',
+            layer: 'l-ijk',
+          },
+        ],
+      },
+      {
+        id: 'l-rad',
+        name: 'Radius Arc',
+        visible: true,
+        segments: [
+          {
+            id: 'a2',
+            type: 'arc',
+            kind: 'geometry',
+            start: { x: 50, y: 0, z: 0 },
+            end: { x: 40, y: 10, z: 0 },
+            center: { x: 40, y: 0 },
+            clockwise: false,
+            plane: 'XY',
+            layer: 'l-rad',
+          },
+        ],
+      },
+    );
+    doc.bounds = computeBounds(doc);
+
+    const { document: compiled } = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-ijk',
+          name: 'Op IJK',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'l-ijk' },
+          contour: { cutSide: 'on', cutZ: -2, arcFormat: 'ijk' },
+        },
+        {
+          id: 'op-rad',
+          name: 'Op Radius',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'l-rad' },
+          contour: { cutSide: 'on', cutZ: -2, arcFormat: 'r' },
+        },
+      ],
+      { safeZ: 5, cutZ: -2, feedRate: 400, plungeFeedRate: 120 },
+    );
+
+    const pp = new MillPostProcessor();
+    const gcode = pp.generate(compiled, { safeZ: 5, feedRate: 400, preserveExecutableZ: true });
+    expect(gcode).toContain('G3 X0 Y10 I-10 J0');
+    expect(gcode).toContain('G3 X40 Y10 R10');
+  });
 });

@@ -37,6 +37,7 @@ export interface CadInspectorPanelProps {
   ) => void;
   onSetArcRadius: (segmentId: string, radiusMm: number) => void;
   onSetArcCenter: (segmentId: string, cx: number, cy: number) => void;
+  onSetArcSweepAngle?: (segmentId: string, sweepDeg: number) => void;
   onToggleArcDirection: (segmentId: string) => void;
   onSetBezierPoint?: (segmentId: string, handle: BezierHandleKey, point: Point2D) => void;
   onSetSplineControlPoint?: (segmentId: string, index: number, point: Point2D) => void;
@@ -76,6 +77,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onSetPointMetadata,
   onSetArcRadius,
   onSetArcCenter,
+  onSetArcSweepAngle,
   onToggleArcDirection,
   onSetBezierPoint,
   onSetSplineControlPoint,
@@ -124,6 +126,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   const [diameterInput, setDiameterInput] = useState('');
   const [cxInput, setCxInput] = useState('');
   const [cyInput, setCyInput] = useState('');
+  const [sweepInput, setSweepInput] = useState('');
 
   // Multi-selection transform state
   const [targetW, setTargetW] = useState('');
@@ -147,6 +150,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
       setDiameterInput(fmt(singleMetrics.diameter));
       setCxInput(fmt(singleMetrics.center.x));
       setCyInput(fmt(singleMetrics.center.y));
+      setSweepInput(fmt(singleMetrics.sweepDeg));
     }
   }, [singleEntry, singleMetrics]);
 
@@ -823,6 +827,51 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
               />
             </label>
           </div>
+
+          {!singleMetrics.isFullCircle && onSetArcSweepAngle && (
+            <div className="flex items-end gap-1.5">
+              <label className="flex flex-1 flex-col gap-1">
+                <span className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                  <span>Sweep Angle (°)</span>
+                  {singleEntry.segment.type === 'arc' && singleEntry.segment.polarHint && (
+                    <span className="rounded bg-cyan-500/15 px-1 text-[9px] font-semibold text-cyan-300">
+                      {singleEntry.segment.polarHint.mode === 'incremental' ? 'CP IPA' : 'CP PA'}
+                    </span>
+                  )}
+                </span>
+                <input
+                  type="number"
+                  step="any"
+                  min={0.1}
+                  max={360}
+                  value={sweepInput}
+                  onChange={(e) => setSweepInput(e.target.value)}
+                  onBlur={() => {
+                    const v = Number(sweepInput);
+                    if (v > 0 && v <= 360) onSetArcSweepAngle(singleEntry.segment.id!, v);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const v = Number(sweepInput);
+                      if (v > 0 && v <= 360) onSetArcSweepAngle(singleEntry.segment.id!, v);
+                    }
+                  }}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+                />
+              </label>
+              {[90, 180].map((deg) => (
+                <button
+                  key={deg}
+                  type="button"
+                  onClick={() => onSetArcSweepAngle(singleEntry.segment.id!, deg)}
+                  title={`Set sweep angle to ${deg}°`}
+                  className="btn-workshop !min-h-7 !px-1.5 font-mono-tabular !text-[10px]"
+                >
+                  {deg}°
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="flex items-center justify-between rounded bg-[var(--bg-surface)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
             <span>Arc L: {singleMetrics.arcLength.toFixed(2)} mm</span>

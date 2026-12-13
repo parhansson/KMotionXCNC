@@ -653,6 +653,50 @@ export function setArcRadius(
   });
 }
 
+/**
+ * Sets an arc's sweep angle in degrees (0 < sweepDeg <= 360) by rotating its endpoint around
+ * `center` in the arc's current `clockwise` direction, and stamps `polarHint` (`incremental`)
+ * so Heidenhain can emit native `CP IPA±<sweepDeg>`.
+ */
+export function setArcSweepAngle(
+  doc: IgmDocument,
+  segmentId: string,
+  sweepDeg: number,
+): IgmDocument {
+  if (!Number.isFinite(sweepDeg) || sweepDeg <= 0) return doc;
+  const clampedSweep = Math.min(360, Math.max(0.01, sweepDeg));
+
+  return mapSegments(doc, (seg) => {
+    if (seg.id !== segmentId || seg.type !== 'arc') return seg;
+    const cx = seg.center.x;
+    const cy = seg.center.y;
+    const r = Math.hypot(seg.start.x - cx, seg.start.y - cy);
+    if (r <= EPS) return seg;
+
+    const startAngle = Math.atan2(seg.start.y - cy, seg.start.x - cx);
+    const isFull = Math.abs(clampedSweep - 360) < 1e-4;
+    const sweepRad = (clampedSweep * Math.PI) / 180;
+    const endAngle = seg.clockwise ? startAngle - sweepRad : startAngle + sweepRad;
+
+    const nextEnd = isFull
+      ? { ...seg.end, x: seg.start.x, y: seg.start.y }
+      : {
+          ...seg.end,
+          x: cx + r * Math.cos(endAngle),
+          y: cy + r * Math.sin(endAngle),
+        };
+
+    return {
+      ...seg,
+      end: nextEnd,
+      polarHint: {
+        mode: 'incremental',
+        angleDeg: Math.round(clampedSweep * 1000) / 1000,
+      },
+    };
+  });
+}
+
 export function setArcCenter(
   doc: IgmDocument,
   segmentId: string,
@@ -1361,12 +1405,18 @@ export function rotateSegments(
             return { ...seg.cornerFeature, cornerX: rc.x, cornerY: rc.y };
           })()
         : undefined;
+      const nextPolarHint = seg.polarHint
+        ? seg.polarHint.mode === 'absolute'
+          ? { mode: 'absolute' as const, angleDeg: seg.polarHint.angleDeg + angleDeg }
+          : { ...seg.polarHint }
+        : undefined;
       return {
         ...seg,
         start: { ...seg.start, x: s.x, y: s.y },
         end: { ...seg.end, x: e.x, y: e.y },
         center: { ...seg.center, x: c.x, y: c.y },
         ...(cf ? { cornerFeature: cf } : {}),
+        ...(nextPolarHint ? { polarHint: nextPolarHint } : {}),
       };
     });
 

@@ -75,6 +75,14 @@ export interface CamOperationContourParams {
   };
   /** Optional wall finishing allowance in mm (CAM offset mode: roughs leaving allowance, then full-depth finish pass). */
   finishAllowance?: number;
+  /**
+   * Optional per-operation arc output format override (inherits postprocessor default if omitted or `'auto'`):
+   * - `'cartesian'`: Heidenhain `CC + C X/Y` (or RS274 `I/J/K`)
+   * - `'polar'`: Heidenhain `CC + CP IPA` (auto-lowered to `G2/G3` on RS274/ProtoTRAK)
+   * - `'ijk'`: RS274 center offsets `I/J/K`
+   * - `'r'`: RS274 radius format `R` (360° full circles automatically use `I/J`)
+   */
+  arcFormat?: 'auto' | 'cartesian' | 'polar' | 'ijk' | 'r';
 }
 
 export interface CamOperationPocketParams {

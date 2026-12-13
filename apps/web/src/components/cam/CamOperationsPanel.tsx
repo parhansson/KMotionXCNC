@@ -957,7 +957,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                       c.startHint ||
                       c.approachPoint ||
                       (c.tabs && c.tabs.count > 0) ||
-                      (c.finishAllowance && c.finishAllowance > 0),
+                      (c.finishAllowance && c.finishAllowance > 0) ||
+                      (c.arcFormat && c.arcFormat !== 'auto'),
                   );
                   return (
                     <details
@@ -1112,6 +1113,36 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                                 />
                               </label>
                             )}
+
+                          {/* Per-operation Arc Output Format override */}
+                          <label className="col-span-2 flex flex-col gap-0.5">
+                            <span className="text-[var(--text-muted)]">Arc Output Format</span>
+                            <select
+                              value={c.arcFormat ?? 'auto'}
+                              onChange={(e) => {
+                                const val = e.target.value as
+                                  | 'auto'
+                                  | 'cartesian'
+                                  | 'polar'
+                                  | 'ijk'
+                                  | 'r';
+                                onUpdateOperation(op.id, (cur) => ({
+                                  ...cur,
+                                  contour: {
+                                    ...c,
+                                    ...(val === 'auto' ? { arcFormat: undefined } : { arcFormat: val }),
+                                  },
+                                }));
+                              }}
+                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="auto">Post Default (Auto)</option>
+                              <option value="cartesian">Heidenhain Cartesian (CC + C X/Y)</option>
+                              <option value="polar">Heidenhain Polar (CC + CP IPA)</option>
+                              <option value="ijk">RS274 Center Offset (I / J / K)</option>
+                              <option value="r">RS274 Radius (R)</option>
+                            </select>
+                          </label>
 
                           {/* Holding Tabs (Bridges) */}
                           <div className="col-span-2 grid grid-cols-3 gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">

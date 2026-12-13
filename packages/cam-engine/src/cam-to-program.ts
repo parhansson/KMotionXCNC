@@ -22,6 +22,7 @@ export interface CompiledCamLayer extends IgmLayer {
   passCount?: number;
   spindleSpeed?: number;
   coolant?: 'off' | 'flood' | 'mist';
+  arcFormat?: 'auto' | 'cartesian' | 'polar' | 'ijk' | 'r';
   semanticCycle?: IgmCycleSpec;
   semanticCyclePositions?: Array<{ x: number; y: number }>;
 }
@@ -57,6 +58,13 @@ export interface CompileCamToProgramOptions {
   linearizeArcs?: boolean;
   /** Optional default tool number when a layer has no explicit `toolNumber` on its segments. */
   defaultToolNumber?: number;
+  /**
+   * Default arc output mode for `compiledDocumentToProgram`:
+   * - `'auto'` (default): emit `pole` + `polar_arc` (`CP IPA`) for arcs carrying `polarHint`, cartesian `arc` otherwise.
+   * - `'polar'`: emit `pole` + `polar_arc` (`CP IPA`) for all XY arcs (non-polar dialects auto-lower via `lowerIgmProgram`).
+   * - `'cartesian'` / `'ijk'` / `'r'`: always emit cartesian `arc` ops.
+   */
+  arcFormat?: 'auto' | 'cartesian' | 'polar' | 'ijk' | 'r';
 }
 
 export interface CompileCamToProgramResult {
@@ -94,6 +102,8 @@ export function compiledDocumentToProgram(
   const emitSemanticDrillCycles = options.emitSemanticDrillCycles ?? true;
   const emitSemanticPocketCycles = options.emitSemanticPocketCycles ?? false;
   const linearizeArcs = options.linearizeArcs ?? false;
+  const defaultArcFormat = options.arcFormat ?? 'auto';
+  let activeLayerArcFormat: 'auto' | 'cartesian' | 'polar' | 'ijk' | 'r' = defaultArcFormat;
 
   const main: IgmOp[] = [
     { type: 'units', unit: doc.units },
@@ -310,6 +320,63 @@ export function compiledDocumentToProgram(
         }
         return;
       }
+
+      const plane = seg.plane ?? 'XY';
+      const wantsPolar =
+        plane === 'XY' &&
+        !seg.cornerFeature &&
+        (activeLayerArcFormat === 'polar' ||
+          (activeLayerArcFormat === 'auto' && Boolean(seg.polarHint)));
+
+      if (wantsPolar) {
+        const startAng = Math.atan2(sy - seg.center.y, sx - seg.center.x);
+        const endAng = Math.atan2(ey - seg.center.y, ex - seg.center.x);
+        const isFull = Math.hypot(ex - sx, ey - sy) < 1e-4;
+        let sweepDeg: number;
+        if (isFull) {
+          sweepDeg = 360;
+        } else {
+          let sweepRad = seg.clockwise ? startAng - endAng : endAng - startAng;
+          if (sweepRad <= 0) sweepRad += Math.PI * 2;
+          sweepDeg = (sweepRad * 180) / Math.PI;
+        }
+        const hint = seg.polarHint;
+        const useAbs = activeLayerArcFormat === 'auto' && hint?.mode === 'absolute';
+        const angleVal = useAbs
+          ? Math.round(hint!.angleDeg * 1000) / 1000
+          : (() => {
+              const mag =
+                activeLayerArcFormat === 'auto' && hint?.mode === 'incremental'
+                  ? Math.abs(hint.angleDeg)
+                  : sweepDeg;
+              const signed = seg.clockwise ? -mag : mag;
+              return Math.round(signed * 1000) / 1000;
+            })();
+
+        main.push({
+          type: 'pole',
+          x: axisAbs(seg.center.x),
+          y: axisAbs(seg.center.y),
+          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+        });
+        main.push({
+          type: 'polar_arc',
+          clockwise: seg.clockwise,
+          angle: { value: numExpr(angleVal), incremental: !useAbs },
+          ...(!near(ez, curZ) ? { z: axisAbs(ez) } : {}),
+          feed: numExpr(feed),
+          ...compPatch,
+          ...(seg.sourceRef ? { sourceRef: seg.sourceRef } : {}),
+        });
+        activeComp = segComp;
+        curX = ex;
+        curY = ey;
+        curZ = ez;
+        hasXY = true;
+        hasZ = true;
+        return;
+      }
+
       const endAxes: Partial<Record<'x' | 'y' | 'z', IgmAxisExpr>> = {
         x: axisAbs(ex),
         y: axisAbs(ey),
@@ -326,7 +393,7 @@ export function compiledDocumentToProgram(
           x: numExpr(Math.round(i * 10000) / 10000),
           y: numExpr(Math.round(j * 10000) / 10000),
         },
-        plane: seg.plane ?? 'XY',
+        plane,
         feed: numExpr(feed),
         ...compPatch,
         ...(seg.cornerFeature ? { cornerFeature: seg.cornerFeature } : {}),
@@ -346,10 +413,15 @@ export function compiledDocumentToProgram(
     if (!layer.visible || layer.role === 'reference') continue;
     if (layer.segments.length === 0 && !layer.semanticCycle) continue;
 
+    activeLayerArcFormat = layer.arcFormat ?? defaultArcFormat;
+    const rs274MarkerArcFormat =
+      layer.arcFormat === 'r' || layer.arcFormat === 'ijk' ? layer.arcFormat : undefined;
+
     main.push({
       type: 'operation_marker',
       operationId: layer.id,
       name: layer.name || layer.id,
+      ...(rs274MarkerArcFormat ? { arcFormat: rs274MarkerArcFormat } : {}),
     });
 
     const layerToolNum =

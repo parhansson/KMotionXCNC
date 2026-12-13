@@ -87,6 +87,7 @@ describe('HeidenhainPostProcessor', () => {
       'unit',
       'nativeCorners',
       'nativeMirroring',
+      'arcFormat',
     ]);
   });
 
@@ -1061,5 +1062,106 @@ describe('HeidenhainPostProcessor', () => {
     expect(tnc640.code.match(/CYCL DEF 200 DRILLING/g)).toHaveLength(1);
     expect(tnc640.code).toContain('L X+10 Y+15 R0 FMAX M99');
     expect(tnc640.code).toContain('L X+30 Y+15 R0 FMAX M99');
+  });
+
+  it('preserves polar CP IPA arcs across NC import -> CAD+CAM -> Heidenhain and supports per-operation arcFormat override', () => {
+    const src = [
+      '0 BEGIN PGM POLAR_RT MM',
+      '1 TOOL DEF 1 L+0 R+3',
+      '2 TOOL CALL 1 Z S2000',
+      '3 L X+20 Y-10 Z+10 R0 FMAX',
+      '4 L Z-5 R0 F200',
+      '5 CC X+26 Y-10',
+      '6 CP IPA+180 DR+ R0 F300',
+      '7 L Z+10 R0 FMAX',
+      '8 END PGM POLAR_RT MM',
+    ].join('\n');
+
+    // 1. Parse -> evaluate -> extract CAD + CAM
+    const ast = parseHeidenhainToAst(src);
+    const ev = evaluateHeidenhainToIgm(ast);
+    const importedArc = ev.document.layers[0]!.segments.find((s) => s.type === 'arc');
+    expect(importedArc?.type === 'arc' && importedArc.polarHint).toEqual({
+      mode: 'incremental',
+      angleDeg: 180,
+    });
+
+    // 2. Compile with two operations: Op A in Auto (preserves CP IPA+180), Op B forced Cartesian (C X/Y)
+    const doc = createEmptyDocument(false, { programName: 'POLAR_OPS' });
+    doc.layers.push(
+      {
+        id: 'l-polar',
+        name: 'Polar Layer',
+        visible: true,
+        segments: [
+          {
+            id: 'a1',
+            type: 'arc',
+            kind: 'geometry',
+            start: { x: 20, y: -10, z: 0 },
+            end: { x: 32, y: -10, z: 0 },
+            center: { x: 26, y: -10 },
+            clockwise: false,
+            plane: 'XY',
+            layer: 'l-polar',
+            polarHint: { mode: 'incremental', angleDeg: 180 },
+          },
+        ],
+      },
+      {
+        id: 'l-cart',
+        name: 'Cart Layer',
+        visible: true,
+        segments: [
+          {
+            id: 'a2',
+            type: 'arc',
+            kind: 'geometry',
+            start: { x: 50, y: -10, z: 0 },
+            end: { x: 62, y: -10, z: 0 },
+            center: { x: 56, y: -10 },
+            clockwise: false,
+            plane: 'XY',
+            layer: 'l-cart',
+            polarHint: { mode: 'incremental', angleDeg: 180 },
+          },
+        ],
+      },
+    );
+    doc.bounds = computeBounds(doc);
+
+    const compiled = compileCamOperations(
+      doc,
+      [
+        {
+          id: 'op-polar',
+          name: 'Polar Op',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'l-polar' },
+          contour: { cutSide: 'on', cutZ: -4, arcFormat: 'polar' },
+        },
+        {
+          id: 'op-cart',
+          name: 'Cartesian Op',
+          enabled: true,
+          kind: 'contour',
+          target: { type: 'layer', layerId: 'l-cart' },
+          contour: { cutSide: 'on', cutZ: -4, arcFormat: 'cartesian' },
+        },
+      ],
+      { safeZ: 5, cutZ: -4, feedRate: 300, plungeFeedRate: 120 },
+    );
+
+    const pp = new HeidenhainPostProcessor();
+    const out = pp.generateResult(compiled.document, {
+      safeZ: 5,
+      custom: { controllerFlavour: 'tnc155' },
+    });
+    expect(out.code).toContain('CC X+26 Y-10');
+    expect(out.code).toContain('CP IPA+180 DR+');
+    expect(out.code).toContain('CC X+56 Y-10');
+    expect(out.code).toContain('C X+62 Y-10 DR+');
+    expect(parseHeidenhainToAst(out.code).warnings).toHaveLength(0);
   });
 });

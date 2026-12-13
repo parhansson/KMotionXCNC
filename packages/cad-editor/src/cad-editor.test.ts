@@ -54,6 +54,7 @@ import {
   setPointPosition,
   setArcCenter,
   setArcRadius,
+  setArcSweepAngle,
   setBezierPoint,
   setLineAngle,
   setLineLength,
@@ -889,5 +890,23 @@ describe('@kmxcnc/cad-editor', () => {
     });
     expect(clampedPoly.kind === 'polygon' && clampedPoly.sides).toBe(3);
     expect(clampedPoly.kind === 'polygon' && clampedPoly.cornerRadius).toBeCloseTo(5, 5);
+  });
+
+  it('sets exact arc sweep angle with polarHint and preserves polarHint across move/rotate', () => {
+    const arc = createArcFrom3Points({ x: 10, y: 0 }, { x: 0, y: 10 }, { x: -10, y: 0 }, 'a')!;
+    let doc = addSegmentsToLayer(createEmptyDocument(false), 'a', [arc], 'A');
+    doc = setArcSweepAngle(doc, arc.id!, 90);
+    const updated = findSegmentById(doc, arc.id!)!.segment;
+    expect(updated.type).toBe('arc');
+    if (updated.type === 'arc') {
+      expect(updated.end.x).toBeCloseTo(0, 4);
+      expect(updated.end.y).toBeCloseTo(10, 4);
+      expect(updated.polarHint).toEqual({ mode: 'incremental', angleDeg: 90 });
+    }
+    // Move & rotate preserve incremental polarHint
+    doc = moveSegments(doc, new Set([arc.id!]), 5, 5);
+    doc = rotateSegments(doc, new Set([arc.id!]), 45);
+    const afterRot = findSegmentById(doc, arc.id!)!.segment;
+    expect(afterRot.type === 'arc' && afterRot.polarHint).toEqual({ mode: 'incremental', angleDeg: 90 });
   });
 });

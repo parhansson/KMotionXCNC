@@ -68,6 +68,20 @@ export const HEIDENHAIN_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
       'Emit CYCL DEF 8.0 MIRRORING when CAM mirroring is enabled; disable to mirror coordinates in CAM.',
     order: 5,
   },
+  {
+    name: 'arcFormat',
+    label: 'Arc Format',
+    type: 'select',
+    defaultValue: 'auto',
+    options: [
+      { value: 'auto', label: 'Auto (preserve CP IPA, else C X/Y)' },
+      { value: 'cartesian', label: 'Cartesian (CC + C X/Y)' },
+      { value: 'polar', label: 'Polar (CC + CP IPA)' },
+    ],
+    description:
+      'Choose how XY arcs are emitted in Klartext: Auto preserves imported/CAD polar arcs, Cartesian uses C X/Y, Polar uses CP IPA.',
+    order: 6,
+  },
 ] as const;
 
 function resolveProgramName(doc: IgmDocument, params: PostProcessorParams): string {
@@ -142,6 +156,11 @@ export class HeidenhainPostProcessor {
       caps.cycles.includes('circ_pocket') ||
       caps.cycles.includes('slot');
 
+    const rawArcFormat =
+      params.custom?.arcFormat ?? (params as Record<string, unknown>).arcFormat;
+    const arcFormat: 'auto' | 'cartesian' | 'polar' =
+      rawArcFormat === 'polar' || rawArcFormat === 'cartesian' ? rawArcFormat : 'auto';
+
     const program = compiledDocumentToProgram(
       doc,
       {
@@ -160,6 +179,7 @@ export class HeidenhainPostProcessor {
         emitSemanticDrillCycles: caps.cycles.includes('drill') || caps.cycles.includes('peck_drill'),
         emitSemanticPocketCycles,
         defaultToolNumber: defaultToolNum,
+        arcFormat,
       },
     );
 
