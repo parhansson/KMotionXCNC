@@ -2,9 +2,17 @@ import type {
   FlavourBaseFactory,
   FormFieldSchema,
   KmxPlugin,
+  KmxPluginManifest,
+  LazyPluginLoader,
   PluginDialect,
+  PluginDialectManifest,
+  PluginExporter,
+  PluginExporterManifest,
   PluginFilterOptions,
   PluginGenerator,
+  PluginGeneratorManifest,
+  PluginImporter,
+  PluginImporterManifest,
   PluginPanel,
   PluginPostProcessor,
   PluginRoute,
@@ -32,6 +40,10 @@ export function getDefaultParams(
  */
 export class PluginRegistry {
   private readonly plugins = new Map<string, KmxPlugin>();
+  private readonly lazyPlugins = new Map<
+    string,
+    { manifest: KmxPluginManifest; loader: LazyPluginLoader; inflight?: Promise<KmxPlugin> }
+  >();
   private readonly flavourBases = new Map<string, FlavourBaseFactory>();
   private readonly listeners = new Set<() => void>();
 
@@ -40,12 +52,45 @@ export class PluginRegistry {
       throw new Error('Plugin id must be a non-empty string');
     }
     this.plugins.set(plugin.id, plugin);
+    this.lazyPlugins.delete(plugin.id);
     if (plugin.flavourBases) {
       for (const [baseId, factory] of Object.entries(plugin.flavourBases)) {
         this.flavourBases.set(baseId.trim().toLowerCase(), factory);
       }
     }
     this.notify();
+  }
+
+  /**
+   * Registers a lightweight plugin manifest synchronously while deferring module loading
+   * until `ensurePluginLoaded(id)` or `loadDialect/loadGenerator/loadImporter/loadExporter` is called.
+   */
+  registerLazyPlugin(manifest: KmxPluginManifest, loader: LazyPluginLoader): void {
+    if (!manifest.id.trim()) {
+      throw new Error('Lazy plugin manifest id must be a non-empty string');
+    }
+    if (this.plugins.has(manifest.id)) return;
+    this.lazyPlugins.set(manifest.id, { manifest, loader });
+    this.notify();
+  }
+
+  /** Loads a lazy plugin if not already loaded (deduplicates concurrent loads). */
+  async ensurePluginLoaded(pluginId: string): Promise<KmxPlugin | undefined> {
+    const existing = this.plugins.get(pluginId);
+    if (existing) return existing;
+    const entry = this.lazyPlugins.get(pluginId);
+    if (!entry) return undefined;
+    if (!entry.inflight) {
+      entry.inflight = entry.loader().then((loaded) => {
+        this.register(loaded);
+        return loaded;
+      });
+    }
+    return entry.inflight;
+  }
+
+  isPluginLoaded(pluginId: string): boolean {
+    return this.plugins.has(pluginId);
   }
 
   /** Registers a base dialect family factory (e.g. `'rs274'`) for instantiating `*.flavour.json` manifests. */
@@ -79,11 +124,12 @@ export class PluginRegistry {
   }
 
   unregister(pluginId: string): boolean {
-    const removed = this.plugins.delete(pluginId);
-    if (removed) {
+    const removedLoaded = this.plugins.delete(pluginId);
+    const removedLazy = this.lazyPlugins.delete(pluginId);
+    if (removedLoaded || removedLazy) {
       this.notify();
     }
-    return removed;
+    return removedLoaded || removedLazy;
   }
 
   getPlugin(pluginId: string): KmxPlugin | undefined {
@@ -200,6 +246,181 @@ export class PluginRegistry {
       }
     }
     return undefined;
+  }
+
+  getImporters(filter?: PluginFilterOptions): WithPluginId<PluginImporter>[] {
+    const importers: WithPluginId<PluginImporter>[] = [];
+    for (const plugin of this.listPlugins(filter)) {
+      for (const imp of plugin.importers ?? []) {
+        importers.push({ ...imp, pluginId: plugin.id });
+      }
+    }
+    return importers;
+  }
+
+  getExporters(filter?: PluginFilterOptions): WithPluginId<PluginExporter>[] {
+    const exporters: WithPluginId<PluginExporter>[] = [];
+    for (const plugin of this.listPlugins(filter)) {
+      for (const exp of plugin.exporters ?? []) {
+        exporters.push({ ...exp, pluginId: plugin.id });
+      }
+    }
+    return exporters;
+  }
+
+  /** Lists all importer manifests across both loaded and lazy-registered plugins. */
+  getImporterManifests(filter?: PluginFilterOptions): WithPluginId<PluginImporterManifest>[] {
+    const out: WithPluginId<PluginImporterManifest>[] = [];
+    const seen = new Set<string>();
+    for (const imp of this.getImporters(filter)) {
+      seen.add(imp.id);
+      out.push({
+        id: imp.id,
+        name: imp.name,
+        ...(imp.description ? { description: imp.description } : {}),
+        extensions: imp.extensions,
+        inputKind: imp.inputKind,
+        pluginId: imp.pluginId,
+      });
+    }
+    for (const { manifest } of this.lazyPlugins.values()) {
+      for (const imp of manifest.importers ?? []) {
+        if (!seen.has(imp.id)) {
+          seen.add(imp.id);
+          out.push({ ...imp, pluginId: manifest.id });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Lists all exporter manifests across both loaded and lazy-registered plugins. */
+  getExporterManifests(filter?: PluginFilterOptions): WithPluginId<PluginExporterManifest>[] {
+    const out: WithPluginId<PluginExporterManifest>[] = [];
+    const seen = new Set<string>();
+    for (const exp of this.getExporters(filter)) {
+      seen.add(exp.id);
+      out.push({
+        id: exp.id,
+        name: exp.name,
+        ...(exp.description ? { description: exp.description } : {}),
+        extension: exp.extension,
+        mimeType: exp.mimeType,
+        pluginId: exp.pluginId,
+      });
+    }
+    for (const { manifest } of this.lazyPlugins.values()) {
+      for (const exp of manifest.exporters ?? []) {
+        if (!seen.has(exp.id)) {
+          seen.add(exp.id);
+          out.push({ ...exp, pluginId: manifest.id });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Lists all generator manifests across both loaded and lazy-registered plugins. */
+  getGeneratorManifests(filter?: PluginFilterOptions): WithPluginId<PluginGeneratorManifest>[] {
+    const out: WithPluginId<PluginGeneratorManifest>[] = [];
+    const seen = new Set<string>();
+    for (const gen of this.getGenerators(filter)) {
+      seen.add(gen.id);
+      out.push({
+        id: gen.id,
+        name: gen.name,
+        ...(gen.description ? { description: gen.description } : {}),
+        ...(gen.category ? { category: gen.category } : {}),
+        pluginId: gen.pluginId,
+      });
+    }
+    for (const { manifest } of this.lazyPlugins.values()) {
+      for (const gen of manifest.generators ?? []) {
+        if (!seen.has(gen.id)) {
+          seen.add(gen.id);
+          out.push({ ...gen, pluginId: manifest.id });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Lists all dialect manifests across both loaded and lazy-registered plugins. */
+  getDialectManifests(filter?: PluginFilterOptions): WithPluginId<PluginDialectManifest>[] {
+    const out: WithPluginId<PluginDialectManifest>[] = [];
+    const seen = new Set<string>();
+    for (const d of this.getDialects(filter)) {
+      seen.add(d.id);
+      out.push({
+        id: d.id,
+        name: d.name,
+        ...(d.badge ? { badge: d.badge } : {}),
+        ...(d.nativeTarget !== undefined ? { nativeTarget: d.nativeTarget } : {}),
+        extensions: d.extensions,
+        ...(d.stockSupport ? { stockSupport: d.stockSupport } : {}),
+        pluginId: d.pluginId,
+      });
+    }
+    for (const { manifest } of this.lazyPlugins.values()) {
+      for (const d of manifest.dialects ?? []) {
+        if (!seen.has(d.id)) {
+          seen.add(d.id);
+          out.push({ ...d, pluginId: manifest.id });
+        }
+      }
+    }
+    return out;
+  }
+
+  detectImporterManifest(
+    filename: string,
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginImporterManifest> | undefined {
+    const lower = filename.trim().toLowerCase();
+    if (!lower) return undefined;
+    for (const imp of this.getImporterManifests(filter)) {
+      for (const ext of imp.extensions) {
+        const normalized = ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`;
+        if (lower.endsWith(normalized)) return imp;
+      }
+    }
+    return undefined;
+  }
+
+  async loadImporter(id: string): Promise<WithPluginId<PluginImporter> | undefined> {
+    const loaded = this.getImporters().find((i) => i.id === id);
+    if (loaded) return loaded;
+    const manifest = this.getImporterManifests().find((i) => i.id === id);
+    if (!manifest) return undefined;
+    await this.ensurePluginLoaded(manifest.pluginId);
+    return this.getImporters().find((i) => i.id === id);
+  }
+
+  async loadExporter(id: string): Promise<WithPluginId<PluginExporter> | undefined> {
+    const loaded = this.getExporters().find((e) => e.id === id);
+    if (loaded) return loaded;
+    const manifest = this.getExporterManifests().find((e) => e.id === id);
+    if (!manifest) return undefined;
+    await this.ensurePluginLoaded(manifest.pluginId);
+    return this.getExporters().find((e) => e.id === id);
+  }
+
+  async loadGenerator(id: string): Promise<WithPluginId<PluginGenerator> | undefined> {
+    const loaded = this.getGenerators().find((g) => g.id === id);
+    if (loaded) return loaded;
+    const manifest = this.getGeneratorManifests().find((g) => g.id === id);
+    if (!manifest) return undefined;
+    await this.ensurePluginLoaded(manifest.pluginId);
+    return this.getGenerators().find((g) => g.id === id);
+  }
+
+  async loadDialect(id: string): Promise<WithPluginId<PluginDialect> | undefined> {
+    const loaded = this.getDialect(id);
+    if (loaded) return loaded;
+    const manifest = this.getDialectManifests().find((d) => d.id === id);
+    if (!manifest) return undefined;
+    await this.ensurePluginLoaded(manifest.pluginId);
+    return this.getDialect(id);
   }
 
   getSettingsSections(

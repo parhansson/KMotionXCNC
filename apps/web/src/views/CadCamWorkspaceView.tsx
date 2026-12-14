@@ -304,8 +304,23 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     () => resolveCoordinateSystem(rawCoordinateSystem),
     [rawCoordinateSystem],
   );
-  const postProcessors = useMemo(() => collectPostProcessors(pluginRegistry), [pluginRegistry]);
-  const pluginGenerators = useMemo(() => pluginRegistry.getGenerators(), [pluginRegistry]);
+  const [pluginRev, setPluginRev] = useState(0);
+  useEffect(() => pluginRegistry.subscribe(() => setPluginRev((n) => n + 1)), [pluginRegistry]);
+  const postProcessors = useMemo(
+    () => collectPostProcessors(pluginRegistry),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pluginRegistry, pluginRev],
+  );
+  const pluginGenerators = useMemo(
+    () => pluginRegistry.getGenerators(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pluginRegistry, pluginRev],
+  );
+  const cadExporters = useMemo(
+    () => pluginRegistry.getExporterManifests(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pluginRegistry, pluginRev],
+  );
 
   // --- Editable IGM Project State + Undo/Redo ---
   const [projectName, setProjectName] = useState('sample-bracket');
@@ -338,6 +353,31 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     seq: number;
   } | null>(null);
   const [ghostPreview, setGhostPreview] = useState<GhostPreviewState | null>(null);
+
+  const handleExportCadFormat = async (exporterId: string) => {
+    if (!exporterId) return;
+    setParseError(null);
+    try {
+      const exporter = await pluginRegistry.loadExporter(exporterId);
+      if (!exporter) return;
+      const result = await exporter.export(workingIgm);
+      const base = (projectName.trim() || 'drawing').replace(/\s+/g, '-');
+      const ext = exporter.extension.startsWith('.') ? exporter.extension : `.${exporter.extension}`;
+      const blob = new Blob(
+        [result instanceof Uint8Array ? (result.buffer as ArrayBuffer) : result],
+        { type: exporter.mimeType },
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${base}${ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      flashNotice(`Exported ${base}${ext}`);
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const handleSelectParametricTool = useCallback(
     (selection: ParametricToolSelection | null) => {
@@ -1224,12 +1264,33 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             <button
               type="button"
               onClick={() => setImportModalOpen(true)}
-              title="Import SVG, DXF, PDF/AI, G-Code, or .h file"
+              title="Import CAD or NC file"
               className="btn-workshop !min-h-7 !px-2 !text-[11px] !border-amber-500/40 !text-amber-300"
             >
               <FileUp className="h-3.5 w-3.5" />
               <span className="hidden xl:inline">Import</span>
             </button>
+            {cadExporters.length > 0 && (
+              <select
+                aria-label="Export CAD format"
+                value=""
+                onChange={(e) => {
+                  const id = e.target.value;
+                  if (id) void handleExportCadFormat(id);
+                }}
+                title="Export 2D CAD drawing (SVG, DXF, or installed exporter plugins)"
+                className="btn-workshop !min-h-7 !px-1.5 !text-[11px] !border-emerald-500/40 !text-emerald-300 bg-[var(--bg-surface)]"
+              >
+                <option value="" disabled>
+                  Export…
+                </option>
+                {cadExporters.map((exp) => (
+                  <option key={exp.id} value={exp.id}>
+                    {exp.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <input
               ref={projectOpenInputRef}
               type="file"

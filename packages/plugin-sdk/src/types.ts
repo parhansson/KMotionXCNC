@@ -99,6 +99,114 @@ export interface PluginGenerator<
   ) => GeneratorResult | Promise<GeneratorResult>;
 }
 
+export interface PluginImporterContext {
+  /** Optional filename of the imported file (for metadata/unit hints). */
+  filename?: string;
+  /** Optional font loader for importers that vectorize text (e.g. PDF). */
+  loadFont?: () => Promise<ArrayBuffer | null>;
+  /** Optional user-selected .ttf/.otf font buffer. */
+  fallbackFontBuffer?: ArrayBuffer | null;
+}
+
+export interface PluginImportResult {
+  document: IgmDocument;
+  warnings?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Pluggable CAD/geometry importer (e.g. SVG, DXF, PDF/AI, STEP, Gerber).
+ */
+export interface PluginImporter {
+  id: string;
+  name: string;
+  description?: string;
+  /** File extensions with leading dot (e.g. `['.dxf']`, `['.pdf', '.ai']`). */
+  extensions: readonly string[];
+  /** `'text'` reads file as UTF-8 string; `'binary'` reads as ArrayBuffer. */
+  inputKind: 'text' | 'binary';
+  /** Optional declarative options UI rendered by the import dialog. */
+  optionsSchema?: readonly FormFieldSchema[];
+  /** When true, the import dialog offers an optional .ttf/.otf fallback font upload. */
+  supportsCustomFont?: boolean;
+  import: (
+    input: string | ArrayBuffer,
+    options?: Record<string, unknown>,
+    ctx?: PluginImporterContext,
+  ) => PluginImportResult | Promise<PluginImportResult>;
+}
+
+/**
+ * Pluggable CAD/geometry exporter (e.g. SVG, DXF, STEP).
+ */
+export interface PluginExporter {
+  id: string;
+  name: string;
+  description?: string;
+  /** File extension with leading dot (e.g. `'.dxf'`, `'.svg'`). */
+  extension: string;
+  mimeType: string;
+  optionsSchema?: readonly FormFieldSchema[];
+  export: (
+    doc: IgmDocument,
+    options?: Record<string, unknown>,
+  ) => string | Uint8Array | Promise<string | Uint8Array>;
+}
+
+/** Lightweight synchronous metadata for a lazy-loaded dialect contribution. */
+export interface PluginDialectManifest {
+  id: string;
+  name: string;
+  badge?: string;
+  nativeTarget?: boolean;
+  extensions: readonly string[];
+  stockSupport?: PluginDialectStockSupport;
+}
+
+/** Lightweight synchronous metadata for a lazy-loaded generator contribution. */
+export interface PluginGeneratorManifest {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+}
+
+/** Lightweight synchronous metadata for a lazy-loaded importer contribution. */
+export interface PluginImporterManifest {
+  id: string;
+  name: string;
+  description?: string;
+  extensions: readonly string[];
+  inputKind: 'text' | 'binary';
+}
+
+/** Lightweight synchronous metadata for a lazy-loaded exporter contribution. */
+export interface PluginExporterManifest {
+  id: string;
+  name: string;
+  description?: string;
+  extension: string;
+  mimeType: string;
+}
+
+/**
+ * Lightweight plugin manifest registered synchronously at startup so menus, file detection,
+ * and import/export pickers work immediately without loading heavy parser/generator code.
+ */
+export interface KmxPluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  capabilities?: string[];
+  dialects?: readonly PluginDialectManifest[];
+  generators?: readonly PluginGeneratorManifest[];
+  importers?: readonly PluginImporterManifest[];
+  exporters?: readonly PluginExporterManifest[];
+}
+
+export type LazyPluginLoader = () => Promise<KmxPlugin>;
+
 export interface PluginPostProcessor {
   id: string;
   name: string;
@@ -213,6 +321,8 @@ export interface KmxPlugin {
   routes?: PluginRoute[];
   panels?: PluginPanel[];
   generators?: PluginGenerator[];
+  importers?: PluginImporter[];
+  exporters?: PluginExporter[];
   postProcessors?: PluginPostProcessor[];
   dialects?: PluginDialect[];
   /** Optional declarative flavour-base factories contributed by this plugin (e.g. `{ rs274: ... }`). */
