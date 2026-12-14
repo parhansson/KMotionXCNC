@@ -1,4 +1,5 @@
 import type {
+  FlavourBaseFactory,
   FormFieldSchema,
   KmxPlugin,
   PluginDialect,
@@ -9,6 +10,7 @@ import type {
   PluginRoute,
   PluginSettingsSection,
 } from './types.js';
+import { parseFlavourManifest, type FlavourManifest } from './flavour-manifest.js';
 
 export type WithPluginId<T> = T & { pluginId: string };
 
@@ -30,6 +32,7 @@ export function getDefaultParams(
  */
 export class PluginRegistry {
   private readonly plugins = new Map<string, KmxPlugin>();
+  private readonly flavourBases = new Map<string, FlavourBaseFactory>();
   private readonly listeners = new Set<() => void>();
 
   register(plugin: KmxPlugin): void {
@@ -37,7 +40,42 @@ export class PluginRegistry {
       throw new Error('Plugin id must be a non-empty string');
     }
     this.plugins.set(plugin.id, plugin);
+    if (plugin.flavourBases) {
+      for (const [baseId, factory] of Object.entries(plugin.flavourBases)) {
+        this.flavourBases.set(baseId.trim().toLowerCase(), factory);
+      }
+    }
     this.notify();
+  }
+
+  /** Registers a base dialect family factory (e.g. `'rs274'`) for instantiating `*.flavour.json` manifests. */
+  registerFlavourBase(baseId: string, factory: FlavourBaseFactory): void {
+    const key = baseId.trim().toLowerCase();
+    if (!key) throw new Error('Flavour base id must be a non-empty string');
+    this.flavourBases.set(key, factory);
+  }
+
+  listFlavourBases(): string[] {
+    return Array.from(this.flavourBases.keys());
+  }
+
+  /**
+   * Validates a declarative `*.flavour.json` string or manifest object, instantiates it via
+   * the matching registered flavour base, and registers the resulting `KmxPlugin`.
+   */
+  loadJsonFlavour(input: string | FlavourManifest): KmxPlugin {
+    const manifest = parseFlavourManifest(input);
+    const key = manifest.base.trim().toLowerCase();
+    const factory = this.flavourBases.get(key);
+    if (!factory) {
+      const known = this.listFlavourBases();
+      throw new Error(
+        `Unknown flavour base "${manifest.base}". Registered bases: ${known.length > 0 ? known.join(', ') : '(none)'}`,
+      );
+    }
+    const plugin = factory(manifest);
+    this.register(plugin);
+    return plugin;
   }
 
   unregister(pluginId: string): boolean {

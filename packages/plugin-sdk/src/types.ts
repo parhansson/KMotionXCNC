@@ -7,6 +7,7 @@ import type {
   StockBounds,
 } from '@kmxcnc/igm';
 import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
+import type { FlavourManifest } from './flavour-manifest.js';
 
 export type FormFieldType = 'number' | 'string' | 'boolean' | 'select' | 'textarea';
 
@@ -199,6 +200,9 @@ export interface PluginSettingsSection {
   mount?: (el: HTMLElement, ctx: PluginContext) => PluginMountCleanup | void;
 }
 
+/** Factory registered by a base dialect family (e.g. `'rs274'`) to instantiate declarative `*.flavour.json` profiles. */
+export type FlavourBaseFactory = (manifest: FlavourManifest) => KmxPlugin;
+
 export interface KmxPlugin {
   id: string;
   name: string;
@@ -211,6 +215,8 @@ export interface KmxPlugin {
   generators?: PluginGenerator[];
   postProcessors?: PluginPostProcessor[];
   dialects?: PluginDialect[];
+  /** Optional declarative flavour-base factories contributed by this plugin (e.g. `{ rs274: ... }`). */
+  flavourBases?: Record<string, FlavourBaseFactory>;
   settingsSections?: PluginSettingsSection[];
   onActivate?: (ctx: PluginContext) => void | PluginMountCleanup;
 }

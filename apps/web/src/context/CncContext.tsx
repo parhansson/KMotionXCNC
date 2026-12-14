@@ -130,6 +130,28 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }
   const controller = controllerRef.current;
 
+  const loadMachineFlavours = async (storage: {
+    listDir: (dir: string) => Promise<{ files: Array<{ name: string; isDirectory: boolean }> }>;
+    readFile: (path: string) => Promise<string>;
+  }) => {
+    try {
+      const listing = await storage.listDir('settings/dialects');
+      const flavourFiles = listing.files.filter(
+        (f) => !f.isDirectory && f.name.toLowerCase().endsWith('.flavour.json'),
+      );
+      for (const file of flavourFiles) {
+        try {
+          const text = await storage.readFile(`settings/dialects/${file.name}`);
+          pluginRegistry.loadJsonFlavour(text);
+        } catch (err) {
+          console.warn(`[CncContext] Failed to load dialect flavour "${file.name}":`, err);
+        }
+      }
+    } catch {
+      // Optional directory — ignore when machine has no custom settings/dialects/
+    }
+  };
+
   const applyConnection = async (settings: ConnectionSettings, persist = true) => {
     setConnectionSettings(settings);
     if (persist) {
@@ -146,6 +168,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       controller.store.getState().setConnectionConfig({ mode: 'mock', baseUrl: '' });
       await controller.setTransport(transport, storage);
       await controller.connect();
+      void loadMachineFlavours(storage);
       return;
     }
 
@@ -160,6 +183,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     await controller.setTransport(transport, storage);
     await controller.connect();
+    void loadMachineFlavours(storage);
   };
 
   // Connect on initial mount: respect saved setting, or auto-detect same-origin kmxWeb before falling back to Simulator
