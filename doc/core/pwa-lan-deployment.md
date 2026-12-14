@@ -1,6 +1,6 @@
 # Drifts- och verifieringsplan: PWA på tredjepartshost mot lokal maskinbackend på LAN
 
-Status: delvis implementerad (grundstöd i app och `kmxWeb` är klart; TLS/parkoppling/flera-klienter-lås och LAN-verifiering återstår — se statusöversikten nedan). Komplement till [architecture.md](../architecture.md).
+Status: delvis implementerad (grundstöd i app och `kmxWeb` är klart; TLS/parkoppling/flera-klienter-lås och LAN-verifiering återstår — se statusöversikten nedan). Komplement till [architecture.md](../architecture.md), [tech-stack.md](../tech-stack.md) och [cnc-and-3d-core.md](./cnc-and-3d-core.md).
 
 ## Implementeringsstatus (Klart vs. Ogjort)
 
@@ -8,7 +8,7 @@ Status: delvis implementerad (grundstöd i app och `kmxWeb` är klart; TLS/parko
 | :--- | :--- | :--- |
 | **Konfigurerbar backendanslutning** | Klart | Auto same-origin-detektering (`/api/kmx/capabilities`), anslutningsmodal (`Simulator`, `Local Same-Origin`, `Custom LAN URL` + valfri Bearer-token), semantiska resurs-API:er (`apiVersion: 2`), ingen återspelning vid återanslutning. |
 | **PWA, cache & säkra uppdateringar** | Klart | `vite-plugin-pwa` (`registerType: 'prompt'`, `skipWaiting: false`), strikt cache-denylist (`/api/*`, `/upload`, `/settings/*`, `/ws`), noll Background Sync, säkerhetslåst `PwaUpdateBanner`, relativ `base: './'` + hash-routing. |
-| **Rörelsesäkerhet (jog deadman)** | Delvis klart | Backend deadman-timeout (`KMX_JOG_TIMEOUT_MS`, default 500 ms) + 150 ms frontend-heartbeat + stopp vid WS-stängning/Halt/E-Stop är klart. **Ogjort:** policy och serverlås för flera samtidiga klienter. |
+| **Rörelsesäkerhet (jog deadman)** | Delvis klart | Backend deadman-timeout (`KMX_JOG_TIMEOUT_MS`, default 500 ms) + 150 ms frontend-heartbeat + stopp vid WS-stängning/blur/Halt/E-Stop samt klientsidigt `activeClientControl` (`control`/`monitor`) i `@kmxcnc/cnc-core` är klart. **Ogjort:** serverlås och policy för flera samtidiga klienter. |
 | **CORS / Origin-kontroll** | Delvis klart | `KMX_ALLOWED_ORIGINS` CORS-allowlist i `kmxWeb` är klart. **Ogjort:** WebSocket Origin-/sessionskontroll och CSRF/DNS-rebinding-skydd. |
 | **HTTPS/WSS & TLS-proxy på LAN** | Ogjort | TLS-proxy-konfiguration, DNS-validering eller lokal CA samt verifiering av Private Network Access (PNA) på riktiga LAN-klienter. |
 | **Parkoppling, autentisering & CSP** | Ogjort | Parkopplingsflöde, sessionslivscykel/återkallning i `kmxWeb`, Content Security Policy (CSP) och slutförd verifiering av Steg 1–3 nedan. |
@@ -47,7 +47,7 @@ Den externa hosten levererar enbart statiska applikationsfiler. Den kör inte `k
 
 ### 1. Konfigurerbar backendanslutning
 - Same-origin som standard vid lokal drift; användarvald backendadress sparad per webbläsare vid fjärrdrift.
-- **Alla** anrop (HTTP-API, filuppladdning, realtidsström, typsnitt, 3D-texturer) går mot vald backend via `KmxTransport` / `FileStorage`.
+- **Alla** anrop (HTTP-API, filuppladdning, realtidsström, typsnitt, 3D-texturer) går mot vald backend via `KmxTransport` / `FileStorage` (se [cnc-and-3d-core.md](./cnc-and-3d-core.md)).
 - Visa vald backend och anslutningsstatus tydligt i UI.
 - Kontrollera API-version och kapabiliteter innan funktioner aktiveras.
 - Återanslutning får aldrig återspela kommandon eller automatiskt återuppta en körning.

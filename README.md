@@ -1,8 +1,8 @@
 # KMotionXCNC
 
-KMotionXCNC is a modular, browser-based CNC control, CAM, 3D toolpath visualization, and diagnostics Progressive Web App (PWA) for [KMotionX](https://github.com/parhansson/KMotionX) (Dynomotion KFLOP/Kogna controllers) on macOS and Linux.
+KMotionXCNC is a modular, browser-based CNC control, 2D CAD, CAM, 3D toolpath visualization, and diagnostics Progressive Web App (PWA) for [KMotionX](https://github.com/parhansson/KMotionX) (Dynomotion KFLOP/Kogna controllers) on macOS and Linux.
 
-**Try it online (no hardware required):** [https://parhansson.github.io/KMotionXCNC/](https://parhansson.github.io/KMotionXCNC/) — runs directly in your browser with the built-in 8-axis simulator, 2D CAD/CAM workbench, and 3D cut simulation.
+**Try it online (no hardware required):** [https://parhansson.github.io/KMotionXCNC/](https://parhansson.github.io/KMotionXCNC/) — runs directly in your browser with the built-in 8-axis simulator, 2D CAD & CAM workspaces, and 3D cut simulation.
 
 ![KMotionXCNC interface](doc/images/main.png)
 
@@ -28,17 +28,31 @@ npm run dev
 ./build-web.sh test
 ```
 
-### Documentation
+---
 
-- [Architecture](doc/architecture.md) — language- and platform-agnostic system architecture
-- [Feature Specification](doc/features.md) — implemented vs. planned capabilities
-- [Tech Stack](doc/tech-stack.md) — web implementation choices, alternatives, and package map
-- Detailed specs (`doc/specs/`):
-  - [CAD & CAM Workbench](doc/specs/cad-cam.md)
-  - [2.5D Pocketing (Planned)](doc/specs/pocketing.md)
-  - [IgmProgram & Dialect Design](doc/specs/igm-program.md)
-  - [3D Voxel & 4/5-Axis Cut Simulation](doc/specs/voxel-cut-sim.md)
-  - [PWA & LAN Deployment Plan](doc/specs/pwa-lan-deployment.md)
+## Documentation
+
+### User Guides (English)
+
+| Document | Description |
+| :--- | :--- |
+| [2D CAD Guide](doc/guides/cad-guide.md) | Drawing tools, parametric shapes, Osnap, editing, layers & nested groups, SVG/DXF/PDF/NC import, generators, and `.igm.json` projects |
+| [CAM Guide](doc/guides/cam-guide.md) | Ordered operations (Contour, Pocket, Drill, Safe Transfer), 4-level Z-stack, lead-in/out, holding tabs, 9-point WCS, postprocessors, Cut Sim, and Live Code Preview |
+| [CNC & Machine Guide](doc/guides/cnc-and-machine-guide.md) | Connecting over LAN, UI profiles & layouts, DRO/Jog/MDI/Preflight, multi-dialect editor, KFLOP/Kogna config, Tool Table, Kinematics, and C-programs |
+| [Feature Specification](doc/features.md) | Complete capability checklist across CNC Control, Dialects, CAD, CAM, 3D/Cut Sim, Plugins, and Deployment (Implemented vs. Planned) |
+
+### Architecture & Core (Swedish)
+
+| Document | Description |
+| :--- | :--- |
+| [Systemarkitektur](doc/architecture.md) | Plattformsoberoende systemarkitektur och tre-modellsseparation (CAD / CAM / NC) |
+| [Teknikstack](doc/tech-stack.md) | Webbimplementationens teknikval (Vite 8/Rolldown, React 19, TypeScript 7, Vitest 5), paketkarta och CI/CD |
+| [CAD Core](doc/core/cad-core.md) | `@kmxcnc/igm` (CAD-modell), `@kmxcnc/cad-editor`, `@kmxcnc/cad-importers` (SVG/DXF/PDF) och `plugins/generators` |
+| [CAM Core](doc/core/cam-core.md) | `@kmxcnc/cam-engine`: 3-stegs pipeline, 4-nivåers Z-stack, Contour/Pocket/Drill/Move, `RadiusCompStrategy` och `nc-to-cam` |
+| [Dialekter & Postprocessorer](doc/core/dialects-and-postprocessors.md) | `IgmProgram` IR, Hub-and-Spoke-kontrakt, `PostCapabilities`, 8-fils plugin-struktur, RS274-bas och `verifyDialectContract` |
+| [CNC Core & 3D Engine](doc/core/cnc-and-3d-core.md) | `@kmxcnc/cnc-core` (FSM, kinematik, 3rd-order TP, preflight), `@kmxcnc/kmx-protocol`, `plugins/kflop` och `@kmxcnc/viewer-3d` |
+| [Voxel Cut Simulation](doc/core/voxel-cut-sim.md) | 2.5D-höjdkarta, 4-axlig cylindrisk motor och gles 3D-voxel SDF med Dual Contouring |
+| [PWA & LAN Deployment](doc/core/pwa-lan-deployment.md) | Fjärr-PWA mot `kmxWeb` över LAN, TLS/pairing, säkerhetskrav och installation |
 
 ---
 
@@ -54,7 +68,7 @@ You also need a **machine configuration directory**, separate from the installed
 ### Prerequisites
 
 - Git
-- Node.js 22+ and npm
+- Node.js 24+ and npm
 - Python 3
 - Compiler, build tools, and USB dependencies required by KMotionX (see the [KMotionX installation guide](https://github.com/parhansson/KMotionX#build-and-install), including Linux USB device rules)
 
@@ -176,7 +190,7 @@ DESTDIR=/absolute/staging ./build-web.sh install --prefix=/usr/local
 
 - `KMX_WEB_OFFLINE=1`: Starts `kmxWeb` in offline file/UI preview mode (motion RPCs return `403`, file & settings APIs remain active).
 - `KMX_JOG_TIMEOUT_MS`: Deadman heartbeat timeout for continuous jogging in milliseconds (`100`–`5000`, default `500`).
-- `KMX_ALLOWED_ORIGINS`: Comma-separated list of allowed CORS origins for remote PWA/LAN deployments (defaults to safe same-origin; see [PWA & LAN Deployment Plan](doc/specs/pwa-lan-deployment.md)).
+- `KMX_ALLOWED_ORIGINS`: Comma-separated list of allowed CORS origins for remote PWA/LAN deployments (defaults to safe same-origin; see [PWA & LAN Deployment](doc/core/pwa-lan-deployment.md)).
 
 ---
 
