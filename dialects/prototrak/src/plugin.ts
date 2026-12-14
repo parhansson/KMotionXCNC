@@ -1,6 +1,6 @@
 import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
 import type { KmxPlugin, PluginDialect } from '@kmxcnc/plugin-sdk';
-import { compileProgramToRs274 } from '@kmxcnc/plugin-rs274';
+import { compileProgramToRs274 } from '@kmxcnc/dialect-rs274';
 import { evaluatePrototrakToIgm } from './evaluator.js';
 import { prototrakLanguageExtension } from './language.js';
 import { parsePrototrakToAst } from './parser.js';

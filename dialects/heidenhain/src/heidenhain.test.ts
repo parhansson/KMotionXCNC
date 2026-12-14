@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type ArcSegment, type StockBounds, computeBounds } from '@kmxcnc/igm';
-import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
+import { parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { applyRadiusCompensation } from '@kmxcnc/cam-engine';
 import {
   HEIDENHAIN_COMP_STRATEGY,

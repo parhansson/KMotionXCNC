@@ -25,12 +25,12 @@ import {
   type PreflightResult,
 } from '@kmxcnc/igm';
 import { PluginRegistry, evaluateNcProgram } from '@kmxcnc/plugin-sdk';
-import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
+import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
 import { generatorsPlugin } from '@kmxcnc/plugin-generators';
-import { heidenhainPlugin } from '@kmxcnc/plugin-heidenhain';
-import { prototrakPlugin } from '@kmxcnc/plugin-prototrak';
+import { heidenhainPlugin } from '@kmxcnc/dialect-heidenhain';
+import { prototrakPlugin } from '@kmxcnc/dialect-prototrak';
 import type { ConnectionSettings } from '../components/modals/ConnectionModal';
 
 const CONN_STORAGE_KEY = 'kmxcnc:connection-settings:v1';

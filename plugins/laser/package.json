@@ -11,7 +11,7 @@
   "dependencies": {
     "@kmxcnc/cam-engine": "*",
     "@kmxcnc/igm": "*",
-    "@kmxcnc/plugin-rs274": "*",
+    "@kmxcnc/dialect-rs274": "*",
     "@kmxcnc/plugin-sdk": "*"
   }
 }

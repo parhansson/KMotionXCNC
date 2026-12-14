@@ -12,29 +12,12 @@ import {
   partitionMCodesByTiming,
 } from '@kmxcnc/igm';
 
-export const RS274_KMOTIONX_CAPABILITIES: PostCapabilities = {
-  subroutines: true,
-  namedSubroutines: false,
-  params: true,
-  zeroParamMapsTo: 4900,
-  conditionals: false,
-  mixedAbsIncPerBlock: false,
-  polar: true,
-  transforms: false,
-  incrementalArcs: false,
-  cycles: ['drill', 'peck_drill', 'tap', 'bore'],
-  arcs: {
-    planes: ['XY', 'ZX', 'YZ'],
-    fullCircle: true,
-    radiusFormat: true,
-    helical: true,
-    endpointToleranceMm: 0.01,
-  },
-  nativeCorners: { fillet: false, chamfer: false },
-  radiusComp: { modes: ['left', 'right'], requireToolSmallerThanInnerArc: false },
-  maxAxes: 8,
-  coolant: ['flood', 'mist'],
-};
+import { KMOTION_CAPABILITIES } from './flavours/kmotion';
+import { GRBL_CAPABILITIES } from './flavours/grbl';
+
+export { KMOTION_CAPABILITIES, GRBL_CAPABILITIES };
+/** Backward-compatible alias for `KMOTION_CAPABILITIES`. */
+export const RS274_KMOTIONX_CAPABILITIES: PostCapabilities = KMOTION_CAPABILITIES;
 
 export interface Rs274EmitterHooks {
   /** Optional extra header lines emitted at the very start of the program (e.g. `%` or `G54`). */
@@ -44,24 +27,11 @@ export interface Rs274EmitterHooks {
 }
 
 export interface EmitRs274Options {
-  /** Override capabilities used for automatic lowering (defaults to `RS274_KMOTIONX_CAPABILITIES`). */
+  /** Override capabilities used for automatic lowering (defaults to `KMOTION_CAPABILITIES`). */
   capabilities?: PostCapabilities;
   /** Optional controller-specific emitter hooks. */
   hooks?: Rs274EmitterHooks;
 }
-
-export const GRBL_CAPABILITIES: PostCapabilities = {
-  ...RS274_KMOTIONX_CAPABILITIES,
-  subroutines: false,
-  namedSubroutines: false,
-  params: false,
-  conditionals: false,
-  polar: false,
-  transforms: false,
-  cycles: [],
-  radiusComp: { modes: [], requireToolSmallerThanInnerArc: false },
-  maxAxes: 3,
-};
 import {
   PostWriter,
   type EvaluateProgramOptions,

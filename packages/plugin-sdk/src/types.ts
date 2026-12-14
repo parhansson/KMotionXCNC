@@ -109,6 +109,10 @@ export interface PluginPostProcessor {
   paramsSchema?: readonly FormFieldSchema[];
   process: (doc: IgmDocument, params?: Record<string, unknown>) => string;
   generate?(doc: IgmDocument, params?: Record<string, unknown>): string;
+  generateFromProgram?(
+    program: IgmProgram,
+    params?: Record<string, unknown>,
+  ): { code: string; lineMap?: Record<number, number>; warnings?: string[] };
 }
 
 export interface PluginDialectMode {

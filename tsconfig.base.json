@@ -22,12 +22,12 @@
       "@kmxcnc/cad-importers": ["./packages/cad-importers/src/index.ts"],
       "@kmxcnc/viewer-3d": ["./packages/viewer-3d/src/index.ts"],
       "@kmxcnc/plugin-sdk": ["./packages/plugin-sdk/src/index.ts"],
-      "@kmxcnc/plugin-rs274": ["./plugins/rs274/src/index.ts"],
+      "@kmxcnc/dialect-rs274": ["./dialects/rs274/src/index.ts"],
+      "@kmxcnc/dialect-heidenhain": ["./dialects/heidenhain/src/index.ts"],
+      "@kmxcnc/dialect-prototrak": ["./dialects/prototrak/src/index.ts"],
       "@kmxcnc/plugin-kflop": ["./plugins/kflop/src/index.ts"],
       "@kmxcnc/plugin-laser": ["./plugins/laser/src/index.ts"],
-      "@kmxcnc/plugin-generators": ["./plugins/generators/src/index.ts"],
-      "@kmxcnc/plugin-heidenhain": ["./plugins/heidenhain/src/index.ts"],
-      "@kmxcnc/plugin-prototrak": ["./plugins/prototrak/src/index.ts"]
+      "@kmxcnc/plugin-generators": ["./plugins/generators/src/index.ts"]
     }
   }
 }

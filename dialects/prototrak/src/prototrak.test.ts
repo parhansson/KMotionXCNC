@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type IgmProgram, numExpr } from '@kmxcnc/igm';
 import { generatePocketIgm } from '@kmxcnc/cam-engine';
 import { PluginRegistry, verifyDialectContract } from '@kmxcnc/plugin-sdk';
-import { emitRs274FromProgram, parseGcodeToProgram } from '@kmxcnc/plugin-rs274';
+import { emitRs274FromProgram, parseGcodeToProgram } from '@kmxcnc/dialect-rs274';
 import {
   PrototrakPostProcessor,
   emitPrototrakFromProgram,

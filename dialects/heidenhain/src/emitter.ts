@@ -22,68 +22,27 @@ import {
 import type { RadiusComp } from './ast.js';
 
 
-export type HeidenhainControllerFlavour = 'tnc640' | 'tnc155' | 'tnc145';
+import {
+  HEIDENHAIN_KLARTEXT_CAPABILITIES,
+  HEIDENHAIN_TNC145_CAPABILITIES,
+  HEIDENHAIN_TNC155_CAPABILITIES,
+  HEIDENHAIN_TNC640_CAPABILITIES,
+  getHeidenhainCapabilities,
+  getHeidenhainFlavour,
+  type HeidenhainControllerFlavour,
+  type HeidenhainFlavourSpec,
+} from './flavours/index.js';
 
-export const HEIDENHAIN_KLARTEXT_CAPABILITIES: PostCapabilities = {
-  subroutines: true,
-  namedSubroutines: true,
-  params: true,
-  conditionals: true,
-  mixedAbsIncPerBlock: true,
-  polar: true,
-  transforms: true,
-  incrementalArcs: true,
-  cycles: [
-    'drill',
-    'peck_drill',
-    'tap',
-    'bore',
-    'slot',
-    'hole_grid',
-    'bolt_circle',
-    'rect_pocket',
-    'circ_pocket',
-  ],
-  arcs: {
-    planes: ['XY'],
-    fullCircle: true,
-    radiusFormat: true,
-    helical: true,
-    endpointToleranceMm: 0.01,
-  },
-  nativeCorners: { fillet: true, chamfer: true },
-  radiusComp: { modes: ['left', 'right'], requireToolSmallerThanInnerArc: true },
-  maxAxes: 5,
-  coolant: ['flood', 'mist'],
+export {
+  HEIDENHAIN_KLARTEXT_CAPABILITIES,
+  HEIDENHAIN_TNC145_CAPABILITIES,
+  HEIDENHAIN_TNC155_CAPABILITIES,
+  HEIDENHAIN_TNC640_CAPABILITIES,
+  getHeidenhainCapabilities,
+  getHeidenhainFlavour,
+  type HeidenhainControllerFlavour,
+  type HeidenhainFlavourSpec,
 };
-
-export const HEIDENHAIN_TNC155_CAPABILITIES: PostCapabilities = {
-  ...HEIDENHAIN_KLARTEXT_CAPABILITIES,
-  namedSubroutines: false,
-  cycles: ['drill', 'peck_drill', 'rect_pocket', 'circ_pocket', 'slot'],
-  arcs: {
-    planes: ['XY'],
-    fullCircle: true,
-    radiusFormat: false,
-    helical: true,
-    endpointToleranceMm: 0.01,
-  },
-  maxAxes: 4,
-};
-
-export const HEIDENHAIN_TNC145_CAPABILITIES: PostCapabilities = {
-  ...HEIDENHAIN_TNC155_CAPABILITIES,
-  cycles: ['drill', 'peck_drill', 'rect_pocket'],
-  maxAxes: 3,
-};
-
-export function getHeidenhainCapabilities(
-  flavour: HeidenhainControllerFlavour = 'tnc640',
-): PostCapabilities {
-  if (flavour === 'tnc145') return HEIDENHAIN_TNC145_CAPABILITIES;
-  if (flavour === 'tnc155') return HEIDENHAIN_TNC155_CAPABILITIES;
-  return HEIDENHAIN_KLARTEXT_CAPABILITIES;
-}
 
 export function resolveHeidenhainFlavour(
   params?: PostProcessorParams,

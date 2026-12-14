@@ -2,6 +2,7 @@
   "extends": "./tsconfig.base.json",
   "include": [
     "packages/*/src",
+    "dialects/*/src",
     "plugins/*/src",
     "apps/web/src"
   ]

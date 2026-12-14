@@ -39,7 +39,7 @@ import {
   type PostParamField,
   type PostProcessorParams,
 } from '@kmxcnc/cam-engine';
-import { parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
+import { parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import {
   analyzePreflight,
   createEmptyDocument,

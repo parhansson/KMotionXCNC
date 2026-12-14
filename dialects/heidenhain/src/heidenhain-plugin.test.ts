@@ -8,7 +8,7 @@ import {
 import {
   MillPostProcessor,
   parseGcodeToProgram,
-} from '@kmxcnc/plugin-rs274';
+} from '@kmxcnc/dialect-rs274';
 import {
   HEIDENHAIN_KLARTEXT_CAPABILITIES,
   emitHeidenhainFromProgram,
@@ -20,7 +20,7 @@ import {
   parseHeidenhainToIgm,
 } from './index.js';
 
-describe('@kmxcnc/plugin-heidenhain', () => {
+describe('@kmxcnc/dialect-heidenhain', () => {
   it('registers dialect and postprocessor via PluginRegistry', () => {
     const registry = new PluginRegistry();
     registry.register(heidenhainPlugin);

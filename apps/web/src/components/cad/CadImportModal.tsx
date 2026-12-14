@@ -7,7 +7,7 @@ import {
   parseSvgToIgm,
   type DxfUnitOverride,
 } from '@kmxcnc/cad-importers';
-import { parseGcodeToIgm, parseGcodeToProgram } from '@kmxcnc/plugin-rs274';
+import { parseGcodeToIgm, parseGcodeToProgram } from '@kmxcnc/dialect-rs274';
 import {
   parseIgmProject,
   type IgmDocument,

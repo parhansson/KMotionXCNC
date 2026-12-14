@@ -1,5 +1,5 @@
 {
-  "name": "@kmxcnc/plugin-rs274",
+  "name": "@kmxcnc/dialect-prototrak",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,6 +11,7 @@
   "dependencies": {
     "@kmxcnc/cam-engine": "*",
     "@kmxcnc/igm": "*",
+    "@kmxcnc/dialect-rs274": "*",
     "@kmxcnc/plugin-sdk": "*"
   }
 }

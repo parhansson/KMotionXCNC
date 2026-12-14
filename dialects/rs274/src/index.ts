@@ -6,4 +6,7 @@ export * from './emitter';
 export * from './rs274-motion-base';
 export * from './postprocessor';
 export * from './language';
+export * from './flavour';
+export * from './flavours/kmotion';
+export * from './flavours/grbl';
 export * from './plugin';

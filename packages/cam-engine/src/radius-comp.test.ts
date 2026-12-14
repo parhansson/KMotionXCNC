@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { IgmTool } from '@kmxcnc/igm';
-import { parseGcodeToIgm, RS274_EMC_COMP_STRATEGY } from '@kmxcnc/plugin-rs274';
+import { parseGcodeToIgm, RS274_EMC_COMP_STRATEGY } from '@kmxcnc/dialect-rs274';
 import {
   PROGRAMMED_CONTOUR_LAYER_ID,
   applyRadiusCompensation,

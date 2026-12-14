@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { IgmDocument } from '@kmxcnc/igm';
-import { MillPostProcessor, parseGcodeToIgm } from '@kmxcnc/plugin-rs274';
+import { MillPostProcessor, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import {
   IgmPostWalker,
   MM_PER_INCH,

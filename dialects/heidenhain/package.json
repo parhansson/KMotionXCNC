@@ -1,5 +1,5 @@
 {
-  "name": "@kmxcnc/plugin-prototrak",
+  "name": "@kmxcnc/dialect-heidenhain",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
   "dependencies": {
     "@kmxcnc/cam-engine": "*",
     "@kmxcnc/igm": "*",
-    "@kmxcnc/plugin-rs274": "*",
+    "@kmxcnc/dialect-rs274": "*",
     "@kmxcnc/plugin-sdk": "*"
   }
 }

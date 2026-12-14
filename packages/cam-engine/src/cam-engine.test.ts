@@ -12,7 +12,7 @@ import {
 import {
   MillPostProcessor,
   parseGcodeToIgm,
-} from '@kmxcnc/plugin-rs274';
+} from '@kmxcnc/dialect-rs274';
 import {
   PostProcessorRegistry,
   igmToGcode,

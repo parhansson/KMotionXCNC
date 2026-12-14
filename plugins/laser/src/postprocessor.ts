@@ -6,7 +6,7 @@ import {
   type PostProcessorParams,
   type PostProcessorResult,
 } from '@kmxcnc/cam-engine';
-import { createRs274MotionBase } from '@kmxcnc/plugin-rs274';
+import { createRs274MotionBase } from '@kmxcnc/dialect-rs274';
 import type { FormFieldSchema, PluginPostProcessor } from '@kmxcnc/plugin-sdk';
 
 export interface LaserLayerOverride {

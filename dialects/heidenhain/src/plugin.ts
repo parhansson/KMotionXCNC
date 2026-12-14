@@ -8,7 +8,7 @@ import { heidenhainPostProcessor } from './postprocessor.js';
 import {
   compileProgramToRs274,
   type CompileProgramToRs274Mode,
-} from '@kmxcnc/plugin-rs274';
+} from '@kmxcnc/dialect-rs274';
 import { heidenhainAstToProgram, lowerStaticPolarOps } from './to-program.js';
 import {
   HEIDENHAIN_KLARTEXT_CAPABILITIES,
