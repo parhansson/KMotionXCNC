@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyDocument, type IgmDocument, type IgmSegment } from '@kmxcnc/igm';
 import { compileCamOperations } from './cam-compiler';
+import type { CompiledCamLayer } from './cam-to-program';
 import { extractDrillCenters } from './drill-op';
 import { extractClosedLoops, generateContourPocket } from './pocket-2d';
 import { optimizeIgm } from './optimizer';
@@ -156,7 +157,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     expect(out.layers.map((l) => l.id)).toEqual(['op-cavity', 'op-outline']);
     expect(out.layers[0]!.segments.some((s) => s.kind === 'cut' && s.end.z === -3)).toBe(true);
     // Simple axis-aligned rectangle pocket is automatically tagged with rect_pocket semanticCycle
-    expect(out.layers[0]!.semanticCycle?.kind).toBe('rect_pocket');
+    expect((out.layers[0] as CompiledCamLayer).semanticCycle?.kind).toBe('rect_pocket');
   });
 
   it('auto-detects semanticCycle for sharp/rounded rectangles and circles, but not pockets with islands', () => {
@@ -189,7 +190,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       { id: 'island', name: 'With Island', enabled: true, kind: 'pocket', target: { type: 'layer', layerId: 'island' }, pocket: { toolDiameter: 6, depth: 4, stepDown: 2 } },
     ]);
 
-    const rrectLayer = out.layers.find((l) => l.id === 'rrect')!;
+    const rrectLayer = out.layers.find((l) => l.id === 'rrect') as CompiledCamLayer;
     expect(rrectLayer.semanticCycle?.kind).toBe('rect_pocket');
     if (rrectLayer.semanticCycle?.kind === 'rect_pocket') {
       expect(rrectLayer.semanticCycle.lengthX).toEqual({ type: 'number', value: 100 });
@@ -197,13 +198,13 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       expect(rrectLayer.semanticCycle.cornerRadius).toEqual({ type: 'number', value: 6 });
     }
 
-    const circLayer = out.layers.find((l) => l.id === 'circ')!;
+    const circLayer = out.layers.find((l) => l.id === 'circ') as CompiledCamLayer;
     expect(circLayer.semanticCycle?.kind).toBe('circ_pocket');
     if (circLayer.semanticCycle?.kind === 'circ_pocket') {
       expect(circLayer.semanticCycle.radius).toEqual({ type: 'number', value: 16 });
     }
 
-    const islandLayer = out.layers.find((l) => l.id === 'island')!;
+    const islandLayer = out.layers.find((l) => l.id === 'island') as CompiledCamLayer;
     expect(islandLayer.semanticCycle).toBeUndefined();
   });
 
@@ -372,7 +373,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
     ]);
     expect(warnings).toHaveLength(0);
 
-    const rLayer = out.layers.find((l) => l.id === 'r')!;
+    const rLayer = out.layers.find((l) => l.id === 'r') as CompiledCamLayer;
     expect(rLayer.semanticCycle?.kind).toBe('rect_pocket');
     if (rLayer.semanticCycle?.kind === 'rect_pocket') {
       expect(rLayer.semanticCycle.lengthX).toEqual({ type: 'number', value: 40 });
@@ -380,13 +381,13 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
       expect(rLayer.semanticCycle.cornerRadius).toEqual({ type: 'number', value: 4 });
     }
 
-    const cLayer = out.layers.find((l) => l.id === 'c')!;
+    const cLayer = out.layers.find((l) => l.id === 'c') as CompiledCamLayer;
     expect(cLayer.semanticCycle?.kind).toBe('circ_pocket');
     if (cLayer.semanticCycle?.kind === 'circ_pocket') {
       expect(cLayer.semanticCycle.radius).toEqual({ type: 'number', value: 15 });
     }
 
-    const sLayer = out.layers.find((l) => l.id === 's')!;
+    const sLayer = out.layers.find((l) => l.id === 's') as CompiledCamLayer;
     expect(sLayer.semanticCycle?.kind).toBe('slot');
     if (sLayer.semanticCycle?.kind === 'slot') {
       expect(sLayer.semanticCycle.centerX.type === 'number' && sLayer.semanticCycle.centerX.value).toBeCloseTo(60, 3);
@@ -1427,7 +1428,7 @@ describe('Level 2 2.5D Contour Pocketing (Clipper2)', () => {
           drill: {
             toolDiameter: 5,
             depth: 8,
-            cycle: 'standard',
+            cycle: 'simple',
             retractZ: 2,
             plungeFeed: 120,
           },

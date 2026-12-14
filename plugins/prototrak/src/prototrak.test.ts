@@ -305,7 +305,7 @@ describe('ProtoTRAK MX3 evaluator & IgmProgram bridge', () => {
       '%',
     ].join('\n');
 
-    const res = prototrakDialect.compileToRs274(src, 'structured');
+    const res = prototrakDialect.compileToRs274!(src, 'structured');
     expect(res.fellBack).toBe(false);
     expect(res.gcode).toContain('G81');
     expect(res.gcode).toContain('G83');
@@ -326,7 +326,7 @@ describe('ProtoTRAK MX3 <-> RS274 transpilation & round-trip', () => {
       '%',
     ].join('\n');
 
-    const res = prototrakDialect.compileToRs274(src, 'structured');
+    const res = prototrakDialect.compileToRs274!(src, 'structured');
     expect(res.requestedMode).toBe('structured');
     expect(res.usedMode).toBe('structured');
     expect(res.fellBack).toBe(false);
@@ -336,7 +336,7 @@ describe('ProtoTRAK MX3 <-> RS274 transpilation & round-trip', () => {
     expect(res.gcode).toContain('G2');
     expect(Object.keys(res.lineMap).length).toBeGreaterThan(0);
 
-    const flatRes = prototrakDialect.compileToRs274(src, 'flattened');
+    const flatRes = prototrakDialect.compileToRs274!(src, 'flattened');
     expect(flatRes.requestedMode).toBe('flattened');
     expect(flatRes.usedMode).toBe('flattened');
     expect(flatRes.fellBack).toBe(false);
@@ -510,7 +510,7 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
     expect(reparsedKinds).toEqual(['frame', 'frame', 'frame']);
 
     // Lower to RS274
-    const rs274 = prototrakDialect.compileToRs274(src, 'structured');
+    const rs274 = prototrakDialect.compileToRs274!(src, 'structured');
     expect(rs274.fellBack).toBe(false);
     expect(rs274.gcode).toContain('G1');
     expect(rs274.gcode).toContain('G2');

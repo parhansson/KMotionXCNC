@@ -199,8 +199,10 @@ describe('compileCamOperationsToProgram', () => {
     // Lowering for a controller without native cycles expands peck_drill into flat rapid/linear ops
     const lowered = lowerIgmProgram(res.program, {
       subroutines: false,
-      parameters: false,
+      namedSubroutines: false,
+      params: false,
       conditionals: false,
+      mixedAbsIncPerBlock: false,
       cycles: [],
       polar: false,
       transforms: false,

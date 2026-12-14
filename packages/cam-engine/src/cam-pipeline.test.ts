@@ -345,7 +345,6 @@ describe('headless CAM pipeline & operation helpers', () => {
         spindleSpeed: 9000,
       },
       postProcessor: programAwarePost,
-      useProgramPipeline: true,
     });
 
     expect(res.generatedCode).toBe('G21\n(Profile Cut)\nM30');

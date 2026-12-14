@@ -219,7 +219,9 @@ describe('post-sdk walkIgmDocument & IgmPostWalker', () => {
     const walker = new IgmPostWalker({
       onOpen: (ctx) => events.push(`open:${ctx.mode}:${ctx.totalSegments}`),
       onPassStart: (e) => events.push(`passStart:${e.passIndex}`),
-      onLayerStart: (e) => events.push(`layerStart:${e.layer.id}`),
+      onLayerStart: (e) => {
+        events.push(`layerStart:${e.layer.id}`);
+      },
       onToolChange: (e) =>
         events.push(`tool:${e.toolNumber}:${e.tool?.name ?? 'unknown'}:${e.sourceLine}`),
       onRapid: (e) => events.push(`rapid:${e.to.x},${e.to.y},${e.to.z}:L${e.sourceLine}`),

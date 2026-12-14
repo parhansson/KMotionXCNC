@@ -61,7 +61,7 @@ describe('headless NC pipeline & dialect converter in plugin-sdk', () => {
             main: [],
             subroutines: [],
           }),
-          emitFromProgram: () => ({ code: 'G21\nM2', warnings: [] }),
+          emitFromProgram: () => ({ code: 'G21\nM2', lineMap: {}, warnings: [] }),
         },
       ],
     });
@@ -93,7 +93,7 @@ describe('headless NC pipeline & dialect converter in plugin-sdk', () => {
             main: [],
             subroutines: [],
           }),
-          emitFromProgram: () => ({ code: '0 BEGIN PGM TEST MM\n1 END PGM TEST MM', warnings: [] }),
+          emitFromProgram: () => ({ code: '0 BEGIN PGM TEST MM\n1 END PGM TEST MM', lineMap: {}, warnings: [] }),
         },
       ],
     });

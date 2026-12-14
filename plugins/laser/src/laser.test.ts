@@ -261,9 +261,10 @@ describe('Laser materials & postprocessor', () => {
     expect(laserPostProcessor.processType).toBe('laser');
 
     const doc: IgmDocument = {
-      version: '1.0',
+      version: 1,
       units: 'mm',
-      bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 40, y: 20, z: 0 } },
+      executable: false,
+      bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 40, y: 20, z: 0 }, empty: false },
       layers: [
         {
           id: 'curve',

@@ -963,10 +963,13 @@ describe('HeidenhainPostProcessor', () => {
     const evalRes = evaluateHeidenhainToIgm(parseHeidenhainToAst(src));
     const extracted = extractCamFromIgm(evalRes.document);
     const filletSegs = extracted.document.layers[0]!.segments.filter(
-      (s) => s.cornerFeature?.kind === 'fillet',
+      (s) => (s.type === 'line' || s.type === 'arc') && s.cornerFeature?.kind === 'fillet',
     );
     expect(filletSegs).toHaveLength(2);
-    expect(filletSegs[0]!.cornerFeature).toMatchObject({ kind: 'fillet', radius: 2.6 });
+    const firstFillet = filletSegs[0]!;
+    expect(
+      (firstFillet.type === 'line' || firstFillet.type === 'arc') && firstFillet.cornerFeature,
+    ).toMatchObject({ kind: 'fillet', radius: 2.6 });
 
     const compiled = compileCamOperations(
       extracted.document,

@@ -299,7 +299,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 11 LBL 0
 12 END PGM STRUCT_OK MM
 `;
-    const res = heidenhainDialect.compileToRs274(structuredSrc, 'structured');
+    const res = heidenhainDialect.compileToRs274!(structuredSrc, 'structured');
     expect(res.usedMode).toBe('structured');
     expect(res.fellBack).toBe(false);
     expect(res.gcode).toContain('G21');
@@ -323,7 +323,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 5 FN 12: IF +Q1 LT +30 GOTO LBL 1
 6 END PGM FALLBACK_GOTO MM
 `;
-    const fbGoto = heidenhainDialect.compileToRs274(gotoSrc, 'structured');
+    const fbGoto = heidenhainDialect.compileToRs274!(gotoSrc, 'structured');
     expect(fbGoto.requestedMode).toBe('structured');
     expect(fbGoto.usedMode).toBe('flattened');
     expect(fbGoto.fellBack).toBe(true);
@@ -342,7 +342,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 3 CYCL CALL
 4 END PGM FALLBACK_POCKET MM
 `;
-    const fbPocket = heidenhainDialect.compileToRs274(pocketSrc, 'structured');
+    const fbPocket = heidenhainDialect.compileToRs274!(pocketSrc, 'structured');
     expect(fbPocket.usedMode).toBe('structured');
     expect(fbPocket.fellBack).toBe(false);
     expect(fbPocket.warnings.some((w) => w.includes('rect_pocket'))).toBe(true);
@@ -365,7 +365,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 `;
     const ast = parseHeidenhainToAst(src);
     const directEval = evaluateHeidenhainToIgm(ast);
-    const transpiled = heidenhainDialect.compileToRs274(src, 'structured');
+    const transpiled = heidenhainDialect.compileToRs274!(src, 'structured');
 
     expect(transpiled.usedMode).toBe('structured');
     expect(transpiled.fellBack).toBe(false);
@@ -400,7 +400,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
 `;
     const ast = parseHeidenhainToAst(src);
     const evalRes = evaluateHeidenhainToIgm(ast);
-    const transpiled = heidenhainDialect.compileToRs274(src, 'structured');
+    const transpiled = heidenhainDialect.compileToRs274!(src, 'structured');
     expect(transpiled.usedMode).toBe('structured');
     expect(transpiled.gcode).toContain('M98 P5 L4');
 
@@ -473,7 +473,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     const src = srcLines.join('\n');
 
     // 1. Structured mode
-    const structured = heidenhainDialect.compileToRs274(src, 'structured');
+    const structured = heidenhainDialect.compileToRs274!(src, 'structured');
     expect(structured.usedMode).toBe('structured');
     const sLines = structured.gcode.trimEnd().split('\n');
     const findLine = (lines: string[], needle: string): number => {
@@ -495,7 +495,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     expect(structured.lineMap[findLine(sLines, 'M99')]).toBe(10);
 
     // 2. Flattened mode
-    const flattened = heidenhainDialect.compileToRs274(src, 'flattened');
+    const flattened = heidenhainDialect.compileToRs274!(src, 'flattened');
     expect(flattened.usedMode).toBe('flattened');
     const fLines = flattened.gcode.trimEnd().split('\n');
 
@@ -585,7 +585,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     // Exactly 2 arcs: the R2.6 RND fillet + the trimmed R4 polar arc
     expect(arcs).toHaveLength(2);
     const [filletArc, polarArc] = arcs;
-    if (filletArc!.type === 'arc' && polarArc!.type === 'arc') {
+    if (filletArc && polarArc && filletArc.type === 'arc' && polarArc.type === 'arc') {
       const rFillet = Math.hypot(filletArc.start.x - filletArc.center.x, filletArc.start.y - filletArc.center.y);
       expect(rFillet).toBeCloseTo(2.6, 3);
       // Fillet end connects seamlessly to trimmed polar arc start
@@ -616,7 +616,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
       'END PGM STATIC_CP MM',
     ].join('\n');
 
-    const compiled = heidenhainDialect.compileToRs274(src, 'structured');
+    const compiled = heidenhainDialect.compileToRs274!(src, 'structured');
     expect(compiled.gcode).toContain('G3 X32 Y-52 I6 J0 F100');
     expect(compiled.gcode).not.toContain('#4901');
     expect(compiled.gcode).not.toContain('COS[');

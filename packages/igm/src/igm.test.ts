@@ -309,7 +309,7 @@ describe('@kmxcnc/igm validateIgmProgram', () => {
       {
         type: 'sub_call',
         target: 99,
-        repeat: 1,
+        repeat: numExpr(1),
         sourceRef: { kind: 'heidenhain', line: 20 },
       },
       {

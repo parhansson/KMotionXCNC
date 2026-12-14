@@ -54,7 +54,7 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(parsed.document.layers.length).toBeGreaterThan(0);
     expect(parsed.stockBounds?.max.x).toBe(50);
 
-    const compiled = heidenhainDialect.compileToRs274(src, 'structured');
+    const compiled = heidenhainDialect.compileToRs274!(src, 'structured');
     expect(compiled.usedMode).toBe('structured');
     expect(compiled.gcode).toContain('T1 M6');
     expect(compiled.gcode).toContain('G1 X40 Y0');
@@ -400,7 +400,7 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(reparsedAst.warnings).toHaveLength(0);
 
     // Compiling transforms to RS274 triggers automatic flattening with warning
-    const rs = heidenhainDialect.compileToRs274(src, 'structured');
+    const rs = heidenhainDialect.compileToRs274!(src, 'structured');
     expect(rs.usedMode).toBe('flattened');
     expect(rs.fellBack).toBe(true);
     expect(rs.warnings.some((w) => /transform/i.test(w))).toBe(true);
@@ -815,7 +815,7 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     expect(emittedHh.code).toContain('L Z+50 R0 FMAX M30');
 
     // Compiling to RS274: G42 emitted only once, M3 not spammed on arc, M30 stays after G0 Z50
-    const compiled = heidenhainDialect.compileToRs274(src, 'structured');
+    const compiled = heidenhainDialect.compileToRs274!(src, 'structured');
     expect(compiled.usedMode).toBe('structured');
     const g42Matches = compiled.gcode.match(/\bG42\b/g) ?? [];
     expect(g42Matches).toHaveLength(1);
@@ -854,7 +854,7 @@ describe('@kmxcnc/plugin-heidenhain', () => {
       expect(slotOp.cycle.feed).toEqual({ type: 'number', value: 600 });
     }
 
-    const compiled = heidenhainDialect.compileToRs274(src, 'structured');
+    const compiled = heidenhainDialect.compileToRs274!(src, 'structured');
     expect(compiled.gcode).toContain('G1 Z-2 F120');
     expect(compiled.gcode).toContain('G3 X90 Y132 I0 J2');
     expect(compiled.gcode).toContain('G3 X55 Y128 I0 J-2');
