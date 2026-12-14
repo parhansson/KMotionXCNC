@@ -68,9 +68,10 @@ function txComp(comp: RadiusCompMode | undefined, tx: Transform2D): RadiusCompMo
 
 function makeSourceRef(line: number, callStack?: number[]): SourceRef {
   return {
-    kind: 'dialect',
-    dialect: 'prototrak',
+    source: 'prototrak',
+    key: String(line),
     line,
+    label: `ProtoTRAK Line ${line}`,
     ...(callStack && callStack.length > 0 ? { callStack } : {}),
   };
 }

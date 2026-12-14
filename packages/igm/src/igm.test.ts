@@ -252,7 +252,7 @@ describe('@kmxcnc/igm stock and tools', () => {
       feedRate: 800,
       toolNumber: 1,
       layer: 'contour',
-      sourceRef: { kind: 'heidenhain', line: 5 },
+      sourceRef: { source: 'heidenhain', key: '5', line: 5 },
     };
     const arcSeg: ArcSegment = {
       type: 'arc',
@@ -264,7 +264,7 @@ describe('@kmxcnc/igm stock and tools', () => {
       plane: 'XY',
       toolNumber: 2,
       layer: 'contour',
-      sourceRef: { kind: 'heidenhain', line: 6 },
+      sourceRef: { source: 'heidenhain', key: '6', line: 6 },
     };
 
     const doc: IgmDocument = {
@@ -295,7 +295,7 @@ describe('@kmxcnc/igm validateIgmProgram', () => {
         type: 'rapid',
         axes: { x: { value: numExpr(55) }, y: { value: numExpr(-23) } },
         comp: 'right',
-        sourceRef: { kind: 'heidenhain', line: 10 },
+        sourceRef: { source: 'heidenhain', key: '10', line: 10 },
       },
       {
         type: 'arc',
@@ -304,18 +304,18 @@ describe('@kmxcnc/igm validateIgmProgram', () => {
         center: { x: numExpr(59), y: numExpr(-23) },
         clockwise: false,
         plane: 'XY',
-        sourceRef: { kind: 'heidenhain', line: 17 },
+        sourceRef: { source: 'heidenhain', key: '17', line: 17 },
       },
       {
         type: 'sub_call',
         target: 99,
         repeat: numExpr(1),
-        sourceRef: { kind: 'heidenhain', line: 20 },
+        sourceRef: { source: 'heidenhain', key: '20', line: 20 },
       },
       {
         type: 'linear',
         axes: { x: { value: numExpr(Number.NaN) } },
-        sourceRef: { kind: 'heidenhain', line: 22 },
+        sourceRef: { source: 'heidenhain', key: '22', line: 22 },
       },
     );
 

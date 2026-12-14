@@ -486,7 +486,7 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
         start: { x: a.x, y: a.y, z: 0 },
         end: { x: b.x, y: b.y, z: 0 },
         layer: layer.id,
-        sourceRef: { kind: 'svg', elementId: sourceId },
+        sourceRef: { source: 'pdf', key: sourceId, label: `PDF #${sourceId}` },
       };
       layer.segments.push(seg);
     }

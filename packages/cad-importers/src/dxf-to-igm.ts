@@ -129,7 +129,7 @@ function bulgeToArcSegment(
       start: p1,
       end: p2,
       layer,
-      sourceRef: { kind: 'dxf', handle },
+      sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
     };
   }
 
@@ -157,7 +157,7 @@ function bulgeToArcSegment(
     clockwise: bulge < 0,
     plane: 'XY',
     layer,
-    sourceRef: { kind: 'dxf', handle },
+    sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
   };
 }
 
@@ -408,7 +408,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
         start: p0,
         end: p1,
         layer: layer.id,
-        sourceRef: { kind: 'dxf', handle },
+        sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
       });
     }
   };
@@ -513,7 +513,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
               start: p,
               end: { ...p },
               layer: layer.id,
-              sourceRef: { kind: 'dxf', handle },
+              sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
             });
           }
           break;
@@ -530,7 +530,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
               start: pt(v0),
               end: pt(v1),
               layer: layer.id,
-              sourceRef: { kind: 'dxf', handle },
+              sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
             });
           }
           break;
@@ -575,7 +575,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
                     start: p0,
                     end: p1,
                     layer: layer.id,
-                    sourceRef: { kind: 'dxf', handle },
+                    sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
                   });
                 }
               }
@@ -586,7 +586,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
                 start: p0,
                 end: p1,
                 layer: layer.id,
-                sourceRef: { kind: 'dxf', handle },
+                sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
               });
             }
           }
@@ -615,7 +615,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
                 start: p0,
                 end: p1,
                 layer: layer.id,
-                sourceRef: { kind: 'dxf', handle },
+                sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
               });
             }
           }
@@ -639,7 +639,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
                   clockwise: flipped,
                   plane: 'XY',
                   layer: layer.id,
-                  sourceRef: { kind: 'dxf', handle },
+                  sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
                 });
               }
             } else {
@@ -682,7 +682,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
                 clockwise: flipped, // DXF arcs are CCW in local space; reflection flips to CW
                 plane: 'XY',
                 layer: layer.id,
-                sourceRef: { kind: 'dxf', handle },
+                sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
               });
             } else {
               const sampled = sampleArcPoints(
@@ -720,7 +720,7 @@ export function parseDxfToIgm(dxfText: string, options: DxfParseOptions = {}): I
               controlPoints: transformedCtrl,
               ...(knots ? { knots } : {}),
               layer: layer.id,
-              sourceRef: { kind: 'dxf', handle },
+              sourceRef: { source: 'dxf', key: handle, label: `DXF ${handle}` },
             };
             layer.segments.push(seg);
           } else {

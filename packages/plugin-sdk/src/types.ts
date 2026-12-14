@@ -134,6 +134,15 @@ export interface PluginDialectCompileResult {
   diagnostics?: IgmDiagnostic[];
 }
 
+export interface PluginDialectStockSupport {
+  /** Supported stock shapes for native stock headers (e.g. `['box']` or `['box', 'cylinder']`). */
+  shapes: readonly ('box' | 'cylinder')[];
+  /** Short UI label for the dialect's stock target (e.g. `'BLK FORM'`, `'G-Code'`). */
+  label: string;
+  /** Optional tooltip description for applying stock to this dialect. */
+  description?: string;
+}
+
 /**
  * Pluggable CNC program dialect (e.g. Heidenhain Klartext, Siemens Sinumerik, Fanuc Macro B).
  * Non-native dialects are parsed to IGM for 3D preview/preflight and compiled to KMotionX RS274
@@ -152,6 +161,8 @@ export interface PluginDialect {
   modes?: readonly PluginDialectMode[];
   /** Default compilation mode ID (e.g. 'structured'). */
   defaultMode?: string;
+  /** Optional declarative stock-header support & UI labels for this dialect. */
+  stockSupport?: PluginDialectStockSupport;
   parseToIgm: (source: string) => PluginDialectParseResult;
   /** Optional direct RS274 shadow compiler; core uses `compileBetweenDialects` via `parseToProgram` + `emitFromProgram` when omitted. */
   compileToRs274?: (source: string, mode?: string) => PluginDialectCompileResult;

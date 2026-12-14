@@ -142,7 +142,7 @@ describe('Laser materials & postprocessor', () => {
               start: { x: 0, y: 0, z: 0 },
               end: { x: 5, y: 0, z: 0 },
               layer: 'cut',
-              sourceRef: { kind: 'gcode', line: 10 },
+              sourceRef: { source: 'gcode', key: '10', line: 10 },
             },
             {
               type: 'line',
@@ -150,7 +150,7 @@ describe('Laser materials & postprocessor', () => {
               start: { x: 5, y: 0, z: 0 },
               end: { x: 15, y: 0, z: 0 },
               layer: 'cut',
-              sourceRef: { kind: 'gcode', line: 12 },
+              sourceRef: { source: 'gcode', key: '12', line: 12 },
             },
             {
               type: 'arc',
@@ -161,7 +161,7 @@ describe('Laser materials & postprocessor', () => {
               clockwise: false,
               plane: 'XY',
               layer: 'cut',
-              sourceRef: { kind: 'gcode', line: 15 },
+              sourceRef: { source: 'gcode', key: '15', line: 15 },
             },
           ],
         },

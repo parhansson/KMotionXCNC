@@ -395,9 +395,14 @@ export const GeneratorsView: React.FC<GeneratorsViewProps> = ({
                 className="btn-workshop flex-1 !bg-emerald-600 !text-white !border-transparent hover:!bg-emerald-500"
               >
                 <Send className="h-3.5 w-3.5" />
-                {selectedPost?.dialect === 'heidenhain'
-                  ? `Convert to Klartext (${selectedPost.fileExtension}) & Load`
-                  : `Convert to G-Code (${selectedPost?.fileExtension ?? '.ngc'}) & Load`}
+                {(() => {
+                  const dialectId =
+                    selectedPost?.dialect && selectedPost.dialect !== 'rs274'
+                      ? selectedPost.dialect
+                      : 'gcode';
+                  const dialectName = pluginRegistry.getDialect(dialectId)?.name ?? 'NC';
+                  return `Convert to ${dialectName} (${selectedPost?.fileExtension ?? '.ngc'}) & Load`;
+                })()}
               </button>
               <button
                 type="button"

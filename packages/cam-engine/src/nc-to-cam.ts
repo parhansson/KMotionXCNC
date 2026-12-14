@@ -320,7 +320,7 @@ export function extractCamFromIgm(
       }
       if (op.type !== 'cycle') continue;
 
-      if (op.sourceRef && 'line' in op.sourceRef) {
+      if (op.sourceRef?.line !== undefined) {
         cycleSourceLines.add(op.sourceRef.line);
       }
 
@@ -395,8 +395,7 @@ export function extractCamFromIgm(
       (seg) =>
         !(
           cycleSourceLines.size > 0 &&
-          seg.sourceRef &&
-          'line' in seg.sourceRef &&
+          seg.sourceRef?.line !== undefined &&
           cycleSourceLines.has(seg.sourceRef.line)
         ),
     );

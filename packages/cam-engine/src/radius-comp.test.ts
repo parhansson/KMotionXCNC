@@ -138,7 +138,7 @@ describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
     // Build lookup of original programmed cut line tangents by source line
     const origByLine = new Map<number, { dx: number; dy: number }>();
     for (const seg of rawDoc.layers[0]!.segments) {
-      if (seg.type === 'line' && seg.sourceRef?.kind === 'gcode') {
+      if (seg.type === 'line' && seg.sourceRef?.source === 'gcode' && seg.sourceRef.line !== undefined) {
         const dx = seg.end.x - seg.start.x;
         const dy = seg.end.y - seg.start.y;
         const len = Math.hypot(dx, dy);
@@ -152,7 +152,7 @@ describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
     const outSegs = res.document.layers[0]!.segments;
     let invertedCount = 0;
     for (const seg of outSegs) {
-      if (seg.type !== 'line' || seg.comp !== 'right' || seg.sourceRef?.kind !== 'gcode') continue;
+      if (seg.type !== 'line' || seg.comp !== 'right' || seg.sourceRef?.source !== 'gcode' || seg.sourceRef.line === undefined) continue;
       const origT = origByLine.get(seg.sourceRef.line);
       if (!origT) continue;
       const dx = seg.end.x - seg.start.x;
@@ -170,17 +170,18 @@ describe('2D Cutter Radius Compensation (G41/G42/G40)', () => {
     const lines84to101Segs = outSegs.filter(
       (s) =>
         s.kind === 'cut' &&
-        s.sourceRef?.kind === 'gcode' &&
+        s.sourceRef?.source === 'gcode' &&
+        s.sourceRef.line !== undefined &&
         s.sourceRef.line >= 84 &&
         s.sourceRef.line <= 101,
     );
     expect(lines84to101Segs.length).toBeGreaterThan(0);
     // Specifically line 98 and line 99 (long straight walls after the rounded tip) must be preserved
     expect(
-      lines84to101Segs.some((s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 98),
+      lines84to101Segs.some((s) => s.sourceRef?.source === 'gcode' && s.sourceRef.line === 98),
     ).toBe(true);
     expect(
-      lines84to101Segs.some((s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 99),
+      lines84to101Segs.some((s) => s.sourceRef?.source === 'gcode' && s.sourceRef.line === 99),
     ).toBe(true);
   });
 

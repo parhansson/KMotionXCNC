@@ -108,6 +108,12 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
   let ccY: IgmExpr | undefined;
   let blk1: { x: number; y: number; z: number } | null = null;
   let blk2: { x: number; y: number; z: number } | null = null;
+  let blkCylinder: {
+    axis: 'X' | 'Y' | 'Z';
+    radius: number;
+    length: number;
+    dist: number;
+  } | null = null;
   const staticQ: Record<string, number> = {};
 
   interface PendingCorner {
@@ -712,14 +718,24 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         pushOp({
           type: 'cycle',
           cycle: buildBoltCircleSpec(activeCycle),
-          sourceRef: { kind: 'heidenhain', line: activeCycle.line },
+          sourceRef: {
+            source: 'heidenhain',
+            key: String(activeCycle.line),
+            line: activeCycle.line,
+            label: `Klartext Line ${activeCycle.line}`,
+          },
         });
       } else if (activeCycle.cycleNumber === 221) {
         pendingAutoPatternCycle = false;
         pushOp({
           type: 'cycle',
           cycle: buildHoleGridSpec(activeCycle),
-          sourceRef: { kind: 'heidenhain', line: activeCycle.line },
+          sourceRef: {
+            source: 'heidenhain',
+            key: String(activeCycle.line),
+            line: activeCycle.line,
+            label: `Klartext Line ${activeCycle.line}`,
+          },
         });
       }
     }
@@ -727,7 +743,12 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
 
   for (let stmtIdx = 0; stmtIdx < ast.statements.length; stmtIdx++) {
     const stmt = ast.statements[stmtIdx]!;
-    const sourceRef: SourceRef = { kind: 'heidenhain', line: stmt.line };
+    const sourceRef: SourceRef = {
+      source: 'heidenhain',
+      key: String(stmt.line),
+      line: stmt.line,
+      label: `Klartext Line ${stmt.line}`,
+    };
 
     if (pendingAutoPatternCycle && stmt.type !== 'cycl_call') {
       flushPendingPatternCycle();
@@ -746,6 +767,16 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
         };
         if (stmt.point === 1) blk1 = pt;
         else blk2 = pt;
+        break;
+      }
+
+      case 'blk_form_cylinder': {
+        blkCylinder = {
+          axis: stmt.axis,
+          radius: Math.abs(evalStatic(stmt.radius)),
+          length: Math.abs(evalStatic(stmt.length)),
+          dist: evalStatic(stmt.dist),
+        };
         break;
       }
 
@@ -1701,19 +1732,35 @@ export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
   flushPendingPatternCycle();
 
   let stock: IgmStock | undefined;
-  if (blk1 && blk2) {
-    const unitScale = ast.units === 'in' ? 25.4 : 1;
+  const stockUnitScale = ast.units === 'in' ? 25.4 : 1;
+  if (blkCylinder && blkCylinder.radius > 0 && blkCylinder.length > 0) {
+    const r = blkCylinder.radius * stockUnitScale;
+    const h = blkCylinder.length * stockUnitScale;
+    const top = blkCylinder.dist * stockUnitScale;
+    const centerOffset = top - h / 2;
+    stock = {
+      type: 'cylinder',
+      axis: blkCylinder.axis,
+      radius: r,
+      height: h,
+      center: {
+        x: blkCylinder.axis === 'X' ? centerOffset : 0,
+        y: blkCylinder.axis === 'Y' ? centerOffset : 0,
+        z: blkCylinder.axis === 'Z' ? centerOffset : 0,
+      },
+    };
+  } else if (blk1 && blk2) {
     stock = {
       type: 'box',
       min: {
-        x: Math.min(blk1.x, blk2.x) * unitScale,
-        y: Math.min(blk1.y, blk2.y) * unitScale,
-        z: Math.min(blk1.z, blk2.z) * unitScale,
+        x: Math.min(blk1.x, blk2.x) * stockUnitScale,
+        y: Math.min(blk1.y, blk2.y) * stockUnitScale,
+        z: Math.min(blk1.z, blk2.z) * stockUnitScale,
       },
       max: {
-        x: Math.max(blk1.x, blk2.x) * unitScale,
-        y: Math.max(blk1.y, blk2.y) * unitScale,
-        z: Math.max(blk1.z, blk2.z) * unitScale,
+        x: Math.max(blk1.x, blk2.x) * stockUnitScale,
+        y: Math.max(blk1.y, blk2.y) * stockUnitScale,
+        z: Math.max(blk1.z, blk2.z) * stockUnitScale,
       },
     };
   }

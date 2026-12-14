@@ -21,20 +21,34 @@ function applyBlkFormStock(
   source: string,
   stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>,
 ): string | null {
-  if (stock.type !== 'box') return null;
   const fmt = (n: number) => {
     const r = Math.round(n * 1000) / 1000;
     return r >= 0 ? `+${r}` : String(r);
   };
+  const uFmt = (n: number) => String(Math.round(Math.abs(n) * 1000) / 1000);
   const lines = source.split(/\r?\n/);
-  const blk1 = `1 BLK FORM 0.1 Z X${fmt(stock.min.x)} Y${fmt(stock.min.y)} Z${fmt(stock.min.z)}`;
-  const blk2 = `2 BLK FORM 0.2 X${fmt(stock.max.x)} Y${fmt(stock.max.y)} Z${fmt(stock.max.z)}`;
   const filtered = lines.filter((l) => !/^\s*\d*\s*BLK\s+FORM\b/i.test(l));
   const beginIdx = filtered.findIndex((l) => /\bBEGIN\s+PGM\b/i.test(l));
+  const inserted =
+    stock.type === 'box'
+      ? [
+          `1 BLK FORM 0.1 Z X${fmt(stock.min.x)} Y${fmt(stock.min.y)} Z${fmt(stock.min.z)}`,
+          `2 BLK FORM 0.2 X${fmt(stock.max.x)} Y${fmt(stock.max.y)} Z${fmt(stock.max.z)}`,
+        ]
+      : [
+          `1 BLK FORM CYLINDER ${stock.axis} R${uFmt(stock.radius)} L${uFmt(stock.height)} DIST${fmt(
+            (stock.axis === 'X'
+              ? stock.center.x
+              : stock.axis === 'Y'
+                ? stock.center.y
+                : stock.center.z) +
+              stock.height / 2,
+          )}`,
+        ];
   if (beginIdx >= 0) {
-    filtered.splice(beginIdx + 1, 0, blk1, blk2);
+    filtered.splice(beginIdx + 1, 0, ...inserted);
   } else {
-    filtered.unshift(blk1, blk2);
+    filtered.unshift(...inserted);
   }
   return filtered.join('\n');
 }
@@ -111,6 +125,11 @@ export const heidenhainDialect: PluginDialect = {
     });
   },
   applyStockToSource: applyBlkFormStock,
+  stockSupport: {
+    shapes: ['box', 'cylinder'],
+    label: 'BLK FORM',
+    description: 'Insert/update BLK FORM (Box 0.1/0.2 or TNC 640 CYLINDER) in Klartext program',
+  },
   editorLanguage: (theme) => heidenhainLanguageExtension(theme),
 };
 

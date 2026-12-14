@@ -21,14 +21,57 @@ export interface Vec8 {
   v?: number;
 }
 
-export type SourceRef =
-  | { kind: 'gcode'; line: number; callStack?: number[] }
-  | { kind: 'heidenhain'; line: number; callStack?: number[] }
-  | { kind: 'dialect'; dialect: string; line: number; callStack?: number[] }
-  | { kind: 'svg'; elementId: string }
-  | { kind: 'dxf'; handle: string }
-  | { kind: 'pdf'; page: number; opIndex: number }
-  | { kind: 'cad'; id: string };
+/**
+ * Format-agnostic reference back to the originating source entity (NC line, SVG element,
+ * DXF entity handle, CAD segment, or any future plugin/importer).
+ *
+ * Plugins and importers own their `source`, `key`, and human-readable `label` at creation time
+ * so core packages, 3D viewers, and UI never need to branch on specific formats or dialects.
+ */
+export interface SourceRef {
+  /** Origin format or dialect ID (e.g. `'gcode'`, `'heidenhain'`, `'prototrak'`, `'svg'`, `'dxf'`, `'cad'`). */
+  source: string;
+  /** Stable identity key within `source` used for equality/highlighting (e.g. `'12'`, `'path-1'`, `'A1'`). */
+  key: string;
+  /** Optional human-readable label for hover/status UI (e.g. `'Line 12'`, `'SVG #path-1'`, `'DXF A1'`). */
+  label?: string;
+  /** Optional 1-based source line number for line-oriented NC programs (editor sync, lineMap, callStack). */
+  line?: number;
+  /** Optional subroutine call stack (1-based caller line numbers) for line-oriented NC programs. */
+  callStack?: number[];
+}
+
+/** Convenience builder for line-oriented NC program SourceRefs. */
+export function createLineSourceRef(
+  source: string,
+  line: number,
+  options?: { label?: string; callStack?: number[] },
+): SourceRef {
+  return {
+    source,
+    key: String(line),
+    line,
+    ...(options?.label ? { label: options.label } : {}),
+    ...(options?.callStack && options.callStack.length > 0 ? { callStack: options.callStack } : {}),
+  };
+}
+
+/** Format-agnostic SourceRef equality check (compares `source` and `key`). */
+export function sourceRefEquals(
+  a: SourceRef | null | undefined,
+  b: SourceRef | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.source === b.source && a.key === b.key;
+}
+
+/** Human-readable display label for a SourceRef. */
+export function formatSourceRefLabel(ref: SourceRef): string {
+  if (ref.label) return ref.label;
+  if (ref.line !== undefined) return `${ref.source} Line ${ref.line}`;
+  return `${ref.source} #${ref.key}`;
+}
 
 export interface Vec3 {
   x: number;

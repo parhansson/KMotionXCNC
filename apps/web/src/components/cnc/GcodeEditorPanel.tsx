@@ -238,7 +238,7 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
           <button
             type="button"
             onClick={onOpenDialog}
-            title="Open G-code or Heidenhain (.h) file"
+            title="Open NC program file"
             className="btn-workshop !min-h-6 !px-2 !text-[11px]"
           >
             <FolderOpen className="h-3 w-3" />
@@ -331,7 +331,7 @@ export const GcodeEditorPanel: React.FC<GcodeEditorPanelProps> = ({
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-app)]/85 backdrop-blur-xs">
           <Upload className="h-8 w-8 text-[var(--accent-primary)]" />
           <span className="text-sm font-bold text-[var(--text-primary)]">
-            Drop G-code (.ngc) or Heidenhain (.h) file to load
+            Drop NC program file to load
           </span>
         </div>
       )}

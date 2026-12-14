@@ -115,6 +115,39 @@ describe('@kmxcnc/plugin-heidenhain', () => {
     });
     expect(updated).toContain('1 BLK FORM 0.1 Z X+0 Y+0 Z-15');
     expect(updated).toContain('2 BLK FORM 0.2 X+100 Y+60 Z+0');
+
+    const cylUpdated = heidenhainDialect.applyStockToSource?.(updated!, {
+      type: 'cylinder',
+      center: { x: 0, y: 0, z: -12.5 },
+      radius: 40,
+      height: 25,
+      axis: 'Z',
+    });
+    expect(cylUpdated).toContain('1 BLK FORM CYLINDER Z R40 L25 DIST+0');
+    expect(cylUpdated).not.toContain('BLK FORM 0.1');
+
+    const parsedCyl = heidenhainDialect.parseToIgm(cylUpdated!);
+    expect(parsedCyl.document.stock).toEqual({
+      type: 'cylinder',
+      axis: 'Z',
+      radius: 40,
+      height: 25,
+      center: { x: 0, y: 0, z: -12.5 },
+    });
+
+    const emittedTnc640 = heidenhainPostProcessor.generateFromProgram(
+      heidenhainDialect.parseToProgram!(cylUpdated!),
+      { custom: { controllerFlavour: 'tnc640' } },
+    );
+    expect(emittedTnc640.code).toContain('BLK FORM CYLINDER Z R40 L25 DIST+0');
+
+    const emittedTnc155 = heidenhainPostProcessor.generateFromProgram(
+      heidenhainDialect.parseToProgram!(cylUpdated!),
+      { custom: { controllerFlavour: 'tnc155' } },
+    );
+    expect(emittedTnc155.code).not.toContain('BLK FORM CYLINDER');
+    expect(emittedTnc155.warnings.some((w) => /BLK FORM CYLINDER/i.test(w))).toBe(true);
+
     expect(heidenhainDialect.editorLanguage?.('dark')).toBeDefined();
   });
 

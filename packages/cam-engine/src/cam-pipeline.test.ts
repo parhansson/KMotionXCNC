@@ -435,4 +435,67 @@ describe('headless CAM pipeline & operation helpers', () => {
       finishAllowance: 0.2,
     });
   });
+
+  it('propagates workingIgm.stock to compiledProgram and preserves it as fallback in evaluateCamPreview', () => {
+    const doc = createEmptyDocument(false);
+    doc.stock = {
+      type: 'box',
+      min: { x: 0, y: 0, z: -15 },
+      max: { x: 100, y: 60, z: 0 },
+    };
+    doc.layers.push({
+      id: 'outer',
+      name: 'Outer',
+      visible: true,
+      segments: [
+        {
+          id: 's1',
+          type: 'line',
+          kind: 'geometry',
+          start: { x: 10, y: 10, z: 0 },
+          end: { x: 50, y: 10, z: 0 },
+          layer: 'outer',
+        },
+      ],
+    });
+    const ops: CamOperation[] = [
+      {
+        id: 'op-1',
+        name: 'Cut',
+        enabled: true,
+        kind: 'contour',
+        target: { type: 'layer', layerId: 'outer' },
+        contour: { cutSide: 'on', cutZ: -2 },
+      },
+    ];
+
+    let emittedStock: unknown = null;
+    const res = evaluateCamPipeline({
+      workingIgm: doc,
+      operations: ops,
+      jobDefaults: {
+        clearanceZ: 5,
+        cutZ: -2,
+        passCount: 1,
+        feedRate: 500,
+        plungeFeedRate: 150,
+        spindleSpeed: 9000,
+      },
+      postProcessor: {
+        id: 'mock-post',
+        dialect: 'heidenhain',
+        processType: 'mill',
+        generate: () => '',
+        generateFromProgram: (program) => {
+          emittedStock = program.stock;
+          return { code: '0 BEGIN PGM TEST MM\n1 END PGM TEST MM' };
+        },
+      },
+      parseOutputToIgm: () => createEmptyDocument(true),
+    });
+
+    expect(emittedStock).toEqual(doc.stock);
+    expect(res.compiledProgram.stock).toEqual(doc.stock);
+    expect(res.previewIgm.stock).toEqual(doc.stock);
+  });
 });

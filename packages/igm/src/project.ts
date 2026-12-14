@@ -338,6 +338,48 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function normalizeSourceRef(raw: unknown): IgmSegment['sourceRef'] {
+  if (!isRecord(raw)) return undefined;
+  if (typeof raw.source === 'string' && typeof raw.key === 'string') {
+    return {
+      source: raw.source,
+      key: raw.key,
+      ...(typeof raw.label === 'string' ? { label: raw.label } : {}),
+      ...(typeof raw.line === 'number' ? { line: raw.line } : {}),
+      ...(Array.isArray(raw.callStack) ? { callStack: raw.callStack as number[] } : {}),
+    };
+  }
+  // Backward-compatible upgrade for legacy closed-union SourceRefs in older .igm.json files
+  const kind = typeof raw.kind === 'string' ? raw.kind : undefined;
+  if (!kind) return undefined;
+  if (typeof raw.line === 'number') {
+    const source = kind === 'dialect' && typeof raw.dialect === 'string' ? raw.dialect : kind;
+    return {
+      source,
+      key: String(raw.line),
+      line: raw.line,
+      ...(Array.isArray(raw.callStack) ? { callStack: raw.callStack as number[] } : {}),
+    };
+  }
+  if (typeof raw.elementId === 'string') {
+    return { source: kind, key: raw.elementId, label: `${kind.toUpperCase()} #${raw.elementId}` };
+  }
+  if (typeof raw.handle === 'string') {
+    return { source: kind, key: raw.handle, label: `${kind.toUpperCase()} ${raw.handle}` };
+  }
+  if (typeof raw.page === 'number' && typeof raw.opIndex === 'number') {
+    return {
+      source: kind,
+      key: `${raw.page}:${raw.opIndex}`,
+      label: `${kind.toUpperCase()} p.${raw.page} #${raw.opIndex}`,
+    };
+  }
+  if (typeof raw.id === 'string') {
+    return { source: kind, key: raw.id, label: `${kind.toUpperCase()} #${raw.id}` };
+  }
+  return undefined;
+}
+
 function validateIgmDocument(raw: unknown): IgmDocument {
   if (!isRecord(raw)) {
     throw new Error('Invalid IGM document: expected an object.');
@@ -375,7 +417,11 @@ function validateIgmDocument(raw: unknown): IgmDocument {
             isRecord(g) && typeof g.id === 'string' && typeof g.name === 'string',
         )
       : undefined;
-    const segments = l.segments as IgmSegment[];
+    const segments = (l.segments as IgmSegment[]).map((seg) => {
+      if (!isRecord(seg) || !seg.sourceRef) return seg;
+      const normalized = normalizeSourceRef(seg.sourceRef);
+      return normalized ? { ...seg, sourceRef: normalized } : seg;
+    });
     return {
       id,
       name,

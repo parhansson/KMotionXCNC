@@ -151,7 +151,7 @@ describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
             feed: { type: 'number', value: 400 },
             plungeFeed: { type: 'number', value: 120 },
           },
-          sourceRef: { kind: 'heidenhain', line: 5 },
+          sourceRef: { source: 'heidenhain', key: '5', line: 5 },
         },
         {
           type: 'cycle',
@@ -166,7 +166,7 @@ describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
             retractZ: { type: 'number', value: 5 },
             feed: { type: 'number', value: 350 },
           },
-          sourceRef: { kind: 'heidenhain', line: 6 },
+          sourceRef: { source: 'heidenhain', key: '6', line: 6 },
         },
         { type: 'tool_change', tool: 2 },
         {
@@ -183,7 +183,7 @@ describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
             x: { value: { type: 'number', value: 10 } },
             y: { value: { type: 'number', value: 10 } },
           },
-          sourceRef: { kind: 'heidenhain', line: 8 },
+          sourceRef: { source: 'heidenhain', key: '8', line: 8 },
         },
         {
           type: 'cycle',
@@ -199,7 +199,7 @@ describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
             x: { value: { type: 'number', value: 10 } },
             y: { value: { type: 'number', value: 40 } },
           },
-          sourceRef: { kind: 'heidenhain', line: 9 },
+          sourceRef: { source: 'heidenhain', key: '9', line: 9 },
         },
       ],
       subroutines: [],

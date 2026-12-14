@@ -62,7 +62,7 @@ describe('@kmxcnc/cam-engine IgmProgram (structured IR, evaluator, lowering, RS2
     expect(evalRes.document.bounds.min.z).toBeCloseTo(-15, 3);
     // Subroutine segments carry callStack back to the M98 line
     const subSegs = segs.filter(
-      (s) => s.sourceRef?.kind === 'gcode' && (s.sourceRef.callStack?.length ?? 0) > 0,
+      (s) => s.sourceRef?.source === 'gcode' && (s.sourceRef.callStack?.length ?? 0) > 0,
     );
     expect(subSegs).toHaveLength(3);
 

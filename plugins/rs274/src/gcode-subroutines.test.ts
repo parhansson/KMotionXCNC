@@ -24,7 +24,7 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
       expect(segs).toHaveLength(5);
 
       expect(segs[0]?.kind).toBe('rapid');
-      expect(segs[0]?.sourceRef).toEqual({ kind: 'gcode', line: 2 });
+      expect(segs[0]?.sourceRef).toMatchObject({ source: 'gcode', key: '2', line: 2 });
 
       expect(segs[1]?.end.x).toBeCloseTo(10, 6);
       expect(segs[2]?.end.x).toBeCloseTo(20, 6);
@@ -32,13 +32,13 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
       // Every segment inside O100 carries callStack: [3]
       for (const s of [segs[1], segs[2], segs[3]]) {
         expect(s?.kind).toBe('cut');
-        expect(s?.sourceRef).toEqual({ kind: 'gcode', line: 8, callStack: [3] });
+        expect(s?.sourceRef).toMatchObject({ source: 'gcode', key: '8', line: 8, callStack: [3] });
       }
 
       // Final rapid after M98 returns, before M30
       expect(segs[4]?.kind).toBe('rapid');
       expect(segs[4]?.end.z).toBeCloseTo(10, 6);
-      expect(segs[4]?.sourceRef).toEqual({ kind: 'gcode', line: 4 });
+      expect(segs[4]?.sourceRef).toMatchObject({ source: 'gcode', key: '4', line: 4 });
     });
 
     it('defaults L to 1 and skips subroutine call when L=0', () => {
@@ -56,7 +56,7 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
       const segs = doc.layers[0]?.segments ?? [];
       expect(segs).toHaveLength(1);
       expect(segs[0]?.end.x).toBeCloseTo(5, 6);
-      expect(segs[0]?.sourceRef).toEqual({ kind: 'gcode', line: 6, callStack: [2] });
+      expect(segs[0]?.sourceRef).toMatchObject({ source: 'gcode', key: '6', line: 6, callStack: [2] });
     });
 
     it('tracks nested callStack across multi-level M98 calls', () => {
@@ -78,7 +78,7 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
       expect(segs).toHaveLength(6);
       expect(segs[5]?.end.x).toBeCloseTo(6, 6);
       for (const seg of segs) {
-        expect(seg.sourceRef).toEqual({ kind: 'gcode', line: 8, callStack: [2, 5] });
+        expect(seg.sourceRef).toMatchObject({ source: 'gcode', key: '8', line: 8, callStack: [2, 5] });
       }
     });
 
@@ -199,7 +199,7 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
       expect(segs[0]?.end).toEqual({ x: 0, y: 0, z: 20 });
 
       // Hole 1 (line 3, G98): rapid XY (10,10,20) -> rapid Z=2 -> cut Z=-5 -> rapid Z=20
-      const hole1 = segs.filter((s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 3);
+      const hole1 = segs.filter((s) => s.sourceRef?.source === 'gcode' && s.sourceRef.line === 3);
       expect(hole1).toHaveLength(4);
       expect(hole1[0]?.kind).toBe('rapid');
       expect(hole1[0]?.end).toEqual({ x: 10, y: 10, z: 20 });
@@ -212,19 +212,19 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
       expect(hole1[3]?.end).toEqual({ x: 10, y: 10, z: 20 });
 
       // Hole 2 (line 4, modal G81 + G98): rapid XY (20,10,20) -> rapid Z=2 -> cut Z=-5 -> rapid Z=20
-      const hole2 = segs.filter((s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 4);
+      const hole2 = segs.filter((s) => s.sourceRef?.source === 'gcode' && s.sourceRef.line === 4);
       expect(hole2).toHaveLength(4);
       expect(hole2[3]?.end.z).toBeCloseTo(20, 6);
 
       // Hole 3 (line 5, G99): rapid XY (30,10,20) -> rapid Z=2 -> cut Z=-5 -> rapid Z=2 (R plane!)
-      const hole3 = segs.filter((s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 5);
+      const hole3 = segs.filter((s) => s.sourceRef?.source === 'gcode' && s.sourceRef.line === 5);
       expect(hole3).toHaveLength(4);
       expect(hole3[3]?.kind).toBe('rapid');
       expect(hole3[3]?.end.z).toBeCloseTo(2, 6);
 
       // Line 7 after G80: regular rapid move
       const afterCancel = segs.filter(
-        (s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 7,
+        (s) => s.sourceRef?.source === 'gcode' && s.sourceRef.line === 7,
       );
       expect(afterCancel).toHaveLength(1);
       expect(afterCancel[0]?.kind).toBe('rapid');
@@ -241,7 +241,7 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
 
       const doc = parseGcodeToIgm(gcode);
       const holeSegs = (doc.layers[0]?.segments ?? []).filter(
-        (s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 3,
+        (s) => s.sourceRef?.source === 'gcode' && s.sourceRef.line === 3,
       );
 
       // From R=2 to Z=-10 with Q=4 => 3 pecks: Z=-2, Z=-6, Z=-10
@@ -271,7 +271,7 @@ describe('@kmxcnc/cam-engine RS274 subroutines, parameters, and canned cycles', 
 
       const doc = parseGcodeToIgm(gcode);
       const cycleSegs = (doc.layers[0]?.segments ?? []).filter(
-        (s) => s.sourceRef?.kind === 'gcode' && s.sourceRef.line === 3,
+        (s) => s.sourceRef?.source === 'gcode' && s.sourceRef.line === 3,
       );
 
       // 2 holes at X=10 and X=20; R = 10 + (-8) = 2; Z = 2 + (-9) = -7; 3 pecks per hole => 6 cuts

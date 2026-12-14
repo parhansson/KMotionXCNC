@@ -413,18 +413,10 @@ export class PostWriter {
 
 /**
  * Extracts a 1-based source line number from a segment's `sourceRef` when the source
- * is line-oriented (`gcode` or `heidenhain`).
+ * is line-oriented.
  */
 export function getSourceLine(sourceRef?: SourceRef): number | undefined {
-  if (!sourceRef) return undefined;
-  if (
-    sourceRef.kind === 'gcode' ||
-    sourceRef.kind === 'heidenhain' ||
-    sourceRef.kind === 'dialect'
-  ) {
-    return sourceRef.line;
-  }
-  return undefined;
+  return sourceRef?.line;
 }
 
 /**

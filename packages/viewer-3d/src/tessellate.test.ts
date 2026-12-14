@@ -34,7 +34,7 @@ describe('tessellateIgm', () => {
         start: { x: 0, y: 0, z: 10 },
         end: { x: 20, y: 10, z: 10 },
         layer: 'default',
-        sourceRef: { kind: 'gcode', line: 1 },
+        sourceRef: { source: 'gcode', key: '1', line: 1 },
       },
       {
         type: 'line',
@@ -42,7 +42,7 @@ describe('tessellateIgm', () => {
         start: { x: 20, y: 10, z: 10 },
         end: { x: 20, y: 10, z: -2 },
         layer: 'default',
-        sourceRef: { kind: 'gcode', line: 2 },
+        sourceRef: { source: 'gcode', key: '2', line: 2 },
       },
       {
         type: 'line',
@@ -50,7 +50,7 @@ describe('tessellateIgm', () => {
         start: { x: 20, y: 10, z: -2 },
         end: { x: 50, y: 30, z: -2 },
         layer: 'default',
-        sourceRef: { kind: 'gcode', line: 3 },
+        sourceRef: { source: 'gcode', key: '3', line: 3 },
       },
     ]);
 
@@ -64,7 +64,7 @@ describe('tessellateIgm', () => {
     expect(rapidLayer).toBeDefined();
     expect(rapidLayer!.segmentCount).toBe(1);
     expect(Array.from(rapidLayer!.positions)).toEqual([0, 0, 10, 20, 10, 10]);
-    expect(rapidLayer!.sourceRefs).toEqual([{ kind: 'gcode', line: 1 }]);
+    expect(rapidLayer!.sourceRefs).toEqual([{ source: 'gcode', key: '1', line: 1 }]);
 
     expect(cutLayer).toBeDefined();
     expect(cutLayer!.segmentCount).toBe(2);
@@ -73,8 +73,8 @@ describe('tessellateIgm', () => {
       20, 10, -2, 50, 30, -2,
     ]);
     expect(cutLayer!.sourceRefs).toEqual([
-      { kind: 'gcode', line: 2 },
-      { kind: 'gcode', line: 3 },
+      { source: 'gcode', key: '2', line: 2 },
+      { source: 'gcode', key: '3', line: 3 },
     ]);
 
     expect(scene.bounds.min).toEqual({ x: 0, y: 0, z: -2 });
@@ -90,7 +90,7 @@ describe('tessellateIgm', () => {
           start: { x: 0, y: 0, z: 0 },
           end: { x: 10, y: 0, z: 0 },
           layer: 'default',
-          sourceRef: { kind: 'svg', elementId: 'path-1' },
+          sourceRef: { source: 'svg', key: 'path-1' },
         },
       ],
       false,
@@ -117,7 +117,7 @@ describe('tessellateIgm', () => {
         clockwise: false,
         plane: 'XY',
         layer: 'default',
-        sourceRef: { kind: 'gcode', line: 42 },
+        sourceRef: { source: 'gcode', key: '42', line: 42 },
       },
     ]);
 
@@ -128,7 +128,7 @@ describe('tessellateIgm', () => {
 
     // Every sub-segment maps back to line 42
     for (const ref of layer.sourceRefs) {
-      expect(ref).toEqual({ kind: 'gcode', line: 42 });
+      expect(ref).toEqual({ source: 'gcode', key: '42', line: 42 });
     }
 
     const pos = layer.positions;
@@ -174,7 +174,7 @@ describe('tessellateIgm', () => {
         clockwise: true,
         plane: 'XY',
         layer: 'default',
-        sourceRef: { kind: 'gcode', line: 10 },
+        sourceRef: { source: 'gcode', key: '10', line: 10 },
       },
     ]);
 
@@ -250,7 +250,7 @@ describe('tessellateIgm', () => {
         start: { x: 0, y: 0, z: 0, a: 0 },
         end: { x: 10, y: 0, z: 0, a: 180 },
         layer: 'default',
-        sourceRef: { kind: 'gcode', line: 7 },
+        sourceRef: { source: 'gcode', key: '7', line: 7 },
       },
     ]);
 
@@ -263,7 +263,7 @@ describe('tessellateIgm', () => {
       const y = layer.positions[i * 6 + 1]!;
       const z = layer.positions[i * 6 + 2]!;
       expect(Math.hypot(y, z)).toBeCloseTo(20, 3);
-      expect(layer.sourceRefs[i]).toEqual({ kind: 'gcode', line: 7 });
+      expect(layer.sourceRefs[i]).toEqual({ source: 'gcode', key: '7', line: 7 });
     }
   });
 
@@ -276,22 +276,22 @@ describe('tessellateIgm', () => {
         start: { x: 0, y: 0, z: 0 },
         end: { x: 15, y: 25, z: -1 },
         layer: 'default',
-        sourceRef: { kind: 'dxf', handle: 'A1' },
+        sourceRef: { source: 'dxf', key: 'A1' },
       },
     ]);
 
     const scene = await client.tessellate(doc);
     expect(scene.totalSegments).toBe(1);
-    expect(scene.layers[0]!.sourceRefs[0]).toEqual({ kind: 'dxf', handle: 'A1' });
+    expect(scene.layers[0]!.sourceRefs[0]).toEqual({ source: 'dxf', key: 'A1' });
     client.dispose();
   });
 
   it('compares SourceRef values accurately with sourceRefEquals', () => {
-    expect(sourceRefEquals({ kind: 'gcode', line: 5 }, { kind: 'gcode', line: 5 })).toBe(true);
-    expect(sourceRefEquals({ kind: 'gcode', line: 5 }, { kind: 'gcode', line: 6 })).toBe(false);
-    expect(sourceRefEquals({ kind: 'svg', elementId: 'e1' }, { kind: 'svg', elementId: 'e1' })).toBe(true);
-    expect(sourceRefEquals({ kind: 'dxf', handle: 'H1' }, { kind: 'gcode', line: 1 })).toBe(false);
+    expect(sourceRefEquals({ source: 'gcode', key: '5', line: 5 }, { source: 'gcode', key: '5', line: 5 })).toBe(true);
+    expect(sourceRefEquals({ source: 'gcode', key: '5', line: 5 }, { source: 'gcode', key: '6', line: 6 })).toBe(false);
+    expect(sourceRefEquals({ source: 'svg', key: 'e1' }, { source: 'svg', key: 'e1' })).toBe(true);
+    expect(sourceRefEquals({ source: 'dxf', key: 'H1' }, { source: 'gcode', key: '1', line: 1 })).toBe(false);
     expect(sourceRefEquals(null, null)).toBe(true);
-    expect(sourceRefEquals(null, { kind: 'gcode', line: 1 })).toBe(false);
+    expect(sourceRefEquals(null, { source: 'gcode', key: '1', line: 1 })).toBe(false);
   });
 });

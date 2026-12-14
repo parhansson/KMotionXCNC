@@ -7,6 +7,7 @@ import type {
 } from '@kmxcnc/igm';
 
 export type { IgmStock, IgmTool, IgmToolType, MoveKind, SourceRef };
+export { sourceRefEquals } from '@kmxcnc/igm';
 
 export interface Vec3 {
   x: number;
@@ -105,30 +106,4 @@ export interface ToolpathRenderer {
   onHover(handler: (source: SourceRef | null) => void): () => void;
 }
 
-/**
- * Value equality helper for SourceRef objects.
- */
-export function sourceRefEquals(
-  a: SourceRef | null | undefined,
-  b: SourceRef | null | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  if (a.kind !== b.kind) return false;
-  switch (a.kind) {
-    case 'gcode':
-      return b.kind === 'gcode' && a.line === b.line;
-    case 'heidenhain':
-      return b.kind === 'heidenhain' && a.line === b.line;
-    case 'dialect':
-      return b.kind === 'dialect' && a.dialect === b.dialect && a.line === b.line;
-    case 'svg':
-      return b.kind === 'svg' && a.elementId === b.elementId;
-    case 'dxf':
-      return b.kind === 'dxf' && a.handle === b.handle;
-    case 'pdf':
-      return b.kind === 'pdf' && a.page === b.page && a.opIndex === b.opIndex;
-    case 'cad':
-      return b.kind === 'cad' && a.id === b.id;
-  }
-}
+

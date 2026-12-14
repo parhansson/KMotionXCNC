@@ -61,6 +61,16 @@ export interface BlkFormNode {
   z: HeidenhainExpr;
 }
 
+export interface BlkFormCylinderNode {
+  type: 'blk_form_cylinder';
+  line: number;
+  axis: 'X' | 'Y' | 'Z';
+  radius: HeidenhainExpr;
+  length: HeidenhainExpr;
+  dist: HeidenhainExpr;
+  innerRadius?: HeidenhainExpr;
+}
+
 export interface ToolDefNode {
   type: 'tool_def';
   line: number;
@@ -374,6 +384,7 @@ export type HeidenhainStatement =
   | BeginPgmNode
   | EndPgmNode
   | BlkFormNode
+  | BlkFormCylinderNode
   | ToolDefNode
   | ToolCallNode
   | LinearMoveNode

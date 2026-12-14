@@ -953,7 +953,7 @@ export function filletCorner(
         cornerX: match.cornerX,
         cornerY: match.cornerY,
       },
-      sourceRef: { kind: 'cad', id: filletId },
+      sourceRef: { source: 'cad', key: filletId, label: `CAD #${filletId}` },
     };
 
     const nextSegs = layer.segments.map((s, idx) =>
@@ -1045,7 +1045,7 @@ export function chamferCorner(
         cornerX: match.cornerX,
         cornerY: match.cornerY,
       },
-      sourceRef: { kind: 'cad', id: chamferId },
+      sourceRef: { source: 'cad', key: chamferId, label: `CAD #${chamferId}` },
     };
 
     const nextSegs = layer.segments.map((s, idx) =>
@@ -1709,7 +1709,7 @@ export function mirrorSegments(
   const mirrorSegment = (seg: IgmSegment, newId?: string): IgmSegment => {
     const s = reflect2D(seg.start.x, seg.start.y);
     const e = reflect2D(seg.end.x, seg.end.y);
-    const idPatch = newId ? { id: newId, sourceRef: { kind: 'cad' as const, id: newId } } : {};
+    const idPatch = newId ? { id: newId, sourceRef: { source: 'cad', key: newId, label: `CAD #${newId}` } } : {};
 
     if (seg.type === 'line') {
       const cf = seg.cornerFeature
@@ -2351,7 +2351,7 @@ export function trimSegmentAtPoint(
         {
           ...targetSeg,
           id: id2,
-          sourceRef: { kind: 'cad', id: id2 },
+          sourceRef: { source: 'cad', key: id2, label: `CAD #${id2}` },
           start: ptAt(knots[spanIdx + 1]!),
         },
       );
@@ -2455,7 +2455,7 @@ export function trimSegmentAtPoint(
       {
         ...targetSeg,
         id: id2,
-        sourceRef: { kind: 'cad', id: id2 },
+        sourceRef: { source: 'cad', key: id2, label: `CAD #${id2}` },
         start: { ...targetSeg.start, x: p2.x, y: p2.y },
       },
     );
@@ -2558,7 +2558,7 @@ export function duplicateSegments(
         clones.push({
           ...seg,
           id,
-          sourceRef: { kind: 'cad', id },
+          sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
           start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
           end: { ...seg.end, x: seg.end.x + offsetX, y: seg.end.y + offsetY },
         });
@@ -2566,7 +2566,7 @@ export function duplicateSegments(
         clones.push({
           ...seg,
           id,
-          sourceRef: { kind: 'cad', id },
+          sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
           start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
           cp1: { ...seg.cp1, x: seg.cp1.x + offsetX, y: seg.cp1.y + offsetY },
           cp2: { ...seg.cp2, x: seg.cp2.x + offsetX, y: seg.cp2.y + offsetY },
@@ -2576,7 +2576,7 @@ export function duplicateSegments(
         clones.push({
           ...seg,
           id,
-          sourceRef: { kind: 'cad', id },
+          sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
           start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
           end: { ...seg.end, x: seg.end.x + offsetX, y: seg.end.y + offsetY },
           controlPoints: seg.controlPoints.map((cp) => ({
@@ -2592,7 +2592,7 @@ export function duplicateSegments(
         clones.push({
           ...seg,
           id,
-          sourceRef: { kind: 'cad', id },
+          sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
           start: pt,
           end: { ...pt },
         });
@@ -2600,7 +2600,7 @@ export function duplicateSegments(
         clones.push({
           ...seg,
           id,
-          sourceRef: { kind: 'cad', id },
+          sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
           start: { ...seg.start, x: seg.start.x + offsetX, y: seg.start.y + offsetY },
           end: { ...seg.end, x: seg.end.x + offsetX, y: seg.end.y + offsetY },
           center: { ...seg.center, x: seg.center.x + offsetX, y: seg.center.y + offsetY },

@@ -170,7 +170,7 @@ describe('post-sdk walkIgmDocument & IgmPostWalker', () => {
               end: { x: 10, y: 0, z: 5 },
               toolNumber: 1,
               layer: 'default',
-              sourceRef: { kind: 'heidenhain', line: 4 },
+              sourceRef: { source: 'heidenhain', key: '4', line: 4 },
             },
             {
               type: 'line',
@@ -180,7 +180,7 @@ describe('post-sdk walkIgmDocument & IgmPostWalker', () => {
               feedRate: 300,
               toolNumber: 1,
               layer: 'default',
-              sourceRef: { kind: 'heidenhain', line: 5 },
+              sourceRef: { source: 'heidenhain', key: '5', line: 5 },
             },
             {
               type: 'arc',
@@ -193,7 +193,7 @@ describe('post-sdk walkIgmDocument & IgmPostWalker', () => {
               feedRate: 600,
               toolNumber: 2,
               layer: 'default',
-              sourceRef: { kind: 'gcode', line: 9 },
+              sourceRef: { source: 'gcode', key: '9', line: 9 },
             },
           ],
         },
@@ -389,10 +389,10 @@ describe('post-sdk walkIgmDocument & IgmPostWalker', () => {
   });
 
   it('extracts sourceRef line numbers for gcode and heidenhain only', () => {
-    expect(getSourceLine({ kind: 'gcode', line: 7 })).toBe(7);
-    expect(getSourceLine({ kind: 'heidenhain', line: 15 })).toBe(15);
-    expect(getSourceLine({ kind: 'svg', elementId: 'rect1' })).toBeUndefined();
-    expect(getSourceLine({ kind: 'dxf', handle: 'A1' })).toBeUndefined();
+    expect(getSourceLine({ source: 'gcode', key: '7', line: 7 })).toBe(7);
+    expect(getSourceLine({ source: 'heidenhain', key: '15', line: 15 })).toBe(15);
+    expect(getSourceLine({ source: 'svg', key: 'rect1' })).toBeUndefined();
+    expect(getSourceLine({ source: 'dxf', key: 'A1' })).toBeUndefined();
     expect(getSourceLine(undefined)).toBeUndefined();
   });
 });

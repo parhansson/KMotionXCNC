@@ -55,6 +55,7 @@ import {
   type IgmProgram,
   type IgmProjectFile,
   type IgmSegment,
+  type IgmStock,
 } from '@kmxcnc/igm';
 import {
   addSegmentsToLayer,
@@ -297,6 +298,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
 }) => {
   const { controller, pluginRegistry } = useCncRuntime();
   const rawCoordinateSystem = useCncStore((s) => s.machineConfig?.coordinateSystem);
+  const displayUnit = useCncStore((s) => s.displayUnit);
   const toolTable = useCncStore((s) => s.toolTable);
   const coordinateSystem = useMemo(
     () => resolveCoordinateSystem(rawCoordinateSystem),
@@ -1066,6 +1068,36 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     camMirrorY,
   ]);
 
+  const activeOutputDialect = useMemo(() => {
+    const dialectId =
+      selectedPost?.dialect && selectedPost.dialect !== 'rs274'
+        ? selectedPost.dialect
+        : 'gcode';
+    return pluginRegistry.getDialect(dialectId) ?? null;
+  }, [pluginRegistry, selectedPost?.dialect]);
+
+  const activeArcFormatOptions = useMemo(() => {
+    const field = selectedPost?.paramsSchema?.find((f) => f.name === 'arcFormat');
+    if (!field?.options) return [];
+    return field.options
+      .filter((o) => String(o.value) !== 'auto')
+      .map((o) => ({ value: String(o.value), label: o.label }));
+  }, [selectedPost]);
+
+  const handleApplyStockToModel = (
+    stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>,
+  ) => {
+    commitDoc({ ...workingIgm, stock });
+    const stockLabel = activeOutputDialect?.stockSupport?.label;
+    flashNotice(stockLabel ? `Updated model stock (${stockLabel})` : 'Updated model stock');
+  };
+
+  const handleClearStockFromModel = () => {
+    const { stock: _removed, ...rest } = workingIgm;
+    commitDoc(rest);
+    flashNotice('Cleared model stock');
+  };
+
   const {
     previewIgm,
     previewRawIgm,
@@ -1618,6 +1650,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 onDeletePreset={handleDeleteMillPreset}
                 onAssignSelectionAsTarget={handleAssignSelectionAsTarget}
                 camPickMode={camPickMode}
+                arcFormatOptions={activeArcFormatOptions}
                 onStartCamPick={(mode) => {
                   if (camPickMode === mode) {
                     setCamPickMode('none');
@@ -2056,6 +2089,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               highlight={null}
               theme={theme}
               rotary4thAxis={false}
+              stockSupport={activeOutputDialect?.stockSupport}
+              displayUnit={displayUnit}
+              onApplyStockToProgram={handleApplyStockToModel}
+              onClearStockFromProgram={handleClearStockFromModel}
             />
           )}
           </div>

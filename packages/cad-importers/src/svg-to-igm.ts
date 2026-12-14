@@ -497,7 +497,7 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
       clockwise: false,
       plane: 'XY',
       layer: layer.id,
-      sourceRef: { kind: 'svg', elementId },
+      sourceRef: { source: 'svg', key: elementId, label: `SVG #${elementId}` },
     };
     layer.segments.push(seg);
     return true;
@@ -535,7 +535,7 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
         start: { x: p0.x, y: p0.y, z: 0 },
         end: { x: p1.x, y: p1.y, z: 0 },
         layer: layer.id,
-        sourceRef: { kind: 'svg', elementId },
+        sourceRef: { source: 'svg', key: elementId, label: `SVG #${elementId}` },
       };
       layer.segments.push(seg);
     }
@@ -563,7 +563,7 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
         start: { x: p0.x, y: p0.y, z: 0 },
         end: { x: p1.x, y: p1.y, z: 0 },
         layer: layer.id,
-        sourceRef: { kind: 'svg', elementId },
+        sourceRef: { source: 'svg', key: elementId, label: `SVG #${elementId}` },
       };
       layer.segments.push(seg);
     };
@@ -685,7 +685,7 @@ export function parseSvgToIgm(svgText: string, options: SvgParseOptions = {}): I
             clockwise,
             plane: 'XY',
             layer: layer.id,
-            sourceRef: { kind: 'svg', elementId },
+            sourceRef: { source: 'svg', key: elementId, label: `SVG #${elementId}` },
           };
           layer.segments.push(seg);
         } else {

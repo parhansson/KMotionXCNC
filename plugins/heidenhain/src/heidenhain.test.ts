@@ -107,10 +107,8 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     expect(res.document.bounds.max.y).toBeCloseTo(5, 4);
     // Nested callStack on LBL 2 segment should contain both CALL LBL 1 (line 3) and CALL LBL 2 (line 6)
     const nestedSeg = cuts[0]!;
-    expect(nestedSeg.sourceRef?.kind).toBe('heidenhain');
-    if (nestedSeg.sourceRef?.kind === 'heidenhain') {
-      expect(nestedSeg.sourceRef.callStack).toHaveLength(2);
-    }
+    expect(nestedSeg.sourceRef?.source).toBe('heidenhain');
+    expect(nestedSeg.sourceRef?.callStack).toHaveLength(2);
 
     // Infinite loop guard via FN 9 unconditional GOTO
     const infSrc = `

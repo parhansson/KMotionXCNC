@@ -358,7 +358,7 @@ export function createLineSegment(
     start: { x: start.x, y: start.y, z },
     end: { x: end.x, y: end.y, z },
     layer: layerId,
-    sourceRef: { kind: 'cad', id },
+    sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
   };
 }
 
@@ -381,7 +381,7 @@ export function createCircleSegment(
     clockwise: false,
     plane: 'XY',
     layer: layerId,
-    sourceRef: { kind: 'cad', id },
+    sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
   };
 }
 
@@ -403,7 +403,7 @@ export function createBezierSegment(
     cp2: { x: cp2.x, y: cp2.y, z },
     end: { x: end.x, y: end.y, z },
     layer: layerId,
-    sourceRef: { kind: 'cad', id },
+    sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
   };
 }
 
@@ -425,7 +425,7 @@ export function createPointSegment(
       : {}),
     ...(options?.label ? { label: options.label } : {}),
     layer: layerId,
-    sourceRef: { kind: 'cad', id },
+    sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
   };
 }
 
@@ -451,7 +451,7 @@ export function createSplineSegment(
     controlPoints: pts,
     ...(closed ? { closed: true } : {}),
     layer: layerId,
-    sourceRef: { kind: 'cad', id },
+    sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
   };
 }
 
@@ -501,7 +501,7 @@ export function createArcFrom3Points(
     clockwise,
     plane: 'XY',
     layer: layerId,
-    sourceRef: { kind: 'cad', id },
+    sourceRef: { source: 'cad', key: id, label: `CAD #${id}` },
   };
 }
 

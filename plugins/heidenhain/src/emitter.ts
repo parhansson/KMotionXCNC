@@ -218,6 +218,19 @@ export function emitHeidenhainFromProgram(
     writer.writeLine(
       `BLK FORM 0.2 X${sFmt(max.x)} Y${sFmt(max.y)} Z${sFmt(max.z)}`,
     );
+  } else if (program.stock?.type === 'cylinder') {
+    if (isLegacyTnc) {
+      writer.warn(
+        `BLK FORM CYLINDER is not supported on ${flavour.toUpperCase()}; cylinder stock kept in model only.`,
+      );
+    } else {
+      const { center, radius, height, axis } = program.stock;
+      const axisCenter = axis === 'X' ? center.x : axis === 'Y' ? center.y : center.z;
+      const dist = axisCenter + height / 2;
+      writer.writeLine(
+        `BLK FORM CYLINDER ${axis} R${uFmt(radius)} L${uFmt(height)} DIST${sFmt(dist)}`,
+      );
+    }
   }
 
   if (program.tools && program.tools.length > 0) {

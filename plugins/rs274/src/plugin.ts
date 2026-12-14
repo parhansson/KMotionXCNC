@@ -108,6 +108,11 @@ export function createRs274Dialect(config: CreateRs274DialectConfig): PluginDial
         },
       );
     },
+    stockSupport: {
+      shapes: ['box', 'cylinder'],
+      label: 'G-Code',
+      description: 'Insert/update (STOCK/...) comment in G-code program',
+    },
     editorLanguage: (theme) => gcodeLanguageExtension(theme),
   };
 }

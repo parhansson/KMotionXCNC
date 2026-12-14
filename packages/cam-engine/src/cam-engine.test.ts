@@ -43,7 +43,7 @@ describe('@kmxcnc/cam-engine gcode-to-igm', () => {
     expect(segs).toHaveLength(4);
 
     expect(segs[0]?.kind).toBe('rapid');
-    expect(segs[0]?.sourceRef).toEqual({ kind: 'gcode', line: 3 });
+    expect(segs[0]?.sourceRef).toMatchObject({ source: 'gcode', key: '3', line: 3 });
     expect(segs[0]?.end).toEqual({
       x: 10,
       y: 20,
@@ -57,14 +57,14 @@ describe('@kmxcnc/cam-engine gcode-to-igm', () => {
 
     expect(segs[1]?.kind).toBe('cut');
     expect(segs[1]?.feedRate).toBe(600);
-    expect(segs[1]?.sourceRef).toEqual({ kind: 'gcode', line: 4 });
+    expect(segs[1]?.sourceRef).toMatchObject({ source: 'gcode', key: '4', line: 4 });
 
     // Incremental move from (30, 20, -1, a=90) by (+10, -5, a=+45)
     expect(segs[2]?.end.x).toBeCloseTo(40, 6);
     expect(segs[2]?.end.y).toBeCloseTo(15, 6);
     expect(segs[2]?.end.z).toBeCloseTo(-1, 6);
     expect(segs[2]?.end.a).toBeCloseTo(135, 6);
-    expect(segs[2]?.sourceRef).toEqual({ kind: 'gcode', line: 6 });
+    expect(segs[2]?.sourceRef).toMatchObject({ source: 'gcode', key: '6', line: 6 });
   });
 
   it('converts G20 inches to canonical mm while keeping rotary axes in degrees', () => {
@@ -143,7 +143,7 @@ describe('@kmxcnc/cam-engine svg-to-igm', () => {
 
     // Check sourceRef preservation
     const boxSegs = cutLayer?.segments.filter(
-      (s) => s.sourceRef?.kind === 'svg' && s.sourceRef.elementId === 'box1',
+      (s) => s.sourceRef?.source === 'svg' && s.sourceRef.key === 'box1',
     );
     expect(boxSegs).toHaveLength(4);
     expect(doc.bounds.min.x).toBeGreaterThanOrEqual(0);
@@ -191,19 +191,19 @@ describe('@kmxcnc/cam-engine svg-to-igm', () => {
     // Circular ellipse emits 1 ArcSegment; true ellipse and non-uniformly scaled circle fall back to lines
     const ellipseLayer = doc.layers.find((l) => l.id === 'ellipses');
     const circleLikeSegs = ellipseLayer?.segments.filter(
-      (s) => s.sourceRef?.kind === 'svg' && s.sourceRef.elementId === 'circle-like',
+      (s) => s.sourceRef?.source === 'svg' && s.sourceRef.key === 'circle-like',
     );
     expect(circleLikeSegs).toHaveLength(1);
     expect(circleLikeSegs?.[0]?.type).toBe('arc');
 
     const trueEllipseSegs = ellipseLayer?.segments.filter(
-      (s) => s.sourceRef?.kind === 'svg' && s.sourceRef.elementId === 'true-ellipse',
+      (s) => s.sourceRef?.source === 'svg' && s.sourceRef.key === 'true-ellipse',
     );
     expect(trueEllipseSegs && trueEllipseSegs.length > 8).toBe(true);
     expect(trueEllipseSegs?.every((s) => s.type === 'line')).toBe(true);
 
     const scaledCircleSegs = ellipseLayer?.segments.filter(
-      (s) => s.sourceRef?.kind === 'svg' && s.sourceRef.elementId === 'scaled-circle',
+      (s) => s.sourceRef?.source === 'svg' && s.sourceRef.key === 'scaled-circle',
     );
     expect(scaledCircleSegs && scaledCircleSegs.length > 8).toBe(true);
     expect(scaledCircleSegs?.every((s) => s.type === 'line')).toBe(true);
@@ -266,9 +266,9 @@ describe('@kmxcnc/cam-engine dxf-to-igm', () => {
 
     const cutLayer = doc.layers.find((l) => l.id === 'cut');
     const holesLayer = doc.layers.find((l) => l.id === 'holes');
-    expect(cutLayer?.segments.some((s) => s.sourceRef?.kind === 'dxf' && s.sourceRef.handle === 'A1')).toBe(true);
-    expect(cutLayer?.segments.some((s) => s.type === 'arc' && s.sourceRef?.kind === 'dxf' && s.sourceRef.handle === 'A3')).toBe(true);
-    expect(cutLayer?.segments.some((s) => s.type === 'arc' && s.sourceRef?.kind === 'dxf' && s.sourceRef.handle === 'A4')).toBe(true);
+    expect(cutLayer?.segments.some((s) => s.sourceRef?.source === 'dxf' && s.sourceRef.key === 'A1')).toBe(true);
+    expect(cutLayer?.segments.some((s) => s.type === 'arc' && s.sourceRef?.source === 'dxf' && s.sourceRef.key === 'A3')).toBe(true);
+    expect(cutLayer?.segments.some((s) => s.type === 'arc' && s.sourceRef?.source === 'dxf' && s.sourceRef.key === 'A4')).toBe(true);
     expect(holesLayer?.segments).toHaveLength(1);
     expect(holesLayer?.segments[0]?.type).toBe('arc');
   });

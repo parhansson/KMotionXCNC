@@ -127,20 +127,12 @@ export function evalIgmExpr(
 }
 
 function attachCallStack(ref: SourceRef | undefined, callStack: number[]): SourceRef | undefined {
-  if (!ref) return undefined;
-  if (callStack.length === 0) return ref;
-  if (ref.kind === 'gcode' || ref.kind === 'heidenhain' || ref.kind === 'dialect') {
-    return { ...ref, callStack: [...callStack] };
-  }
-  return ref;
+  if (!ref || callStack.length === 0 || ref.line === undefined) return ref;
+  return { ...ref, callStack: [...callStack] };
 }
 
 function getRefLine(ref: SourceRef | undefined): number | undefined {
-  if (!ref) return undefined;
-  if (ref.kind === 'gcode' || ref.kind === 'heidenhain' || ref.kind === 'dialect') {
-    return ref.line;
-  }
-  return undefined;
+  return ref?.line;
 }
 
 function solveArcCenterFromRadius(

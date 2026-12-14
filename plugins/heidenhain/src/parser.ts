@@ -6,6 +6,7 @@ import type {
   ArcRadiusMoveNode,
   AxisLetter,
   BeginPgmNode,
+  BlkFormCylinderNode,
   BlkFormNode,
   CallLabelNode,
   ChamferNode,
@@ -1556,6 +1557,64 @@ export function parseHeidenhainToAst(source: string): HeidenhainProgram {
         line: lineNum,
         name: endMatch[1]!.trim(),
         units: parseUnits(endMatch[2]),
+      };
+      statements.push(node);
+      continue;
+    }
+
+    // BLK FORM CYLINDER [X|Y|Z] R<r> L<l> [DIST<d>] [RI<ri>]  (TNC 640 / TNC7)
+    const blkCylMatch = /^BLK\s+FORM\s+CYLINDER\s+(.+)$/i.exec(body);
+    if (blkCylMatch) {
+      const tokens = splitBlockTokens(blkCylMatch[1]!);
+      let axis: 'X' | 'Y' | 'Z' = 'Z';
+      let radius: HeidenhainExpr = { type: 'number', value: 0 };
+      let length: HeidenhainExpr = { type: 'number', value: 0 };
+      let dist: HeidenhainExpr = { type: 'number', value: 0 };
+      let innerRadius: HeidenhainExpr | undefined;
+
+      for (let ti = 0; ti < tokens.length; ti++) {
+        const tok = tokens[ti]!;
+        const upper = tok.toUpperCase();
+        if (upper === 'X' || upper === 'Y' || upper === 'Z') {
+          axis = upper;
+          continue;
+        }
+        const mDist = /^DIST(.*)$/i.exec(tok);
+        if (mDist) {
+          const valStr = mDist[1] || tokens[++ti] || '';
+          const expr = valStr ? tryParseExpr(valStr, lineNum, warnings) : null;
+          if (expr) dist = expr;
+          continue;
+        }
+        const mRi = /^RI(.*)$/i.exec(tok);
+        if (mRi) {
+          const valStr = mRi[1] || tokens[++ti] || '';
+          const expr = valStr ? tryParseExpr(valStr, lineNum, warnings) : null;
+          if (expr) innerRadius = expr;
+          continue;
+        }
+        const mR = /^R(.+)$/i.exec(tok);
+        if (mR) {
+          const expr = tryParseExpr(mR[1]!, lineNum, warnings);
+          if (expr) radius = expr;
+          continue;
+        }
+        const mL = /^L(.+)$/i.exec(tok);
+        if (mL) {
+          const expr = tryParseExpr(mL[1]!, lineNum, warnings);
+          if (expr) length = expr;
+          continue;
+        }
+      }
+
+      const node: BlkFormCylinderNode = {
+        type: 'blk_form_cylinder',
+        line: lineNum,
+        axis,
+        radius,
+        length,
+        dist,
+        ...(innerRadius ? { innerRadius } : {}),
       };
       statements.push(node);
       continue;

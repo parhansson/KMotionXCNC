@@ -11,7 +11,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { IgmDocument, IgmStock, IgmTool, SourceRef } from '@kmxcnc/igm';
+import { formatSourceRefLabel, type IgmDocument, type IgmStock, type IgmTool, type SourceRef } from '@kmxcnc/igm';
+import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import {
@@ -23,6 +24,7 @@ import {
   listToolpathRenderers,
   load3dMeshFile,
   resolveAutoStockSimEngineId,
+  sourceRefEquals,
   tessellateIgm,
   type CameraPreset,
   type MachineBounds,
@@ -64,9 +66,10 @@ export interface Viewer3DPanelProps {
   activeToolMesh?: MeshGeometryData | null;
   isRunning?: boolean;
   activeExecSource?: SourceRef | null;
-  programDialect?: 'gcode' | (string & {});
+  stockSupport?: PluginDialectStockSupport;
   displayUnit?: 'mm' | 'in';
   onApplyStockToProgram?: (stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>) => void;
+  onClearStockFromProgram?: () => void;
   onToggleRotary?: () => void;
   onSelectSource?: (source: SourceRef | null) => void;
   onHoverSource?: (source: SourceRef | null) => void;
@@ -81,13 +84,7 @@ function detectMeshFormat(filename: string): 'stl' | '3mf' | 'vrml' | 'obj' {
 }
 
 function sourceRefMatches(a: SourceRef | undefined, b: SourceRef): boolean {
-  if (!a || a.kind !== b.kind) return false;
-  if (a.kind === 'gcode' && b.kind === 'gcode') return a.line === b.line;
-  if (a.kind === 'heidenhain' && b.kind === 'heidenhain') return a.line === b.line;
-  if (a.kind === 'dialect' && b.kind === 'dialect') {
-    return a.dialect === b.dialect && a.line === b.line;
-  }
-  return false;
+  return sourceRefEquals(a, b);
 }
 
 export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
@@ -113,9 +110,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   activeToolMesh = null,
   isRunning = false,
   activeExecSource = null,
-  programDialect = 'gcode',
+  stockSupport,
   displayUnit = 'mm',
   onApplyStockToProgram,
+  onClearStockFromProgram,
   onToggleRotary,
   onSelectSource,
   onHoverSource,
@@ -155,20 +153,20 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     setCompWarningsDismissed(false);
   }, [compWarningsKey]);
 
-  // Stock definition popover state (equivalent to BLK FORM in G-code mode)
+  // Stock definition popover state
   const [stockPopoverOpen, setStockPopoverOpen] = useState(false);
   const [stockOverride, setStockOverride] = useState<Extract<
     IgmStock,
     { type: 'box' | 'cylinder' }
   > | null>(null);
   const [stockKind, setStockKind] = useState<'box' | 'cylinder'>('box');
-  // Box fields in canonical mm: width/depth/height + origin offset (min = -orig)
+  // Box fields in canonical mm: width/depth/height + min corner in workpiece coordinates
   const [boxW, setBoxW] = useState(100);
   const [boxD, setBoxD] = useState(100);
   const [boxH, setBoxH] = useState(20);
-  const [boxOx, setBoxOx] = useState(0);
-  const [boxOy, setBoxOy] = useState(0);
-  const [boxOz, setBoxOz] = useState(20);
+  const [boxMinX, setBoxMinX] = useState(0);
+  const [boxMinY, setBoxMinY] = useState(0);
+  const [boxMinZ, setBoxMinZ] = useState(-20);
   // Cylinder fields in canonical mm
   const [cylDia, setCylDia] = useState(80);
   const [cylH, setCylH] = useState(25);
@@ -193,9 +191,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       setBoxW(Math.max(0.1, st.max.x - st.min.x));
       setBoxD(Math.max(0.1, st.max.y - st.min.y));
       setBoxH(Math.max(0.1, st.max.z - st.min.z));
-      setBoxOx(-st.min.x);
-      setBoxOy(-st.min.y);
-      setBoxOz(-st.min.z);
+      setBoxMinX(st.min.x);
+      setBoxMinY(st.min.y);
+      setBoxMinZ(st.min.z);
     } else if (st.type === 'cylinder') {
       setStockKind('cylinder');
       setCylDia(Math.max(0.1, st.radius * 2));
@@ -223,8 +221,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     const h = Math.max(0.1, boxH);
     return {
       type: 'box',
-      min: { x: -boxOx, y: -boxOy, z: -boxOz },
-      max: { x: w - boxOx, y: d - boxOy, z: h - boxOz },
+      min: { x: boxMinX, y: boxMinY, z: boxMinZ },
+      max: { x: boxMinX + w, y: boxMinY + d, z: boxMinZ + h },
     };
   };
 
@@ -253,9 +251,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       setBoxW(Number(Math.max(10, maxX - minX).toFixed(2)));
       setBoxD(Number(Math.max(10, maxY - minY).toFixed(2)));
       setBoxH(Number(Math.max(5, topZ - botZ).toFixed(2)));
-      setBoxOx(Number((-minX).toFixed(2)));
-      setBoxOy(Number((-minY).toFixed(2)));
-      setBoxOz(Number((-botZ).toFixed(2)));
+      setBoxMinX(Number(minX.toFixed(2)));
+      setBoxMinY(Number(minY.toFixed(2)));
+      setBoxMinZ(Number(botZ.toFixed(2)));
     }
   };
 
@@ -733,7 +731,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           {/* Stock, Cut Sim, Renderer & 3D Reference Model tools (CAM verification mode only) */}
           {mode === 'cam' && (
             <>
-              {/* Stock / BLK FORM Popover Trigger */}
+              {/* Stock Popover Trigger */}
               <button
                 type="button"
                 onClick={() => {
@@ -742,7 +740,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   }
                   setStockPopoverOpen((v) => !v);
                 }}
-                title="Define Stock / Blank (BLK FORM equivalent for G-code & Cut Sim)"
+                title="Define Stock / Blank (for Cut Sim & NC output)"
                 className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition ${
                   stockPopoverOpen || effectiveStock
                     ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
@@ -904,7 +902,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         )}
       </div>
 
-      {/* Stock / BLK FORM Popover */}
+      {/* Stock Popover */}
       {stockPopoverOpen && (
         <div className="pointer-events-auto absolute right-2 top-12 z-20 w-72 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)]/95 p-3 text-xs shadow-xl backdrop-blur-md">
           <div className="mb-2 flex items-center justify-between">
@@ -931,7 +929,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              Box (BLK FORM)
+              Box
             </button>
             <button
               type="button"
@@ -985,48 +983,48 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               </div>
               <div className="grid grid-cols-3 gap-1.5">
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[10px] text-[var(--text-muted)]">Origin X</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">Min X</span>
                   <input
                     type="number"
                     step="any"
-                    value={toUiLen(boxOx)}
-                    onChange={(e) => setBoxOx(fromUiLen(Number(e.target.value)))}
+                    value={toUiLen(boxMinX)}
+                    onChange={(e) => setBoxMinX(fromUiLen(Number(e.target.value)))}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[10px] text-[var(--text-muted)]">Origin Y</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">Min Y</span>
                   <input
                     type="number"
                     step="any"
-                    value={toUiLen(boxOy)}
-                    onChange={(e) => setBoxOy(fromUiLen(Number(e.target.value)))}
+                    value={toUiLen(boxMinY)}
+                    onChange={(e) => setBoxMinY(fromUiLen(Number(e.target.value)))}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[10px] text-[var(--text-muted)]">Origin Z</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">Min Z</span>
                   <input
                     type="number"
                     step="any"
-                    value={toUiLen(boxOz)}
-                    onChange={(e) => setBoxOz(fromUiLen(Number(e.target.value)))}
+                    value={toUiLen(boxMinZ)}
+                    onChange={(e) => setBoxMinZ(fromUiLen(Number(e.target.value)))}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
               </div>
-              {/* Quick origin presets */}
+              {/* Quick placement presets */}
               <div className="flex flex-wrap gap-1 text-[10px]">
                 <button
                   type="button"
-                  onClick={() => setBoxOz(boxH)}
+                  onClick={() => setBoxMinZ(-boxH)}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   Z=0 Top
                 </button>
                 <button
                   type="button"
-                  onClick={() => setBoxOz(0)}
+                  onClick={() => setBoxMinZ(0)}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   Z=0 Bottom
@@ -1034,8 +1032,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setBoxOx(boxW / 2);
-                    setBoxOy(boxD / 2);
+                    setBoxMinX(-boxW / 2);
+                    setBoxMinY(-boxD / 2);
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
@@ -1044,8 +1042,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setBoxOx(0);
-                    setBoxOy(0);
+                    setBoxMinX(0);
+                    setBoxMinY(0);
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
@@ -1147,31 +1145,46 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             >
               Apply Live
             </button>
-            {onApplyStockToProgram && (
+            {onApplyStockToProgram && (() => {
+              const supportedShapes = stockSupport?.shapes ?? [];
+              const targetLabel = stockSupport?.label;
+              const hasNativeHeader = Boolean(targetLabel && supportedShapes.includes(stockKind));
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const st = buildDraftStock();
+                    onApplyStockToProgram(st);
+                    setStockOverride(null);
+                    setLoadedModel(null);
+                    setStockPopoverOpen(false);
+                  }}
+                  className="btn-workshop !min-h-7 !px-2 !text-[11px] !bg-emerald-600 !text-white !border-transparent"
+                  title={
+                    hasNativeHeader
+                      ? (stockSupport?.description ?? `Insert/update stock in ${targetLabel}`)
+                      : 'Save stock definition to model (used by Cut Sim & .igm.json)'
+                  }
+                >
+                  {hasNativeHeader ? `Insert in ${targetLabel}` : 'Save to Model'}
+                </button>
+              );
+            })()}
+            {(stockOverride || (igm?.stock && onClearStockFromProgram)) && (
               <button
                 type="button"
-                disabled={programDialect === 'heidenhain' && stockKind !== 'box'}
                 onClick={() => {
-                  const st = buildDraftStock();
-                  onApplyStockToProgram(st);
-                  setStockOverride(null);
-                  setLoadedModel(null);
-                  setStockPopoverOpen(false);
+                  if (stockOverride) {
+                    setStockOverride(null);
+                  } else if (onClearStockFromProgram) {
+                    onClearStockFromProgram();
+                  }
                 }}
-                className="btn-workshop !min-h-7 !px-2 !text-[11px] !bg-emerald-600 !text-white !border-transparent disabled:opacity-45"
                 title={
-                  programDialect === 'heidenhain'
-                    ? 'Insert/update BLK FORM 0.1 / 0.2 in Klartext program'
-                    : 'Insert/update (STOCK/...) comment in G-code program'
+                  stockOverride
+                    ? 'Revert live preview stock override'
+                    : 'Remove stock from model and program'
                 }
-              >
-                Insert in {programDialect === 'heidenhain' ? 'BLK FORM' : 'G-Code'}
-              </button>
-            )}
-            {stockOverride && (
-              <button
-                type="button"
-                onClick={() => setStockOverride(null)}
                 className="btn-workshop !min-h-7 !px-2 !text-[11px] text-red-300"
               >
                 Clear
@@ -1269,19 +1282,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         {hoveredRef && (
           <div className="flex items-center gap-1.5 rounded border border-[var(--accent-primary)]/50 bg-[var(--bg-panel)]/90 px-2.5 py-1 font-mono-tabular text-[var(--accent-primary)] backdrop-blur-sm">
             <Compass className="h-3 w-3" />
-            {hoveredRef.kind === 'gcode'
-              ? `G-Code Line ${hoveredRef.line}`
-              : hoveredRef.kind === 'heidenhain'
-                ? `Klartext Line ${hoveredRef.line}`
-                : hoveredRef.kind === 'dialect'
-                  ? `${hoveredRef.dialect} Line ${hoveredRef.line}`
-                  : hoveredRef.kind === 'svg'
-                    ? `SVG #${hoveredRef.elementId}`
-                    : hoveredRef.kind === 'pdf'
-                      ? `PDF p.${hoveredRef.page} #${hoveredRef.opIndex}`
-                      : hoveredRef.kind === 'cad'
-                        ? `CAD #${hoveredRef.id}`
-                        : `DXF ${hoveredRef.handle}`}
+            {formatSourceRefLabel(hoveredRef)}
           </div>
         )}
       </div>

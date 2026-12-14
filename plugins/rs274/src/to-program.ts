@@ -92,7 +92,12 @@ export function rs274AstToProgram(
   };
 
   for (const block of ast.blocks) {
-    const sourceRef: SourceRef = { kind: 'gcode', line: block.line };
+    const sourceRef: SourceRef = {
+      source: 'gcode',
+      key: String(block.line),
+      line: block.line,
+      label: `G-Code Line ${block.line}`,
+    };
     consumeStockCommentsUpTo(block.line);
 
     if (block.type === 'sub_header') {

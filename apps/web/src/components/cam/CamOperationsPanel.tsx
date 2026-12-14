@@ -62,6 +62,8 @@ export interface CamOperationsPanelProps {
   onAssignSelectionAsTarget: (opId: string) => void;
   camPickMode?: 'none' | 'start' | 'approach';
   onStartCamPick?: (mode: 'start' | 'approach') => void;
+  /** Declarative arc output format options supported by the active postprocessor (derived from its `paramsSchema`). */
+  arcFormatOptions?: readonly { value: string; label: string }[];
 }
 
 function formatDurationShort(sec: number): string {
@@ -111,6 +113,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
   onAssignSelectionAsTarget,
   camPickMode = 'none',
   onStartCamPick,
+  arcFormatOptions = [],
 }) => {
   const selectedOp = operations.find((o) => o.id === selectedOpId) ?? null;
   const allShapes = doc.layers.flatMap((l) =>
@@ -1131,35 +1134,48 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                               </label>
                             )}
 
-                          {/* Per-operation Arc Output Format override */}
-                          <label className="col-span-2 flex flex-col gap-0.5">
-                            <span className="text-[var(--text-muted)]">Arc Output Format</span>
-                            <select
-                              value={c.arcFormat ?? 'auto'}
-                              onChange={(e) => {
-                                const val = e.target.value as
-                                  | 'auto'
-                                  | 'cartesian'
-                                  | 'polar'
-                                  | 'ijk'
-                                  | 'r';
-                                onUpdateOperation(op.id, (cur) => ({
-                                  ...cur,
-                                  contour: {
-                                    ...c,
-                                    ...(val === 'auto' ? { arcFormat: undefined } : { arcFormat: val }),
-                                  },
-                                }));
-                              }}
-                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                            >
-                              <option value="auto">Post Default (Auto)</option>
-                              <option value="cartesian">Heidenhain Cartesian (CC + C X/Y)</option>
-                              <option value="polar">Heidenhain Polar (CC + CP IPA)</option>
-                              <option value="ijk">RS274 Center Offset (I / J / K)</option>
-                              <option value="r">RS274 Radius (R)</option>
-                            </select>
-                          </label>
+                          {/* Per-operation Arc Output Format override (driven by active postprocessor schema) */}
+                          {(arcFormatOptions.length > 0 ||
+                            (c.arcFormat && c.arcFormat !== 'auto')) && (
+                            <label className="col-span-2 flex flex-col gap-0.5">
+                              <span className="text-[var(--text-muted)]">Arc Output Format</span>
+                              <select
+                                value={c.arcFormat ?? 'auto'}
+                                onChange={(e) => {
+                                  const val = e.target.value as
+                                    | 'auto'
+                                    | 'cartesian'
+                                    | 'polar'
+                                    | 'ijk'
+                                    | 'r';
+                                  onUpdateOperation(op.id, (cur) => ({
+                                    ...cur,
+                                    contour: {
+                                      ...c,
+                                      ...(val === 'auto'
+                                        ? { arcFormat: undefined }
+                                        : { arcFormat: val }),
+                                    },
+                                  }));
+                                }}
+                                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                              >
+                                <option value="auto">Post Default (Auto)</option>
+                                {arcFormatOptions.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                                {c.arcFormat &&
+                                  c.arcFormat !== 'auto' &&
+                                  !arcFormatOptions.some((opt) => opt.value === c.arcFormat) && (
+                                    <option value={c.arcFormat}>
+                                      {c.arcFormat} (inactive for current post)
+                                    </option>
+                                  )}
+                              </select>
+                            </label>
+                          )}
 
                           {/* Holding Tabs (Bridges) */}
                           <div className="col-span-2 grid grid-cols-3 gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">

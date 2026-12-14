@@ -290,7 +290,13 @@ export const CadImportModal: React.FC<CadImportModalProps> = ({
               Drop a file here or click Browse
             </div>
             <div className="text-[11px] text-[var(--text-muted)]">
-              Supports SVG, DXF, PDF/AI, G-Code (.nc/.ngc), Heidenhain (.h), and .igm.json
+              {(() => {
+                const dialects = pluginRegistry
+                  .getDialects()
+                  .map((d) => `${d.name} (${d.extensions.slice(0, 2).join('/')})`)
+                  .join(', ');
+                return `Supports SVG, DXF, PDF/AI, ${dialects ? `${dialects}, ` : ''}and .igm.json`;
+              })()}
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-xs">

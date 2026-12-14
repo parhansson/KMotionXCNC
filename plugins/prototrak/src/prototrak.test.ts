@@ -121,9 +121,9 @@ describe('ProtoTRAK MX3 evaluator & IgmProgram bridge', () => {
       (s) => s.type === 'line' && s.kind === 'cut' && Math.abs(s.end.z - -10) < 1e-3,
     );
     expect(drillBottom).toBeDefined();
-    expect(drillBottom?.sourceRef).toEqual({
-      kind: 'dialect',
-      dialect: 'prototrak',
+    expect(drillBottom?.sourceRef).toMatchObject({
+      source: 'prototrak',
+      key: '2',
       line: 2,
     });
 

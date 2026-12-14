@@ -99,7 +99,7 @@ export function evaluateCamGeometry(
   const joinAdjacent = optimize.joinAdjacent ?? true;
   const shortestPath = optimize.shortestPath ?? false;
 
-  const canNativeMirror = supportsNativeMirroring ?? postDialect === 'heidenhain';
+  const canNativeMirror = Boolean(supportsNativeMirroring);
   const useNativeMirror =
     canNativeMirror && nativeMirroring !== false && (camMirrorX || camMirrorY);
   const applyCamMirrorX = camMirrorX && !useNativeMirror;
@@ -198,8 +198,7 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
   if (!hasAnySeg) return '';
 
   const isLaserPost = postProcessor.processType === 'laser';
-  const canNativeMirror =
-    postProcessor.supportsNativeMirroring ?? postProcessor.dialect === 'heidenhain';
+  const canNativeMirror = Boolean(postProcessor.supportsNativeMirroring);
   const params: Record<string, unknown> = {
     ...postParams,
     ...(canNativeMirror && (mirrorX || mirrorY) ? { mirrorX, mirrorY } : {}),
@@ -324,8 +323,11 @@ export function evaluateCamPreview(
     machineTools: toolTable,
     compiledTools: optimizedIgm.tools,
   });
-  const mergedDoc: IgmDocument =
-    mergedTools.length > 0 ? { ...parsed, tools: mergedTools } : parsed;
+  const mergedDoc: IgmDocument = {
+    ...parsed,
+    ...(mergedTools.length > 0 ? { tools: mergedTools } : {}),
+    ...(!parsed.stock && optimizedIgm.stock ? { stock: optimizedIgm.stock } : {}),
+  };
 
   const compRes = applyRadiusCompensation(mergedDoc, {
     tools: mergedTools,
@@ -490,8 +492,7 @@ export function evaluateCamPipeline(
 
   const hasLayerPocketOps = operations.some((op) => op.enabled && op.kind === 'pocket');
 
-  const canNativeMirror =
-    postProcessor?.supportsNativeMirroring ?? postProcessor?.dialect === 'heidenhain';
+  const canNativeMirror = Boolean(postProcessor?.supportsNativeMirroring);
   const compiledProgram = compiledDocumentToProgram(geom.optimizedIgm, jobDefaults, {
     preserveExecutableZ,
     ...(canNativeMirror && optimize.mirrorX ? { mirrorX: true } : {}),

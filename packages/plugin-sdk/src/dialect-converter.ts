@@ -267,6 +267,7 @@ export interface DefineDialectPluginConfig {
   parseToIgm?: PluginDialect['parseToIgm'];
   compileToRs274?: PluginDialect['compileToRs274'];
   applyStockToSource?: PluginDialect['applyStockToSource'];
+  stockSupport?: PluginDialect['stockSupport'];
   editorLanguage?: PluginDialect['editorLanguage'];
 }
 
@@ -289,6 +290,7 @@ export function defineDialectPlugin(config: DefineDialectPluginConfig): PluginDi
     ...(config.emitFromProgram ? { emitFromProgram: config.emitFromProgram } : {}),
     ...(config.compileToRs274 ? { compileToRs274: config.compileToRs274 } : {}),
     ...(config.applyStockToSource ? { applyStockToSource: config.applyStockToSource } : {}),
+    ...(config.stockSupport ? { stockSupport: config.stockSupport } : {}),
     ...(config.editorLanguage ? { editorLanguage: config.editorLanguage } : {}),
     parseToIgm:
       config.parseToIgm ??

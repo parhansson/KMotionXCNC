@@ -6,7 +6,7 @@ import {
   type DockviewTheme,
   type IDockviewPanelProps,
 } from 'dockview-react';
-import type { SourceRef } from '@kmxcnc/igm';
+import { createLineSourceRef, type SourceRef } from '@kmxcnc/igm';
 import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
 import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
 import {
@@ -250,11 +250,7 @@ const ViewerDockPanel: React.FC<{
   }, [gcode.currentLine, gcode.dialect, gcode.lineMap]);
 
   const toLineSourceRef = (line: number): SourceRef =>
-    gcode.dialect === 'gcode'
-      ? { kind: 'gcode', line }
-      : gcode.dialect === 'heidenhain'
-        ? { kind: 'heidenhain', line }
-        : { kind: 'dialect', dialect: gcode.dialect, line };
+    createLineSourceRef(gcode.dialect, line);
 
   const activeExecSource: SourceRef | null = useMemo(
     () => (sourceExecLine != null ? toLineSourceRef(sourceExecLine) : null),
@@ -319,11 +315,10 @@ const ViewerDockPanel: React.FC<{
       activeToolMesh={activeToolMesh}
       isRunning={isRunning}
       activeExecSource={activeExecSource}
-      programDialect={gcode.dialect}
       displayUnit={displayUnit}
       onToggleRotary={() => setRotary((r) => !r)}
       onSelectSource={(src) => {
-        if (src?.kind === 'gcode' || src?.kind === 'heidenhain' || src?.kind === 'dialect') {
+        if (src?.line !== undefined) {
           controller.store.getState().setGcode({ selectedLine: src.line });
         } else {
           controller.store.getState().setGcode({ selectedLine: null });
