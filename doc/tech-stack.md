@@ -89,7 +89,7 @@ KMotionXCNC/
 │   ├── cnc-core/            # CNC-kärna: CncController, FSM (fsm.ts), activeClientControl, CoordinateSystemConfig, zustand/vanilla store, 13 kinematikklasser, pre-flight inkl. fixturkollision
 │   ├── igm/                 # Gemensam modell: IgmDocument (Line/Arc/Bezier/Spline/Point, ArcPlane, IgmGroupObject, IgmShapeObject, cornerFeature, polarHint), IgmProgram, .igm.json, SourceRef, IgmStock, IgmTool
 │   ├── cad-editor/          # Ramverksoberoende 2D CAD-motor (deps: @kmxcnc/igm): Osnap (inkl. skärning/tangent), Trim/Extend, Fillet/Chamfer, Mirror, nästlade grupper, Undo/Redo
-│   ├── cad-importers/       # DOM-fria CAD-importörer: SVG (nativa bågar), DXF (INSERT/$INSUNITS/splines), PDF (opkoder, OCG, opentype.js + pdf.worker.ts) → IgmDocument
+│   ├── cad-importers/       # DOM-fria CAD-importörer & exportörer: SVG, DXF (import + exportIgmToDxf), PDF (opkoder, OCG, opentype.js + pdf.worker.ts) ↔ IgmDocument
 │   ├── cam-engine/          # Ren CAM-motor (deps: @kmxcnc/igm, clipper2-ts, zod):
 │   │   └── src/
 │   │       ├── cam-pipeline.ts      # 3-stegs headless pipeline (evaluateCamGeometry → generateCamCode → evaluateCamPreview)
@@ -109,14 +109,15 @@ KMotionXCNC/
 │   │       ├── program-evaluator.ts # Gemensam IgmProgram-evaluator & lowering
 │   │       └── post-sdk.ts          # Delat PostProcessor-SDK (modal state, formatering, M-kod-timing)
 │   ├── viewer-3d/           # Visualisering & Cut Sim: tessellate.worker.ts, ToolpathRendererRegistry (Three.js), ToolPreviewRenderer, StockSimEngineRegistry (2.5D/4-axlig/Voxel SDF)
-│   └── plugin-sdk/          # Plugin-kontrakt & hjälpare: KmxPlugin, defineDialectPlugin, compileBetweenDialects, evaluateNcProgram, verifyDialectContract, PluginRegistry
+│   └── plugin-sdk/          # Enhetlig lazy plugin-plattform: KmxPlugin/Manifest, PluginImporter/Exporter, flavourManifestSchema (*.flavour.json), KmxExternalPluginSdk, createIsolatedWorkerPlugin, defineDialectPlugin, compileBetweenDialects, PluginRegistry
+├── dialects/
+│   ├── rs274/               # RS274-bas & flavours (@kmxcnc/dialect-rs274): 8-fils struktur + flavour.ts + src/flavours/{kmotion,grbl}.ts + rs274-motion-base.ts
+│   ├── heidenhain/          # Heidenhain Klartext (@kmxcnc/dialect-heidenhain): 8-fils struktur + src/flavours/{tnc640,tnc155,tnc145}.ts
+│   └── prototrak/           # ProtoTRAK MX3 (@kmxcnc/dialect-prototrak): 8-fils struktur + language.ts (ASCII .mx3/.cam)
 ├── plugins/
-│   ├── rs274/               # RS274/KMotionX & GRBL (@kmxcnc/plugin-rs274): 8-fils dialektstruktur (ast/parser/to-program/emitter/evaluator/postprocessor/plugin/index + language) + rs274-motion-base.ts
-│   ├── heidenhain/          # Heidenhain Klartext (@kmxcnc/plugin-heidenhain): 8-fils dialektstruktur + language.ts (TNC 640 / 155 / 145)
-│   ├── prototrak/           # ProtoTRAK MX3 (@kmxcnc/plugin-prototrak): 8-fils dialektstruktur + language.ts (ASCII .mx3/.cam)
 │   ├── kflop/               # KFLOP/Kogna-modul (@kmxcnc/plugin-kflop): MOTION_PARAMS, I/O-pinouts, ADC/DAC/PWM, trådar, C-programeditor
 │   ├── laser/               # Laser-modul (@kmxcnc/plugin-laser): PPI-kalkylator, materialpresets, LaserPostProcessor (per-lager overrides)
-│   └── generators/          # Parametriska generatorer (@kmxcnc/plugin-generators): Mitre Box, Text Path, Jigsaw, Pattern, Cipher Wheel, Cycloidal Drive
+│   └── generators/          # Lazy parametriska generatorer (@kmxcnc/plugin-generators): Mitre Box, Text Path, Jigsaw, Pattern, Cipher Wheel, Cycloidal Drive
 ├── apps/
 │   └── web/                 # React 19 + Tailwind v4 + Dockview 8 + CodeMirror 6 PWA-skal (inkl. build/pdf-standard-fonts.ts)
 ├── scripts/                 # Lokal paketering & atomisk installation (install-web.py + test_install_web.py)

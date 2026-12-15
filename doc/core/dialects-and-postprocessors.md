@@ -282,7 +282,7 @@ Tabellen nedan är verifierad direkt mot respektive plugins `emitter.ts`:
 
 ## 4. Enhetlig 8-fils dialektplugin-struktur
 
-Alla språkplugins (`plugins/rs274`, `plugins/heidenhain`, `plugins/prototrak`) följer samma **8-fils konvention** i `src/` (plus `language.ts` för CodeMirror 6-syntaxfärgning):
+Alla språkfamiljer (`dialects/rs274`, `dialects/heidenhain`, `dialects/prototrak`) följer samma **8-fils konvention** i `src/` (plus `language.ts` för CodeMirror 6-syntaxfärgning samt `flavours/` för kontrollspecifika profiler som `kmotion.ts`, `grbl.ts`, `tnc640.ts`, `tnc155.ts`, `tnc145.ts`):
 
 | Fil | Ansvar |
 | :--- | :--- |
@@ -337,9 +337,9 @@ export const myDialect = defineDialectPlugin({
 });
 ```
 
-### 5.3 `createRs274Dialect` (`@kmxcnc/plugin-rs274`)
+### 5.3 `createRs274Flavour` & deklarativa `*.flavour.json` (`@kmxcnc/dialect-rs274`)
 
-För RS274-besläktade styrningar (GRBL, LinuxCNC, Fanuc, Haas, Mach3) återanvänds RS274-parsern och RS274-emittern direkt genom att enbart ange egna `PostCapabilities`, valfri `radiusCompStrategy` och `Rs274EmitterHooks` (`emitHeader`, `emitFooter`):
+För RS274-besläktade styrningar (KMotion, GRBL, LinuxCNC, Fanuc, Haas, Mach3) återanvänds RS274-parsern, RS274-emittern och syntaxfärgningen direkt via `Rs274FlavourSpec` (`createRs274Flavour` / `createRs274PostProcessor`) — eller helt utan kod via en `settings/dialects/*.flavour.json`-fil som valideras med `flavourManifestSchema` och laddas via `pluginRegistry.loadJsonFlavour(...)`:
 
 ```ts
 import {

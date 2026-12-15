@@ -288,4 +288,57 @@ export function registerBuiltinLazyPlugins(registry: PluginRegistry): void {
       };
     },
   );
+
+  // 4. Built-in Parametric CAD/CAM Generators (lazy-loaded on first selection)
+  registry.registerLazyPlugin(
+    {
+      id: 'generators',
+      name: 'Parametric CAD/CAM Generators',
+      version: '0.1.0',
+      description:
+        'Parametric generators for Mitre Box, Text Path, Jigsaw Puzzle, Geometric Patterns, Cipher Wheel, and Cycloidal Drive.',
+      generators: [
+        {
+          id: 'mitre-box',
+          name: 'Mitre / Finger-Joint Box',
+          description: 'Parametric finger-joint box panels with kerf compensation and optional lid.',
+          category: 'Enclosures',
+        },
+        {
+          id: 'text-path',
+          name: 'Text Path',
+          description:
+            'Vector text generator with built-in single-line stroke font and OpenType (.ttf/.otf) path extraction.',
+        },
+        {
+          id: 'jigsaw',
+          name: 'Jigsaw Puzzle',
+          description:
+            'Parametric interlocking jigsaw puzzle generator with cubic Bezier tabs and deterministic seed.',
+        },
+        {
+          id: 'pattern',
+          name: 'Geometric Pattern',
+          description: 'Parametric geometric & lattice pattern generator (grid, hex, concentric, spirograph).',
+          category: 'Patterns',
+        },
+        {
+          id: 'cipher-wheel',
+          name: 'Cipher Wheel',
+          description:
+            'Parametric circular cipher wheel with customizable alphabet, rings, and vector-engraved labels.',
+        },
+        {
+          id: 'cycloidal-drive',
+          name: 'Cycloidal Drive',
+          description:
+            'Parametric cycloidal speed reducer with epitrochoid rotor, ring pin housing, output carrier, and eccentric cam.',
+        },
+      ],
+    },
+    async () => {
+      const { generatorsPlugin } = await import('@kmxcnc/plugin-generators');
+      return generatorsPlugin;
+    },
+  );
 }

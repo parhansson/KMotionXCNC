@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Send, Sparkles } from 'lucide-react';
 import {
   getDefaultParams,
@@ -7,7 +7,6 @@ import {
   type PluginPostProcessor,
   type PluginRegistry,
 } from '@kmxcnc/plugin-sdk';
-import { generatorsPlugin } from '@kmxcnc/plugin-generators';
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
   defaultPostProcessorRegistry,
@@ -87,7 +86,17 @@ export const GeneratorsView: React.FC<GeneratorsViewProps> = ({
 }) => {
   const { pluginRegistry } = useCncRuntime();
   const postProcessors = useMemo(() => collectPostProcessors(pluginRegistry), [pluginRegistry]);
-  const generators: PluginGenerator[] = generatorsPlugin.generators ?? [];
+  const [pluginRev, setPluginRev] = useState(0);
+  useEffect(() => {
+    const unsub = pluginRegistry.subscribe(() => setPluginRev((n) => n + 1));
+    void pluginRegistry.ensurePluginLoaded('generators');
+    return unsub;
+  }, [pluginRegistry]);
+  const generators: PluginGenerator[] = useMemo(
+    () => pluginRegistry.getGenerators(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pluginRegistry, pluginRev],
+  );
   const [selectedId, setSelectedId] = useState<string>(generators[0]?.id ?? '');
   const [selectedPostId, setSelectedPostId] = useState<string>(() => {
     const hasLaser = postProcessors.some((p) => p.id === 'laser-ppi');

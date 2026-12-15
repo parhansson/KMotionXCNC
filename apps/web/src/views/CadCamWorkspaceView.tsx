@@ -316,6 +316,11 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [pluginRegistry, pluginRev],
   );
+  const pluginGeneratorManifests = useMemo(
+    () => pluginRegistry.getGeneratorManifests(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pluginRegistry, pluginRev],
+  );
   const cadExporters = useMemo(
     () => pluginRegistry.getExporterManifests(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -383,13 +388,16 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     (selection: ParametricToolSelection | null) => {
       setActiveParametricTool(selection);
       if (selection) {
+        if (selection.kind === 'generator') {
+          void pluginRegistry.loadGenerator(selection.generatorId);
+        }
         setSidebarTab('design');
         setViewportMode('2d');
       } else {
         setGhostPreview(null);
       }
     },
-    [],
+    [pluginRegistry],
   );
 
   const handlePickPlacementPoint = useCallback((pt: { x: number; y: number }) => {
@@ -2062,7 +2070,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 setCadInteractiveAction(null);
                 flashNotice(keepOriginal ? 'Mirrored copy across line' : 'Mirrored across line');
               }}
-              generators={pluginGenerators}
+              generators={pluginGeneratorManifests}
               activeParametricTool={activeParametricTool}
               onSelectParametricTool={handleSelectParametricTool}
               ghostPreview={ghostPreview}

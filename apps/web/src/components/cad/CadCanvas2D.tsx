@@ -64,7 +64,7 @@ import {
   type CamOrderOverlay,
   type ContourLeadPreview,
 } from '@kmxcnc/cam-engine';
-import type { PluginGenerator } from '@kmxcnc/plugin-sdk';
+import type { PluginGenerator, PluginGeneratorManifest } from '@kmxcnc/plugin-sdk';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
 import { wheelCamera, zoomCamera, type Camera2D } from './cad-camera';
 
@@ -107,7 +107,7 @@ export interface CadCanvas2DProps {
   onCancelInteractiveAction?: () => void;
   onMirrorAcrossLine?: (a: Point2D, b: Point2D, keepOriginal: boolean) => void;
   /** Plugin generators available in the toolbar menu. */
-  generators?: readonly PluginGenerator[];
+  generators?: readonly (PluginGenerator | PluginGeneratorManifest)[];
   /** Currently active parametric/plugin tool (Pocket or Generator). */
   activeParametricTool?: ParametricToolSelection | null;
   onSelectParametricTool?: (selection: ParametricToolSelection | null) => void;
@@ -358,7 +358,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
 
   // Group plugin generators by category for the dropdown menu
   const groupedGenerators = useMemo(() => {
-    const groups = new Map<string, PluginGenerator[]>();
+    const groups = new Map<string, (PluginGenerator | PluginGeneratorManifest)[]>();
     for (const g of generators) {
       const cat = g.category?.trim() || 'Generators';
       const list = groups.get(cat) ?? [];

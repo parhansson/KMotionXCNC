@@ -28,7 +28,6 @@ import { PluginRegistry, evaluateNcProgram } from '@kmxcnc/plugin-sdk';
 import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
-import { generatorsPlugin } from '@kmxcnc/plugin-generators';
 import { heidenhainPlugin } from '@kmxcnc/dialect-heidenhain';
 import { prototrakPlugin } from '@kmxcnc/dialect-prototrak';
 import { registerBuiltinLazyPlugins } from '../lib/builtin-lazy-plugins';
@@ -111,7 +110,6 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     reg.register(rs274Plugin);
     reg.register(kflopPlugin);
     reg.register(laserPlugin);
-    reg.register(generatorsPlugin);
     reg.register(heidenhainPlugin);
     reg.register(prototrakPlugin);
     registerBuiltinLazyPlugins(reg);

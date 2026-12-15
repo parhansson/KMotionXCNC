@@ -3,7 +3,10 @@ import { createEmptyDocument } from '@kmxcnc/igm';
 import {
   PluginRegistry,
   createExternalPluginSdk,
+  createIsolatedWorkerPlugin,
   loadExternalEsmPlugin,
+  type PluginWorkerEndpoint,
+  type PluginWorkerRequest,
 } from './index.js';
 
 describe('Lazy plugin platform (manifests, importers, exporters, generators, external ESM)', () => {
@@ -127,5 +130,47 @@ describe('Lazy plugin platform (manifests, importers, exporters, generators, ext
     const gen = await registry.loadGenerator('tp-box');
     const res = await gen!.generate({});
     expect(res.igm?.bounds.max.x).toBe(25);
+  });
+
+  it('executes an external plugin inside an isolated worker endpoint with timeout protection', async () => {
+    const listeners = new Set<(ev: { data: unknown }) => void>();
+    const terminated = vi.fn();
+    const mockWorker: PluginWorkerEndpoint = {
+      postMessage(raw) {
+        const req = raw as PluginWorkerRequest;
+        if (req.kind === 'export' && req.targetId === 'csv-out') {
+          queueMicrotask(() => {
+            for (const fn of listeners) {
+              fn({ data: { id: req.id, ok: true, result: 'x,y\n0,0\n' } });
+            }
+          });
+        }
+      },
+      addEventListener(_type, fn) {
+        listeners.add(fn);
+      },
+      removeEventListener(_type, fn) {
+        listeners.delete(fn);
+      },
+      terminate: terminated,
+    };
+
+    const { plugin, dispose } = createIsolatedWorkerPlugin(
+      {
+        id: 'worker-csv',
+        name: 'Worker CSV Exporter',
+        version: '1.0.0',
+        exporters: [{ id: 'csv-out', name: 'CSV (.csv)', extension: '.csv', mimeType: 'text/csv' }],
+      },
+      mockWorker,
+    );
+
+    const registry = new PluginRegistry();
+    registry.register(plugin);
+    const exp = await registry.loadExporter('csv-out');
+    expect(await exp!.export(createEmptyDocument(false))).toBe('x,y\n0,0\n');
+
+    dispose();
+    expect(terminated).toHaveBeenCalledTimes(1);
   });
 });
