@@ -111,6 +111,7 @@ export interface CadCanvas2DProps {
   /** Currently active parametric/plugin tool (Pocket or Generator). */
   activeParametricTool?: ParametricToolSelection | null;
   onSelectParametricTool?: (selection: ParametricToolSelection | null) => void;
+  onOpenExternalPlugins?: () => void;
   /** Optional live ghost preview of a parametric pocket or generator before insertion. */
   ghostPreview?: GhostPreviewState | null;
   /** Called when the user clicks on the canvas while a parametric tool is active. */
@@ -224,6 +225,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   generators = [],
   activeParametricTool = null,
   onSelectParametricTool,
+  onOpenExternalPlugins,
   ghostPreview = null,
   onPickPlacementPoint,
   theme,
@@ -2434,6 +2436,20 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
                       })}
                     </div>
                   ))}
+                  {onOpenExternalPlugins && (
+                    <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onOpenExternalPlugins();
+                        }}
+                        className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] font-semibold text-[var(--accent-cyan)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <span>Manage External Plugins…</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

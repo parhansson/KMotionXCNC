@@ -122,6 +122,7 @@ import { CadInspectorPanel } from '../components/cad/CadInspectorPanel';
 import { CadGeneratorsPanel } from '../components/cad/CadGeneratorsPanel';
 import { CadGeometryTree } from '../components/cad/CadGeometryTree';
 import { CadImportModal } from '../components/cad/CadImportModal';
+import { ExternalPluginsModal } from '../components/modals/ExternalPluginsModal';
 import { resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
@@ -411,6 +412,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     [],
   );
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [externalPluginsOpen, setExternalPluginsOpen] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -2073,6 +2075,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               generators={pluginGeneratorManifests}
               activeParametricTool={activeParametricTool}
               onSelectParametricTool={handleSelectParametricTool}
+              onOpenExternalPlugins={() => setExternalPluginsOpen(true)}
               ghostPreview={ghostPreview}
               onPickPlacementPoint={handlePickPlacementPoint}
               theme={theme}
@@ -2207,6 +2210,11 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           )}
         </div>
       </div>
+
+      <ExternalPluginsModal
+        open={externalPluginsOpen}
+        onClose={() => setExternalPluginsOpen(false)}
+      />
 
       <CadImportModal
         open={importModalOpen}

@@ -4,6 +4,7 @@
     "packages/*/src",
     "dialects/*/src",
     "plugins/*/src",
+    "examples/plugins/*/src",
     "apps/web/src"
   ]
 }

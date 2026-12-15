@@ -3,6 +3,7 @@ export * from './bounds';
 export * from './corner-fillet';
 export * from './curves';
 export * from './svg-export';
+export * from './stroke-font';
 export * from './preflight';
 export * from './modals';
 export * from './program';

@@ -9,6 +9,7 @@ config\.h
 kmx/
 node_modules/
 apps/web/dist/
+apps/web/public/plugins/
 dist/
 *.tsbuildinfo
 .DS_Store

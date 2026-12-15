@@ -2,9 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getDefaultParams } from '@kmxcnc/plugin-sdk';
 import {
   ALL_GENERATORS,
-  cipherWheelGenerator,
   cycloidalDriveGenerator,
-  generateCipherWheelSvg,
   generateCycloidalDrive,
   generateCycloidalDriveSvg,
   generateJigsawSvg,
@@ -35,7 +33,6 @@ describe('Parametric SVG Generators plugin', () => {
       'text-path',
       'jigsaw',
       'pattern',
-      'cipher-wheel',
       'cycloidal-drive',
     ]);
   });
@@ -122,31 +119,6 @@ describe('Parametric SVG Generators plugin', () => {
     }
     assertValidSvg(generatePatternSvg({ patternType: 'hex' }));
     expect(patternGenerator.id).toBe('pattern');
-  });
-
-  it('Cipher Wheel supports dial rings and key cutout mode', () => {
-    const dial = generateCipherWheelSvg({
-      outerRadius: 75,
-      innerRadius: 40,
-      alphabet: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-      rings: 2,
-      includeKeyCutout: false,
-    });
-    const key = generateCipherWheelSvg({
-      outerRadius: 75,
-      innerRadius: 40,
-      alphabet: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-      rings: 2,
-      includeKeyCutout: true,
-    });
-
-    assertValidSvg(dial);
-    assertValidSvg(key);
-    expect(dial).toContain('id="cipher-spokes"');
-    expect(dial).toContain('id="cipher-labels"');
-    expect(dial).not.toContain('<text');
-    expect(key).toContain('id="cipher-key-cutout"');
-    expect(cipherWheelGenerator.id).toBe('cipher-wheel');
   });
 
   it('Cycloidal Drive generates valid assembly and cut-sheet SVGs with optional parts', () => {

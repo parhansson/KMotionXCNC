@@ -296,7 +296,7 @@ export function registerBuiltinLazyPlugins(registry: PluginRegistry): void {
       name: 'Parametric CAD/CAM Generators',
       version: '0.1.0',
       description:
-        'Parametric generators for Mitre Box, Text Path, Jigsaw Puzzle, Geometric Patterns, Cipher Wheel, and Cycloidal Drive.',
+        'Parametric generators for Mitre Box, Text Path, Jigsaw Puzzle, Geometric Patterns, and Cycloidal Drive.',
       generators: [
         {
           id: 'mitre-box',
@@ -321,12 +321,6 @@ export function registerBuiltinLazyPlugins(registry: PluginRegistry): void {
           name: 'Geometric Pattern',
           description: 'Parametric geometric & lattice pattern generator (grid, hex, concentric, spirograph).',
           category: 'Patterns',
-        },
-        {
-          id: 'cipher-wheel',
-          name: 'Cipher Wheel',
-          description:
-            'Parametric circular cipher wheel with customizable alphabet, rings, and vector-engraved labels.',
         },
         {
           id: 'cycloidal-drive',

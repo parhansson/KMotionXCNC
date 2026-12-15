@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { createEmptyDocument } from '@kmxcnc/igm';
 import {
@@ -5,6 +8,9 @@ import {
   createExternalPluginSdk,
   createIsolatedWorkerPlugin,
   loadExternalEsmPlugin,
+  registerExternalPluginFromManifestUrl,
+  resolvePluginEntryUrl,
+  type ExternalPluginManifestFile,
   type PluginWorkerEndpoint,
   type PluginWorkerRequest,
 } from './index.js';
@@ -172,5 +178,66 @@ describe('Lazy plugin platform (manifests, importers, exporters, generators, ext
 
     dispose();
     expect(terminated).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads the standalone examples/plugins/cipher-wheel plugin.json + cipher-wheel.mjs lazily via manifest URL', async () => {
+    expect(
+      resolvePluginEntryUrl('/plugins/cipher-wheel/plugin.json', './cipher-wheel.mjs'),
+    ).toBe('/plugins/cipher-wheel/cipher-wheel.mjs');
+    expect(
+      resolvePluginEntryUrl(
+        'https://cdn.jsdelivr.net/gh/org/repo@v1.0.0/examples/plugins/cipher-wheel/plugin.json',
+        './cipher-wheel.mjs',
+      ),
+    ).toBe(
+      'https://cdn.jsdelivr.net/gh/org/repo@v1.0.0/examples/plugins/cipher-wheel/cipher-wheel.mjs',
+    );
+
+    const exampleDir = resolve(__dirname, '../../../examples/plugins/cipher-wheel/dist');
+    const manifestJson = JSON.parse(
+      readFileSync(resolve(exampleDir, 'plugin.json'), 'utf8'),
+    ) as ExternalPluginManifestFile;
+
+    const registry = new PluginRegistry();
+    const sdk = createExternalPluginSdk();
+    const importSpy = vi.fn(async (url: string) => {
+      const fileName = url.split('/').pop()!;
+      return (await import(pathToFileURL(resolve(exampleDir, fileName)).href)) as {
+        default: (s: typeof sdk) => ReturnType<typeof registry.getPlugin> extends infer P ? NonNullable<P> : never;
+      };
+    });
+
+    await registerExternalPluginFromManifestUrl(
+      '/plugins/cipher-wheel/plugin.json',
+      registry,
+      sdk,
+      {
+        trustedPrefixes: ['/plugins/'],
+        fetchManifest: async () => manifestJson,
+        importModule: importSpy,
+      },
+    );
+
+    // Manifest is registered synchronously; .mjs has NOT been imported yet
+    expect(registry.isPluginLoaded('cipher-wheel')).toBe(false);
+    expect(importSpy).toHaveBeenCalledTimes(0);
+    expect(registry.getGeneratorManifests().map((g) => g.id)).toContain('cipher-wheel');
+
+    // First use triggers lazy ESM load and executes with host-injected sdk.igm
+    const gen = await registry.loadGenerator('cipher-wheel');
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(gen).toBeDefined();
+
+    const result = await gen!.generate({
+      outerRadius: 60,
+      innerRadius: 20,
+      alphabet: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+      rings: 2,
+      includeKeyCutout: false,
+    });
+    expect(result.igm?.bounds.max.x).toBeCloseTo(60, 2);
+    expect(result.igm?.bounds.min.x).toBeCloseTo(-60, 2);
+    expect(result.igm?.layers.some((l) => l.id === 'cipher-labels' && l.segments.length > 0)).toBe(true);
+    expect(result.svg).toContain('id="cipher-labels"');
   });
 });

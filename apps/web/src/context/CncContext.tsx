@@ -24,7 +24,12 @@ import {
   type IgmTool,
   type PreflightResult,
 } from '@kmxcnc/igm';
-import { PluginRegistry, evaluateNcProgram } from '@kmxcnc/plugin-sdk';
+import {
+  PluginRegistry,
+  createExternalPluginSdk,
+  evaluateNcProgram,
+  registerExternalPluginFromManifestUrl,
+} from '@kmxcnc/plugin-sdk';
 import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
@@ -82,11 +87,20 @@ async function detectSameOriginBackend(): Promise<boolean> {
   }
 }
 
+export interface ExternalPluginEntry {
+  url: string;
+  id?: string;
+  name?: string;
+}
+
 export interface CncRuntimeContextValue {
   controller: CncController;
   pluginRegistry: PluginRegistry;
   connectionSettings: ConnectionSettings;
   applyConnection: (settings: ConnectionSettings) => Promise<void>;
+  externalPlugins: ExternalPluginEntry[];
+  addExternalPluginUrl: (url: string) => Promise<void>;
+  removeExternalPluginUrl: (url: string) => void;
   keyboardEnabled: boolean;
   setKeyboardEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   igm: IgmDocument | null;
@@ -104,6 +118,19 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => loadSavedConnectionSettings() ?? { mode: 'simulator', baseUrl: '', authToken: '' },
   );
   const [keyboardEnabled, setKeyboardEnabled] = useState(false);
+  const [externalPlugins, setExternalPlugins] = useState<ExternalPluginEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem('kmxcnc.externalPlugins');
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+        .map((url) => ({ url: url.trim() }));
+    } catch {
+      return [];
+    }
+  });
+  const externalSdk = useMemo(() => createExternalPluginSdk(), []);
 
   const pluginRegistry = useMemo(() => {
     const reg = new PluginRegistry();
@@ -115,6 +142,107 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     registerBuiltinLazyPlugins(reg);
     return reg;
   }, []);
+
+  const persistExternalPluginUrls = (entries: ExternalPluginEntry[]) => {
+    try {
+      localStorage.setItem(
+        'kmxcnc.externalPlugins',
+        JSON.stringify(entries.map((e) => e.url)),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const addExternalPluginUrl = async (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) throw new Error('Plugin manifest URL must not be empty.');
+    const resolved = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : new URL(trimmed, document.baseURI).href;
+    const manifest = await registerExternalPluginFromManifestUrl(
+      resolved,
+      pluginRegistry,
+      externalSdk,
+    );
+    setExternalPlugins((prev) => {
+      const next = prev.some((e) => e.url === trimmed)
+        ? prev.map((e) =>
+            e.url === trimmed ? { url: trimmed, id: manifest.id, name: manifest.name } : e,
+          )
+        : [...prev, { url: trimmed, id: manifest.id, name: manifest.name }];
+      persistExternalPluginUrls(next);
+      return next;
+    });
+  };
+
+  const removeExternalPluginUrl = (url: string) => {
+    setExternalPlugins((prev) => {
+      const target = prev.find((e) => e.url === url);
+      if (target?.id) {
+        pluginRegistry.unregister(target.id);
+      }
+      const next = prev.filter((e) => e.url !== url);
+      persistExternalPluginUrls(next);
+      return next;
+    });
+  };
+
+  // Discover external manifest-based plugins from generic plugins/index.json + user-saved URLs
+  useEffect(() => {
+    let cancelled = false;
+    const indexUrl = new URL('plugins/index.json', document.baseURI).href;
+
+    const discoverAndRegister = async () => {
+      const discoveredUrls: string[] = [];
+      try {
+        const res = await fetch(indexUrl);
+        if (res.ok) {
+          const data = (await res.json()) as { plugins?: unknown };
+          if (Array.isArray(data.plugins)) {
+            for (const item of data.plugins) {
+              if (typeof item === 'string' && item.trim()) {
+                discoveredUrls.push(new URL(item.trim(), indexUrl).href);
+              }
+            }
+          }
+        }
+      } catch {
+        // Optional discovery index — ignore when no local plugins/index.json is served
+      }
+
+      if (cancelled) return;
+      for (const url of discoveredUrls) {
+        void registerExternalPluginFromManifestUrl(url, pluginRegistry, externalSdk).catch((err) => {
+          console.warn(`[CncContext] External plugin "${url}" unavailable:`, err);
+        });
+      }
+
+      for (const entry of externalPlugins) {
+        const resolved = /^https?:\/\//i.test(entry.url)
+          ? entry.url
+          : new URL(entry.url, document.baseURI).href;
+        void registerExternalPluginFromManifestUrl(resolved, pluginRegistry, externalSdk)
+          .then((manifest) => {
+            if (cancelled) return;
+            setExternalPlugins((prev) =>
+              prev.map((e) =>
+                e.url === entry.url ? { ...e, id: manifest.id, name: manifest.name } : e,
+              ),
+            );
+          })
+          .catch((err) => {
+            console.warn(`[CncContext] External plugin "${entry.url}" unavailable:`, err);
+          });
+      }
+    };
+
+    void discoverAndRegister();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pluginRegistry, externalSdk]);
 
   const controllerRef = useRef<CncController | null>(null);
   if (!controllerRef.current) {
@@ -313,6 +441,9 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pluginRegistry,
       connectionSettings,
       applyConnection,
+      externalPlugins,
+      addExternalPluginUrl,
+      removeExternalPluginUrl,
       keyboardEnabled,
       setKeyboardEnabled,
       igm,
@@ -327,6 +458,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       controller,
       pluginRegistry,
       connectionSettings,
+      externalPlugins,
       keyboardEnabled,
       igm,
       rawIgm,
