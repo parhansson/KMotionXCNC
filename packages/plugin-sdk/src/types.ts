@@ -3,6 +3,7 @@ import type {
   IgmDocument,
   IgmProgram,
   IgmStock,
+  IgmTool,
   PostCapabilities,
   StockBounds,
 } from '@kmxcnc/igm';
@@ -217,6 +218,15 @@ export interface KmxPluginManifest {
 
 export type LazyPluginLoader = () => Promise<KmxPlugin>;
 
+export interface PostProcessorAssistantContext {
+  /** Reads the currently active postprocessor parameter values. */
+  getParams: () => Record<string, number | string | boolean>;
+  /** Patches one or more postprocessor parameter values in the host UI. */
+  patchParams: (patch: Record<string, number | string | boolean>) => void;
+  /** Returns the machine's current tool table (e.g. `Default.tbl`). */
+  getTools: () => readonly IgmTool[];
+}
+
 export interface PluginPostProcessor {
   id: string;
   name: string;
@@ -232,6 +242,11 @@ export interface PluginPostProcessor {
     program: IgmProgram,
     params?: Record<string, unknown>,
   ): { code: string; lineMap?: Record<number, number>; warnings?: string[] };
+  /** Optional framework-agnostic DOM assistant mounted inside the CAM postprocessor panel. */
+  mountAssistant?: (
+    el: HTMLElement,
+    ctx: PostProcessorAssistantContext,
+  ) => PluginMountCleanup | void;
 }
 
 export interface PluginDialectMode {

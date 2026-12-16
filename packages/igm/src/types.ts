@@ -105,6 +105,10 @@ export interface IgmTool {
   feedDist?: number;
   cornerRadius?: number;
   tipAngleDeg?: number;
+  /** Optional laser Pulses-Per-Inch (`M100 P<ppi>`) for `type: 'laser'` tools. */
+  laserPpi?: number;
+  /** Optional laser power percentage 0-100 (`M100 Q<power%>`) for `type: 'laser'` tools. */
+  laserPowerPct?: number;
   name?: string;
   shapeFile?: string;
   /** True when diameter/length came from an explicit program declaration (e.g. Heidenhain `TOOL DEF`). */

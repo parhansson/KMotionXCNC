@@ -34,7 +34,6 @@ import {
   moveCamOperation,
   resolveOperationSegments,
   updateCamOperationTarget,
-  type CamLaserLayerOverride,
   type MillCuttingPreset,
   type PostParamField,
   type PostProcessorParams,
@@ -107,11 +106,6 @@ import {
   type HistoryState,
 } from '@kmxcnc/cad-editor';
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
-import type { LaserMaterialPreset } from '@kmxcnc/plugin-laser';
-import {
-  LaserPostAssistant,
-  loadLaserMaterials,
-} from '../components/cam/LaserPostAssistant';
 import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
 import {
   CadCanvas2D,
@@ -158,8 +152,40 @@ interface AvailablePostProcessor {
   paramsSchema?: readonly PostParamField[];
   /** True when backed by a lazy/external plugin that has not been fetched yet. */
   isLazy?: boolean;
+  mountAssistant?: PluginPostProcessor['mountAssistant'];
   generate: (doc: IgmDocument, params?: Record<string, unknown>) => string;
 }
+
+const PostProcessorAssistantHost: React.FC<{
+  postId: string;
+  mountAssistant: NonNullable<PluginPostProcessor['mountAssistant']>;
+  params: Record<string, number | string | boolean>;
+  onPatchParams: (patch: Record<string, number | string | boolean>) => void;
+  tools: readonly import('@kmxcnc/igm').IgmTool[];
+}> = ({ postId, mountAssistant, params, onPatchParams, tools }) => {
+  const hostRef = React.useRef<HTMLDivElement | null>(null);
+  const paramsRef = React.useRef(params);
+  paramsRef.current = params;
+  const patchRef = React.useRef(onPatchParams);
+  patchRef.current = onPatchParams;
+  const toolsRef = React.useRef(tools);
+  toolsRef.current = tools;
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const cleanup = mountAssistant(el, {
+      getParams: () => paramsRef.current,
+      patchParams: (patch) => patchRef.current(patch),
+      getTools: () => toolsRef.current,
+    });
+    return () => {
+      if (typeof cleanup === 'function') cleanup();
+    };
+  }, [postId, mountAssistant]);
+
+  return <div ref={hostRef} />;
+};
 
 function collectPostProcessors(pluginRegistry: PluginRegistry): AvailablePostProcessor[] {
   const byId = new Map<string, AvailablePostProcessor>();
@@ -202,6 +228,7 @@ function collectPostProcessors(pluginRegistry: PluginRegistry): AvailablePostPro
       supportsNativeMirroring: live.supportsNativeMirroring,
       fileExtension: live.fileExtension ?? '.ngc',
       paramsSchema: live.paramsSchema,
+      ...(live.mountAssistant ? { mountAssistant: live.mountAssistant } : {}),
       generate: run,
     });
   }
@@ -433,8 +460,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const [parseError, setParseError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  // Per-layer laser preset overrides, mill cutting presets, CAM job defaults & ordered CAM operations
-  const [laserMaterials, setLaserMaterials] = useState<LaserMaterialPreset[]>(loadLaserMaterials);
+  // Mill cutting presets, CAM job defaults & ordered CAM operations
   const [millPresets, setMillPresets] = useState<MillCuttingPreset[]>(loadMillPresets);
   const [layerPresetIds, setLayerPresetIds] = useState<Record<string, string>>({});
   const [operations, setOperations] = useState<CamOperation[]>(() => [
@@ -870,7 +896,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       console.warn(`[CadCamWorkspaceView] Failed to lazy-load postprocessor "${selectedPost.id}":`, err);
     });
   }, [selectedPost, pluginRegistry]);
-  const isLaserPost = selectedPost?.processType === 'laser';
 
   const activePostParams = useMemo(() => {
     const defaults: Record<string, number | string | boolean> = {};
@@ -1013,7 +1038,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     handleUpdateOperation(opId, (current) =>
       applyPresetToCamOperation(current, preset, makeDefaultPocketConfig()),
     );
-    if (!isLaserPost && preset.spindleSpeed > 0) {
+    if (preset.spindleSpeed > 0) {
       setJobDefaults((prev) => ({ ...prev, spindleSpeed: preset.spindleSpeed }));
     }
     flashNotice(`Applied "${preset.name}" (F${preset.feedRate}, S${preset.spindleSpeed})`);
@@ -1093,27 +1118,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   );
 
   const generatedCode = useMemo(() => {
-    const laserLayerOverrides: Record<string, CamLaserLayerOverride> | undefined = isLaserPost
-      ? Object.fromEntries(
-          Object.entries(layerPresetIds).flatMap(([layerId, presetId]) => {
-            if (!presetId) return [];
-            const preset = laserMaterials.find((m) => m.id === presetId);
-            if (!preset) return [];
-            return [
-              [
-                layerId,
-                {
-                  presetName: preset.name,
-                  ppiMcode: preset.ppiMcode,
-                  feedRate: preset.feedRate,
-                  passes: preset.passes,
-                },
-              ],
-            ];
-          }),
-        )
-      : undefined;
-
     return generateCamCode({
       optimizedIgm,
       workingIgmExecutable: workingIgm.executable,
@@ -1124,16 +1128,12 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       preserveExecutableZ,
       mirrorX: camMirrorX,
       mirrorY: camMirrorY,
-      laserLayerOverrides,
     });
   }, [
     optimizedIgm,
     selectedPost,
-    isLaserPost,
     activePostParams,
     jobDefaults,
-    layerPresetIds,
-    laserMaterials,
     workingIgm.executable,
     hasLayerPocketOps,
     preserveExecutableZ,
@@ -1560,8 +1560,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         {workspaceMode === 'cam' && (
           <>
             {/* CAM Job Defaults (Dialect-independent machining & toolpath optimization) */}
-            {!isLaserPost && (
-              <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
+            <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                     CAM Job Defaults
@@ -1715,11 +1714,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   </label>
                 </div>
               </section>
-            )}
 
             {/* Ordered CAM Operations (Execution Order + Tool/Preset/Cutting Data) */}
-            {!isLaserPost && (
-              <CamOperationsPanel
+            <CamOperationsPanel
                 doc={workingIgm}
                 operations={operations}
                 selectedOpId={selectedOpId}
@@ -1759,7 +1756,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   );
                 }}
               />
-            )}
 
             <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
             <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -1790,22 +1786,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 </select>
               </label>
 
-              {isLaserPost ? (
-                <LaserPostAssistant
-                  ppiMcode={String(activePostParams.ppiMcode ?? 'M100 P1000 Q100')}
-                  feedRate={Number(activePostParams.feedRate ?? 250)}
-                  passes={Number(activePostParams.passes ?? 1)}
-                  zStepPerPassMm={Number(activePostParams.zStepPerPassMm ?? 0)}
-                  laserOnCode={String(activePostParams.laserOnCode ?? 'M3')}
-                  laserOffCode={String(activePostParams.laserOffCode ?? 'M5')}
-                  materials={laserMaterials}
-                  onMaterialsChange={setLaserMaterials}
-                  onChange={(patch) => updatePostParamsBatch(patch)}
-                  canSendMdi={canSendMdi}
-                  onSendMdi={onSendMdi}
-                />
-              ) : (
-                visiblePostFields.map((field) => {
+              {visiblePostFields.map((field) => {
                   const val = activePostParams[field.name] ?? field.defaultValue;
                   if (field.type === 'boolean') {
                     return (
@@ -1867,40 +1848,17 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                       />
                     </label>
                   );
-                })
-              )}
+                })}
             </div>
 
-            {/* Per-layer Laser Presets */}
-            {isLaserPost && workingIgm.layers.some((l) => l.visible) && (
-              <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-                <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                  Per-Layer Laser Presets
-                </div>
-                {workingIgm.layers
-                  .filter((l) => l.visible)
-                  .map((layer) => (
-                    <div key={layer.id} className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[11px] text-[var(--text-primary)]">
-                        {layer.name || layer.id}
-                      </span>
-                      <select
-                        value={layerPresetIds[layer.id] ?? ''}
-                        onChange={(e) =>
-                          setLayerPresetIds((prev) => ({ ...prev, [layer.id]: e.target.value }))
-                        }
-                        className="w-40 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                      >
-                        <option value="">Default preset</option>
-                        {laserMaterials.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name} ({m.feedRate} mm/m)
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
-              </div>
+            {selectedPost?.mountAssistant && (
+              <PostProcessorAssistantHost
+                postId={selectedPost.id}
+                mountAssistant={selectedPost.mountAssistant}
+                params={activePostParams}
+                onPatchParams={updatePostParamsBatch}
+                tools={toolTable}
+              />
             )}
 
             {workingIgm.executable && (
@@ -1913,38 +1871,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 />
                 <span>Preserve 3D Z depths from imported program</span>
               </label>
-            )}
-
-            {isLaserPost && (
-              <div className="flex flex-wrap gap-3 pt-1">
-                <label className="flex cursor-pointer items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={translateToOrigin}
-                    onChange={(e) => setTranslateToOrigin(e.target.checked)}
-                    className="accent-amber-500"
-                  />
-                  <span>Origin (0,0)</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={joinAdjacent}
-                    onChange={(e) => setJoinAdjacent(e.target.checked)}
-                    className="accent-amber-500"
-                  />
-                  <span>Join Segments</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={shortestPath}
-                    onChange={(e) => setShortestPath(e.target.checked)}
-                    className="accent-amber-500"
-                  />
-                  <span>Shortest Path</span>
-                </label>
-              </div>
             )}
 
             {/* Export Actions */}

@@ -49,6 +49,44 @@ function tokenizeToolRow(line: string): RowToken[] {
   return tokens;
 }
 
+const LASER_TAG_RE = /\s*\[(?:M100\s+)?(?:P(\d+(?:\.\d+)?))?\s*(?:Q(\d+(?:\.\d+)?))?\]\s*$/i;
+
+function extractLaserParams(rawComment: string): {
+  name: string;
+  laserPpi?: number;
+  laserPowerPct?: number;
+} {
+  const m = rawComment.match(LASER_TAG_RE);
+  if (!m || (!m[1] && !m[2])) {
+    return { name: rawComment };
+  }
+  const laserPpi = m[1] !== undefined ? Number(m[1]) : undefined;
+  const laserPowerPct = m[2] !== undefined ? Number(m[2]) : undefined;
+  const name = rawComment.slice(0, m.index).trim();
+  return {
+    name,
+    ...(laserPpi !== undefined && Number.isFinite(laserPpi) ? { laserPpi } : {}),
+    ...(laserPowerPct !== undefined && Number.isFinite(laserPowerPct) ? { laserPowerPct } : {}),
+  };
+}
+
+function formatToolComment(tool: IgmTool): string {
+  const baseName = (tool.name ?? '').replace(LASER_TAG_RE, '').trim();
+  const hasPpi = tool.laserPpi !== undefined && Number.isFinite(tool.laserPpi) && tool.laserPpi > 0;
+  const hasPower =
+    tool.laserPowerPct !== undefined &&
+    Number.isFinite(tool.laserPowerPct) &&
+    tool.laserPowerPct >= 0;
+  if (tool.type !== 'laser' && !hasPpi && !hasPower) {
+    return baseName;
+  }
+  const parts: string[] = [];
+  if (hasPpi) parts.push(`P${Math.round(tool.laserPpi! * 100) / 100}`);
+  if (hasPower) parts.push(`Q${Math.round(Math.min(100, Math.max(0, tool.laserPowerPct!)) * 100) / 100}`);
+  const display = baseName || 'Laser';
+  return parts.length > 0 ? `${display} [${parts.join(' ')}]` : display;
+}
+
 function inferToolType(comment: string): IgmToolType {
   const lower = comment.toLowerCase();
   if (lower.includes('ball')) return 'ball';
@@ -166,10 +204,13 @@ export function parseToolTable(content: string, units: LengthUnit = 'in'): IgmTo
     }
 
     const toolNumber = slot > 0 ? slot : id;
+    const { name: cleanName, laserPpi, laserPowerPct } = extractLaserParams(comment);
+    const inferredType =
+      laserPpi !== undefined || laserPowerPct !== undefined ? 'laser' : inferToolType(cleanName);
     const tool: IgmTool = {
       number: toolNumber,
       ...(Number.isFinite(id) ? { id } : {}),
-      type: inferToolType(comment),
+      type: inferredType,
       diameter: toCanonicalMm(rawDiameter, units),
       length: toCanonicalMm(rawLength, units),
       ...(rawXOffset !== undefined && Number.isFinite(rawXOffset)
@@ -184,7 +225,9 @@ export function parseToolTable(content: string, units: LengthUnit = 'in'): IgmTo
       ...(rawFeedDist !== undefined && Number.isFinite(rawFeedDist)
         ? { feedDist: rawFeedDist }
         : {}),
-      ...(comment ? { name: comment } : {}),
+      ...(laserPpi !== undefined ? { laserPpi } : {}),
+      ...(laserPowerPct !== undefined ? { laserPowerPct } : {}),
+      ...(cleanName ? { name: cleanName } : {}),
       ...(shapeFile ? { shapeFile } : {}),
     };
 
@@ -227,7 +270,7 @@ export function serializeToolTable(
       yOffset.toFixed(6).padStart(15),
       feedTime.toFixed(1).padStart(15),
       feedDist.toFixed(1).padStart(15),
-      quoteToolField(tool.name),
+      quoteToolField(formatToolComment(tool)),
       quoteToolField(tool.shapeFile),
     ].join(' ');
 

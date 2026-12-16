@@ -21,7 +21,6 @@
     "@kmxcnc/igm": "*",
     "@kmxcnc/kmx-protocol": "*",
     "@kmxcnc/plugin-kflop": "*",
-    "@kmxcnc/plugin-laser": "*",
     "@kmxcnc/dialect-rs274": "*",
     "@kmxcnc/plugin-sdk": "*",
     "@kmxcnc/viewer-3d": "*",

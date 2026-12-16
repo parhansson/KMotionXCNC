@@ -67,7 +67,6 @@ export default defineConfig({
       '@kmxcnc/plugin-sdk': path.resolve(rootDir, 'packages/plugin-sdk/src/index.ts'),
       '@kmxcnc/dialect-rs274': path.resolve(rootDir, 'dialects/rs274/src/index.ts'),
       '@kmxcnc/plugin-kflop': path.resolve(rootDir, 'plugins/kflop/src/index.ts'),
-      '@kmxcnc/plugin-laser': path.resolve(rootDir, 'plugins/laser/src/index.ts'),
     },
   },
   worker: {

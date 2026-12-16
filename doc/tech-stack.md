@@ -113,10 +113,9 @@ KMotionXCNC/
 ├── dialects/
 │   └── rs274/               # Nativ RS274-bas & flavours (@kmxcnc/dialect-rs274): 8-fils struktur + flavour.ts + src/flavours/{kmotion,grbl}.ts + rs274-motion-base.ts
 ├── plugins/
-│   ├── kflop/               # KFLOP/Kogna-modul (@kmxcnc/plugin-kflop): MOTION_PARAMS, I/O-pinouts, ADC/DAC/PWM, trådar, C-programeditor
-│   └── laser/               # Laser-modul (@kmxcnc/plugin-laser): PPI-kalkylator, materialpresets, LaserPostProcessor (per-lager overrides)
+│   └── kflop/               # KFLOP/Kogna-modul (@kmxcnc/plugin-kflop): MOTION_PARAMS, I/O-pinouts, ADC/DAC/PWM, trådar, C-programeditor
 ├── external-plugins/        # Självbärande externa ESM-plugins (byggs till apps/web/public/plugins/<kategori>/<namn>/ + index.json via build:plugins)
-│   ├── dialects/            # Externa CNC-dialekter & postprocessorer: heidenhain/, prototrak/
+│   ├── dialects/            # Externa CNC-dialekter & postprocessorer: heidenhain/, prototrak/, laser-ppi/
 │   ├── formats/             # Externa CAD-formatplugins (import/export): pdf-importer/ (pdf.worker.js + standard_fonts/)
 │   └── generators/          # Externa parametriska generatorer: cipher-wheel/, cycloidal-drive/, jigsaw/, mitre-box/, pattern/, text-path/
 ├── apps/

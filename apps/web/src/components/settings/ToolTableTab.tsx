@@ -660,6 +660,51 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
                 </label>
               )}
 
+              {selectedTool.type === 'laser' && (
+                <div className="space-y-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-[var(--text-secondary)]">
+                      Laser PPI Parameters
+                    </span>
+                    <code className="font-mono-tabular text-[10px] text-[var(--accent-cyan)]">
+                      M100 P{selectedTool.laserPpi ?? 1000} Q{selectedTool.laserPowerPct ?? 100}
+                    </code>
+                  </div>
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Pulses / Inch (P)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000}
+                      step={10}
+                      value={selectedTool.laserPpi ?? 1000}
+                      onChange={(e) =>
+                        updateToolAt(safeSelectedIdx, {
+                          laserPpi: Math.max(1, Number(e.target.value) || 1),
+                        })
+                      }
+                      className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Power % (Q)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={selectedTool.laserPowerPct ?? 100}
+                      onChange={(e) =>
+                        updateToolAt(safeSelectedIdx, {
+                          laserPowerPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+                    />
+                  </label>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2 rounded bg-[var(--bg-surface)] p-2 font-mono-tabular text-[11px]">
                 <div>
                   <span className="text-[var(--text-muted)]">Feed Time: </span>

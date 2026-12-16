@@ -415,6 +415,30 @@ describe('parseToolTable (KMotionX Default.tbl)', () => {
     expect(reparsed[1]?.yOffset).toBeCloseTo(50.8, 3);
     expect(reparsed[1]?.shapeFile).toBe('EndMill-z.wrl');
   });
+
+  it('round-trips laser tools with laserPpi and laserPowerPct in Default.tbl COMMENT column', () => {
+    const serialized = serializeToolTable(
+      [
+        {
+          number: 10,
+          type: 'laser',
+          diameter: 0.15,
+          length: 50,
+          name: 'Laser Cut 3mm Plywood',
+          laserPpi: 1000,
+          laserPowerPct: 80,
+        },
+      ],
+      'mm',
+    );
+    expect(serialized).toContain('"Laser Cut 3mm Plywood [P1000 Q80]"');
+    const reparsed = parseToolTable(serialized, 'mm');
+    expect(reparsed).toHaveLength(1);
+    expect(reparsed[0]?.type).toBe('laser');
+    expect(reparsed[0]?.name).toBe('Laser Cut 3mm Plywood');
+    expect(reparsed[0]?.laserPpi).toBe(1000);
+    expect(reparsed[0]?.laserPowerPct).toBe(80);
+  });
 });
 
 describe('Program dialect detection & Heidenhain shadow .h.ngc execution', () => {

@@ -1,0 +1,17 @@
+{
+  "id": "laser-ppi",
+  "name": "KMotion Laser PPI",
+  "version": "1.0.0",
+  "description": "Tool-driven KMotionX RS274 Laser PPI postprocessor (M100 P<ppi> Q<us>, M3/M5) compatible with standard Contour and Pocket CAM operations.",
+  "entry": "./laser-ppi.mjs",
+  "postProcessors": [
+    {
+      "id": "laser-ppi",
+      "name": "KMotion Laser PPI (.ngc)",
+      "description": "RS274 G-code for KFLOP/KMotionX PPI laser cutters driven by laser tools (Default.tbl P/Q).",
+      "dialect": "rs274",
+      "processType": "laser",
+      "fileExtension": ".ngc"
+    }
+  ]
+}
