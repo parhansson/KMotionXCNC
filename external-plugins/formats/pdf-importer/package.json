@@ -9,5 +9,8 @@
   "dependencies": {
     "opentype.js": "^2.0.0",
     "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@types/opentype.js": "^1.3.0"
   }
 }
