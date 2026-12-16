@@ -1,0 +1,15 @@
+{
+  "id": "mitre-box",
+  "name": "Mitre / Finger-Joint Box",
+  "version": "1.0.0",
+  "description": "Parametric finger-joint box panels with kerf compensation and optional lid.",
+  "entry": "./mitre-box.mjs",
+  "generators": [
+    {
+      "id": "mitre-box",
+      "name": "Mitre / Finger-Joint Box",
+      "description": "Parametric finger-joint box panels with kerf compensation and optional lid.",
+      "category": "Enclosures"
+    }
+  ]
+}

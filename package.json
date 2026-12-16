@@ -6,10 +6,11 @@
     "packages/*",
     "dialects/*",
     "plugins/*",
+    "external-plugins/*/*",
     "apps/*"
   ],
   "scripts": {
-    "build:plugins": "node scripts/build-example-plugins.mjs",
+    "build:plugins": "node scripts/build-external-plugins.mjs",
     "dev": "npm run build:plugins && npm run dev --workspace=@kmxcnc/web",
     "build": "npm run build:plugins && npm run build --workspace=@kmxcnc/web",
     "pretest": "npm run build:plugins",

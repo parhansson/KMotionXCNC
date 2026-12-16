@@ -45,7 +45,7 @@ describe('Lazy plugin platform (manifests, importers, exporters, generators, ext
           id: 'bracket-gen',
           name: 'L-Bracket',
           params: [],
-          generate: () => ({ svg: '<svg/>', igm: createEmptyDocument(false) }),
+          generate: () => ({ igm: createEmptyDocument(false) }),
         },
       ],
     }));
@@ -123,7 +123,7 @@ describe('Lazy plugin platform (manifests, importers, exporters, generators, ext
                   ],
                 });
                 doc.bounds = hostSdk.igm.computeBounds(doc.layers);
-                return { svg: '<svg/>', igm: doc };
+                return { igm: doc };
               },
             },
           ],
@@ -180,20 +180,20 @@ describe('Lazy plugin platform (manifests, importers, exporters, generators, ext
     expect(terminated).toHaveBeenCalledTimes(1);
   });
 
-  it('loads the standalone examples/plugins/cipher-wheel plugin.json + cipher-wheel.mjs lazily via manifest URL', async () => {
+  it('loads the standalone external-plugins/generators/cipher-wheel plugin.json + cipher-wheel.mjs lazily via manifest URL', async () => {
     expect(
-      resolvePluginEntryUrl('/plugins/cipher-wheel/plugin.json', './cipher-wheel.mjs'),
-    ).toBe('/plugins/cipher-wheel/cipher-wheel.mjs');
+      resolvePluginEntryUrl('/plugins/generators/cipher-wheel/plugin.json', './cipher-wheel.mjs'),
+    ).toBe('/plugins/generators/cipher-wheel/cipher-wheel.mjs');
     expect(
       resolvePluginEntryUrl(
-        'https://cdn.jsdelivr.net/gh/org/repo@v1.0.0/examples/plugins/cipher-wheel/plugin.json',
+        'https://cdn.jsdelivr.net/gh/org/repo@v1.0.0/external-plugins/generators/cipher-wheel/plugin.json',
         './cipher-wheel.mjs',
       ),
     ).toBe(
-      'https://cdn.jsdelivr.net/gh/org/repo@v1.0.0/examples/plugins/cipher-wheel/cipher-wheel.mjs',
+      'https://cdn.jsdelivr.net/gh/org/repo@v1.0.0/external-plugins/generators/cipher-wheel/cipher-wheel.mjs',
     );
 
-    const exampleDir = resolve(__dirname, '../../../examples/plugins/cipher-wheel/dist');
+    const exampleDir = resolve(__dirname, '../../../external-plugins/generators/cipher-wheel/dist');
     const manifestJson = JSON.parse(
       readFileSync(resolve(exampleDir, 'plugin.json'), 'utf8'),
     ) as ExternalPluginManifestFile;
@@ -237,7 +237,143 @@ describe('Lazy plugin platform (manifests, importers, exporters, generators, ext
     });
     expect(result.igm?.bounds.max.x).toBeCloseTo(60, 2);
     expect(result.igm?.bounds.min.x).toBeCloseTo(-60, 2);
-    expect(result.igm?.layers.some((l) => l.id === 'cipher-labels' && l.segments.length > 0)).toBe(true);
-    expect(result.svg).toContain('id="cipher-labels"');
+    expect(result.igm.layers.some((l) => l.id === 'cipher-labels' && l.segments.length > 0)).toBe(true);
+    expect('svg' in result).toBe(false);
+  });
+
+  it('registers and lazily loads the built standalone prototrak.mjs dialect & postprocessor plugin', async () => {
+    const exampleDir = resolve(__dirname, '../../../external-plugins/dialects/prototrak/dist');
+    const manifestJson = JSON.parse(
+      readFileSync(resolve(exampleDir, 'plugin.json'), 'utf8'),
+    ) as ExternalPluginManifestFile;
+
+    const registry = new PluginRegistry();
+    const createStreamLanguage = vi.fn(() => ['mock-cm6-extension']);
+    const sdk = createExternalPluginSdk({ editor: { createStreamLanguage } });
+    const importSpy = vi.fn(async (url: string) => {
+      const fileName = url.split('/').pop()!;
+      return (await import(pathToFileURL(resolve(exampleDir, fileName)).href)) as {
+        default: (s: typeof sdk) => ReturnType<typeof registry.getPlugin> extends infer P ? NonNullable<P> : never;
+      };
+    });
+
+    await registerExternalPluginFromManifestUrl(
+      '/plugins/prototrak/plugin.json',
+      registry,
+      sdk,
+      {
+        trustedPrefixes: ['/plugins/'],
+        fetchManifest: async () => manifestJson,
+        importModule: importSpy,
+      },
+    );
+
+    expect(registry.isPluginLoaded('prototrak')).toBe(false);
+    expect(registry.detectDialectManifest('part.MX3')?.id).toBe('prototrak');
+    expect(registry.getPostProcessorManifests().map((p) => p.id)).toContain('prototrak');
+
+    const dialect = await registry.loadDialectForFile('part.mx3');
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(dialect?.id).toBe('prototrak');
+    expect(dialect?.editorLanguage?.('dark')).toEqual(['mock-cm6-extension']);
+    expect(createStreamLanguage).toHaveBeenCalledTimes(1);
+
+    const parsed = dialect!.parseToIgm('PN100 G21;\nN1 G100 XA10.0 YA20.0 ZR2.0 ZE-5.0 FZ100 T1;\nN2 M02;\n%');
+    expect(parsed.document.layers.flatMap((l) => l.segments).length).toBeGreaterThan(0);
+
+    const post = await registry.loadPostProcessor('prototrak');
+    expect(post?.id).toBe('prototrak');
+    const emitted = post!.process(parsed.document);
+    expect(emitted).toContain('PN');
+    expect(emitted).toContain('M02');
+  });
+
+  it('registers and lazily loads the built standalone pdf-importer.mjs plugin with pluginBaseUrl', async () => {
+    const exampleDir = resolve(__dirname, '../../../external-plugins/formats/pdf-importer/dist');
+    const manifestJson = JSON.parse(
+      readFileSync(resolve(exampleDir, 'plugin.json'), 'utf8'),
+    ) as ExternalPluginManifestFile;
+
+    const registry = new PluginRegistry();
+    const sdk = createExternalPluginSdk();
+    const importSpy = vi.fn(async (url: string) => {
+      const fileName = url.split('/').pop()!;
+      return (await import(pathToFileURL(resolve(exampleDir, fileName)).href)) as {
+        default: (s: typeof sdk) => ReturnType<typeof registry.getPlugin> extends infer P ? NonNullable<P> : never;
+      };
+    });
+
+    await registerExternalPluginFromManifestUrl(
+      'https://cdn.example.com/plugins/pdf-importer/plugin.json',
+      registry,
+      sdk,
+      {
+        trustedPrefixes: ['https://cdn.example.com/plugins/'],
+        fetchManifest: async () => manifestJson,
+        importModule: importSpy,
+      },
+    );
+
+    expect(registry.isPluginLoaded('pdf-importer')).toBe(false);
+    expect(registry.detectImporterManifest('blueprint.AI')?.id).toBe('pdf');
+    expect(registry.detectImporterManifest('drawing.pdf')?.id).toBe('pdf');
+
+    const importer = await registry.loadImporter('pdf');
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(importer?.id).toBe('pdf');
+    expect(importer?.supportsCustomFont).toBe(true);
+    expect(importer?.optionsSchema?.map((f) => f.name)).toEqual([
+      'pageNumber',
+      'rotation',
+      'includeText',
+    ]);
+  });
+
+  it('registers and lazily loads the built standalone heidenhain.mjs dialect & postprocessor plugin', async () => {
+    const exampleDir = resolve(__dirname, '../../../external-plugins/dialects/heidenhain/dist');
+    const manifestJson = JSON.parse(
+      readFileSync(resolve(exampleDir, 'plugin.json'), 'utf8'),
+    ) as ExternalPluginManifestFile;
+
+    const registry = new PluginRegistry();
+    const createStreamLanguage = vi.fn(() => ['mock-hh-cm6']);
+    const sdk = createExternalPluginSdk({ editor: { createStreamLanguage } });
+    const importSpy = vi.fn(async (url: string) => {
+      const fileName = url.split('/').pop()!;
+      return (await import(pathToFileURL(resolve(exampleDir, fileName)).href)) as {
+        default: (s: typeof sdk) => ReturnType<typeof registry.getPlugin> extends infer P ? NonNullable<P> : never;
+      };
+    });
+
+    await registerExternalPluginFromManifestUrl(
+      '/plugins/dialects/heidenhain/plugin.json',
+      registry,
+      sdk,
+      {
+        trustedPrefixes: ['/plugins/'],
+        fetchManifest: async () => manifestJson,
+        importModule: importSpy,
+      },
+    );
+
+    expect(registry.isPluginLoaded('heidenhain')).toBe(false);
+    const detected = registry.detectDialectManifest('bracket.H');
+    expect(detected?.id).toBe('heidenhain');
+    expect(detected?.stockSupport?.shapes).toEqual(['box', 'cylinder']);
+    expect(registry.getPostProcessorManifests().map((p) => p.id)).toContain('heidenhain');
+
+    const dialect = await registry.loadDialectForFile('bracket.h');
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(dialect?.id).toBe('heidenhain');
+    expect(dialect?.editorLanguage?.('dark')).toEqual(['mock-hh-cm6']);
+
+    const parsed = dialect!.parseToIgm(
+      '0 BEGIN PGM TEST MM\n1 L X+10 Y+20 F500\n2 END PGM TEST MM',
+    );
+    expect(parsed.document.layers.flatMap((l) => l.segments).length).toBeGreaterThan(0);
+
+    const post = await registry.loadPostProcessor('heidenhain');
+    expect(post?.supportsNativeMirroring).toBe(true);
+    expect(post!.process(parsed.document)).toContain('BEGIN PGM');
   });
 });

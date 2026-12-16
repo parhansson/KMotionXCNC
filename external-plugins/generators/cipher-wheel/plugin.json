@@ -1,0 +1,15 @@
+{
+  "id": "cipher-wheel",
+  "name": "Cipher Wheel",
+  "version": "1.0.0",
+  "description": "Standalone external ESM generator plugin for KMotionXCNC (built from TypeScript).",
+  "entry": "./cipher-wheel.mjs",
+  "generators": [
+    {
+      "id": "cipher-wheel",
+      "name": "Cipher Wheel",
+      "description": "Parametric circular cipher wheel loaded lazily from an external ESM plugin.",
+      "category": "Puzzles"
+    }
+  ]
+}

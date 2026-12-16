@@ -1,0 +1,15 @@
+{
+  "id": "text-path",
+  "name": "Text Path",
+  "version": "1.0.0",
+  "description": "Vector text generator with built-in single-line stroke font and OpenType (.ttf/.otf) path extraction.",
+  "entry": "./text-path.mjs",
+  "generators": [
+    {
+      "id": "text-path",
+      "name": "Text Path",
+      "description": "Vector text generator with built-in single-line stroke font and OpenType (.ttf/.otf) path extraction.",
+      "category": "Typography"
+    }
+  ]
+}

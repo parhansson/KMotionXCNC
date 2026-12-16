@@ -7,6 +7,7 @@ import {
   type IDockviewPanelProps,
 } from 'dockview-react';
 import { createLineSourceRef, type SourceRef } from '@kmxcnc/igm';
+import { convertProgramBetweenDialects, listConvertTargets } from '@kmxcnc/plugin-sdk';
 import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
 import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
 import {
@@ -336,9 +337,46 @@ const GcodeDockPanel: React.FC<{
   const gcode = useCncStore((s) => s.gcode);
   const machineState = useCncStore((s) => s.machineState);
   const isRunning = machineState === 'running' || machineState === 'simulating';
+  const [pluginRev, setPluginRev] = useState(0);
+  useEffect(() => pluginRegistry.subscribe(() => setPluginRev((n) => n + 1)), [pluginRegistry]);
+
   const activeDialect = useMemo(
     () => (gcode.dialect !== 'gcode' ? pluginRegistry.getDialect(gcode.dialect) ?? null : null),
-    [gcode.dialect, pluginRegistry],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [gcode.dialect, pluginRegistry, pluginRev],
+  );
+  const convertTargets = useMemo(
+    () => listConvertTargets(gcode.dialect, pluginRegistry),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [gcode.dialect, pluginRegistry, pluginRev],
+  );
+  const handleConvertToDialect = useCallback(
+    async (targetDialectId: string) => {
+      try {
+        await Promise.all([
+          pluginRegistry.loadDialect(gcode.dialect),
+          pluginRegistry.loadDialect(targetDialectId),
+        ]);
+        const result = convertProgramBetweenDialects({
+          source: gcode.text,
+          filename: gcode.filename || 'program.ngc',
+          fromDialect: gcode.dialect,
+          toDialect: targetDialectId,
+          pluginRegistry,
+        });
+        controller.setGcodeText(result.code, result.newFilename);
+        controller.store
+          .getState()
+          .appendLog('console', `Converted program to ${result.targetName}: ${result.newFilename}`);
+        for (const w of result.warnings) {
+          controller.store.getState().appendLog('error', `[Convert] ${w}`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        controller.store.getState().appendLog('error', `Dialect conversion failed: ${msg}`);
+      }
+    },
+    [controller, gcode.dialect, gcode.filename, gcode.text, pluginRegistry],
   );
 
   return (
@@ -372,6 +410,8 @@ const GcodeDockPanel: React.FC<{
       onDropLocalFile={(filename, content) => {
         controller.setGcodeText(content, `gcode/${filename}`);
       }}
+      convertTargets={convertTargets}
+      onConvertToDialect={(targetId) => void handleConvertToDialect(targetId)}
     />
   );
 };

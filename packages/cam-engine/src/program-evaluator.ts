@@ -2632,6 +2632,218 @@ function lowerCycleOpToMoves(
   return out;
 }
 
+function isStaticConstExpr(expr: IgmExpr): boolean {
+  if (expr.type === 'number') return true;
+  if (expr.type === 'param') return false;
+  if (expr.type === 'unary') return isStaticConstExpr(expr.operand);
+  if (expr.type === 'binary') return isStaticConstExpr(expr.left) && isStaticConstExpr(expr.right);
+  if (expr.type === 'call') return expr.args.every(isStaticConstExpr);
+  return false;
+}
+
+export function lowerStaticPolarOps(program: IgmProgram): IgmProgram {
+  const hasPolarInMain = program.main.some(
+    (op) => op.type === 'polar_arc' || op.type === 'polar_linear',
+  );
+  if (!hasPolarInMain) return program;
+
+  const hasPolarInSubs = program.subroutines.some((sub) =>
+    sub.body.some((op) => op.type === 'polar_arc' || op.type === 'polar_linear'),
+  );
+  if (hasPolarInSubs) return program;
+
+  let curX = 0;
+  let curY = 0;
+  let knownX = true;
+  let knownY = true;
+  let poleX = 0;
+  let poleY = 0;
+  let knownPole = false;
+  let distMode: 'absolute' | 'incremental' = 'absolute';
+  const staticParams: Record<number, number> = {};
+
+  const outMain: IgmOp[] = [];
+  let changed = false;
+
+  for (const op of program.main) {
+    switch (op.type) {
+      case 'param_assign':
+        if (typeof op.target === 'number') {
+          if (isStaticConstExpr(op.expr)) {
+            staticParams[op.target] = evalIgmExpr(op.expr, staticParams);
+          } else {
+            delete staticParams[op.target];
+          }
+        }
+        outMain.push(op);
+        break;
+      case 'distance_mode':
+        distMode = op.mode;
+        outMain.push(op);
+        break;
+      case 'rapid':
+      case 'linear':
+      case 'arc': {
+        const xSpec = op.axes.x;
+        const ySpec = op.axes.y;
+        if (xSpec) {
+          if (isStaticConstExpr(xSpec.value)) {
+            const v = evalIgmExpr(xSpec.value, staticParams);
+            const isInc = xSpec.incremental ?? distMode === 'incremental';
+            if (!isInc) {
+              curX = v;
+              knownX = true;
+            } else if (knownX) {
+              curX += v;
+            }
+          } else {
+            knownX = false;
+          }
+        }
+        if (ySpec) {
+          if (isStaticConstExpr(ySpec.value)) {
+            const v = evalIgmExpr(ySpec.value, staticParams);
+            const isInc = ySpec.incremental ?? distMode === 'incremental';
+            if (!isInc) {
+              curY = v;
+              knownY = true;
+            } else if (knownY) {
+              curY += v;
+            }
+          } else {
+            knownY = false;
+          }
+        }
+        outMain.push(op);
+        break;
+      }
+      case 'pole': {
+        const xOk = !op.x || isStaticConstExpr(op.x.value);
+        const yOk = !op.y || isStaticConstExpr(op.y.value);
+        const xNeedsCur = !op.x || (op.x.incremental ?? distMode === 'incremental');
+        const yNeedsCur = !op.y || (op.y.incremental ?? distMode === 'incremental');
+        if (xOk && yOk && (!xNeedsCur || knownX) && (!yNeedsCur || knownY)) {
+          if (op.x) {
+            const v = evalIgmExpr(op.x.value, staticParams);
+            poleX = (op.x.incremental ?? distMode === 'incremental') ? curX + v : v;
+          } else {
+            poleX = curX;
+          }
+          if (op.y) {
+            const v = evalIgmExpr(op.y.value, staticParams);
+            poleY = (op.y.incremental ?? distMode === 'incremental') ? curY + v : v;
+          } else {
+            poleY = curY;
+          }
+          knownPole = true;
+        } else {
+          knownPole = false;
+        }
+        outMain.push(op);
+        break;
+      }
+      case 'polar_arc': {
+        const angleOk = !op.angle || isStaticConstExpr(op.angle.value);
+        const r = Math.hypot(curX - poleX, curY - poleY);
+        if (knownX && knownY && knownPole && angleOk && r > 1e-9) {
+          const startADeg = (Math.atan2(curY - poleY, curX - poleX) * 180) / Math.PI;
+          const isInc = op.angle?.incremental ?? false;
+          const aVal = op.angle ? evalIgmExpr(op.angle.value, staticParams) : isInc ? 0 : startADeg;
+          if (!isInc || Math.abs(aVal) < 360 - 1e-6) {
+            const endADeg = isInc ? startADeg + aVal : aVal;
+            const nextX = poleX + r * Math.cos(endADeg * DEG_TO_RAD);
+            const nextY = poleY + r * Math.sin(endADeg * DEG_TO_RAD);
+            outMain.push({
+              type: 'arc',
+              axes: {
+                x: { value: { type: 'number', value: nextX }, incremental: false },
+                y: { value: { type: 'number', value: nextY }, incremental: false },
+                ...(op.z ? { z: op.z } : {}),
+              },
+              centerMode: 'absolute',
+              center: {
+                x: { type: 'number', value: poleX },
+                y: { type: 'number', value: poleY },
+              },
+              clockwise: op.clockwise,
+              plane: 'XY',
+              ...(op.feed ? { feed: op.feed } : {}),
+              ...(op.comp !== undefined ? { comp: op.comp } : {}),
+              ...(op.mCodes ? { mCodes: op.mCodes } : {}),
+              ...(op.sourceRef ? { sourceRef: op.sourceRef } : {}),
+            });
+            curX = nextX;
+            curY = nextY;
+            changed = true;
+            break;
+          }
+        }
+        knownX = false;
+        knownY = false;
+        outMain.push(op);
+        break;
+      }
+      case 'polar_linear': {
+        const rOk = !op.radius || isStaticConstExpr(op.radius.value);
+        const aOk = !op.angle || isStaticConstExpr(op.angle.value);
+        if (knownX && knownY && knownPole && rOk && aOk) {
+          const prevR = Math.hypot(curX - poleX, curY - poleY);
+          const prevA = prevR > 1e-9 ? (Math.atan2(curY - poleY, curX - poleX) * 180) / Math.PI : 0;
+          const nextR = op.radius
+            ? op.radius.incremental
+              ? prevR + evalIgmExpr(op.radius.value, staticParams)
+              : evalIgmExpr(op.radius.value, staticParams)
+            : prevR;
+          const nextA = op.angle
+            ? op.angle.incremental
+              ? prevA + evalIgmExpr(op.angle.value, staticParams)
+              : evalIgmExpr(op.angle.value, staticParams)
+            : prevA;
+          const nextX = poleX + nextR * Math.cos(nextA * DEG_TO_RAD);
+          const nextY = poleY + nextR * Math.sin(nextA * DEG_TO_RAD);
+          outMain.push({
+            type: op.rapid ? 'rapid' : 'linear',
+            axes: {
+              x: { value: { type: 'number', value: nextX }, incremental: false },
+              y: { value: { type: 'number', value: nextY }, incremental: false },
+              ...(op.z ? { z: op.z } : {}),
+            },
+            ...(!op.rapid && op.feed ? { feed: op.feed } : {}),
+            ...(op.comp !== undefined ? { comp: op.comp } : {}),
+            ...(op.mCodes ? { mCodes: op.mCodes } : {}),
+            ...(op.sourceRef ? { sourceRef: op.sourceRef } : {}),
+          });
+          curX = nextX;
+          curY = nextY;
+          changed = true;
+          break;
+        }
+        knownX = false;
+        knownY = false;
+        outMain.push(op);
+        break;
+      }
+      case 'sub_call':
+      case 'if_goto':
+      case 'transform':
+      case 'cycle':
+        knownX = false;
+        knownY = false;
+        outMain.push(op);
+        break;
+      default:
+        outMain.push(op);
+        break;
+    }
+  }
+
+  if (!changed) return program;
+
+  const stillHasPolar = outMain.some((op) => op.type === 'polar_arc' || op.type === 'polar_linear');
+  const cleanedMain = stillHasPolar ? outMain : outMain.filter((op) => op.type !== 'pole');
+  return { ...program, main: cleanedMain };
+}
+
 /**
  * Lowers an `IgmProgram` to match a target dialect's `PostCapabilities`.
  *
@@ -2641,10 +2853,11 @@ function lowerCycleOpToMoves(
  *   conditionals, mixed abs/inc blocks) trigger deterministic full flattening.
  */
 export function lowerIgmProgram(
-  program: IgmProgram,
+  rawProgram: IgmProgram,
   caps: PostCapabilities,
   options?: EvaluateProgramOptions,
 ): LowerProgramResult {
+  const program = !caps.polar ? lowerStaticPolarOps(rawProgram) : rawProgram;
   const warnings: string[] = [...(program.warnings ?? [])];
   const fullFlattenReasons: string[] = [];
 

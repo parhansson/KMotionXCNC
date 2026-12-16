@@ -4,7 +4,6 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pdfStandardFonts } from './build/pdf-standard-fonts.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
@@ -14,7 +13,6 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    pdfStandardFonts(),
     VitePWA({
       registerType: 'prompt',
       includeAssets: ['icon.svg'],
@@ -37,7 +35,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,woff2}', 'standard_fonts/*'],
+        globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         navigateFallback: 'index.html',
         // NEVER cache or intercept backend API, uploads, settings, or WebSocket endpoints.
         // Leaving runtimeCaching empty ensures the Service Worker does not call
@@ -68,11 +66,8 @@ export default defineConfig({
       '@kmxcnc/viewer-3d': path.resolve(rootDir, 'packages/viewer-3d/src/index.ts'),
       '@kmxcnc/plugin-sdk': path.resolve(rootDir, 'packages/plugin-sdk/src/index.ts'),
       '@kmxcnc/dialect-rs274': path.resolve(rootDir, 'dialects/rs274/src/index.ts'),
-      '@kmxcnc/dialect-heidenhain': path.resolve(rootDir, 'dialects/heidenhain/src/index.ts'),
-      '@kmxcnc/dialect-prototrak': path.resolve(rootDir, 'dialects/prototrak/src/index.ts'),
       '@kmxcnc/plugin-kflop': path.resolve(rootDir, 'plugins/kflop/src/index.ts'),
       '@kmxcnc/plugin-laser': path.resolve(rootDir, 'plugins/laser/src/index.ts'),
-      '@kmxcnc/plugin-generators': path.resolve(rootDir, 'plugins/generators/src/index.ts'),
     },
   },
   worker: {

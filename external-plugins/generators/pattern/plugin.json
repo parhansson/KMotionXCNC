@@ -1,0 +1,15 @@
+{
+  "id": "pattern",
+  "name": "Geometric Pattern",
+  "version": "1.0.0",
+  "description": "Parametric geometric & lattice pattern generator (grid, hex, concentric, spirograph).",
+  "entry": "./pattern.mjs",
+  "generators": [
+    {
+      "id": "pattern",
+      "name": "Geometric Pattern",
+      "description": "Parametric geometric & lattice pattern generator (grid, hex, concentric, spirograph).",
+      "category": "Patterns"
+    }
+  ]
+}

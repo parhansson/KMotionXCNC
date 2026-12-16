@@ -1,0 +1,16 @@
+{
+  "id": "pdf-importer",
+  "name": "PDF / Adobe Illustrator",
+  "version": "1.0.0",
+  "description": "Standalone external ESM vector PDF/AI (.pdf, .ai) importer plugin powered by PDF.js.",
+  "entry": "./pdf-importer.mjs",
+  "importers": [
+    {
+      "id": "pdf",
+      "name": "PDF / AI",
+      "description": "Direct vector PDF/AI (.pdf, .ai) importer powered by PDF.js.",
+      "extensions": [".pdf", ".ai"],
+      "inputKind": "binary"
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import type {
   PluginImporterManifest,
   PluginPanel,
   PluginPostProcessor,
+  PluginPostProcessorManifest,
   PluginRoute,
   PluginSettingsSection,
 } from './types.js';
@@ -372,6 +373,53 @@ export class PluginRegistry {
     return out;
   }
 
+  /** Lists all postprocessor manifests across both loaded and lazy-registered plugins. */
+  getPostProcessorManifests(
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginPostProcessorManifest>[] {
+    const out: WithPluginId<PluginPostProcessorManifest>[] = [];
+    const seen = new Set<string>();
+    for (const pp of this.getPostProcessors(filter)) {
+      seen.add(pp.id);
+      out.push({
+        id: pp.id,
+        name: pp.name,
+        ...(pp.description ? { description: pp.description } : {}),
+        ...(pp.dialect ? { dialect: pp.dialect } : {}),
+        ...(pp.processType ? { processType: pp.processType } : {}),
+        ...(pp.supportsNativeMirroring !== undefined
+          ? { supportsNativeMirroring: pp.supportsNativeMirroring }
+          : {}),
+        ...(pp.fileExtension ? { fileExtension: pp.fileExtension } : {}),
+        pluginId: pp.pluginId,
+      });
+    }
+    for (const { manifest } of this.lazyPlugins.values()) {
+      for (const pp of manifest.postProcessors ?? []) {
+        if (!seen.has(pp.id)) {
+          seen.add(pp.id);
+          out.push({ ...pp, pluginId: manifest.id });
+        }
+      }
+    }
+    return out;
+  }
+
+  detectDialectManifest(
+    filename: string,
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginDialectManifest> | undefined {
+    const lower = filename.trim().toLowerCase();
+    if (!lower) return undefined;
+    for (const dialect of this.getDialectManifests(filter)) {
+      for (const ext of dialect.extensions) {
+        const normalized = ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`;
+        if (lower.endsWith(normalized)) return dialect;
+      }
+    }
+    return undefined;
+  }
+
   detectImporterManifest(
     filename: string,
     filter?: PluginFilterOptions,
@@ -421,6 +469,24 @@ export class PluginRegistry {
     if (!manifest) return undefined;
     await this.ensurePluginLoaded(manifest.pluginId);
     return this.getDialect(id);
+  }
+
+  async loadDialectForFile(filename: string): Promise<WithPluginId<PluginDialect> | undefined> {
+    const loaded = this.detectDialect(filename);
+    if (loaded) return loaded;
+    const manifest = this.detectDialectManifest(filename);
+    if (!manifest) return undefined;
+    await this.ensurePluginLoaded(manifest.pluginId);
+    return this.getDialect(manifest.id);
+  }
+
+  async loadPostProcessor(id: string): Promise<WithPluginId<PluginPostProcessor> | undefined> {
+    const loaded = this.getPostProcessors().find((p) => p.id === id);
+    if (loaded) return loaded;
+    const manifest = this.getPostProcessorManifests().find((p) => p.id === id);
+    if (!manifest) return undefined;
+    await this.ensurePluginLoaded(manifest.pluginId);
+    return this.getPostProcessors().find((p) => p.id === id);
   }
 
   getSettingsSections(

@@ -1,4 +1,4 @@
-# CAD-kärna (`@kmxcnc/igm`, `@kmxcnc/cad-editor`, `@kmxcnc/cad-importers`, `plugins/generators`)
+# CAD-kärna (`@kmxcnc/igm`, `@kmxcnc/cad-editor`, `@kmxcnc/cad-importers`, `external-plugins/`)
 
 Detta dokument beskriver KMotionXCNC:s plattformsoberoende, headless CAD-kärna: datamodeller, geometrimotor, redigeringsoperationer, vektorimport/-export och parametriska generatorer.
 
@@ -17,8 +17,8 @@ CAD-lagret i KMotionXCNC är uppdelat i fyra fristående TypeScript-paket helt u
 | :--- | :--- | :--- | :--- |
 | **`@kmxcnc/igm`** | `packages/igm/` | Kanonisk geometri-IR (`IgmDocument`), 8-axlig `Vec8`, kurv- och hörnlösare (`bounds.ts`, `curves.ts`, `corner-fillet.ts`), SVG-export (`igmToSvg`) och `.igm.json`-projektformat (`project.ts`). | Inga (0 runtime-beroenden) |
 | **`@kmxcnc/cad-editor`** | `packages/cad-editor/` | Headless 2D CAD-motor: hit-test, riktad marquee, konturkedjning, Osnap, selektionsanalys (`analyzeSelection`), nästlade grupper, parametriska former, transformering/spegling, trim/extend/join och oföränderlig undo/redo (`history.ts`). | `@kmxcnc/igm` |
-| **`@kmxcnc/cad-importers`** | `packages/cad-importers/` | Headless import av SVG, DXF och PDF/Adobe Illustrator (`.ai`) till `IgmDocument` (kanoniska mm). | `@kmxcnc/igm`, `svg-path-parser`, `dxf-parser`, `pdfjs-dist`, `opentype.js` |
-| **`@kmxcnc/plugin-generators`** | `plugins/generators/` | Sex parametriska CAD-generatorer som implementerar `PluginGenerator` med ett IGM-först-flöde (`igm` + `igmToSvg`). | `@kmxcnc/igm`, `@kmxcnc/plugin-sdk`, `opentype.js` |
+| **`@kmxcnc/cad-importers`** | `packages/cad-importers/` | Headless import/export av SVG och DXF till/från `IgmDocument` (kanoniska mm). *(PDF/AI ligger som fristående extern formatplugin i `external-plugins/formats/pdf-importer/`.)* | `@kmxcnc/igm`, `svg-path-parser`, `dxf-parser` |
+| **Externa CAD-plugins** | `external-plugins/{formats,generators}/` | Självbärande externa ESM-plugins: `formats/pdf-importer/` (PDF/AI med PDF.js + `opentype.js`) och 6 parametriska generator-plugins (`generators/*`) som producerar ren `IgmDocument`-data. | Host-injicerad `KmxExternalPluginSdk` (0 bundlade `@kmxcnc/*`) |
 
 ### Gräns mot CAM och UI
 
@@ -272,11 +272,11 @@ För att importera befintliga NC-program (RS274/G-kod, Heidenhain Klartext m.fl.
 
 ---
 
-## 6. Parametriska generatorer (`plugins/generators`)
+## 6. Parametriska generatorer (`external-plugins/generators/`)
 
-Paketet `@kmxcnc/plugin-generators` exponerar `generatorsPlugin: KmxPlugin` och `ALL_GENERATORS: PluginGenerator[]`.
+Alla sex parametriska CAD-generatorer byggs som fristående externa ESM-plugins under `external-plugins/generators/<namn>/` (varje plugin har sin egen `plugin.json`, `vite.config.ts` och `src/index.ts`, och upptäcks automatiskt via `plugins/index.json`).
 
-### 6.1 `PluginGenerator`-kontraktet & IGM-först-flödet
+### 6.1 `PluginGenerator`-kontraktet & rent IGM-flöde
 
 Kontraktet definieras i `packages/plugin-sdk/src/types.ts`:
 
@@ -286,8 +286,7 @@ export interface GeneratorOptions {
 }
 
 export interface GeneratorResult {
-  svg: string;
-  igm?: IgmDocument;
+  igm: IgmDocument;
   suggestedFilename?: string;
   warnings?: string[];
 }
@@ -302,19 +301,19 @@ export interface PluginGenerator<TParams extends Record<string, unknown> = Recor
 }
 ```
 
-Alla 6 inbyggda generatorer följer ett **IGM-först-flöde**:
+Alla 6 generator-plugins returnerar **enbart ren strukturerad IGM-data**:
 
-1. Geometrin konstrueras direkt som typade `IgmSegment`-primitiver (`LineSegment`, `ArcSegment`, `BezierSegment`) i kanoniska millimeter och paketeras i ett `IgmDocument` med beräknade `bounds`.
-2. SVG-strängen i `GeneratorResult.svg` deriveras därefter direkt från dokumentet via `igmToSvg(doc, { layerStyles, ... })` för förhandsgranskning och export.
+1. Geometrin konstrueras direkt som typade `IgmSegment`-primitiver (`LineSegment`, `ArcSegment`, `BezierSegment`) i kanoniska millimeter med valfri `layer.color` och paketeras i ett `IgmDocument` med beräknade `bounds`.
+2. **Ingen SVG i plugins:** Generatorer har inget beroende till `igmToSvg` — värdappen (`CadGeneratorsPanel.tsx`) genererar själv eventuell SVG-förhandsgranskning lokalt med sin egen betrodda `igmToSvg(result.igm)` (vilket även eliminerar XSS-risker från tredjepartsplugins).
 3. När resultatet infogas i ett CAD-dokument används `result.igm` direkt (via `mergeDocumentInto` i `@kmxcnc/cad-editor`) utan förlustbringande SVG-rundresa.
 
-### 6.2 De 6 inbyggda generatorerna
+### 6.2 De 6 externa generator-pluginerna
 
-| Generator-ID | Modul | Beskrivning & nyckelparametrar | Primitiver & lagerstruktur |
+| Generator-ID (Kategori) | Plugin-mapp | Beskrivning & nyckelparametrar | Primitiver & lagerstruktur |
 | :--- | :--- | :--- | :--- |
-| `mitre-box` | `mitre-box.ts` | Fingerskarvad låda med valfritt lock (`width`, `depth`, `height`, `materialThickness`, `tabWidth`, `kerf`, `lid`). | `LineSegment`; skärlager med kerf-kompenserade tappkonturer. |
-| `text-path` | `text-path.ts` | Vektoriserad text med flerradsstöd (`text`, `fontSize`, `letterSpacing`, `lineHeight`, `fontStyle`). | Kubiska `BezierSegment` + `LineSegment` via `opentype.js` när `options.fontBuffer` ges, annars inbyggd enkelstrecks-font (`buildCenteredStrokeTextSegments`). |
-| `jigsaw` | `jigsaw.ts` | Pusselrutnät med deterministisk slumpgenerator (`width`, `height`, `rows`, `cols`, `tabSize`, `seed`). | Kubiska `BezierSegment` för pusseltappar + `LineSegment` för ytterram. |
-| `pattern` | `pattern.ts` | Geometriska mönster: `'grid'`, `'hex'` (bivaxkaka), `'concentric'` och `'spirograph'` (hypotrokoid) (`width`, `height`, `cellSize`, `rings`, `spiroR`, `spiroSmallR`, `spiroD`). | `LineSegment` och `ArcSegment`. |
-| `cipher-wheel` | `cipher-wheel.ts` | Koncentriska chifferringar med valfri nyckelurtagning (`outerRadius`, `innerRadius`, `alphabet`, `rings`, `includeKeyCutout`). | `ArcSegment` + `LineSegment`, kombinerat med `buildCenteredStrokeTextSegments` för graverade tecken. |
-| `cycloidal-drive` | `cycloidal-drive.ts` | Komplett cykloidväxel med två layoutlägen: `'assembly'` (överlagrad sammanställning) och `'cut-sheet'` (delar sida vid sida). Parametrar: utväxling/lober `reductionRatio` ($N$), `ringPitchRadius`, `pinDiameter`, `eccentricity` ($E$), `clearance`, `centerBoreDiameter`, `shaftDiameter`, utgångspinnar (`outputPinCount`, `outputPitchRadius`, `outputPinDiameter`), `segmentsPerLobe`, `dualDisk`, `includeRingHousing`, `includeOutputDisk`, `includeEccentric`. | Epitrokoid-/cykloidprofil som `BezierSegment` + exakta `ArcSegment` för hål, ringpinnar, excenter och hus, uppdelat på separata lager per komponent. |
+| `mitre-box` (*Enclosures*) | `external-plugins/generators/mitre-box/` | Fingerskarvad låda med valfritt lock (`width`, `depth`, `height`, `materialThickness`, `tabWidth`, `kerf`, `lid`). | `LineSegment`; skärlager med kerf-kompenserade tappkonturer. |
+| `text-path` (*Typography*) | `external-plugins/generators/text-path/` | Vektoriserad text med flerradsstöd (`text`, `fontSize`, `letterSpacing`, `lineHeight`, `fontStyle`). | Kubiska `BezierSegment` + `LineSegment` via egen `opentype.js` när `options.fontBuffer` ges, annars `sdk.igm.buildCenteredStrokeTextSegments`. |
+| `jigsaw` (*Puzzles*) | `external-plugins/generators/jigsaw/` | Pusselrutnät med deterministisk slumpgenerator (`width`, `height`, `rows`, `cols`, `tabSize`, `seed`). | Kubiska `BezierSegment` för pusseltappar + `LineSegment` för ytterram. |
+| `pattern` (*Patterns*) | `external-plugins/generators/pattern/` | Geometriska mönster: `'grid'`, `'hex'` (bivaxkaka), `'concentric'` och `'spirograph'` (hypotrokoid) (`width`, `height`, `cellSize`, `rings`, `spiroR`, `spiroSmallR`, `spiroD`). | `LineSegment` och `ArcSegment`. |
+| `cipher-wheel` (*Puzzles*) | `external-plugins/generators/cipher-wheel/` | Koncentriska chifferringar med valfri nyckelurtagning (`outerRadius`, `innerRadius`, `alphabet`, `rings`, `includeKeyCutout`). | `ArcSegment` + `LineSegment`, kombinerat med `sdk.igm.buildCenteredStrokeTextSegments` för graverade tecken. |
+| `cycloidal-drive` (*Mechanical*) | `external-plugins/generators/cycloidal-drive/` | Komplett cykloidväxel med två layoutlägen: `'assembly'` (överlagrad sammanställning med färgkodade lager) och `'cut-sheet'` (delar sida vid sida). Parametrar: utväxling/lober `reductionRatio` ($N$), `ringPitchRadius`, `pinDiameter`, `eccentricity` ($E$), `clearance`, `centerBoreDiameter`, `shaftDiameter`, utgångspinnar (`outputPinCount`, `outputPitchRadius`, `outputPinDiameter`), `segmentsPerLobe`, `dualDisk`, `includeRingHousing`, `includeOutputDisk`, `includeEccentric`. | Epitrokoid-/cykloidprofil som `BezierSegment` + exakta `ArcSegment` för hål, ringpinnar, excenter och hus, uppdelat på separata lager per komponent. |

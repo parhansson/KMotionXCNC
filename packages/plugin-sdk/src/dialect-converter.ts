@@ -46,6 +46,16 @@ export function listConvertTargets(
       extension: dialect.extensions[0] ?? `.${dialect.id}`,
     });
   }
+  for (const manifest of pluginRegistry.getDialectManifests()) {
+    if (manifest.id === currentDialect || seen.has(manifest.id)) continue;
+    if (pluginRegistry.isPluginLoaded(manifest.pluginId)) continue;
+    seen.add(manifest.id);
+    targets.push({
+      id: manifest.id,
+      name: manifest.name,
+      extension: manifest.extensions[0] ?? `.${manifest.id}`,
+    });
+  }
   return targets;
 }
 

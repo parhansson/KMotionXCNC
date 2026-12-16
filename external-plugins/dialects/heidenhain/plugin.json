@@ -1,0 +1,31 @@
+{
+  "id": "heidenhain",
+  "name": "Heidenhain Klartext",
+  "version": "1.0.0",
+  "description": "Standalone external ESM dialect & postprocessor plugin for Heidenhain TNC Klartext (.h) supporting TNC 640, TNC 155, and TNC 145.",
+  "entry": "./heidenhain.mjs",
+  "dialects": [
+    {
+      "id": "heidenhain",
+      "name": "Heidenhain Klartext",
+      "badge": "KLARTEXT .H",
+      "extensions": [".h"],
+      "stockSupport": {
+        "shapes": ["box", "cylinder"],
+        "label": "BLK FORM",
+        "description": "Insert/update BLK FORM (Box 0.1/0.2 or TNC 640 CYLINDER) in Klartext program"
+      }
+    }
+  ],
+  "postProcessors": [
+    {
+      "id": "heidenhain",
+      "name": "Heidenhain Klartext (.h)",
+      "description": "Heidenhain TNC Klartext postprocessor (TNC 640 / TNC 155 / TNC 145) with native mirroring and BLK FORM.",
+      "dialect": "heidenhain",
+      "processType": "mill",
+      "supportsNativeMirroring": true,
+      "fileExtension": ".h"
+    }
+  ]
+}

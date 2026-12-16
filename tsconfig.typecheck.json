@@ -4,7 +4,8 @@
     "packages/*/src",
     "dialects/*/src",
     "plugins/*/src",
-    "examples/plugins/*/src",
+    "external-plugins/*/*/src",
+    "external-plugins/generators/generators.test.ts",
     "apps/web/src"
   ]
 }

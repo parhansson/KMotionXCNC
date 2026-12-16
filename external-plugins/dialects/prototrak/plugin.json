@@ -1,0 +1,25 @@
+{
+  "id": "prototrak",
+  "name": "ProtoTRAK MX3",
+  "version": "1.0.0",
+  "description": "Standalone external ESM dialect & postprocessor plugin for Southwestern Industries ProtoTRAK MX3 (.mx3 / .cam).",
+  "entry": "./prototrak.mjs",
+  "dialects": [
+    {
+      "id": "prototrak",
+      "name": "ProtoTRAK MX3",
+      "badge": "PROTOTRAK .MX3",
+      "extensions": [".mx3", ".cam"]
+    }
+  ],
+  "postProcessors": [
+    {
+      "id": "prototrak",
+      "name": "ProtoTRAK MX3 (.mx3)",
+      "description": "Southwestern Industries ProtoTRAK MX3 conversational events (G100-G109).",
+      "dialect": "prototrak",
+      "processType": "mill",
+      "fileExtension": ".mx3"
+    }
+  ]
+}

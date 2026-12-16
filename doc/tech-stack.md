@@ -62,15 +62,15 @@ Detta dokument beskriver **hur den här webbimplementationen av KMotionXCNC** re
 | **2.5D Polygon-offset** | **`clipper2-ts`** | `clipper2-wasm`, `martinez-polygon-clipping` | Ren TypeScript med noll sub-beroenden/WASM-laddning och robust mikrometerprecision för 2.5D kontur-offset, ö-detektion och zig-zag-klippning i `@kmxcnc/cam-engine`. |
 | **SVG-import** | **`svg-path-parser` + egen DOM-fri XML-parser** | Webbläsarens `DOMParser` | Helt DOM-fri så den fungerar i Web Workers och Node/Vitest; emitterar nativa `ArcSegment` för cirklar och cirkulära bågar. |
 | **DXF-import** | **`dxf-parser`** (lazy) | `dxf` | Ren JS/TS, fungerar i Worker/Node; stöder `INSERT`-block, per-span splines och `$INSUNITS`-skalning. |
-| **PDF-import & Font-pipeline** | **`pdfjs-dist` v6** (`legacy`-bygge i worker) + **`pdfStandardFonts`** Vite-plugin + **`opentype.js` v2** | PDF → SVG-konvertering | `page.getOperatorList()` + `getOptionalContentConfig()` ger direkt vektorgeometri i `mm` med riktiga OCG-/Illustrator-lager. Se detaljerna nedan om `pdfStandardFonts` och textvektorisering. |
+| **PDF-import & Font-pipeline** | **Extern plugin** (`external-plugins/formats/pdf-importer/`): **`pdfjs-dist` v6** + **`opentype.js` v2** | PDF → SVG-konvertering | Helt fristående extern plugin med egna `pdf.worker.js` och `standard_fonts/` lösta via `sdk.pluginBaseUrl` (cross-origin `Blob`-worker-fallback); `page.getOperatorList()` + `getOptionalContentConfig()` ger direkt vektorgeometri i `mm` med riktiga OCG-/Illustrator-lager. |
 | **Transport & Workers** | Standard **`WebSocket` + `fetch`** + typade `postMessage`/`Transferable` | Comlink, Socket.IO | Noll externa runtime-beroenden; `Transferable` `ArrayBuffer`/`Float32Array` ger noll-kopieringsöverföring till 3D-vyn. |
-| **PWA** | **`vite-plugin-pwa` v2 (Workbox)** | Handskriven Service Worker | Precache av statiskt appskal + `standard_fonts/*` med strikt `registerType: 'prompt'`, `navigateFallbackDenylist` för alla maskin-API:er och noll Background Sync. |
+| **PWA** | **`vite-plugin-pwa` v2 (Workbox)** | Handskriven Service Worker | Precache av statiskt appskal med strikt `registerType: 'prompt'`, `navigateFallbackDenylist` för alla maskin-API:er och noll Background Sync. |
 
-#### PDF textvektorisering (`pdfStandardFonts` + `opentype.js`)
-Webbappen levererar `pdfjs-dist`:s `standard_fonts`-filer och licenser via den lokala Vite-pluginen `apps/web/build/pdf-standard-fonts.ts` (`pdfStandardFonts()`). Under utveckling serveras de direkt av Vite, i produktion emitteras de under `standard_fonts/`, och Workbox precachar `standard_fonts/*` så att standardfonter fungerar helt offline i PWA:n.
+#### PDF textvektorisering (`external-plugins/formats/pdf-importer/`)
+Den externa PDF/AI-formatpluginen (`external-plugins/formats/pdf-importer/`) skeppar själv `pdfjs-dist`:s `standard_fonts`-filer, licenser och `pdf.worker.js` bredvid `pdf-importer.mjs` (kopieras av pluginens egen `vite.config.ts` och speglas till `apps/web/public/plugins/formats/pdf-importer/` av `build:plugins`). Huvudappen (`apps/web`) saknar helt beroende till `pdfjs-dist` och `opentype.js`.
 
-- **Extraktion**: Importören behåller PDF.js fontdata (`fontExtraProperties: true`) och parsar glyfkonturer med lazy-laddad **`opentype.js`**. PDF.js-konverterade fonter använder varje glyfs `fontChar`-mappning, medan externa `.ttf`/`.otf`-ersättningar använder Unicode. Befintliga PDF-advances och matriser styr exakt placering i `mm`.
-- **Konfiguration**: Biblioteksanropare kan skicka `standardFontDataUrl` (absolut URL med avslutande `/`, eller absolut sökväg i Node); webbappen löser sökvägen relativt dokumentets `base` för att stödja drift i underkataloger (t.ex. GitHub Pages).
+- **Extraktion**: Importören behåller PDF.js fontdata (`fontExtraProperties: true`) och parsar glyfkonturer med **`opentype.js`**. PDF.js-konverterade fonter använder varje glyfs `fontChar`-mappning, medan externa `.ttf`/`.otf`-ersättningar använder Unicode. Befintliga PDF-advances och matriser styr exakt placering i `mm`.
+- **Konfiguration**: Pluginen härleder `standardFontDataUrl` och `workerUrl` automatiskt från host-injicerade `sdk.pluginBaseUrl` (stödjer både lokal server, underkataloger på GitHub Pages och jsDelivr CDN med cross-origin `Blob`-worker-wrapper).
 - **Upplösningsordning**: (1) PDF.js fontdata (inbäddad eller standardersättning) → (2) anroparens font-loader → (3) användarvald fallback-font → (4) inbyggd single-line stroke-font. Externa ersättningar och standardersättningar (fria substitut, ej garanterat identiska med originalkonturer) loggar varningar så operatören kan verifiera geometrin före fräsning. *(OS-fontupptäckt, Type3-fonter och vertikal skrift ingår inte.)*
 
 ---
@@ -111,16 +111,17 @@ KMotionXCNC/
 │   ├── viewer-3d/           # Visualisering & Cut Sim: tessellate.worker.ts, ToolpathRendererRegistry (Three.js), ToolPreviewRenderer, StockSimEngineRegistry (2.5D/4-axlig/Voxel SDF)
 │   └── plugin-sdk/          # Enhetlig lazy plugin-plattform: KmxPlugin/Manifest, PluginImporter/Exporter, flavourManifestSchema (*.flavour.json), KmxExternalPluginSdk, createIsolatedWorkerPlugin, defineDialectPlugin, compileBetweenDialects, PluginRegistry
 ├── dialects/
-│   ├── rs274/               # RS274-bas & flavours (@kmxcnc/dialect-rs274): 8-fils struktur + flavour.ts + src/flavours/{kmotion,grbl}.ts + rs274-motion-base.ts
-│   ├── heidenhain/          # Heidenhain Klartext (@kmxcnc/dialect-heidenhain): 8-fils struktur + src/flavours/{tnc640,tnc155,tnc145}.ts
-│   └── prototrak/           # ProtoTRAK MX3 (@kmxcnc/dialect-prototrak): 8-fils struktur + language.ts (ASCII .mx3/.cam)
+│   └── rs274/               # Nativ RS274-bas & flavours (@kmxcnc/dialect-rs274): 8-fils struktur + flavour.ts + src/flavours/{kmotion,grbl}.ts + rs274-motion-base.ts
 ├── plugins/
 │   ├── kflop/               # KFLOP/Kogna-modul (@kmxcnc/plugin-kflop): MOTION_PARAMS, I/O-pinouts, ADC/DAC/PWM, trådar, C-programeditor
-│   ├── laser/               # Laser-modul (@kmxcnc/plugin-laser): PPI-kalkylator, materialpresets, LaserPostProcessor (per-lager overrides)
-│   └── generators/          # Lazy parametriska generatorer (@kmxcnc/plugin-generators): Mitre Box, Text Path, Jigsaw, Pattern, Cipher Wheel, Cycloidal Drive
+│   └── laser/               # Laser-modul (@kmxcnc/plugin-laser): PPI-kalkylator, materialpresets, LaserPostProcessor (per-lager overrides)
+├── external-plugins/        # Självbärande externa ESM-plugins (byggs till apps/web/public/plugins/<kategori>/<namn>/ + index.json via build:plugins)
+│   ├── dialects/            # Externa CNC-dialekter & postprocessorer: heidenhain/, prototrak/
+│   ├── formats/             # Externa CAD-formatplugins (import/export): pdf-importer/ (pdf.worker.js + standard_fonts/)
+│   └── generators/          # Externa parametriska generatorer: cipher-wheel/, cycloidal-drive/, jigsaw/, mitre-box/, pattern/, text-path/
 ├── apps/
-│   └── web/                 # React 19 + Tailwind v4 + Dockview 8 + CodeMirror 6 PWA-skal (inkl. build/pdf-standard-fonts.ts)
-├── scripts/                 # Lokal paketering & atomisk installation (install-web.py + test_install_web.py)
+│   └── web/                 # React 19 + Tailwind v4 + Dockview 8 + CodeMirror 6 PWA-skal (ExternalPluginsModal i TopBar)
+├── scripts/                 # Bygg- & paketeringsskript (build-external-plugins.mjs, install-web.py + test_install_web.py)
 └── doc/
     ├── architecture.md      # Språk- & plattformsoberoende systemarkitektur (SV)
     ├── tech-stack.md        # Detta dokument: webbstack & paketkarta (SV)

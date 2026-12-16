@@ -1,0 +1,13 @@
+{
+  "name": "@kmxcnc/example-pdf-importer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "opentype.js": "^2.0.0",
+    "pdfjs-dist": "^6.5.438"
+  }
+}

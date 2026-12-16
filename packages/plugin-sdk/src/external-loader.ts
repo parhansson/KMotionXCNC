@@ -1,4 +1,6 @@
 import {
+  IgmModalTracker,
+  STROKE_GLYPHS,
   buildCenteredStrokeTextSegments,
   computeBounds,
   createEmptyDocument,
@@ -8,16 +10,23 @@ import {
   flattenCurves,
   flattenSegment,
   formatSourceRefLabel,
-  igmToSvg,
+  getMCodeTiming,
+  numExpr,
+  partitionMCodesByTiming,
+  solveCornerFillet,
   sourceRefEquals,
 } from '@kmxcnc/igm';
 import {
   PostWriter,
   compiledDocumentToProgram,
   createFormat,
+  evalIgmExpr,
   evaluateIgmProgram,
   getSourceLine,
   lowerIgmProgram,
+  resolvePostJobDefaults,
+  resolvePostProgramName,
+  resolvePostToolNumber,
 } from '@kmxcnc/cam-engine';
 import { defineDialectPlugin } from './dialect-converter.js';
 import type { PluginRegistry } from './registry.js';
@@ -31,37 +40,86 @@ import type { KmxPlugin, KmxPluginManifest } from './types.js';
  * and dialects/postprocessors so third-party `.mjs` files stay tiny (~2-10 KB) with
  * zero bundled copies of `@kmxcnc/igm`, `@kmxcnc/cam-engine`, or `@kmxcnc/plugin-sdk`.
  */
+export interface ExternalStreamStringReader {
+  sol(): boolean;
+  eol(): boolean;
+  peek(): string | undefined;
+  next(): string | undefined;
+  skipToEnd(): void;
+  eatSpace(): boolean;
+  match(
+    pattern: string | RegExp,
+    consume?: boolean,
+    caseInsensitive?: boolean,
+  ): boolean | RegExpMatchArray | null;
+}
+
+export interface KmxExternalEditorSdk {
+  /** Builds a CodeMirror 6 syntax-highlighting extension from a lightweight stream tokenizer. */
+  createStreamLanguage(
+    tokenizer: (stream: ExternalStreamStringReader) => string | null,
+    theme: 'dark' | 'light',
+  ): unknown;
+}
+
 export interface KmxExternalPluginSdk {
   readonly sdkVersion: 1;
+  /** Base directory URL of the loaded external plugin (trailing slash), e.g. for resolving sidecar assets (`standard_fonts/`, workers). */
+  readonly pluginBaseUrl?: string;
   readonly igm: {
     createEmptyDocument: typeof createEmptyDocument;
     computeBounds: typeof computeBounds;
     createSegmentId: typeof createSegmentId;
     ensureSegmentIds: typeof ensureSegmentIds;
-    igmToSvg: typeof igmToSvg;
+    STROKE_GLYPHS: typeof STROKE_GLYPHS;
     buildCenteredStrokeTextSegments: typeof buildCenteredStrokeTextSegments;
     flattenCurves: typeof flattenCurves;
     flattenSegment: typeof flattenSegment;
     createLineSourceRef: typeof createLineSourceRef;
     sourceRefEquals: typeof sourceRefEquals;
     formatSourceRefLabel: typeof formatSourceRefLabel;
+    numExpr: typeof numExpr;
+    IgmModalTracker: typeof IgmModalTracker;
+    getMCodeTiming: typeof getMCodeTiming;
+    partitionMCodesByTiming: typeof partitionMCodesByTiming;
+    solveCornerFillet: typeof solveCornerFillet;
   };
   readonly cam: {
     PostWriter: typeof PostWriter;
     createFormat: typeof createFormat;
     getSourceLine: typeof getSourceLine;
+    evalIgmExpr: typeof evalIgmExpr;
     lowerIgmProgram: typeof lowerIgmProgram;
     evaluateIgmProgram: typeof evaluateIgmProgram;
     compiledDocumentToProgram: typeof compiledDocumentToProgram;
+    resolvePostJobDefaults: typeof resolvePostJobDefaults;
+    resolvePostProgramName: typeof resolvePostProgramName;
+    resolvePostToolNumber: typeof resolvePostToolNumber;
   };
   readonly defineDialectPlugin: typeof defineDialectPlugin;
+  /** Optional editor integration helpers injected by the web host (e.g. CodeMirror 6 stream language). */
+  readonly editor?: KmxExternalEditorSdk;
   /** Optional dialect-family helpers injected by host (e.g. `families.rs274`). */
   readonly families?: Record<string, unknown>;
 }
 
+export interface CreateExternalPluginSdkOptions {
+  families?: Record<string, unknown>;
+  editor?: KmxExternalEditorSdk;
+}
+
 export function createExternalPluginSdk(
-  families?: Record<string, unknown>,
+  familiesOrOptions?: Record<string, unknown> | CreateExternalPluginSdkOptions,
 ): KmxExternalPluginSdk {
+  const isOpts =
+    familiesOrOptions &&
+    ('families' in familiesOrOptions || 'editor' in familiesOrOptions);
+  const families = isOpts
+    ? (familiesOrOptions as CreateExternalPluginSdkOptions).families
+    : (familiesOrOptions as Record<string, unknown> | undefined);
+  const editor = isOpts
+    ? (familiesOrOptions as CreateExternalPluginSdkOptions).editor
+    : undefined;
   return {
     sdkVersion: 1,
     igm: {
@@ -69,23 +127,33 @@ export function createExternalPluginSdk(
       computeBounds,
       createSegmentId,
       ensureSegmentIds,
-      igmToSvg,
+      STROKE_GLYPHS,
       buildCenteredStrokeTextSegments,
       flattenCurves,
       flattenSegment,
       createLineSourceRef,
       sourceRefEquals,
       formatSourceRefLabel,
+      numExpr,
+      IgmModalTracker,
+      getMCodeTiming,
+      partitionMCodesByTiming,
+      solveCornerFillet,
     },
     cam: {
       PostWriter,
       createFormat,
       getSourceLine,
+      evalIgmExpr,
       lowerIgmProgram,
       evaluateIgmProgram,
       compiledDocumentToProgram,
+      resolvePostJobDefaults,
+      resolvePostProgramName,
+      resolvePostToolNumber,
     },
     defineDialectPlugin,
+    ...(editor ? { editor } : {}),
     ...(families ? { families } : {}),
   };
 }
@@ -134,6 +202,17 @@ export function resolvePluginEntryUrl(manifestUrl: string, entry: string): strin
   return `${baseDir}${cleanEntry}`;
 }
 
+export function resolvePluginBaseUrl(entryUrl: string): string {
+  const baseDir = entryUrl.replace(/[^/]+$/, '');
+  if (/^https?:\/\//i.test(baseDir)) {
+    return baseDir;
+  }
+  if (typeof document !== 'undefined' && document.baseURI) {
+    return new URL(baseDir, document.baseURI).href;
+  }
+  return baseDir;
+}
+
 /**
  * Validates that an external `.mjs` plugin URL matches an explicitly trusted prefix,
  * loads the ES module, invokes its default factory with the host-injected `KmxExternalPluginSdk`,
@@ -158,8 +237,13 @@ export async function loadExternalEsmPlugin(
     throw new Error(`External plugin "${trimmed}" must have a default export.`);
   }
 
+  const scopedSdk: KmxExternalPluginSdk = {
+    ...sdk,
+    pluginBaseUrl: resolvePluginBaseUrl(trimmed),
+  };
+
   const plugin =
-    typeof mod.default === 'function' ? await mod.default(sdk) : mod.default;
+    typeof mod.default === 'function' ? await mod.default(scopedSdk) : mod.default;
   if (!plugin || typeof plugin !== 'object' || typeof plugin.id !== 'string' || !plugin.id.trim()) {
     throw new Error(`External plugin "${trimmed}" returned an invalid KmxPlugin object.`);
   }

@@ -24,17 +24,18 @@ import {
   type IgmTool,
   type PreflightResult,
 } from '@kmxcnc/igm';
+import { StreamLanguage, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { tags } from '@lezer/highlight';
 import {
   PluginRegistry,
   createExternalPluginSdk,
   evaluateNcProgram,
   registerExternalPluginFromManifestUrl,
+  type ExternalStreamStringReader,
 } from '@kmxcnc/plugin-sdk';
 import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
 import { laserPlugin } from '@kmxcnc/plugin-laser';
-import { heidenhainPlugin } from '@kmxcnc/dialect-heidenhain';
-import { prototrakPlugin } from '@kmxcnc/dialect-prototrak';
 import { registerBuiltinLazyPlugins } from '../lib/builtin-lazy-plugins';
 import type { ConnectionSettings } from '../components/modals/ConnectionModal';
 
@@ -87,10 +88,49 @@ async function detectSameOriginBackend(): Promise<boolean> {
   }
 }
 
+export type ExternalPluginKind =
+  | 'dialect'
+  | 'postProcessor'
+  | 'generator'
+  | 'importer'
+  | 'exporter';
+
 export interface ExternalPluginEntry {
   url: string;
   id?: string;
   name?: string;
+  version?: string;
+  description?: string;
+  source?: 'discovered' | 'user';
+  kinds?: readonly ExternalPluginKind[];
+  categories?: readonly string[];
+}
+
+function extractManifestKinds(manifest: {
+  dialects?: readonly unknown[];
+  postProcessors?: readonly unknown[];
+  generators?: readonly unknown[];
+  importers?: readonly unknown[];
+  exporters?: readonly unknown[];
+}): ExternalPluginKind[] {
+  const kinds: ExternalPluginKind[] = [];
+  if (manifest.dialects?.length) kinds.push('dialect');
+  if (manifest.postProcessors?.length) kinds.push('postProcessor');
+  if (manifest.generators?.length) kinds.push('generator');
+  if (manifest.importers?.length) kinds.push('importer');
+  if (manifest.exporters?.length) kinds.push('exporter');
+  return kinds;
+}
+
+function extractManifestCategories(manifest: {
+  generators?: readonly { category?: string }[];
+}): string[] {
+  const seen = new Set<string>();
+  for (const gen of manifest.generators ?? []) {
+    const cat = gen.category?.trim();
+    if (cat) seen.add(cat);
+  }
+  return Array.from(seen);
 }
 
 export interface CncRuntimeContextValue {
@@ -98,6 +138,7 @@ export interface CncRuntimeContextValue {
   pluginRegistry: PluginRegistry;
   connectionSettings: ConnectionSettings;
   applyConnection: (settings: ConnectionSettings) => Promise<void>;
+  discoveredExternalPlugins: ExternalPluginEntry[];
   externalPlugins: ExternalPluginEntry[];
   addExternalPluginUrl: (url: string) => Promise<void>;
   removeExternalPluginUrl: (url: string) => void;
@@ -118,6 +159,9 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => loadSavedConnectionSettings() ?? { mode: 'simulator', baseUrl: '', authToken: '' },
   );
   const [keyboardEnabled, setKeyboardEnabled] = useState(false);
+  const [discoveredExternalPlugins, setDiscoveredExternalPlugins] = useState<ExternalPluginEntry[]>(
+    [],
+  );
   const [externalPlugins, setExternalPlugins] = useState<ExternalPluginEntry[]>(() => {
     try {
       const raw = localStorage.getItem('kmxcnc.externalPlugins');
@@ -130,15 +174,48 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return [];
     }
   });
-  const externalSdk = useMemo(() => createExternalPluginSdk(), []);
+  const externalSdk = useMemo(
+    () =>
+      createExternalPluginSdk({
+        editor: {
+          createStreamLanguage(tokenizer, theme) {
+            const lang = StreamLanguage.define({
+              token: (stream) => tokenizer(stream as unknown as ExternalStreamStringReader),
+            });
+            const style =
+              theme === 'dark'
+                ? HighlightStyle.define([
+                    { tag: tags.comment, color: '#6b7280', fontStyle: 'italic' },
+                    { tag: tags.keyword, color: '#a78bfa', fontWeight: '700' },
+                    { tag: tags.typeName, color: '#fbbf24', fontWeight: '700' },
+                    { tag: tags.atom, color: '#f472b6', fontWeight: '700' },
+                    { tag: tags.variableName, color: '#38bdf8' },
+                    { tag: tags.propertyName, color: '#fb923c', fontWeight: '600' },
+                    { tag: tags.number, color: '#34d399' },
+                    { tag: tags.meta, color: '#64748b' },
+                  ])
+                : HighlightStyle.define([
+                    { tag: tags.comment, color: '#6b7280', fontStyle: 'italic' },
+                    { tag: tags.keyword, color: '#7c3aed', fontWeight: '700' },
+                    { tag: tags.typeName, color: '#b45309', fontWeight: '700' },
+                    { tag: tags.atom, color: '#be185d', fontWeight: '700' },
+                    { tag: tags.variableName, color: '#0369a1' },
+                    { tag: tags.propertyName, color: '#c2410c', fontWeight: '600' },
+                    { tag: tags.number, color: '#047857' },
+                    { tag: tags.meta, color: '#94a3b8' },
+                  ]);
+            return [lang, syntaxHighlighting(style)];
+          },
+        },
+      }),
+    [],
+  );
 
   const pluginRegistry = useMemo(() => {
     const reg = new PluginRegistry();
     reg.register(rs274Plugin);
     reg.register(kflopPlugin);
     reg.register(laserPlugin);
-    reg.register(heidenhainPlugin);
-    reg.register(prototrakPlugin);
     registerBuiltinLazyPlugins(reg);
     return reg;
   }, []);
@@ -166,11 +243,19 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       externalSdk,
     );
     setExternalPlugins((prev) => {
+      const meta: ExternalPluginEntry = {
+        url: trimmed,
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        description: manifest.description,
+        source: 'user',
+        kinds: extractManifestKinds(manifest),
+        categories: extractManifestCategories(manifest),
+      };
       const next = prev.some((e) => e.url === trimmed)
-        ? prev.map((e) =>
-            e.url === trimmed ? { url: trimmed, id: manifest.id, name: manifest.name } : e,
-          )
-        : [...prev, { url: trimmed, id: manifest.id, name: manifest.name }];
+        ? prev.map((e) => (e.url === trimmed ? meta : e))
+        : [...prev, meta];
       persistExternalPluginUrls(next);
       return next;
     });
@@ -213,9 +298,28 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (cancelled) return;
       for (const url of discoveredUrls) {
-        void registerExternalPluginFromManifestUrl(url, pluginRegistry, externalSdk).catch((err) => {
-          console.warn(`[CncContext] External plugin "${url}" unavailable:`, err);
-        });
+        void registerExternalPluginFromManifestUrl(url, pluginRegistry, externalSdk)
+          .then((manifest) => {
+            if (cancelled) return;
+            const entry: ExternalPluginEntry = {
+              url,
+              id: manifest.id,
+              name: manifest.name,
+              version: manifest.version,
+              description: manifest.description,
+              source: 'discovered',
+              kinds: extractManifestKinds(manifest),
+              categories: extractManifestCategories(manifest),
+            };
+            setDiscoveredExternalPlugins((prev) =>
+              prev.some((e) => e.id === entry.id || e.url === entry.url)
+                ? prev.map((e) => (e.id === entry.id || e.url === entry.url ? entry : e))
+                : [...prev, entry],
+            );
+          })
+          .catch((err) => {
+            console.warn(`[CncContext] External plugin "${url}" unavailable:`, err);
+          });
       }
 
       for (const entry of externalPlugins) {
@@ -227,7 +331,18 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (cancelled) return;
             setExternalPlugins((prev) =>
               prev.map((e) =>
-                e.url === entry.url ? { ...e, id: manifest.id, name: manifest.name } : e,
+                e.url === entry.url
+                  ? {
+                      ...e,
+                      id: manifest.id,
+                      name: manifest.name,
+                      version: manifest.version,
+                      description: manifest.description,
+                      source: 'user',
+                      kinds: extractManifestKinds(manifest),
+                      categories: extractManifestCategories(manifest),
+                    }
+                  : e,
               ),
             );
           })
@@ -253,7 +368,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       transport,
       storage,
       store,
-      detectDialect: (fn) => pluginRegistry.detectDialect(fn)?.id ?? 'gcode',
+      detectDialect: (fn) => pluginRegistry.detectDialectManifest(fn)?.id ?? 'gcode',
     });
   }
   const controller = controllerRef.current;
@@ -386,6 +501,18 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => controller.store.getState().modalState.activeTool,
   );
 
+  const [pluginRev, setPluginRev] = useState(0);
+  useEffect(() => pluginRegistry.subscribe(() => setPluginRev((n) => n + 1)), [pluginRegistry]);
+
+  // Auto-load lazy/external dialect plugins when a file with a matching dialect is opened
+  useEffect(() => {
+    if (!dialect || dialect === 'gcode') return;
+    if (pluginRegistry.getDialect(dialect)) return;
+    void pluginRegistry.loadDialect(dialect).catch((err) => {
+      console.warn(`[CncContext] Failed to lazy-load dialect "${dialect}":`, err);
+    });
+  }, [dialect, pluginRegistry, pluginRev]);
+
   const { igm, rawIgm, hasRadiusComp, compWarnings, preflight, compiled } = useMemo(
     () =>
       evaluateNcProgram({
@@ -398,7 +525,17 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pluginRegistry,
         parseRs274: parseGcodeToIgm,
       }),
-    [gcodeText, dialect, transpileMode, blockDelete, machineConfig, toolTable, pluginRegistry],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      gcodeText,
+      dialect,
+      transpileMode,
+      blockDelete,
+      machineConfig,
+      toolTable,
+      pluginRegistry,
+      pluginRev,
+    ],
   );
 
   // Log cutter radius compensation warnings to the Logs panel (deduplicated per unique warning set)
@@ -441,6 +578,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pluginRegistry,
       connectionSettings,
       applyConnection,
+      discoveredExternalPlugins,
       externalPlugins,
       addExternalPluginUrl,
       removeExternalPluginUrl,
@@ -458,6 +596,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       controller,
       pluginRegistry,
       connectionSettings,
+      discoveredExternalPlugins,
       externalPlugins,
       keyboardEnabled,
       igm,

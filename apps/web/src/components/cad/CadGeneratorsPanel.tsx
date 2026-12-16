@@ -5,8 +5,7 @@ import {
   type ParamField,
   type PluginGenerator,
 } from '@kmxcnc/plugin-sdk';
-import { parseSvgToIgm } from '@kmxcnc/cad-importers';
-import type { IgmDocument } from '@kmxcnc/igm';
+import { igmToSvg, type IgmDocument } from '@kmxcnc/igm';
 import { useCncRuntime } from '../../context/CncContext';
 
 export interface CadGeneratorsPanelProps {
@@ -97,14 +96,11 @@ export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
     }));
   };
 
-  const previewIgm = useMemo(() => {
-    if (!generated) return null;
-    try {
-      return generated.igm ?? (generated.svg ? parseSvgToIgm(generated.svg) : null);
-    } catch {
-      return null;
-    }
-  }, [generated]);
+  const previewIgm = generated?.igm ?? null;
+  const previewSvg = useMemo(
+    () => (previewIgm ? igmToSvg(previewIgm, { padding: 4 }) : null),
+    [previewIgm],
+  );
 
   useEffect(() => {
     onPreviewChange?.(previewIgm, { x: offsetX, y: offsetY });
@@ -187,10 +183,10 @@ export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
       )}
 
       {/* Compact SVG Preview */}
-      {generated?.svg && (
+      {previewSvg && (
         <div
           className="flex max-h-36 items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-white p-2 [&_svg]:max-h-32 [&_svg]:max-w-full"
-          dangerouslySetInnerHTML={{ __html: generated.svg }}
+          dangerouslySetInnerHTML={{ __html: previewSvg }}
         />
       )}
 

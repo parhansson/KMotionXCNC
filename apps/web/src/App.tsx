@@ -9,6 +9,7 @@ import { TopBar, type AppViewId } from './components/layout/TopBar';
 import { PwaUpdateBanner } from './components/pwa/PwaUpdateBanner';
 import { CallbackModal, type PendingCallbackItem } from './components/modals/CallbackModal';
 import { ConnectionModal } from './components/modals/ConnectionModal';
+import { ExternalPluginsModal } from './components/modals/ExternalPluginsModal';
 import { FileDialogModal } from './components/modals/FileDialogModal';
 import { CncWorkspaceView } from './views/CncWorkspaceView';
 import { UI_PROFILES, type UiProfileId } from './profiles/ui-profiles';
@@ -34,7 +35,14 @@ const ViewFallback: React.FC = () => (
 );
 
 const AppShell: React.FC = () => {
-  const { controller, pluginRegistry, connectionSettings, applyConnection } = useCncRuntime();
+  const {
+    controller,
+    pluginRegistry,
+    connectionSettings,
+    applyConnection,
+    discoveredExternalPlugins,
+    externalPlugins,
+  } = useCncRuntime();
 
   const [activeView, setActiveView] = useState<AppViewId>(readHashView);
   const [mountedViews, setMountedViews] = useState<Set<AppViewId>>(
@@ -50,6 +58,7 @@ const AppShell: React.FC = () => {
   });
   const [resetLayoutNonce, setResetLayoutNonce] = useState(0);
   const [connModalOpen, setConnModalOpen] = useState(false);
+  const [pluginsModalOpen, setPluginsModalOpen] = useState(false);
   const [fileDialog, setFileDialog] = useState<{ open: boolean; mode: 'open' | 'save-as' }>({
     open: false,
     mode: 'open',
@@ -281,6 +290,8 @@ const AppShell: React.FC = () => {
         onToggleSimulate={() => void controller.toggleSimulate()}
         canToggleSimulate={canExecute(machineState, 'toggleSimulate')}
         onOpenConnection={() => setConnModalOpen(true)}
+        onOpenPlugins={() => setPluginsModalOpen(true)}
+        externalPluginCount={discoveredExternalPlugins.length + externalPlugins.length}
         profileId={profileId}
         onProfileChange={setProfileId}
         onResetLayout={() => setResetLayoutNonce((n) => n + 1)}
@@ -322,6 +333,7 @@ const AppShell: React.FC = () => {
                 onSendGcodeToController={handleLoadGeneratedGcode}
                 canSendMdi={canExecute(machineState, 'mdi')}
                 onSendMdi={(cmd) => void controller.sendMdi(cmd)}
+                onOpenExternalPlugins={() => setPluginsModalOpen(true)}
               />
             </Suspense>
           </div>
@@ -419,6 +431,12 @@ const AppShell: React.FC = () => {
         connectionStatus={connectionState}
         capabilities={capabilities}
         onApply={(s) => void applyConnection(s)}
+      />
+
+      {/* External Plugins Modal */}
+      <ExternalPluginsModal
+        open={pluginsModalOpen}
+        onClose={() => setPluginsModalOpen(false)}
       />
 
       {/* Open / Save As File Browser Modal */}

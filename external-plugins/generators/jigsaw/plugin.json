@@ -1,0 +1,15 @@
+{
+  "id": "jigsaw",
+  "name": "Jigsaw Puzzle",
+  "version": "1.0.0",
+  "description": "Parametric interlocking jigsaw puzzle generator with cubic Bezier tabs and deterministic seed.",
+  "entry": "./jigsaw.mjs",
+  "generators": [
+    {
+      "id": "jigsaw",
+      "name": "Jigsaw Puzzle",
+      "description": "Parametric interlocking jigsaw puzzle generator with cubic Bezier tabs and deterministic seed.",
+      "category": "Puzzles"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "cycloidal-drive",
+  "name": "Cycloidal Drive",
+  "version": "1.0.0",
+  "description": "Parametric cycloidal speed reducer with epitrochoid rotor, ring pin housing, output carrier, and eccentric cam.",
+  "entry": "./cycloidal-drive.mjs",
+  "generators": [
+    {
+      "id": "cycloidal-drive",
+      "name": "Cycloidal Drive",
+      "description": "Parametric cycloidal speed reducer with epitrochoid rotor, ring pin housing, output carrier, and eccentric cam.",
+      "category": "Mechanical"
+    }
+  ]
+}

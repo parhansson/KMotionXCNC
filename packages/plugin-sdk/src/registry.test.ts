@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createEmptyDocument } from '@kmxcnc/igm';
 import { getDefaultParams, PluginRegistry } from './registry.js';
 import type { KmxPlugin } from './types.js';
 
@@ -16,7 +17,7 @@ describe('PluginRegistry', () => {
           { name: 'width', label: 'Width', type: 'number', defaultValue: 50 },
           { name: 'lid', label: 'Lid', type: 'boolean', defaultValue: true },
         ],
-        generate: () => ({ svg: '<svg></svg>' }),
+        generate: () => ({ igm: createEmptyDocument(false) }),
       },
     ],
   };

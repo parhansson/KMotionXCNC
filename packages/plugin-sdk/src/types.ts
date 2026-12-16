@@ -79,8 +79,7 @@ export interface GeneratorOptions {
 }
 
 export interface GeneratorResult {
-  svg: string;
-  igm?: IgmDocument;
+  igm: IgmDocument;
   suggestedFilename?: string;
   warnings?: string[];
 }
@@ -193,6 +192,16 @@ export interface PluginExporterManifest {
  * Lightweight plugin manifest registered synchronously at startup so menus, file detection,
  * and import/export pickers work immediately without loading heavy parser/generator code.
  */
+export interface PluginPostProcessorManifest {
+  id: string;
+  name: string;
+  description?: string;
+  dialect?: string;
+  processType?: 'mill' | 'laser' | 'lathe' | 'plasma';
+  supportsNativeMirroring?: boolean;
+  fileExtension?: string;
+}
+
 export interface KmxPluginManifest {
   id: string;
   name: string;
@@ -200,6 +209,7 @@ export interface KmxPluginManifest {
   description?: string;
   capabilities?: string[];
   dialects?: readonly PluginDialectManifest[];
+  postProcessors?: readonly PluginPostProcessorManifest[];
   generators?: readonly PluginGeneratorManifest[];
   importers?: readonly PluginImporterManifest[];
   exporters?: readonly PluginExporterManifest[];

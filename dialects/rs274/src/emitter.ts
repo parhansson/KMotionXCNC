@@ -42,6 +42,7 @@ import {
   evaluateIgmProgram,
   getSourceLine,
   lowerIgmProgram,
+  lowerStaticPolarOps,
 } from '@kmxcnc/cam-engine';
 
 function collectExprParams(expr: IgmExpr | undefined, used: Set<number>): void {
@@ -1128,7 +1129,7 @@ export function emitRs274FromProgram(
   options: EmitRs274Options = {},
 ): PostProcessorResult {
   const caps = options.capabilities ?? RS274_KMOTIONX_CAPABILITIES;
-  const lowered = lowerIgmProgram(inputProgram, caps);
+  const lowered = lowerIgmProgram(lowerStaticPolarOps(inputProgram), caps);
   const res = emitLoweredRs274(lowered.program, lowered.warnings, params);
   const extraHeader = options.hooks?.emitHeader?.() ?? [];
   const extraFooter = options.hooks?.emitFooter?.() ?? [];

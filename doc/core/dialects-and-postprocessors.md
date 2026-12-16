@@ -214,7 +214,7 @@ För att undvika redundanta modala ord vid emission (t.ex. upprepad `G42`, `F`, 
 
 ### 2.4 Statisk polär sänkning (`lowerStaticPolarOps`)
 
-RS274-emittern stöder dynamiska polära rörelser (`polar: true`) genom att emittera trigonometriska beräkningar i temporära parametrar (`#4901–#4910`). För att undvika onödigt komplex G-kod när ett Heidenhain-program enbart innehåller **statiska** polära block (`CC` + `LP`/`CP` utan dynamiska Q-parametrar eller polära subrutiner) kör `heidenhainDialect.compileToRs274` först **`lowerStaticPolarOps(program)`** (`plugins/heidenhain/src/to-program.ts`). Den konverterar statiska `pole`/`polar_linear`/`polar_arc`-sekvenser i `main` direkt till rena kartesiska `rapid`/`linear`/`arc`-operationer, vilket ger kompakt och lättläst `G0`/`G1`/`G2`/`G3`-kod.
+RS274-emittern stöder dynamiska polära rörelser (`polar: true`) genom att emittera trigonometriska beräkningar i temporära parametrar (`#4901–#4910`). För att undvika onödigt komplex G-kod när ett program enbart innehåller **statiska** polära block (`CC` + `LP`/`CP` utan dynamiska Q-parametrar eller polära subrutiner) kör `emitRs274FromProgram` först **`lowerStaticPolarOps(program)`** (`@kmxcnc/cam-engine`). Den konverterar statiska `pole`/`polar_linear`/`polar_arc`-sekvenser i `main` direkt till rena kartesiska `rapid`/`linear`/`arc`-operationer, vilket ger kompakt och lättläst `G0`/`G1`/`G2`/`G3`-kod utan att enskilda dialekter behöver bero på `@kmxcnc/dialect-rs274`.
 
 ---
 
@@ -282,7 +282,7 @@ Tabellen nedan är verifierad direkt mot respektive plugins `emitter.ts`:
 
 ## 4. Enhetlig 8-fils dialektplugin-struktur
 
-Alla språkfamiljer (`dialects/rs274`, `dialects/heidenhain`, `dialects/prototrak`) följer samma **8-fils konvention** i `src/` (plus `language.ts` för CodeMirror 6-syntaxfärgning samt `flavours/` för kontrollspecifika profiler som `kmotion.ts`, `grbl.ts`, `tnc640.ts`, `tnc155.ts`, `tnc145.ts`):
+Alla språkfamiljer (`dialects/rs274`, `external-plugins/dialects/heidenhain`, `external-plugins/dialects/prototrak`) följer samma **8-fils konvention** i `src/` (plus syntaxfärgning samt `flavours/` för kontrollspecifika profiler som `kmotion.ts`, `grbl.ts`, `tnc640.ts`, `tnc155.ts`, `tnc145.ts`):
 
 | Fil | Ansvar |
 | :--- | :--- |
@@ -408,7 +408,15 @@ Varje dialektplugin verifieras i sin testsvit med `verifyDialectContract(dialect
 
 | Plugin | Dialekt-ID & ändelser | Postprocessor-ID (`processType`) | Särdrag & strategier |
 | :--- | :--- | :--- | :--- |
-| **`@kmxcnc/plugin-rs274`** | `gcode` (`nativeTarget: true`, `.ngc`, `.nc`, `.gcode`, `.gco`, `.tap`, `.cnc`) | `mill` (`mill`, `.ngc`) | Full KMotionX RS274NGC (8 axlar, `O`/`M98`, `#`-parametrar, `G81–G89`, `#4901–#4910` polärt); exporterar `GRBL_CAPABILITIES`, `createRs274Dialect`, `createRs274MotionBase`, `RS274_EMC_COMP_STRATEGY` (`emc-tangent`) och `RS274_FANUC_COMP_STRATEGY` (`diagonal`). |
-| **`@kmxcnc/plugin-heidenhain`** | `heidenhain` (`.h`) | `heidenhain` (`mill`, `.h`, `supportsNativeMirroring: true`) | Stöd för TNC 640 / iTNC 530 (`CYCL DEF 200+`), TNC 155 (`CYCL DEF 1–5`) och TNC 145 (`CYCL DEF 1, 4`); nativa `RND`/`CHF`, `CYCL DEF 8` spegling, `CC`/`LP`/`CP IPA`, `applyBlkFormStock`, `lowerStaticPolarOps` och `HEIDENHAIN_COMP_STRATEGY` (`diagonal`). |
-| **`@kmxcnc/plugin-prototrak`** | `prototrak` (`.mx3`, `.cam`) | `prototrak` (`mill`, `.mx3`) | Konversationell MX3-dialekt (`G100`–`G107`, `TC0`–`TC2`), bevarar 7 nativa cykler (`drill`, `peck_drill`, `bolt_circle`, `rect_pocket`, `circ_pocket`, `frame`, `hole_grid`), sänker subrutiner/parametrar/helikala bågar automatiskt, `PROTOTRAK_COMP_STRATEGY` (`diagonal`). |
+| **`@kmxcnc/dialect-rs274`** | `gcode` (`nativeTarget: true`, `.ngc`, `.nc`, `.gcode`, `.gco`, `.tap`, `.cnc`) | `mill` (`mill`, `.ngc`) | Full KMotion RS274NGC (8 axlar, `O`/`M98`, `#`-parametrar, `(MSG/USR/CMD/BUF)`, `G81–G89`, `#4901–#4910` polärt); exporterar `KMOTION_CAPABILITIES`, `GRBL_CAPABILITIES`, `createRs274Flavour`, `createRs274Dialect`, `createRs274MotionBase`, `RS274_EMC_COMP_STRATEGY` (`emc-tangent`) och `RS274_FANUC_COMP_STRATEGY` (`diagonal`). |
+| **`@kmxcnc/plugin-heidenhain`** *(extern plugin i `external-plugins/dialects/heidenhain/`)* | `heidenhain` (`.h`) | `heidenhain` (`mill`, `.h`, `supportsNativeMirroring: true`) | Stöd för TNC 640 / iTNC 530 (`CYCL DEF 200+`), TNC 155 (`CYCL DEF 1–5`) och TNC 145 (`CYCL DEF 1, 4`); nativa `RND`/`CHF`, `CYCL DEF 8` spegling, `CC`/`LP`/`CP IPA`, `applyBlkFormStock` (Box + TNC 640 CYLINDER) och `HEIDENHAIN_COMP_STRATEGY` (`diagonal`). |
+| **`@kmxcnc/dialect-prototrak`** *(laddas som extern plugin via `external-plugins/dialects/prototrak/`)* | `prototrak` (`.mx3`, `.cam`) | `prototrak` (`mill`, `.mx3`) | Konversationell MX3-dialekt (`G100`–`G107`, `TC0`–`TC2`), bevarar 7 nativa cykler (`drill`, `peck_drill`, `bolt_circle`, `rect_pocket`, `circ_pocket`, `frame`, `hole_grid`), sänker subrutiner/parametrar/helikala bågar automatiskt, `PROTOTRAK_COMP_STRATEGY` (`diagonal`). Byggs som fristående `.mjs`-plugin med `sdk.editor.createStreamLanguage` och `PluginPostProcessorManifest`. |
 | **`@kmxcnc/plugin-laser`** | *(ingen — använder `rs274`)* | `laser-ppi` (`laser`, `.ngc`) | Process-plugin med `capabilities: ['laser']` ovanpå `createRs274MotionBase`; `M100 P... Q...` PPI-styrning, automatisk `M3`/`M5`, multipass med Z-fokussteg, per-lager-overrides, PPI-kalkylator och materialbibliotek. |
+
+### 6.3 Fristående externa ESM-plugins (`external-plugins/`)
+
+Externa och tredjepartsplugins byggs som helt självbärande ES-moduler (`.mjs` + `plugin.json`) via `npm run build:plugins` ([build-external-plugins.mjs](../../scripts/build-external-plugins.mjs)) och speglas till `apps/web/public/plugins/<kategori>/<namn>/` tillsammans med ett generiskt upptäcktsindex `plugins/index.json` (gitignorerat). Användaren kan även lägga till egna manifest-URL:er (LAN, GitHub Pages, jsDelivr CDN) via **Plugins**-knappen i `TopBar` (`ExternalPluginsModal`).
+
+- **`external-plugins/dialects/heidenhain/`** & **`external-plugins/dialects/prototrak/`** — dialekt-, postprocessor- och editor-plugins (`dialects` + `postProcessors` i manifest, lazy-laddas vid `.h`/`.mx3`/`.cam`-filöppning, dialektkonvertering eller CAM-postprocessorval, syntaxfärgning via `sdk.editor.createStreamLanguage`).
+- **`external-plugins/formats/pdf-importer/`** — binär CAD-formatplugin för `.pdf`/`.ai` med egna statiska assets (`standard_fonts/` + `pdf.worker.js`) lösta via `sdk.pluginBaseUrl` och cross-origin `Blob`-worker-fallback.
+- **`external-plugins/generators/`** — fristående parametriska generator-plugins: `cipher-wheel`, `cycloidal-drive`, `jigsaw`, `mitre-box`, `pattern`, `text-path`.

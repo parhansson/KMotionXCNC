@@ -122,7 +122,6 @@ import { CadInspectorPanel } from '../components/cad/CadInspectorPanel';
 import { CadGeneratorsPanel } from '../components/cad/CadGeneratorsPanel';
 import { CadGeometryTree } from '../components/cad/CadGeometryTree';
 import { CadImportModal } from '../components/cad/CadImportModal';
-import { ExternalPluginsModal } from '../components/modals/ExternalPluginsModal';
 import { resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
@@ -157,6 +156,8 @@ interface AvailablePostProcessor {
   supportsNativeMirroring?: boolean;
   fileExtension: string;
   paramsSchema?: readonly PostParamField[];
+  /** True when backed by a lazy/external plugin that has not been fetched yet. */
+  isLazy?: boolean;
   generate: (doc: IgmDocument, params?: Record<string, unknown>) => string;
 }
 
@@ -205,6 +206,21 @@ function collectPostProcessors(pluginRegistry: PluginRegistry): AvailablePostPro
     });
   }
 
+  for (const pp of pluginRegistry.getPostProcessorManifests()) {
+    if (byId.has(pp.id)) continue;
+    byId.set(pp.id, {
+      id: pp.id,
+      name: pp.name,
+      description: pp.description,
+      dialect: pp.dialect ?? 'rs274',
+      processType: pp.processType,
+      supportsNativeMirroring: pp.supportsNativeMirroring,
+      fileExtension: pp.fileExtension ?? '.ngc',
+      isLazy: true,
+      generate: () => `; Loading external postprocessor "${pp.name}"...`,
+    });
+  }
+
   return Array.from(byId.values());
 }
 
@@ -228,6 +244,7 @@ export interface CadCamWorkspaceViewProps {
   onSendGcodeToController: (filename: string, gcode: string) => void;
   canSendMdi?: boolean;
   onSendMdi?: (command: string) => void;
+  onOpenExternalPlugins?: () => void;
 }
 
 const MILL_PRESETS_STORAGE_KEY = 'kmxcnc:mill-presets';
@@ -296,6 +313,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   onSendGcodeToController,
   canSendMdi = false,
   onSendMdi,
+  onOpenExternalPlugins,
 }) => {
   const { controller, pluginRegistry } = useCncRuntime();
   const rawCoordinateSystem = useCncStore((s) => s.machineConfig?.coordinateSystem);
@@ -412,7 +430,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     [],
   );
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [externalPluginsOpen, setExternalPluginsOpen] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -847,6 +864,12 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     () => postProcessors.find((p) => p.id === selectedPostId) ?? postProcessors[0],
     [postProcessors, selectedPostId],
   );
+  useEffect(() => {
+    if (!selectedPost?.isLazy) return;
+    void pluginRegistry.loadPostProcessor(selectedPost.id).catch((err) => {
+      console.warn(`[CadCamWorkspaceView] Failed to lazy-load postprocessor "${selectedPost.id}":`, err);
+    });
+  }, [selectedPost, pluginRegistry]);
   const isLaserPost = selectedPost?.processType === 'laser';
 
   const activePostParams = useMemo(() => {
@@ -2075,7 +2098,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               generators={pluginGeneratorManifests}
               activeParametricTool={activeParametricTool}
               onSelectParametricTool={handleSelectParametricTool}
-              onOpenExternalPlugins={() => setExternalPluginsOpen(true)}
+              onOpenExternalPlugins={onOpenExternalPlugins}
               ghostPreview={ghostPreview}
               onPickPlacementPoint={handlePickPlacementPoint}
               theme={theme}
@@ -2210,11 +2233,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           )}
         </div>
       </div>
-
-      <ExternalPluginsModal
-        open={externalPluginsOpen}
-        onClose={() => setExternalPluginsOpen(false)}
-      />
 
       <CadImportModal
         open={importModalOpen}

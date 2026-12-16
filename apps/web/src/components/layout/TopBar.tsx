@@ -7,6 +7,7 @@ import {
   Moon,
   OctagonX,
   PenTool,
+  Plug,
   RotateCcw,
   Settings,
   Sliders,
@@ -28,6 +29,8 @@ export interface TopBarProps {
   onToggleSimulate: () => void;
   canToggleSimulate: boolean;
   onOpenConnection: () => void;
+  onOpenPlugins: () => void;
+  externalPluginCount?: number;
   profileId: UiProfileId;
   onProfileChange: (id: UiProfileId) => void;
   onResetLayout?: () => void;
@@ -65,6 +68,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleSimulate,
   canToggleSimulate,
   onOpenConnection,
+  onOpenPlugins,
+  externalPluginCount = 0,
   profileId,
   onProfileChange,
   onResetLayout,
@@ -134,6 +139,23 @@ export const TopBar: React.FC<TopBarProps> = ({
             <WifiOff className="h-3.5 w-3.5 text-slate-400" />
           )}
           <span className="hidden max-w-[130px] truncate lg:inline">{connectionLabel}</span>
+        </button>
+
+        {/* External Plugins Pill */}
+        <button
+          type="button"
+          onClick={onOpenPlugins}
+          aria-label="Manage external plugins"
+          title="Manage external plugins (generators, dialects, importers)"
+          className="flex min-h-10 min-w-10 items-center justify-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-primary)] lg:min-h-0 lg:min-w-0"
+        >
+          <Plug className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+          <span className="hidden lg:inline">Plugins</span>
+          {externalPluginCount > 0 && (
+            <span className="rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--text-secondary)]">
+              {externalPluginCount}
+            </span>
+          )}
         </button>
 
         {/* Machine State Badge */}
