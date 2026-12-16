@@ -227,6 +227,30 @@ export interface PostProcessorAssistantContext {
   getTools: () => readonly IgmTool[];
 }
 
+export interface PluginCuttingPreset {
+  id: string;
+  name: string;
+  material: string;
+  processType: 'mill' | 'laser' | 'lathe' | 'plasma';
+  toolDiameter: number;
+  toolNumber?: number;
+  feedRate: number;
+  coolant?: 'off' | 'mist' | 'flood';
+  spindleSpeed: number;
+  plungeFeed: number;
+  stepDown: number;
+  stepOverPct: number;
+  clockwise?: boolean;
+  finishAllowance?: number;
+  entry?: 'plunge' | 'ramp' | 'helix';
+  peckDepth?: number;
+  laserPpi?: number;
+  laserPowerPct?: number;
+  passes?: number;
+  thickness?: number;
+  notes?: string;
+}
+
 export interface PluginPostProcessor {
   id: string;
   name: string;
@@ -242,6 +266,10 @@ export interface PluginPostProcessor {
     program: IgmProgram,
     params?: Record<string, unknown>,
   ): { code: string; lineMap?: Record<number, number>; warnings?: string[] };
+  /** Optional starter tools suggested by this postprocessor (e.g. default Laser Cut/Score/Etch tools). */
+  defaultTools?: readonly IgmTool[];
+  /** Optional material/cutting presets suggested by this postprocessor. */
+  defaultPresets?: readonly PluginCuttingPreset[];
   /** Optional framework-agnostic DOM assistant mounted inside the CAM postprocessor panel. */
   mountAssistant?: (
     el: HTMLElement,

@@ -12,6 +12,7 @@ import {
   Save,
   Send,
   SlidersHorizontal,
+  Wrench,
 } from 'lucide-react';
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
@@ -28,12 +29,14 @@ import {
   evaluateCamPreview,
   extractCamFromIgm,
   extractCamOrderOverlay,
+  extractDocumentTools,
   formatParametricShapeLabel,
   generateCamCode,
   millCuttingPresetListSchema,
   moveCamOperation,
   resolveOperationSegments,
   updateCamOperationTarget,
+  type CuttingPreset,
   type MillCuttingPreset,
   type PostParamField,
   type PostProcessorParams,
@@ -107,6 +110,11 @@ import {
 } from '@kmxcnc/cad-editor';
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
+import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
+import {
+  loadCuttingPresets,
+  saveCuttingPresets,
+} from '../lib/global-tool-library-storage';
 import {
   CadCanvas2D,
   type GhostPreviewState,
@@ -152,6 +160,8 @@ interface AvailablePostProcessor {
   paramsSchema?: readonly PostParamField[];
   /** True when backed by a lazy/external plugin that has not been fetched yet. */
   isLazy?: boolean;
+  defaultTools?: readonly import('@kmxcnc/igm').IgmTool[];
+  defaultPresets?: readonly CuttingPreset[];
   mountAssistant?: PluginPostProcessor['mountAssistant'];
   generate: (doc: IgmDocument, params?: Record<string, unknown>) => string;
 }
@@ -170,6 +180,9 @@ const PostProcessorAssistantHost: React.FC<{
   patchRef.current = onPatchParams;
   const toolsRef = React.useRef(tools);
   toolsRef.current = tools;
+  const toolsKey = tools
+    .map((t) => `${t.number}:${t.type}:${t.name ?? ''}:${t.laserPpi ?? ''}:${t.laserPowerPct ?? ''}:${t.diameter}`)
+    .join('|');
 
   useEffect(() => {
     const el = hostRef.current;
@@ -182,7 +195,7 @@ const PostProcessorAssistantHost: React.FC<{
     return () => {
       if (typeof cleanup === 'function') cleanup();
     };
-  }, [postId, mountAssistant]);
+  }, [postId, mountAssistant, toolsKey]);
 
   return <div ref={hostRef} />;
 };
@@ -228,6 +241,8 @@ function collectPostProcessors(pluginRegistry: PluginRegistry): AvailablePostPro
       supportsNativeMirroring: live.supportsNativeMirroring,
       fileExtension: live.fileExtension ?? '.ngc',
       paramsSchema: live.paramsSchema,
+      ...(live.defaultTools ? { defaultTools: live.defaultTools } : {}),
+      ...(live.defaultPresets ? { defaultPresets: live.defaultPresets } : {}),
       ...(live.mountAssistant ? { mountAssistant: live.mountAssistant } : {}),
       generate: run,
     });
@@ -274,11 +289,11 @@ export interface CadCamWorkspaceViewProps {
   onOpenExternalPlugins?: () => void;
 }
 
-const MILL_PRESETS_STORAGE_KEY = 'kmxcnc:mill-presets';
+const LEGACY_MILL_PRESETS_STORAGE_KEY = 'kmxcnc:mill-presets';
 
-function loadMillPresets(): MillCuttingPreset[] {
+function loadLegacyLocalStoragePresets(): CuttingPreset[] {
   try {
-    const raw = window.localStorage.getItem(MILL_PRESETS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(LEGACY_MILL_PRESETS_STORAGE_KEY);
     if (!raw) return [...DEFAULT_MILL_PRESETS];
     const parsed = millCuttingPresetListSchema.safeParse(JSON.parse(raw));
     if (parsed.success && parsed.data.length > 0) return parsed.data;
@@ -286,14 +301,6 @@ function loadMillPresets(): MillCuttingPreset[] {
     // Ignore corrupt storage and fall back to defaults
   }
   return [...DEFAULT_MILL_PRESETS];
-}
-
-function saveMillPresets(presets: MillCuttingPreset[]): void {
-  try {
-    window.localStorage.setItem(MILL_PRESETS_STORAGE_KEY, JSON.stringify(presets));
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 const DEFAULT_JOB_DEFAULTS = {
@@ -345,7 +352,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const { controller, pluginRegistry } = useCncRuntime();
   const rawCoordinateSystem = useCncStore((s) => s.machineConfig?.coordinateSystem);
   const displayUnit = useCncStore((s) => s.displayUnit);
-  const toolTable = useCncStore((s) => s.toolTable);
+  const machineToolTable = useCncStore((s) => s.toolTable);
   const coordinateSystem = useMemo(
     () => resolveCoordinateSystem(rawCoordinateSystem),
     [rawCoordinateSystem],
@@ -379,6 +386,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     createHistory(ensureSegmentIds(parseSvgToIgm(SAMPLE_SVG))),
   );
   const workingIgm = history.present;
+  const projectTools = useMemo(() => workingIgm.tools ?? [], [workingIgm.tools]);
+  const toolTable = projectTools;
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [activeLayerId, setActiveLayerId] = useState<string>(
     () => workingIgm.layers[0]?.id ?? 'sketch',
@@ -457,11 +466,36 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     [],
   );
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [toolLibraryOpen, setToolLibraryOpen] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  // Mill cutting presets, CAM job defaults & ordered CAM operations
-  const [millPresets, setMillPresets] = useState<MillCuttingPreset[]>(loadMillPresets);
+  // Cutting presets (IndexedDB-backed, multi-process: mill, laser, ...), CAM job defaults & operations
+  const [millPresets, setMillPresets] = useState<CuttingPreset[]>(loadLegacyLocalStoragePresets);
+  const [presetsLoadedFromIdb, setPresetsLoadedFromIdb] = useState(false);
+
+  const updateCuttingPresets = useCallback((next: CuttingPreset[]) => {
+    setMillPresets(next);
+    void saveCuttingPresets(next);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadCuttingPresets().then((stored) => {
+      if (cancelled) return;
+      if (stored !== null) {
+        setMillPresets(stored);
+      } else {
+        const seeded = loadLegacyLocalStoragePresets();
+        setMillPresets(seeded);
+        void saveCuttingPresets(seeded);
+      }
+      setPresetsLoadedFromIdb(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [layerPresetIds, setLayerPresetIds] = useState<Record<string, string>>({});
   const [operations, setOperations] = useState<CamOperation[]>(() => [
     {
@@ -772,7 +806,11 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         ...(options.program ? { program: options.program } : {}),
       });
       if (extracted.operations.length > 0) {
-        commitDoc(extracted.document);
+        const extractedTools = extractDocumentTools(doc, machineToolTable);
+        commitDoc({
+          ...extracted.document,
+          ...(extractedTools.length > 0 ? { tools: extractedTools } : {}),
+        });
         setProjectName(base);
         setSelectedIds(new Set());
         if (extracted.document.layers[0]) setActiveLayerId(extracted.document.layers[0].id);
@@ -792,18 +830,27 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       }
     }
     const normalized = ensureSegmentIds(doc);
+    const importedTools = extractDocumentTools(normalized, machineToolTable);
+    const normalizedWithTools: IgmDocument =
+      importedTools.length > 0 ? { ...normalized, tools: importedTools } : normalized;
     if (mode === 'append' && workingIgm.layers.some((l) => l.segments.length > 0)) {
       const { doc: merged, addedSegmentIds, addedLayerIds } = mergeDocumentInto(
         workingIgm,
-        normalized,
+        normalizedWithTools,
         { layerNamePrefix: base },
       );
-      commitDoc(merged);
+      const mergedToolsMap = new Map<number, import('@kmxcnc/igm').IgmTool>();
+      for (const t of workingIgm.tools ?? []) mergedToolsMap.set(t.number, t);
+      for (const t of importedTools) {
+        if (!mergedToolsMap.has(t.number)) mergedToolsMap.set(t.number, t);
+      }
+      const mergedTools = Array.from(mergedToolsMap.values()).sort((a, b) => a.number - b.number);
+      commitDoc(mergedTools.length > 0 ? { ...merged, tools: mergedTools } : merged);
       setSelectedIds(new Set(addedSegmentIds));
       if (addedLayerIds[0]) setActiveLayerId(addedLayerIds[0]);
       flashNotice(`Appended ${addedSegmentIds.length} segments from ${sourceFilename}`);
     } else {
-      commitDoc(normalized);
+      commitDoc(normalizedWithTools);
       setProjectName(base);
       setSelectedIds(new Set());
       if (normalized.layers[0]) setActiveLayerId(normalized.layers[0].id);
@@ -896,6 +943,20 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       console.warn(`[CadCamWorkspaceView] Failed to lazy-load postprocessor "${selectedPost.id}":`, err);
     });
   }, [selectedPost, pluginRegistry]);
+
+  // Auto-seed a postprocessor's defaultPresets the first time its processType has zero presets
+  useEffect(() => {
+    if (!presetsLoadedFromIdb) return;
+    const defaults = selectedPost?.defaultPresets;
+    const procType = selectedPost?.processType;
+    if (!defaults || defaults.length === 0 || !procType) return;
+    setMillPresets((prev) => {
+      if (prev.some((p) => p.processType === procType)) return prev;
+      const merged = [...prev, ...defaults.map((p) => ({ ...p }))];
+      void saveCuttingPresets(merged);
+      return merged;
+    });
+  }, [presetsLoadedFromIdb, selectedPost]);
 
   const activePostParams = useMemo(() => {
     const defaults: Record<string, number | string | boolean> = {};
@@ -1035,46 +1096,94 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const handleApplyPresetToOp = (opId: string, presetId: string) => {
     const preset = millPresets.find((m) => m.id === presetId);
     if (!preset) return;
+    let resolvedToolNumber: number | undefined = preset.toolNumber;
+    if (preset.processType === 'laser' && preset.laserPpi !== undefined) {
+      const targetPpi = preset.laserPpi;
+      const targetPower = preset.laserPowerPct ?? 100;
+      const existing = projectTools.find(
+        (t) =>
+          t.type === 'laser' &&
+          t.laserPpi === targetPpi &&
+          (t.laserPowerPct ?? 100) === targetPower,
+      );
+      if (existing) {
+        resolvedToolNumber = existing.number;
+      } else {
+        const used = new Set(projectTools.map((t) => t.number));
+        let num = 10;
+        while (used.has(num)) num++;
+        const newLaserTool = {
+          number: num,
+          type: 'laser' as const,
+          diameter: preset.toolDiameter || 0.15,
+          length: 50,
+          name: preset.name,
+          laserPpi: targetPpi,
+          laserPowerPct: targetPower,
+        };
+        commitDoc({
+          ...workingIgm,
+          tools: [...projectTools, newLaserTool].sort((a, b) => a.number - b.number),
+        });
+        resolvedToolNumber = num;
+      }
+    }
     handleUpdateOperation(opId, (current) =>
-      applyPresetToCamOperation(current, preset, makeDefaultPocketConfig()),
+      applyPresetToCamOperation(current, preset, makeDefaultPocketConfig(), resolvedToolNumber),
     );
-    if (preset.spindleSpeed > 0) {
+    if (preset.processType !== 'laser' && preset.spindleSpeed > 0) {
       setJobDefaults((prev) => ({ ...prev, spindleSpeed: preset.spindleSpeed }));
     }
-    flashNotice(`Applied "${preset.name}" (F${preset.feedRate}, S${preset.spindleSpeed})`);
+    flashNotice(
+      preset.processType === 'laser'
+        ? `Applied "${preset.name}" (T${resolvedToolNumber ?? '?'} P${preset.laserPpi ?? 0} Q${preset.laserPowerPct ?? 100}% · F${preset.feedRate})`
+        : `Applied "${preset.name}" (F${preset.feedRate}, S${preset.spindleSpeed})`,
+    );
   };
 
   const handleSavePresetFromOp = (opId: string) => {
     const op = operations.find((o) => o.id === opId);
     if (!op) return;
-    const dia =
+    const procType = selectedPost?.processType ?? 'mill';
+    const opToolNum =
       op.kind === 'pocket'
+        ? op.pocket?.toolNumber
+        : op.kind === 'drill'
+          ? op.drill?.toolNumber
+          : op.contour?.toolNumber;
+    const activeOpTool =
+      opToolNum !== undefined ? projectTools.find((t) => t.number === opToolNum) : undefined;
+    const dia =
+      activeOpTool?.diameter ??
+      (op.kind === 'pocket'
         ? (op.pocket?.toolDiameter ?? defaultToolDia)
         : op.kind === 'drill'
           ? (op.drill?.toolDiameter ?? defaultToolDia)
-          : (op.contour?.toolDiameter ?? defaultToolDia);
-    const rawName = window.prompt('Save Mill Cutting Preset as:', `${op.name} Ø${dia}mm`);
+          : (op.contour?.toolDiameter ?? defaultToolDia));
+    const defaultLabel =
+      procType === 'laser'
+        ? `${op.name} P${activeOpTool?.laserPpi ?? 300} Q${activeOpTool?.laserPowerPct ?? 100}`
+        : `${op.name} Ø${dia}mm`;
+    const rawName = window.prompt('Save Cutting Preset as:', defaultLabel);
     const name = rawName?.trim();
     if (!name) return;
-    const id = `custom-${Date.now().toString(36)}`;
+    const id = `custom-${procType}-${Date.now().toString(36)}`;
     const nextPreset = createPresetFromCamOperation(op, {
       id,
       name,
+      processType: procType,
+      tool: activeOpTool,
       defaultToolDiameter: defaultToolDia,
       jobDefaults,
     });
-    const updated = [...millPresets, nextPreset];
-    setMillPresets(updated);
-    saveMillPresets(updated);
+    updateCuttingPresets([...millPresets, nextPreset]);
     handleUpdateOperation(opId, (cur) => ({ ...cur, presetId: id }));
     flashNotice(`Saved cutting preset "${name}"`);
   };
 
   const handleDeleteMillPreset = (presetId: string) => {
     const updated = millPresets.filter((item) => item.id !== presetId);
-    if (updated.length === 0) return;
-    setMillPresets(updated);
-    saveMillPresets(updated);
+    updateCuttingPresets(updated);
     setOperations((prev) =>
       prev.map((op) => (op.presetId === presetId ? { ...op, presetId: undefined } : op)),
     );
@@ -1715,6 +1824,24 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 </div>
               </section>
 
+            {/* Project Tools button — opens full Tool Library Modal (Project + Global IndexedDB + 3D models) */}
+            <button
+              type="button"
+              onClick={() => setToolLibraryOpen(true)}
+              className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-left text-xs transition hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-surface)]"
+            >
+              <span className="flex items-center gap-2 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                <Wrench className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                <span>Project Tools</span>
+                <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--text-primary)]">
+                  {projectTools.length}
+                </span>
+              </span>
+              <span className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-cyan)]">
+                Manage…
+              </span>
+            </button>
+
             {/* Ordered CAM Operations (Execution Order + Tool/Preset/Cutting Data) */}
             <CamOperationsPanel
                 doc={workingIgm}
@@ -1726,6 +1853,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 totalTimeSec={opTimeEstimate.totalSec}
                 toolTable={toolTable}
                 millPresets={millPresets}
+                postProcessType={selectedPost?.processType}
                 jobDefaults={jobDefaults}
                 onSelectOp={(id) => {
                   setSelectedOpId(id);
@@ -2173,6 +2301,27 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         onImportDocument={applyImportedDoc}
         onOpenProject={applyOpenedProject}
         onError={setParseError}
+      />
+
+      <ToolLibraryModal
+        open={toolLibraryOpen}
+        onClose={() => setToolLibraryOpen(false)}
+        theme={theme}
+        storage={controller.getStorage()}
+        projectTools={projectTools}
+        machineTools={machineToolTable}
+        postName={selectedPost?.name}
+        postProcessType={selectedPost?.processType}
+        postDefaultTools={selectedPost?.defaultTools}
+        onChangeProjectTools={(nextTools) =>
+          commitDoc({
+            ...workingIgm,
+            tools: nextTools,
+          })
+        }
+        cuttingPresets={millPresets}
+        postDefaultPresets={selectedPost?.defaultPresets}
+        onChangeCuttingPresets={updateCuttingPresets}
       />
     </div>
   );

@@ -30,7 +30,8 @@ import {
   updateCamOperationTarget,
   type ContourCompMode,
   type ContourCutSide,
-  type MillCuttingPreset,
+  type CuttingPreset,
+  type CuttingPresetProcessType,
 } from '@kmxcnc/cam-engine';
 
 export interface CamOperationsPanelProps {
@@ -42,7 +43,8 @@ export interface CamOperationsPanelProps {
   opTimesSec?: Record<string, number>;
   totalTimeSec?: number;
   toolTable: readonly IgmTool[];
-  millPresets: readonly MillCuttingPreset[];
+  millPresets: readonly CuttingPreset[];
+  postProcessType?: CuttingPresetProcessType;
   jobDefaults: {
     clearanceZ: number;
     cutZ: number;
@@ -100,6 +102,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
   totalTimeSec,
   toolTable,
   millPresets,
+  postProcessType = 'mill',
   jobDefaults,
   onSelectOp,
   onAddOperation,
@@ -523,27 +526,33 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               )}
             </div>
 
-            {/* Mill Cutting Preset */}
+            {/* Cutting Preset (filtered by active postprocessor processType) */}
             <div className="flex items-center gap-1.5">
               <select
                 value={op.presetId ?? ''}
                 onChange={(e) => {
                   if (e.target.value) onApplyPresetToOp(op.id, e.target.value);
                 }}
-                title="Apply Mill Cutting Preset to this operation"
+                title="Apply Cutting Preset to this operation"
                 className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
               >
                 <option value="">Cutting Preset…</option>
-                {millPresets.map((pr) => (
-                  <option key={pr.id} value={pr.id}>
-                    {pr.name} · Ø{pr.toolDiameter} · F{pr.feedRate}
-                  </option>
-                ))}
+                {millPresets
+                  .filter((pr) => (pr.processType ?? 'mill') === postProcessType)
+                  .map((pr) => (
+                    <option key={pr.id} value={pr.id}>
+                      {pr.processType === 'laser'
+                        ? `${pr.name} · P${pr.laserPpi ?? 0} Q${pr.laserPowerPct ?? 100}% · F${pr.feedRate}${
+                            pr.passes && pr.passes > 1 ? ` · ${pr.passes}p` : ''
+                          }`
+                        : `${pr.name} · Ø${pr.toolDiameter} · F${pr.feedRate}`}
+                    </option>
+                  ))}
               </select>
               <button
                 type="button"
                 onClick={() => onSavePresetFromOp(op.id)}
-                title="Save current settings as a custom Mill Preset"
+                title="Save current settings as a custom Cutting Preset"
                 className="btn-workshop !min-h-6 !px-1.5 !text-[10px]"
               >
                 <Save className="h-3 w-3" />

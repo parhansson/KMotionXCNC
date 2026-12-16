@@ -154,4 +154,37 @@ describe('external-plugins/dialects/laser-ppi (tool-driven)', () => {
     expect(over.overDutyCycle).toBe(true);
     expect(over.dutyCyclePercent).toBeGreaterThanOrEqual(100);
   });
+
+  it('emits M7/M8/M9 modal coolant/air-assist transitions and shuts off before M30', () => {
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: true,
+      layers: [
+        {
+          id: 'cut',
+          name: 'Cut',
+          visible: true,
+          segments: [
+            {
+              id: 's1',
+              type: 'line',
+              kind: 'cut',
+              start: { x: 0, y: 0, z: 0 },
+              end: { x: 20, y: 0, z: 0 },
+              layer: 'cut',
+              feedRate: 250,
+            },
+          ],
+        },
+      ],
+      bounds: { empty: false, min: { x: 0, y: 0, z: 0 }, max: { x: 20, y: 0, z: 0 } },
+    };
+
+    const res = generateLaserPpiResult(doc, {}, new Map([['cut', 'mist']]));
+    expect(res.code).toContain('M7');
+    expect(res.code).toContain('M9');
+    expect(res.code.indexOf('M7')).toBeLessThan(res.code.indexOf('M9'));
+    expect(res.code.indexOf('M9')).toBeLessThan(res.code.indexOf('M30'));
+  });
 });

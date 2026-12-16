@@ -1,5 +1,6 @@
 import type { FileStorage } from '@kmxcnc/kmx-protocol';
 import { load3dMeshFile, type MeshGeometryData } from '@kmxcnc/viewer-3d';
+import { getLibraryToolMesh, putLibraryToolMesh } from './global-tool-library-storage';
 
 const SUPPORTED_3D_TOOL_RE = /\.(?:wrl|vrml|stl|3mf|obj)$/i;
 const MM_PER_INCH = 25.4;
@@ -22,9 +23,23 @@ function scaleMeshGeometry(geom: MeshGeometryData, scale: number): MeshGeometryD
   };
 }
 
+export async function parseToolMeshBuffer(
+  buffer: ArrayBuffer,
+  filename: string,
+): Promise<MeshGeometryData | null> {
+  if (buffer.byteLength === 0) return null;
+  let geom = await load3dMeshFile(buffer, filename);
+  if (geom.positions.length < 9) return null;
+  // KMotionX ToolImages .wrl models are authored in inches; convert to canonical mm
+  if (/\.wrl$|\.vrml$/i.test(filename)) {
+    geom = scaleMeshGeometry(geom, MM_PER_INCH);
+  }
+  return geom;
+}
+
 /**
- * Loads a tool's 3D mesh (`.wrl`, `.stl`, `.3mf`, `.obj`) via the semantic
- * `FileStorage.getToolImage()` API, caching the parsed `MeshGeometryData`.
+ * Loads a tool's 3D mesh (`.wrl`, `.stl`, `.3mf`, `.obj`) from the browser IndexedDB
+ * tool library first, falling back to the machine's `FileStorage.getToolImage()`.
  */
 export async function loadToolShapeFromStorage(
   storage: FileStorage,
@@ -41,19 +56,33 @@ export async function loadToolShapeFromStorage(
     return cached;
   }
 
-  const buffer = await storage.getToolImage(baseName);
-  if (buffer.byteLength === 0) return null;
-
-  let geom = await load3dMeshFile(buffer, baseName);
-  if (geom.positions.length < 9) return null;
-
-  // KMotionX ToolImages .wrl models are authored in inches; convert to canonical mm
-  if (/\.wrl$|\.vrml$/i.test(baseName)) {
-    geom = scaleMeshGeometry(geom, MM_PER_INCH);
+  let buffer: ArrayBuffer | null = await getLibraryToolMesh(baseName);
+  if (!buffer || buffer.byteLength === 0) {
+    buffer = await storage.getToolImage(baseName);
   }
+  if (!buffer || buffer.byteLength === 0) return null;
+
+  const geom = await parseToolMeshBuffer(buffer, baseName);
+  if (!geom) return null;
 
   meshCache.set(cacheKey, geom);
   return geom;
+}
+
+/**
+ * Parses and stores a 3D tool mesh file directly in the browser IndexedDB tool library.
+ */
+export async function saveToolMeshToLibrary(
+  file: File,
+): Promise<{ filename: string; geometry: MeshGeometryData }> {
+  const buffer = await file.arrayBuffer();
+  const geometry = await parseToolMeshBuffer(buffer, file.name);
+  if (!geometry) {
+    throw new Error(`"${file.name}" does not contain any renderable 3D triangles.`);
+  }
+  await putLibraryToolMesh(file.name, buffer);
+  meshCache.set(file.name.trim().toLowerCase(), geometry);
+  return { filename: file.name, geometry };
 }
 
 /**

@@ -15,7 +15,7 @@ import {
   type PostProcessorParams,
   type PostProcessorResult,
 } from '@kmxcnc/cam-engine';
-import type { PluginPostProcessor } from '@kmxcnc/plugin-sdk';
+import type { PluginCuttingPreset, PluginPostProcessor } from '@kmxcnc/plugin-sdk';
 import { mountLaserPpiAssistant } from './assistant.js';
 
 const CONTIGUOUS_EPSILON_MM = 0.01;
@@ -105,6 +105,7 @@ function formatPpiCommand(
 export function generateLaserPpiResult(
   doc: IgmDocument,
   params: PostProcessorParams = {},
+  coolantByLayerId?: ReadonlyMap<string, 'off' | 'mist' | 'flood'>,
 ): PostProcessorResult {
   const custom = params as Record<string, unknown>;
   const ppiMcode = String(custom.ppiMcode ?? 'M100').trim() || 'M100';
@@ -137,10 +138,19 @@ export function generateLaserPpiResult(
   writer.writeLine(`${laserOff} (ensure laser off)`);
 
   let laserActive = false;
+  let activeCoolant: 'off' | 'mist' | 'flood' = 'off';
   let activePpiCmd = '';
   let activeFeed = -1;
   let activeZ: number | null = null;
   let currentPos: { x: number; y: number } | null = null;
+
+  const ensureCoolant = (desired: 'off' | 'mist' | 'flood', srcLine?: number) => {
+    if (desired === activeCoolant) return;
+    if (desired === 'mist') writer.writeLine('M7 (air assist / mist on)', srcLine);
+    else if (desired === 'flood') writer.writeLine('M8 (coolant / exhaust on)', srcLine);
+    else writer.writeLine('M9 (coolant / air assist off)', srcLine);
+    activeCoolant = desired;
+  };
 
   const ensureLaserOff = (srcLine?: number) => {
     if (laserActive) {
@@ -224,6 +234,12 @@ export function generateLaserPpiResult(
     if (layer.segments.length === 0) continue;
 
     writer.writeLine(`(Layer: ${layer.name || layer.id})`);
+    const layerCoolant =
+      coolantByLayerId?.get(layer.id) ??
+      (layer as { coolant?: 'off' | 'mist' | 'flood' }).coolant;
+    if (layerCoolant !== undefined) {
+      ensureCoolant(layerCoolant);
+    }
 
     for (const seg of layer.segments) {
       const srcLine = getSourceLine(seg.sourceRef);
@@ -311,6 +327,7 @@ export function generateLaserPpiResult(
   }
 
   ensureLaserOff();
+  ensureCoolant('off');
   if (returnHome) {
     writer.writeLine('G0 X0 Y0');
   }
@@ -319,15 +336,163 @@ export function generateLaserPpiResult(
   return writer.build();
 }
 
+export const LASER_DEFAULT_TOOLS: readonly IgmTool[] = [
+  {
+    number: 10,
+    type: 'laser',
+    diameter: 0.15,
+    length: 50,
+    name: 'Laser Cut',
+    laserPpi: 1000,
+    laserPowerPct: 100,
+  },
+  {
+    number: 11,
+    type: 'laser',
+    diameter: 0.12,
+    length: 50,
+    name: 'Laser Score',
+    laserPpi: 400,
+    laserPowerPct: 50,
+  },
+  {
+    number: 12,
+    type: 'laser',
+    diameter: 0.2,
+    length: 50,
+    name: 'Laser Etch Fill',
+    laserPpi: 300,
+    laserPowerPct: 35,
+  },
+];
+
+export const LASER_DEFAULT_PRESETS: readonly PluginCuttingPreset[] = [
+  {
+    id: 'laser-polystyrene-2mm',
+    name: 'Cut 2mm polysterene',
+    material: 'Polystyrene',
+    processType: 'laser',
+    toolDiameter: 0.15,
+    feedRate: 250,
+    spindleSpeed: 0,
+    plungeFeed: 120,
+    stepDown: 2,
+    stepOverPct: 50,
+    laserPpi: 900,
+    laserPowerPct: 100,
+    passes: 1,
+    thickness: 2,
+  },
+  {
+    id: 'laser-acrylic-3mm',
+    name: 'Cut 3mm acrylic',
+    material: 'Acrylic',
+    processType: 'laser',
+    toolDiameter: 0.15,
+    feedRate: 200,
+    spindleSpeed: 0,
+    plungeFeed: 120,
+    stepDown: 3,
+    stepOverPct: 50,
+    laserPpi: 1000,
+    laserPowerPct: 100,
+    passes: 1,
+    thickness: 3,
+  },
+  {
+    id: 'laser-acrylic-6mm',
+    name: 'Cut 6mm acrylic',
+    material: 'Acrylic',
+    processType: 'laser',
+    toolDiameter: 0.15,
+    feedRate: 90,
+    spindleSpeed: 0,
+    plungeFeed: 120,
+    stepDown: 6,
+    stepOverPct: 50,
+    laserPpi: 2200,
+    laserPowerPct: 100,
+    passes: 1,
+    thickness: 6,
+  },
+  {
+    id: 'laser-plywood-4mm',
+    name: 'Cut 4mm plywood',
+    material: 'Plywood',
+    processType: 'laser',
+    toolDiameter: 0.15,
+    feedRate: 250,
+    spindleSpeed: 0,
+    plungeFeed: 120,
+    stepDown: 4,
+    stepOverPct: 50,
+    laserPpi: 300,
+    laserPowerPct: 100,
+    passes: 1,
+    thickness: 4,
+  },
+  {
+    id: 'laser-pine-10mm',
+    name: 'Cut 10mm pine P900 down to P600',
+    material: 'Pine',
+    processType: 'laser',
+    toolDiameter: 0.15,
+    feedRate: 50,
+    spindleSpeed: 0,
+    plungeFeed: 120,
+    stepDown: 10,
+    stepOverPct: 50,
+    laserPpi: 900,
+    laserPowerPct: 100,
+    passes: 1,
+    thickness: 10,
+    notes: 'P900 down to P600',
+  },
+  {
+    id: 'laser-hobby-plywood-3mm',
+    name: 'Cut 3mm expensive hobby plywood many layers',
+    material: 'Hobby Plywood',
+    processType: 'laser',
+    toolDiameter: 0.15,
+    feedRate: 150,
+    spindleSpeed: 0,
+    plungeFeed: 120,
+    stepDown: 1,
+    stepOverPct: 50,
+    laserPpi: 700,
+    laserPowerPct: 100,
+    passes: 3,
+    thickness: 3,
+  },
+  {
+    id: 'laser-paper-220g',
+    name: 'Cut paper 220-240g',
+    material: 'Paper 220-240g',
+    processType: 'laser',
+    toolDiameter: 0.12,
+    feedRate: 1000,
+    spindleSpeed: 0,
+    plungeFeed: 120,
+    stepDown: 0.1,
+    stepOverPct: 50,
+    laserPpi: 400,
+    laserPowerPct: 100,
+    passes: 1,
+    thickness: 0.1,
+  },
+];
+
 export const laserPostProcessor: PluginPostProcessor = {
   id: 'laser-ppi',
   name: 'KMotion Laser PPI (.ngc)',
   description:
-    'Tool-driven RS274 G-code for KFLOP/KMotionX PPI laser cutters (M100 P<ppi> Q<us>, M3/M5).',
+    'Tool-driven RS274 G-code for KFLOP/KMotionX PPI laser cutters (M100 P<ppi> Q<power%>, M3/M5).',
   dialect: 'rs274',
   processType: 'laser',
   fileExtension: '.ngc',
   paramsSchema: LASER_POSTPROCESSOR_FIELDS,
+  defaultTools: LASER_DEFAULT_TOOLS,
+  defaultPresets: LASER_DEFAULT_PRESETS,
   process(doc: IgmDocument, params?: Record<string, unknown>): string {
     return generateLaserPpiResult(doc, params as PostProcessorParams).code;
   },
@@ -336,7 +501,20 @@ export const laserPostProcessor: PluginPostProcessor = {
   },
   generateFromProgram(program: IgmProgram, params?: Record<string, unknown>) {
     const evalRes = evaluateIgmProgram(program);
-    const res = generateLaserPpiResult(evalRes.document, params as PostProcessorParams);
+    const coolantByLayerId = new Map<string, 'off' | 'mist' | 'flood'>();
+    let currentOpLayerId: string | null = null;
+    for (const op of program.main) {
+      if (op.type === 'operation_marker') {
+        currentOpLayerId = op.operationId;
+      } else if (op.type === 'coolant' && currentOpLayerId) {
+        coolantByLayerId.set(currentOpLayerId, op.mode);
+      }
+    }
+    const res = generateLaserPpiResult(
+      evalRes.document,
+      params as PostProcessorParams,
+      coolantByLayerId,
+    );
     return {
       code: res.code,
       lineMap: res.lineMap,

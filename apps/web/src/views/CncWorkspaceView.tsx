@@ -7,6 +7,7 @@ import {
   type IDockviewPanelProps,
 } from 'dockview-react';
 import { createLineSourceRef, type SourceRef } from '@kmxcnc/igm';
+import { compareToolTables } from '@kmxcnc/cam-engine';
 import { convertProgramBetweenDialects, listConvertTargets } from '@kmxcnc/plugin-sdk';
 import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
 import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
@@ -333,12 +334,60 @@ const GcodeDockPanel: React.FC<{
   theme: 'dark' | 'light';
   onOpenFileDialog: (mode: 'open' | 'save-as') => void;
 }> = ({ theme, onOpenFileDialog }) => {
-  const { controller, pluginRegistry } = useCncRuntime();
+  const { controller, pluginRegistry, rawIgm } = useCncRuntime();
   const gcode = useCncStore((s) => s.gcode);
   const machineState = useCncStore((s) => s.machineState);
+  const machineToolTable = useCncStore((s) => s.toolTable);
   const isRunning = machineState === 'running' || machineState === 'simulating';
   const [pluginRev, setPluginRev] = useState(0);
   useEffect(() => pluginRegistry.subscribe(() => setPluginRev((n) => n + 1)), [pluginRegistry]);
+
+  const toolSyncReport = useMemo(() => {
+    if (!rawIgm) return { missingInMachine: [], mismatches: [] };
+    const usedNums = new Set<number>();
+    for (const layer of rawIgm.layers) {
+      for (const seg of layer.segments) {
+        if (seg.toolNumber !== undefined && seg.toolNumber > 0) {
+          usedNums.add(Math.trunc(seg.toolNumber));
+        }
+      }
+    }
+    if (usedNums.size === 0) return { missingInMachine: [], mismatches: [] };
+    const toolByNum = new Map((rawIgm.tools ?? []).map((t) => [t.number, t]));
+    const programTools = Array.from(usedNums)
+      .sort((a, b) => a - b)
+      .map(
+        (num) =>
+          toolByNum.get(num) ?? {
+            number: num,
+            type: 'flat' as const,
+            diameter: 6,
+            length: 40,
+            name: `Tool T${num}`,
+          },
+      );
+    return compareToolTables(programTools, machineToolTable);
+  }, [rawIgm, machineToolTable]);
+
+  const canSyncTools = canExecute(machineState, 'saveMachineJson');
+  const handleSyncMissingTools = useCallback(async () => {
+    if (toolSyncReport.missingInMachine.length === 0) return;
+    try {
+      const merged = [...machineToolTable, ...toolSyncReport.missingInMachine].sort(
+        (a, b) => a.number - b.number,
+      );
+      await controller.saveToolTable(merged);
+      controller.store
+        .getState()
+        .appendLog(
+          'console',
+          `Synced ${toolSyncReport.missingInMachine.length} tool(s) to data/Default.tbl`,
+        );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      controller.store.getState().appendLog('error', `Failed to sync tools to Default.tbl: ${msg}`);
+    }
+  }, [controller, machineToolTable, toolSyncReport.missingInMachine]);
 
   const activeDialect = useMemo(
     () => (gcode.dialect !== 'gcode' ? pluginRegistry.getDialect(gcode.dialect) ?? null : null),
@@ -379,40 +428,85 @@ const GcodeDockPanel: React.FC<{
     [controller, gcode.dialect, gcode.filename, gcode.text, pluginRegistry],
   );
 
+  const hasToolSyncWarning =
+    toolSyncReport.missingInMachine.length > 0 || toolSyncReport.mismatches.length > 0;
+
   return (
-    <GcodeEditorPanel
-      filename={gcode.filename}
-      text={gcode.text}
-      dirty={gcode.dirty}
-      dialect={gcode.dialect}
-      activeDialect={activeDialect}
-      compiledGcode={gcode.compiledGcode}
-      transpileMode={gcode.transpileMode}
-      transpileWarnings={gcode.transpileWarnings}
-      lineMap={gcode.lineMap}
-      activeExecLine={gcode.currentLine > 0 ? gcode.currentLine : null}
-      selectedLine={gcode.selectedLine}
-      theme={theme}
-      readOnly={isRunning}
-      onChangeText={(text) => controller.setGcodeText(text)}
-      onChangeTranspileMode={(mode) => controller.setTranspileMode(mode)}
-      onCursorLineChange={(line) => {
-        if (!isRunning) {
-          controller.store.getState().setGcode({ selectedLine: line });
-        }
-      }}
-      onOpenDialog={() => onOpenFileDialog('open')}
-      onSave={() => {
-        if (gcode.filename) void controller.saveGcodeFile();
-        else onOpenFileDialog('save-as');
-      }}
-      onSaveAsDialog={() => onOpenFileDialog('save-as')}
-      onDropLocalFile={(filename, content) => {
-        controller.setGcodeText(content, `gcode/${filename}`);
-      }}
-      convertTargets={convertTargets}
-      onConvertToDialect={(targetId) => void handleConvertToDialect(targetId)}
-    />
+    <div className="flex h-full min-h-0 flex-col">
+      {hasToolSyncWarning && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+          <div className="min-w-0 flex-1">
+            {toolSyncReport.missingInMachine.length > 0 && (
+              <span>
+                Missing in machine <code>Default.tbl</code>:{' '}
+                <strong>
+                  {toolSyncReport.missingInMachine.map((t) => `T${t.number}`).join(', ')}
+                </strong>
+                .{' '}
+              </span>
+            )}
+            {toolSyncReport.mismatches.length > 0 && (
+              <span>
+                Diameter mismatch vs <code>Default.tbl</code>:{' '}
+                <strong>
+                  {toolSyncReport.mismatches
+                    .map(
+                      (m) =>
+                        `T${m.toolNumber} (prog Ø${m.programTool.diameter} vs mach Ø${m.machineTool.diameter})`,
+                    )
+                    .join(', ')}
+                </strong>
+                .
+              </span>
+            )}
+          </div>
+          {toolSyncReport.missingInMachine.length > 0 && canSyncTools && (
+            <button
+              type="button"
+              onClick={() => void handleSyncMissingTools()}
+              className="shrink-0 rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/30"
+            >
+              Sync missing → Default.tbl
+            </button>
+          )}
+        </div>
+      )}
+      <div className="min-h-0 flex-1">
+        <GcodeEditorPanel
+          filename={gcode.filename}
+          text={gcode.text}
+          dirty={gcode.dirty}
+          dialect={gcode.dialect}
+          activeDialect={activeDialect}
+          compiledGcode={gcode.compiledGcode}
+          transpileMode={gcode.transpileMode}
+          transpileWarnings={gcode.transpileWarnings}
+          lineMap={gcode.lineMap}
+          activeExecLine={gcode.currentLine > 0 ? gcode.currentLine : null}
+          selectedLine={gcode.selectedLine}
+          theme={theme}
+          readOnly={isRunning}
+          onChangeText={(text) => controller.setGcodeText(text)}
+          onChangeTranspileMode={(mode) => controller.setTranspileMode(mode)}
+          onCursorLineChange={(line) => {
+            if (!isRunning) {
+              controller.store.getState().setGcode({ selectedLine: line });
+            }
+          }}
+          onOpenDialog={() => onOpenFileDialog('open')}
+          onSave={() => {
+            if (gcode.filename) void controller.saveGcodeFile();
+            else onOpenFileDialog('save-as');
+          }}
+          onSaveAsDialog={() => onOpenFileDialog('save-as')}
+          onDropLocalFile={(filename, content) => {
+            controller.setGcodeText(content, `gcode/${filename}`);
+          }}
+          convertTargets={convertTargets}
+          onConvertToDialect={(targetId) => void handleConvertToDialect(targetId)}
+        />
+      </div>
+    </div>
   );
 };
 

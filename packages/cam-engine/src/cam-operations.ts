@@ -3,8 +3,9 @@ import type {
   CamOperationPocketParams,
   CamOperationTarget,
   IgmDocument,
+  IgmTool,
 } from '@kmxcnc/igm';
-import type { MillCuttingPreset } from './mill-presets';
+import type { CuttingPreset, CuttingPresetProcessType } from './mill-presets';
 import type { CamJobDefaults } from './cam-compiler';
 
 /**
@@ -185,13 +186,62 @@ export function updateCamOperationTarget(
 }
 
 /**
- * Applies a mill cutting preset to a Pocket or Contour operation.
+ * Applies a cutting preset (mill, laser, etc.) to a Pocket, Contour, or Drill operation.
  */
 export function applyPresetToCamOperation(
   op: CamOperation,
-  preset: MillCuttingPreset,
+  preset: CuttingPreset,
   fallbackPocketConfig: CamOperationPocketParams,
+  overrideToolNumber?: number,
 ): CamOperation {
+  const resolvedToolNumber = overrideToolNumber ?? preset.toolNumber;
+  const coolantPatch = preset.coolant !== undefined ? { coolant: preset.coolant } : {};
+
+  if (preset.processType === 'laser') {
+    if (op.kind === 'pocket') {
+      const basePocket = op.pocket ?? fallbackPocketConfig;
+      return {
+        ...op,
+        presetId: preset.id,
+        ...coolantPatch,
+        pocket: {
+          ...basePocket,
+          ...(preset.toolDiameter > 0 ? { toolDiameter: preset.toolDiameter } : {}),
+          ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
+          feed: preset.feedRate,
+          ...(preset.stepOverPct ? { stepOverPct: preset.stepOverPct } : {}),
+        },
+      };
+    }
+    if (op.kind === 'drill') {
+      const baseDrill = op.drill ?? { depth: 1 };
+      return {
+        ...op,
+        presetId: preset.id,
+        ...coolantPatch,
+        drill: {
+          ...baseDrill,
+          ...(preset.toolDiameter > 0 ? { toolDiameter: preset.toolDiameter } : {}),
+          ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
+          plungeFeed: preset.feedRate,
+        },
+      };
+    }
+    const baseContour = op.contour ?? {};
+    return {
+      ...op,
+      presetId: preset.id,
+      ...coolantPatch,
+      contour: {
+        ...baseContour,
+        ...(preset.toolDiameter > 0 ? { toolDiameter: preset.toolDiameter } : {}),
+        ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
+        feed: preset.feedRate,
+        ...(preset.passes && preset.passes >= 1 ? { passCount: Math.trunc(preset.passes) } : {}),
+      },
+    };
+  }
+
   const spindlePatch =
     preset.spindleSpeed > 0 ? { spindleSpeed: preset.spindleSpeed } : {};
   if (op.kind === 'pocket') {
@@ -200,16 +250,34 @@ export function applyPresetToCamOperation(
       ...op,
       presetId: preset.id,
       ...spindlePatch,
+      ...coolantPatch,
       pocket: {
         ...basePocket,
         toolDiameter: preset.toolDiameter,
-        ...(preset.toolNumber !== undefined ? { toolNumber: preset.toolNumber } : {}),
+        ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
         feed: preset.feedRate,
         plungeFeed: preset.plungeFeed,
         stepDown: preset.stepDown,
         stepOverPct: preset.stepOverPct,
         clockwise: preset.clockwise ?? false,
         finishAllowance: preset.finishAllowance ?? 0,
+        ...(preset.entry !== undefined ? { entry: preset.entry } : {}),
+      },
+    };
+  }
+  if (op.kind === 'drill') {
+    const baseDrill = op.drill ?? { depth: 6 };
+    return {
+      ...op,
+      presetId: preset.id,
+      ...spindlePatch,
+      ...coolantPatch,
+      drill: {
+        ...baseDrill,
+        toolDiameter: preset.toolDiameter,
+        ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
+        plungeFeed: preset.plungeFeed,
+        peckDepth: preset.peckDepth ?? preset.stepDown,
       },
     };
   }
@@ -218,12 +286,15 @@ export function applyPresetToCamOperation(
     ...op,
     presetId: preset.id,
     ...spindlePatch,
+    ...coolantPatch,
     contour: {
       ...baseContour,
       toolDiameter: preset.toolDiameter,
-      ...(preset.toolNumber !== undefined ? { toolNumber: preset.toolNumber } : {}),
+      ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
       feed: preset.feedRate,
+      plungeFeed: preset.plungeFeed,
       clockwise: preset.clockwise ?? false,
+      finishAllowance: preset.finishAllowance ?? 0,
     },
   };
 }
@@ -360,27 +431,32 @@ export interface CreatePresetFromOpOptions {
   id: string;
   name: string;
   material?: string;
+  processType?: CuttingPresetProcessType;
+  tool?: IgmTool;
   defaultToolDiameter?: number;
   jobDefaults: Pick<CamJobDefaults, 'feedRate' | 'plungeFeedRate' | 'spindleSpeed'>;
 }
 
 /**
- * Extracts a sanitized `MillCuttingPreset` from an existing `CamOperation` (headless-compatible).
+ * Extracts a sanitized `CuttingPreset` from an existing `CamOperation` (headless-compatible).
  */
 export function createPresetFromCamOperation(
   op: CamOperation,
   options: CreatePresetFromOpOptions,
-): MillCuttingPreset {
-  const defaultDia = options.defaultToolDiameter ?? 6;
+): CuttingPreset {
+  const processType: CuttingPresetProcessType = options.processType ?? 'mill';
+  const defaultDia = options.defaultToolDiameter ?? (processType === 'laser' ? 0.2 : 6);
   const p = op.pocket;
   const c = op.contour;
   const d = op.drill;
   const toolDiameter =
-    op.kind === 'pocket'
-      ? (p?.toolDiameter ?? defaultDia)
-      : op.kind === 'drill'
-        ? (d?.toolDiameter ?? defaultDia)
-        : (c?.toolDiameter ?? defaultDia);
+    options.tool?.diameter && options.tool.diameter > 0
+      ? options.tool.diameter
+      : op.kind === 'pocket'
+        ? (p?.toolDiameter ?? defaultDia)
+        : op.kind === 'drill'
+          ? (d?.toolDiameter ?? defaultDia)
+          : (c?.toolDiameter ?? defaultDia);
   const toolNumber =
     op.kind === 'pocket' ? p?.toolNumber : op.kind === 'drill' ? d?.toolNumber : c?.toolNumber;
   const feedRate =
@@ -389,6 +465,27 @@ export function createPresetFromCamOperation(
       : op.kind === 'drill'
         ? (d?.plungeFeed ?? options.jobDefaults.plungeFeedRate ?? 120)
         : (c?.feed ?? options.jobDefaults.feedRate ?? 400);
+
+  if (processType === 'laser') {
+    return {
+      id: options.id,
+      name: options.name.trim() || op.name || 'Custom Laser Preset',
+      material: options.material ?? 'Custom',
+      processType: 'laser',
+      toolDiameter: Math.max(0.05, toolDiameter),
+      ...(toolNumber && toolNumber > 0 ? { toolNumber: Math.floor(toolNumber) } : {}),
+      feedRate: Math.max(1, feedRate),
+      ...(op.coolant !== undefined ? { coolant: op.coolant } : {}),
+      spindleSpeed: 0,
+      plungeFeed: 120,
+      stepDown: 1,
+      stepOverPct: Math.min(95, Math.max(5, p?.stepOverPct ?? 50)),
+      laserPpi: options.tool?.laserPpi ?? 300,
+      laserPowerPct: options.tool?.laserPowerPct ?? 100,
+      passes: Math.max(1, Math.trunc(c?.passCount ?? 1)),
+    };
+  }
+
   const spindleSpeed =
     op.spindleSpeed !== undefined && op.spindleSpeed > 0
       ? op.spindleSpeed
@@ -400,14 +497,21 @@ export function createPresetFromCamOperation(
     id: options.id,
     name: options.name.trim() || op.name || 'Custom Preset',
     material: options.material ?? 'Custom',
+    processType,
     toolDiameter: Math.max(0.1, toolDiameter),
     ...(toolNumber && toolNumber > 0 ? { toolNumber: Math.floor(toolNumber) } : {}),
+    ...(op.coolant !== undefined ? { coolant: op.coolant } : {}),
     spindleSpeed: Math.max(0, spindleSpeed),
     feedRate: Math.max(1, feedRate),
-    plungeFeed: Math.max(1, p?.plungeFeed ?? d?.plungeFeed ?? options.jobDefaults.plungeFeedRate ?? 120),
+    plungeFeed: Math.max(
+      1,
+      p?.plungeFeed ?? c?.plungeFeed ?? d?.plungeFeed ?? options.jobDefaults.plungeFeedRate ?? 120,
+    ),
     stepDown: Math.max(0.05, p?.stepDown ?? 2),
     stepOverPct: Math.min(95, Math.max(5, p?.stepOverPct ?? 50)),
     clockwise: op.kind === 'pocket' ? Boolean(p?.clockwise) : Boolean(c?.clockwise),
     finishAllowance: Math.max(0, p?.finishAllowance ?? c?.finishAllowance ?? 0),
+    ...(p?.entry !== undefined ? { entry: p.entry } : {}),
+    ...(d?.peckDepth !== undefined && d.peckDepth > 0 ? { peckDepth: d.peckDepth } : {}),
   };
 }

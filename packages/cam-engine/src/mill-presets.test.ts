@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import type { CamOperation } from '@kmxcnc/igm';
 import {
   DEFAULT_MILL_PRESETS,
   millCuttingPresetListSchema,
   millCuttingPresetSchema,
 } from './mill-presets';
+import { applyPresetToCamOperation } from './cam-operations';
 
-describe('MillCuttingPreset', () => {
+describe('CuttingPreset', () => {
   it('validates all DEFAULT_MILL_PRESETS against the Zod schema', () => {
     const parsed = millCuttingPresetListSchema.safeParse(DEFAULT_MILL_PRESETS);
     expect(parsed.success).toBe(true);
@@ -21,5 +23,49 @@ describe('MillCuttingPreset', () => {
       stepOverPct: 120,
     });
     expect(bad.success).toBe(false);
+  });
+
+  it('applies coolant, entry, peckDepth, plungeFeed, and finishAllowance across pocket, contour, and drill', () => {
+    const aluPreset = DEFAULT_MILL_PRESETS.find((p) => p.id === 'aluminum-6061-6mm')!;
+    const fallbackPocket = { toolDiameter: 6, depth: 4 };
+
+    const contourOp: CamOperation = {
+      id: 'c1',
+      name: 'Contour',
+      enabled: true,
+      kind: 'contour',
+      target: { type: 'layer', layerId: 'l1' },
+      contour: {},
+    };
+    const nextContour = applyPresetToCamOperation(contourOp, aluPreset, fallbackPocket);
+    expect(nextContour.coolant).toBe('mist');
+    expect(nextContour.contour?.plungeFeed).toBe(aluPreset.plungeFeed);
+    expect(nextContour.contour?.finishAllowance).toBe(aluPreset.finishAllowance);
+
+    const pocketOp: CamOperation = {
+      id: 'p1',
+      name: 'Pocket',
+      enabled: true,
+      kind: 'pocket',
+      target: { type: 'layer', layerId: 'l1' },
+      pocket: { toolDiameter: 6, depth: 4 },
+    };
+    const nextPocket = applyPresetToCamOperation(pocketOp, aluPreset, fallbackPocket);
+    expect(nextPocket.coolant).toBe('mist');
+    expect(nextPocket.pocket?.entry).toBe('helix');
+
+    const drillOp: CamOperation = {
+      id: 'd1',
+      name: 'Drill',
+      enabled: true,
+      kind: 'drill',
+      target: { type: 'layer', layerId: 'l1' },
+      drill: { depth: 10 },
+    };
+    const nextDrill = applyPresetToCamOperation(drillOp, aluPreset, fallbackPocket);
+    expect(nextDrill.coolant).toBe('mist');
+    expect(nextDrill.spindleSpeed).toBe(aluPreset.spindleSpeed);
+    expect(nextDrill.drill?.plungeFeed).toBe(aluPreset.plungeFeed);
+    expect(nextDrill.drill?.peckDepth).toBe(aluPreset.peckDepth);
   });
 });
