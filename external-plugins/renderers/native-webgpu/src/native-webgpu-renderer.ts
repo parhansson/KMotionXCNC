@@ -8,6 +8,7 @@ import type {
   MeshGeometryData,
   MoveKind,
   RenderSceneData,
+  ScreenPoint,
   SourceRef,
   ToolpathRenderer,
   Vec3,
@@ -135,6 +136,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private helperLinesCount = 0;
   private helperUniformBuf: GpuBufferLike | null = null;
   private helperBindGroup: GpuBindGroupLike | null = null;
+  private kinematicsLinksBuf: GpuBufferLike | null = null;
+  private kinematicsLinksCount = 0;
 
   private theme: ViewerTheme;
   private palette: ViewerThemePalette;
@@ -175,11 +178,13 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private currentStockOpacity: number | null = null;
   private currentTool: IgmTool | null = null;
   private currentToolMesh: MeshGeometryData | null = null;
+  private currentKinematicsLinks: Array<[Vec3, Vec3]> | null = null;
   private executedCount: number | null = null;
   private lastHovered: SourceRef | null = null;
 
   private readonly selectHandlers = new Set<(source: SourceRef | null) => void>();
   private readonly hoverHandlers = new Set<(source: SourceRef | null) => void>();
+  private readonly cameraChangeHandlers = new Set<() => void>();
 
   // Pointer interaction state
   private dragMode: 'none' | 'orbit' | 'pan' = 'none';
@@ -317,6 +322,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     if (this.ready) {
       this.uploadHelperLines();
       this.uploadStockMesh();
+      this.uploadKinematicsLinks();
       this.requestRender();
     }
   }
@@ -328,6 +334,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     if (this.ready) {
       this.uploadHelperLines();
       this.uploadStockMesh();
+      this.uploadKinematicsLinks();
       this.requestRender();
     }
   }
@@ -355,8 +362,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
-  setKinematicsLinks(_segments: Array<[Vec3, Vec3]> | null): void {
-    this.requestRender();
+  setKinematicsLinks(segments: Array<[Vec3, Vec3]> | null): void {
+    this.currentKinematicsLinks = segments;
+    if (this.ready) {
+      this.uploadKinematicsLinks();
+      this.requestRender();
+    }
   }
 
   setExecutedProgress(completedSegmentCount: number | null): void {
@@ -384,6 +395,30 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.camera.polar = polar;
     this.camera.azimuth = azimuth;
     this.requestRender();
+  }
+
+  projectToScreen(pos: Vec3): ScreenPoint | null {
+    if (!this.canvas) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const aspect = rect.width / rect.height;
+    const { viewProj } = computeOrbitViewProj(this.camera, aspect);
+    const workVP = mat4Multiply(
+      viewProj,
+      mat4Scale(this.currentCoordSys.xDir, this.currentCoordSys.yDir, this.currentCoordSys.zDir),
+    );
+    const pt = projectWorldToScreen(workVP, pos.x, pos.y, pos.z, rect.width, rect.height);
+    if (!pt) return { x: 0, y: 0, visible: false };
+    return {
+      x: pt.x,
+      y: pt.y,
+      visible: pt.depth >= 0 && pt.depth <= 1,
+    };
+  }
+
+  onCameraChange(handler: () => void): () => void {
+    this.cameraChangeHandlers.add(handler);
+    return () => this.cameraChangeHandlers.delete(handler);
   }
 
   setCameraPreset(preset: CameraPreset): void {
@@ -470,6 +505,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.uploadHighlight();
       this.uploadStockMesh();
       this.uploadToolMesh();
+      this.uploadKinematicsLinks();
       this.requestRender();
     } catch (err) {
       if (!this.mounted) return;
@@ -791,6 +827,41 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.helperLinesCount = vertexCount;
   }
 
+  private uploadKinematicsLinks(): void {
+    this.kinematicsLinksBuf?.destroy?.();
+    this.kinematicsLinksBuf = null;
+    this.kinematicsLinksCount = 0;
+    const links = this.currentKinematicsLinks;
+    if (!this.device || !links || links.length === 0) return;
+    const col = hexToRgba(this.palette.stockTranslucent, 1);
+    const vertices = new Float32Array(links.length * 14);
+    for (let i = 0; i < links.length; i++) {
+      const [a, b] = links[i]!;
+      const o = i * 14;
+      vertices[o + 0] = a.x;
+      vertices[o + 1] = a.y;
+      vertices[o + 2] = a.z;
+      vertices[o + 3] = col[0];
+      vertices[o + 4] = col[1];
+      vertices[o + 5] = col[2];
+      vertices[o + 6] = col[3];
+      vertices[o + 7] = b.x;
+      vertices[o + 8] = b.y;
+      vertices[o + 9] = b.z;
+      vertices[o + 10] = col[0];
+      vertices[o + 11] = col[1];
+      vertices[o + 12] = col[2];
+      vertices[o + 13] = col[3];
+    }
+    const buf = this.device.createBuffer({
+      size: Math.max(28, vertices.byteLength),
+      usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.device.queue.writeBuffer(buf, 0, vertices);
+    this.kinematicsLinksBuf = buf;
+    this.kinematicsLinksCount = links.length * 2;
+  }
+
   private disposeGpuResources(): void {
     for (const l of this.sceneLayersGpu) {
       l.buffer.destroy?.();
@@ -815,6 +886,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.helperLinesBuf = null;
     this.helperUniformBuf?.destroy?.();
     this.helperUniformBuf = null;
+    this.kinematicsLinksBuf?.destroy?.();
+    this.kinematicsLinksBuf = null;
+    this.kinematicsLinksCount = 0;
     this.msaaColorTex?.destroy?.();
     this.msaaColorTex = null;
     this.depthTex?.destroy?.();
@@ -1079,16 +1153,27 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       }
     }
 
-    // 6. Stock Wireframe Outline (crisp edges on preview box/cylinder & subtle blank outline in Cut Sim)
-    if (this.simpleLinePipeline && this.stockWireBuf && this.stockWireCount > 0 && this.helperBindGroup) {
-      pass.setPipeline(this.simpleLinePipeline);
-      pass.setBindGroup(0, this.helperBindGroup);
-      pass.setVertexBuffer(0, this.stockWireBuf);
-      pass.draw(this.stockWireCount);
+    // 6. Stock Wireframe Outline & Kinematics Links
+    if (this.simpleLinePipeline && this.helperBindGroup) {
+      if (this.stockWireBuf && this.stockWireCount > 0) {
+        pass.setPipeline(this.simpleLinePipeline);
+        pass.setBindGroup(0, this.helperBindGroup);
+        pass.setVertexBuffer(0, this.stockWireBuf);
+        pass.draw(this.stockWireCount);
+      }
+      if (this.kinematicsLinksBuf && this.kinematicsLinksCount > 0) {
+        pass.setPipeline(this.simpleLinePipeline);
+        pass.setBindGroup(0, this.helperBindGroup);
+        pass.setVertexBuffer(0, this.kinematicsLinksBuf);
+        pass.draw(this.kinematicsLinksCount);
+      }
     }
 
     pass.end();
     this.device.queue.submit([encoder.finish()]);
+    for (const h of this.cameraChangeHandlers) {
+      h();
+    }
   }
 
   // --- Camera Controls & Screen-Space Picking ---

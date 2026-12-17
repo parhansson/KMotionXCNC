@@ -50,6 +50,14 @@ interface EncodedCutSeg {
 let cachedGpuPromise: Promise<{ device: GpuDeviceLike; pipeline: GpuPipelineLike } | null> | null =
   null;
 
+export function disposeWebGpuHeightmapResources(): void {
+  const prev = cachedGpuPromise;
+  cachedGpuPromise = null;
+  if (prev) {
+    void prev.then((res) => res?.device?.destroy?.());
+  }
+}
+
 async function getOrCreateComputePipeline(): Promise<{
   device: GpuDeviceLike;
   pipeline: GpuPipelineLike;
@@ -543,8 +551,12 @@ export async function simulateWebGpuHeightmapStockRemoval(
   const dx = spanX / (nx - 1);
   const dy = spanY / (ny - 1);
 
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.1);
   const segs = collectCutSegments(doc, options);
   const gpu = await getOrCreateComputePipeline();
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.25);
 
   let heights: Float32Array;
   if (gpu) {
@@ -555,5 +567,9 @@ export async function simulateWebGpuHeightmapStockRemoval(
     carveHeightmapCpuFallback(heights, box, nx, ny, dx, dy, segs);
   }
 
-  return buildHeightmapMesh(heights, box, nx, ny, dx, dy);
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.75);
+  const mesh = buildHeightmapMesh(heights, box, nx, ny, dx, dy);
+  options?.onProgress?.(1);
+  return mesh;
 }

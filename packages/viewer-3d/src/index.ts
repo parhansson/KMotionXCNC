@@ -15,6 +15,7 @@ export {
   type RendererBackendId,
   type RendererBackendKind,
   type RotaryAxisAOptions,
+  type ScreenPoint,
   type SourceRef,
   type StockSimCapability,
   type StockSimEngine,

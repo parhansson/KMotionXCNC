@@ -236,6 +236,7 @@ export interface PluginStockSimEngine extends PluginStockSimManifest {
     doc: IgmDocument,
     options?: Record<string, unknown>,
   ): PluginStockSimMeshData | Promise<PluginStockSimMeshData>;
+  dispose?(): void;
 }
 
 export type PluginRendererBackendKind = 'webgl' | 'webgpu' | 'custom';

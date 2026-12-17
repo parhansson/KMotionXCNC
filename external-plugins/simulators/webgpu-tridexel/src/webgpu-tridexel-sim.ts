@@ -54,6 +54,14 @@ let cachedPipelinePromise: Promise<{
   pipeline: GpuPipelineLike;
 } | null> | null = null;
 
+export function disposeWebGpuTriDexelResources(): void {
+  const prev = cachedPipelinePromise;
+  cachedPipelinePromise = null;
+  if (prev) {
+    void prev.then((res) => res?.device?.destroy?.());
+  }
+}
+
 async function getOrCreateTriDexelPipeline() {
   if (cachedPipelinePromise) return cachedPipelinePromise;
   cachedPipelinePromise = (async () => {
@@ -873,8 +881,12 @@ export async function simulateWebGpuTriDexelStockRemoval(
   const ny = Math.max(8, Math.ceil((spanY + margin * 2) / step) + 2);
   const nz = Math.max(8, Math.ceil((spanZ + margin * 2) / step) + 2);
 
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.1);
   const segs = collectDexelSegments(doc, options);
   const gpu = await getOrCreateTriDexelPipeline();
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.25);
 
   let dexZ: Float32Array;
   let dexX: Float32Array;
@@ -897,9 +909,17 @@ export async function simulateWebGpuTriDexelStockRemoval(
     dexY = resGpu.dexY;
   } else {
     dexZ = evaluateTriDexelCpuAxis(0, origin, step, nx, ny, nz, stock, segs);
+    if (options?.signal?.aborted) throw new Error('Simulation aborted');
+    options?.onProgress?.(0.45);
     dexX = evaluateTriDexelCpuAxis(1, origin, step, nx, ny, nz, stock, segs);
+    if (options?.signal?.aborted) throw new Error('Simulation aborted');
+    options?.onProgress?.(0.6);
     dexY = evaluateTriDexelCpuAxis(2, origin, step, nx, ny, nz, stock, segs);
   }
 
-  return buildTriDexelMesh(dexZ, dexX, dexY, origin, step, nx, ny, nz);
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.75);
+  const mesh = buildTriDexelMesh(dexZ, dexX, dexY, origin, step, nx, ny, nz);
+  options?.onProgress?.(1);
+  return mesh;
 }

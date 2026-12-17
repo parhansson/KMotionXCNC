@@ -3,7 +3,6 @@ import {
   Box3,
   BoxGeometry,
   BufferGeometry,
-  CanvasTexture,
   Color,
   ConeGeometry,
   CylinderGeometry,
@@ -25,8 +24,6 @@ import {
   Sphere,
   SphereGeometry,
   Sprite,
-  SpriteMaterial,
-  SRGBColorSpace,
   Uint32BufferAttribute,
   Vector2,
   Vector3,
@@ -42,6 +39,7 @@ import {
   type MeshGeometryData,
   type RenderLayerBuffer,
   type RenderSceneData,
+  type ScreenPoint,
   type ToolpathRenderer,
   type Vec3,
   type ViewerCoordinateSystem,
@@ -113,144 +111,6 @@ function disposeGroupResources(group: Group): void {
   }
 }
 
-function createTextBadgeSprite(
-  text: string,
-  color: string,
-  bgColor: string,
-  borderColor: string,
-  worldHeight: number,
-): Sprite {
-  const canvas = document.createElement('canvas');
-  const dpr = 2;
-  const fontPx = 28 * dpr;
-  const padX = 12 * dpr;
-  const padY = 6 * dpr;
-
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    return new Sprite(new SpriteMaterial({ color: 0xffffff }));
-  }
-
-  ctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
-  const textW = Math.ceil(ctx.measureText(text).width);
-  const w = Math.max(textW + padX * 2, fontPx + padX);
-  const h = fontPx + padY * 2;
-  canvas.width = w;
-  canvas.height = h;
-
-  // Re-apply font after canvas resize
-  ctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  const r = 10 * dpr;
-  ctx.beginPath();
-  ctx.moveTo(r, 2);
-  ctx.lineTo(w - r, 2);
-  ctx.quadraticCurveTo(w - 2, 2, w - 2, r);
-  ctx.lineTo(w - 2, h - r);
-  ctx.quadraticCurveTo(w - 2, h - 2, w - r, h - 2);
-  ctx.lineTo(r, h - 2);
-  ctx.quadraticCurveTo(2, h - 2, 2, h - r);
-  ctx.lineTo(2, r);
-  ctx.quadraticCurveTo(2, 2, r, 2);
-  ctx.closePath();
-
-  ctx.fillStyle = bgColor;
-  ctx.fill();
-  ctx.lineWidth = 2.5 * dpr;
-  ctx.strokeStyle = borderColor;
-  ctx.stroke();
-
-  ctx.fillStyle = color;
-  ctx.fillText(text, w / 2, h / 2 + dpr);
-
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = SRGBColorSpace;
-  texture.needsUpdate = true;
-
-  const mat = new SpriteMaterial({
-    map: texture,
-    transparent: true,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const sprite = new Sprite(mat);
-  const aspect = w / h;
-  sprite.scale.set(worldHeight * aspect, worldHeight, 1);
-  sprite.userData = { aspect };
-  sprite.renderOrder = 20;
-  return sprite;
-}
-
-function createDatumTargetSprite(color: string, worldSize: number): Sprite {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    return new Sprite(new SpriteMaterial({ color: 0xffffff }));
-  }
-
-  const cx = size / 2;
-  const cy = size / 2;
-  const r = size * 0.34;
-
-  // Classic CNC datum target: alternating filled quadrants inside a circle + crosshairs
-  ctx.strokeStyle = color;
-  ctx.fillStyle = color;
-  ctx.lineWidth = 6;
-
-  // Crosshairs extending slightly outside the circle
-  ctx.beginPath();
-  ctx.moveTo(cx - r * 1.38, cy);
-  ctx.lineTo(cx + r * 1.38, cy);
-  ctx.moveTo(cx, cy - r * 1.38);
-  ctx.lineTo(cx, cy + r * 1.38);
-  ctx.stroke();
-
-  // Subtle dark halo behind circle for contrast
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-  ctx.fill();
-
-  // Two opposing filled quadrants
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.arc(cx, cy, r, -Math.PI / 2, 0);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.arc(cx, cy, r, Math.PI / 2, Math.PI);
-  ctx.closePath();
-  ctx.fill();
-
-  // Outer ring
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.stroke();
-
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = SRGBColorSpace;
-  texture.needsUpdate = true;
-
-  const mat = new SpriteMaterial({
-    map: texture,
-    transparent: true,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const sprite = new Sprite(mat);
-  sprite.scale.set(worldSize, worldSize, 1);
-  sprite.renderOrder = 19;
-  return sprite;
-}
-
 /**
  * Three.js implementation of ToolpathRenderer with Z-up CNC coordinates,
  * on-demand rendering, work-envelope wireframe, 3D stock & cut simulation mesh,
@@ -313,6 +173,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   private readonly selectHandlers = new Set<(source: SourceRef | null) => void>();
   private readonly hoverHandlers = new Set<(source: SourceRef | null) => void>();
+  private readonly cameraChangeHandlers = new Set<() => void>();
 
   private readonly raycaster = new Raycaster();
   private readonly pointerNdc = new Vector2();
@@ -730,6 +591,31 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.requestRender();
   }
 
+  projectToScreen(pos: Vec3): ScreenPoint | null {
+    if (!this.camera || !this.renderer) return null;
+    const width = this.renderer.domElement.clientWidth || 0;
+    const height = this.renderer.domElement.clientHeight || 0;
+    if (width <= 0 || height <= 0) return null;
+    const v = new Vector3(
+      pos.x * this.currentCoordinateSystem.xDir,
+      pos.y * this.currentCoordinateSystem.yDir,
+      pos.z * this.currentCoordinateSystem.zDir,
+    );
+    v.project(this.camera);
+    return {
+      x: (v.x * 0.5 + 0.5) * width,
+      y: (-v.y * 0.5 + 0.5) * height,
+      visible: v.z >= -1 && v.z <= 1,
+    };
+  }
+
+  onCameraChange(handler: () => void): () => void {
+    this.cameraChangeHandlers.add(handler);
+    return () => {
+      this.cameraChangeHandlers.delete(handler);
+    };
+  }
+
   setCameraPreset(preset: CameraPreset): void {
     if (!this.camera || !this.controls) return;
 
@@ -813,6 +699,9 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (!this.mounted || !this.renderer || !this.rendererReady || !this.scene || !this.camera) return;
     this.updateOverlayScreenScale();
     this.renderer.render(this.scene, this.camera);
+    for (const handler of this.cameraChangeHandlers) {
+      handler();
+    }
   }
 
   private updateOverlayScreenScale(): void {
@@ -1017,15 +906,12 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.disposeAxesAndDatums();
 
     const { xDir, yDir, zDir } = this.currentCoordinateSystem;
-    const isDark = this.theme === 'dark';
-    const bgBadge = isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(248, 250, 252, 0.92)';
 
     // Build axes triad in normalized unit scale (scaled in renderFrame to constant ~48px on screen)
     const posLen = 1.0;
     const negLen = 0.42;
     const coneLen = 0.18;
     const coneRad = 0.055;
-    const labelH = 0.27;
 
     const axesGroup = new Group();
     axesGroup.name = 'labeled-axes';
@@ -1089,17 +975,6 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       cone.renderOrder = 18;
       axesGroup.add(cone);
 
-      // +X / +Y / +Z badge
-      const posLabel = createTextBadgeSprite(
-        `+${ax.name}`,
-        ax.css,
-        bgBadge,
-        ax.css,
-        labelH,
-      );
-      posLabel.position.copy(ax.dir).multiplyScalar(posLen + coneLen + labelH * 0.65);
-      axesGroup.add(posLabel);
-
       // Negative dashed line from origin to -negLen
       const negEnd = ax.dir.clone().multiplyScalar(-negLen);
       const negGeom = new BufferGeometry();
@@ -1119,71 +994,20 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       negLine.computeLineDistances();
       negLine.renderOrder = 17;
       axesGroup.add(negLine);
-
-      // -X / -Y / -Z badge
-      const negLabel = createTextBadgeSprite(
-        `-${ax.name}`,
-        ax.negCss,
-        bgBadge,
-        'rgba(148, 163, 184, 0.45)',
-        labelH * 0.82,
-      );
-      negLabel.position.copy(ax.dir).multiplyScalar(-(negLen + labelH * 0.6));
-      axesGroup.add(negLabel);
     }
 
     this.overlayRoot.add(axesGroup);
     this.axesGroup = axesGroup;
 
-    // Datum markers: Machine Zero (G53) and Active Work Coordinate System Zero (e.g. G54)
+    // Dashed offset vector line connecting Machine Zero (G53) -> Work Zero (G54)
+    // (Crisp text badges & datum reticles are rendered by the shared host HTML overlay)
     if (this.currentDatumInfo.visible !== false) {
-      const datumGroup = new Group();
-      datumGroup.name = 'datum-markers';
-
       const m0Disp = this.toDisplayVec3(this.currentDatumInfo.machineZeroInWork);
       const workDisp = new Vector3(0, 0, 0);
       const sepDist = m0Disp.distanceTo(workDisp);
-      const isCoincident = sepDist < 0.5;
-      const workLabelText = this.currentDatumInfo.workLabel || 'G54';
-
-      const machineColor = isDark ? '#fbbf24' : '#d97706';
-      const workColor = isDark ? '#34d399' : '#059669';
-
-      const attachScreenMeta = (
-        sprite: Sprite,
-        anchor: Vector3,
-        heightPx: number,
-        offsetDir?: Vector3,
-        offsetPx?: number,
-      ) => {
-        const aspect = (sprite.userData?.aspect as number | undefined) ?? 1;
-        sprite.userData = { anchor: anchor.clone(), heightPx, aspect, offsetDir, offsetPx };
-        sprite.position.copy(anchor);
-      };
-
-      if (isCoincident) {
-        // Combined marker at origin so G53 and G54 labels never collide
-        const workTarget = createDatumTargetSprite(workColor, 1);
-        attachScreenMeta(workTarget, workDisp, 18);
-        datumGroup.add(workTarget);
-
-        const combinedBadge = createTextBadgeSprite(
-          `G53 / ${workLabelText}`,
-          workColor,
-          bgBadge,
-          machineColor,
-          1,
-        );
-        attachScreenMeta(
-          combinedBadge,
-          workDisp,
-          14,
-          new Vector3(-xDir, -yDir, zDir * 0.7).normalize(),
-          24,
-        );
-        datumGroup.add(combinedBadge);
-      } else {
-        // Dashed offset vector line connecting Machine Zero (G53) -> Work Zero (G54)
+      if (sepDist >= 0.5) {
+        const datumGroup = new Group();
+        datumGroup.name = 'datum-markers';
         const linkGeom = new BufferGeometry();
         linkGeom.setAttribute(
           'position',
@@ -1204,46 +1028,9 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         linkLine.computeLineDistances();
         linkLine.renderOrder = 15;
         datumGroup.add(linkLine);
-
-        // Machine Zero (G53) datum target (Amber)
-        const m0Target = createDatumTargetSprite(machineColor, 1);
-        attachScreenMeta(m0Target, m0Disp, 18);
-        datumGroup.add(m0Target);
-
-        const m0Badge = createTextBadgeSprite(
-          'G53 (M0)',
-          machineColor,
-          bgBadge,
-          machineColor,
-          1,
-        );
-        attachScreenMeta(m0Badge, m0Disp, 14, new Vector3(0, 0, zDir), 18);
-        datumGroup.add(m0Badge);
-
-        // Active Work Zero (G54..G59) datum target (Emerald)
-        const w0Target = createDatumTargetSprite(workColor, 1);
-        attachScreenMeta(w0Target, workDisp, 18);
-        datumGroup.add(w0Target);
-
-        const w0Badge = createTextBadgeSprite(
-          workLabelText,
-          workColor,
-          bgBadge,
-          workColor,
-          1,
-        );
-        attachScreenMeta(
-          w0Badge,
-          workDisp,
-          14,
-          new Vector3(-xDir, -yDir, zDir * 0.7).normalize(),
-          22,
-        );
-        datumGroup.add(w0Badge);
+        this.overlayRoot.add(datumGroup);
+        this.datumGroup = datumGroup;
       }
-
-      this.overlayRoot.add(datumGroup);
-      this.datumGroup = datumGroup;
     }
   }
 

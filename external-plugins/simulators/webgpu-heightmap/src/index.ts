@@ -1,8 +1,11 @@
 import type { KmxPlugin, PluginStockSimEngine } from '@kmxcnc/plugin-sdk';
 import type { StockSimOptions } from '@kmxcnc/viewer-3d';
-import { simulateWebGpuHeightmapStockRemoval } from './webgpu-heightmap-sim.js';
+import {
+  disposeWebGpuHeightmapResources,
+  simulateWebGpuHeightmapStockRemoval,
+} from './webgpu-heightmap-sim.js';
 
-export { simulateWebGpuHeightmapStockRemoval };
+export { disposeWebGpuHeightmapResources, simulateWebGpuHeightmapStockRemoval };
 
 export const WEBGPU_HEIGHTMAP_25D_ENGINE: PluginStockSimEngine = {
   id: 'webgpu-heightmap-25d',
@@ -14,6 +17,7 @@ export const WEBGPU_HEIGHTMAP_25D_ENGINE: PluginStockSimEngine = {
   qualityResolutions: { scrub: 256, fast: 384, high: 640, ultra: 1024 },
   simulate: (doc, options) =>
     simulateWebGpuHeightmapStockRemoval(doc, options as StockSimOptions | undefined),
+  dispose: disposeWebGpuHeightmapResources,
 };
 
 export default function createWebGpuHeightmapPlugin(): KmxPlugin {

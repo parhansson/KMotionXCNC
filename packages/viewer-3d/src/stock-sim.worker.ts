@@ -1,6 +1,7 @@
 import type { IgmDocument } from '@kmxcnc/igm';
 import {
   getStockSimEngine,
+  listStockSimEngines,
   registerStockSimEngine,
   simulateStockWithEngineAsync,
 } from './stock-sim-registry';
@@ -11,17 +12,22 @@ import type {
   StockSimOptions,
 } from './types';
 
-export interface StockSimWorkerRequest {
-  id: number;
-  doc: IgmDocument;
-  options?: StockSimOptions;
-  engineId?: StockSimEngineId;
-  /** Optional absolute ESM URL for lazy-loading an external simulator plugin inside the worker. */
-  engineEntryUrl?: string;
-}
+export type StockSimWorkerRequest =
+  | {
+      type?: 'simulate';
+      id: number;
+      doc: IgmDocument;
+      options?: Omit<StockSimOptions, 'signal' | 'onProgress'>;
+      engineId?: StockSimEngineId;
+      /** Optional absolute ESM URL for lazy-loading an external simulator plugin inside the worker. */
+      engineEntryUrl?: string;
+    }
+  | { type: 'cancel'; id: number }
+  | { type: 'dispose' };
 
 export type StockSimWorkerResponse =
   | { id: number; result: MeshGeometryData }
+  | { id: number; progress: number }
   | { id: number; error: string };
 
 export interface StockSimWorkerClient {
@@ -99,12 +105,47 @@ function isDedicatedWorkerContext(): boolean {
 // Dedicated Web Worker entry point
 if (isDedicatedWorkerContext()) {
   const workerSelf = self as unknown as WorkerScopeLike;
+  const activeControllers = new Map<number, AbortController>();
+
   workerSelf.onmessage = (event: MessageEvent<StockSimWorkerRequest>) => {
-    const { id, doc, options, engineId, engineEntryUrl } = event.data;
+    const msg = event.data;
+    if (msg.type === 'cancel') {
+      activeControllers.get(msg.id)?.abort();
+      activeControllers.delete(msg.id);
+      return;
+    }
+    if (msg.type === 'dispose') {
+      for (const ctrl of activeControllers.values()) ctrl.abort();
+      activeControllers.clear();
+      for (const engine of listStockSimEngines()) {
+        engine.dispose?.();
+      }
+      return;
+    }
+
+    const { id, doc, options, engineId, engineEntryUrl } = msg;
+    const controller = new AbortController();
+    activeControllers.set(id, controller);
+
     void (async () => {
       try {
         await ensureExternalEngineLoaded(engineId, engineEntryUrl);
-        const result = await simulateStockWithEngineAsync(engineId, doc, options);
+        if (controller.signal.aborted) {
+          throw new Error('Simulation aborted');
+        }
+        const runtimeOptions: StockSimOptions = {
+          ...options,
+          signal: controller.signal,
+          onProgress: (fraction: number) => {
+            if (!controller.signal.aborted) {
+              workerSelf.postMessage({ id, progress: Math.max(0, Math.min(1, fraction)) });
+            }
+          },
+        };
+        const result = await simulateStockWithEngineAsync(engineId, doc, runtimeOptions);
+        if (controller.signal.aborted) {
+          throw new Error('Simulation aborted');
+        }
         const transfer: ArrayBuffer[] = [result.positions.buffer as ArrayBuffer];
         if (result.normals.buffer !== result.positions.buffer) {
           transfer.push(result.normals.buffer as ArrayBuffer);
@@ -120,6 +161,8 @@ if (isDedicatedWorkerContext()) {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         workerSelf.postMessage({ id, error: message });
+      } finally {
+        activeControllers.delete(id);
       }
     })();
   };
@@ -139,7 +182,12 @@ export function createStockSimWorkerClient(
 
   const pending = new Map<
     number,
-    { resolve: (data: MeshGeometryData) => void; reject: (err: Error) => void }
+    {
+      resolve: (data: MeshGeometryData) => void;
+      reject: (err: Error) => void;
+      onProgress?: (fraction: number) => void;
+      cleanupSignal?: () => void;
+    }
   >();
 
   const tryInitWorker = (): Worker | null => {
@@ -160,7 +208,12 @@ export function createStockSimWorkerClient(
         const data = event.data;
         const entry = pending.get(data.id);
         if (!entry) return;
+        if ('progress' in data) {
+          entry.onProgress?.(data.progress);
+          return;
+        }
         pending.delete(data.id);
+        entry.cleanupSignal?.();
         if ('error' in data) {
           entry.reject(new Error(data.error));
         } else {
@@ -195,6 +248,10 @@ export function createStockSimWorkerClient(
       if (disposed) {
         return Promise.reject(new Error('StockSimWorkerClient has been disposed'));
       }
+      const { signal, onProgress, ...serializableOptions } = options ?? {};
+      if (signal?.aborted) {
+        return Promise.reject(new Error('Simulation aborted'));
+      }
 
       const resolvedUrl = resolveAbsoluteEntryUrl(engineEntryUrl);
       const activeWorker = tryInitWorker();
@@ -206,11 +263,25 @@ export function createStockSimWorkerClient(
 
       const id = nextId++;
       return new Promise<MeshGeometryData>((resolve, reject) => {
-        pending.set(id, { resolve, reject });
+        let cleanupSignal: (() => void) | undefined;
+        if (signal) {
+          const onAbort = () => {
+            const entry = pending.get(id);
+            if (!entry) return;
+            pending.delete(id);
+            activeWorker.postMessage({ type: 'cancel', id } satisfies StockSimWorkerRequest);
+            reject(new Error('Simulation aborted'));
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          cleanupSignal = () => signal.removeEventListener('abort', onAbort);
+        }
+
+        pending.set(id, { resolve, reject, onProgress, cleanupSignal });
         const request: StockSimWorkerRequest = {
+          type: 'simulate',
           id,
           doc,
-          options,
+          options: serializableOptions,
           engineId,
           ...(resolvedUrl ? { engineEntryUrl: resolvedUrl } : {}),
         };
@@ -221,10 +292,16 @@ export function createStockSimWorkerClient(
     dispose(): void {
       disposed = true;
       for (const entry of pending.values()) {
+        entry.cleanupSignal?.();
         entry.reject(new Error('StockSimWorkerClient disposed'));
       }
       pending.clear();
       if (worker) {
+        try {
+          worker.postMessage({ type: 'dispose' } satisfies StockSimWorkerRequest);
+        } catch {
+          // Ignore postMessage failure during teardown
+        }
         worker.terminate();
         worker = null;
       }

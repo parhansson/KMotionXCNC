@@ -54,6 +54,14 @@ let cachedPipelinesPromise: Promise<{
   carvePipeline: GpuPipelineLike;
 } | null> | null = null;
 
+export function disposeWebGpuVoxelResources(): void {
+  const prev = cachedPipelinesPromise;
+  cachedPipelinesPromise = null;
+  if (prev) {
+    void prev.then((res) => res?.device?.destroy?.());
+  }
+}
+
 async function getOrCreateVoxelPipelines() {
   if (cachedPipelinesPromise) return cachedPipelinesPromise;
   cachedPipelinesPromise = (async () => {
@@ -796,8 +804,12 @@ export async function simulateWebGpuVoxelStockRemoval(
   const ny = Math.max(8, Math.ceil((spanY + margin * 2) / voxelSize) + 1);
   const nz = Math.max(8, Math.ceil((spanZ + margin * 2) / voxelSize) + 1);
 
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.1);
   const segs = collectVoxelCutSegments(doc, options);
   const gpu = await getOrCreateVoxelPipelines();
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.25);
 
   const sdf = gpu
     ? await evaluateWebGpuSdf(
@@ -814,5 +826,9 @@ export async function simulateWebGpuVoxelStockRemoval(
       )
     : evaluateCpuSdfFallback(origin, voxelSize, nx, ny, nz, stock, segs);
 
-  return extractDualContouringMesh(sdf, origin, voxelSize, nx, ny, nz);
+  if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  options?.onProgress?.(0.7);
+  const mesh = extractDualContouringMesh(sdf, origin, voxelSize, nx, ny, nz);
+  options?.onProgress?.(1);
+  return mesh;
 }

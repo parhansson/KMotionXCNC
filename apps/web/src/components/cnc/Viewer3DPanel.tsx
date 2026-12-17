@@ -16,6 +16,7 @@ import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
+import { ViewerScreenLabelsOverlay } from './ViewerScreenLabelsOverlay';
 import {
   VIEWER_THEME_PALETTES,
   createStockSimWorkerClient,
@@ -160,6 +161,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [simProgress, setSimProgress] = useState(1);
   const [simulating, setSimulating] = useState(false);
+  const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
   const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
   const [loadedModel, setLoadedModel] = useState<{
     filename: string;
@@ -659,21 +661,30 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       resolvedSimEngine.id === 'voxel-sdf-3d' &&
       targetResolution > 112;
 
+    const abortController = new AbortController();
+    const onProgress = (fraction: number) => {
+      if (simSeqRef.current === seq) {
+        setSimProgressPct(Math.round(fraction * 100));
+      }
+    };
+    const runOpts = { ...baseOpts, signal: abortController.signal, onProgress };
+
     const timer = window.setTimeout(() => {
       const targetEngineId = resolvedSimEngine.id;
       const targetEntryUrl = resolvedSimEngine.entryUrl;
       const targetPluginId = resolvedSimEngine.pluginId;
+      setSimProgressPct(null);
       if (useProgressiveRefine) {
         const previewRes = Math.min(80, presets.scrub + 16);
         void client
-          .simulate(igm, { ...baseOpts, resolution: previewRes }, targetEngineId, targetEntryUrl)
+          .simulate(igm, { ...runOpts, resolution: previewRes }, targetEngineId, targetEntryUrl)
           .then((previewMesh) => {
             if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
             if (simSeqRef.current !== seq) return;
             setSimMesh(previewMesh);
             return client.simulate(
               igm,
-              { ...baseOpts, resolution: targetResolution },
+              { ...runOpts, resolution: targetResolution },
               targetEngineId,
               targetEntryUrl,
             );
@@ -682,32 +693,39 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             if (fullMesh && simSeqRef.current === seq) {
               setSimMesh(fullMesh);
               setSimulating(false);
+              setSimProgressPct(null);
             }
           })
           .catch(() => {
             if (simSeqRef.current === seq) {
               setSimulating(false);
+              setSimProgressPct(null);
             }
           });
       } else {
         void client
-          .simulate(igm, { ...baseOpts, resolution: targetResolution }, targetEngineId, targetEntryUrl)
+          .simulate(igm, { ...runOpts, resolution: targetResolution }, targetEngineId, targetEntryUrl)
           .then((mesh) => {
             if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
             if (simSeqRef.current === seq) {
               setSimMesh(mesh);
               setSimulating(false);
+              setSimProgressPct(null);
             }
           })
           .catch(() => {
             if (simSeqRef.current === seq) {
               setSimulating(false);
+              setSimProgressPct(null);
             }
           });
       }
     }, debounceMs);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      abortController.abort();
+    };
   }, [
     cutSimEnabled,
     igm,
@@ -908,6 +926,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   <Cuboid className="h-3.5 w-3.5" />
                 )}
                 Cut Sim
+                {simulating && simProgressPct !== null && simProgressPct < 100 && (
+                  <span className="font-mono-tabular text-[10px] opacity-85">{simProgressPct}%</span>
+                )}
               </button>
 
               {/* Cut Sim Engine & Quality Selectors */}
@@ -1349,15 +1370,24 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         </div>
       )}
 
-      {/* Canvas Container */}
-      <div ref={hostRef} className="h-full w-full flex-1">
-        {webglError && (
-          <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--text-secondary)]">
-            <Box className="h-8 w-8 text-[var(--accent-amber)]" />
-            <div className="font-semibold text-[var(--text-primary)]">3D Viewer unavailable</div>
-            <div className="max-w-xs text-[var(--text-muted)]">{webglError}</div>
-          </div>
-        )}
+      {/* Canvas Container + Shared Host Screen-Label Overlay */}
+      <div className="relative h-full w-full flex-1">
+        <div ref={hostRef} className="h-full w-full">
+          {webglError && (
+            <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--text-secondary)]">
+              <Box className="h-8 w-8 text-[var(--accent-amber)]" />
+              <div className="font-semibold text-[var(--text-primary)]">3D Viewer unavailable</div>
+              <div className="max-w-xs text-[var(--text-muted)]">{webglError}</div>
+            </div>
+          )}
+        </div>
+        <ViewerScreenLabelsOverlay
+          renderer={rendererRef.current}
+          rendererEpoch={rendererEpoch}
+          visible={showAxes && !webglError}
+          theme={theme}
+          datumInfo={datumInfo}
+        />
       </div>
 
       {/* Cut Progress Scrubber (shown when Cut Sim is active or running) */}

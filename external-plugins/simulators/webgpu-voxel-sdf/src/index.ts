@@ -1,8 +1,11 @@
 import type { KmxPlugin, PluginStockSimEngine } from '@kmxcnc/plugin-sdk';
 import type { StockSimOptions } from '@kmxcnc/viewer-3d';
-import { simulateWebGpuVoxelStockRemoval } from './webgpu-voxel-sim.js';
+import {
+  disposeWebGpuVoxelResources,
+  simulateWebGpuVoxelStockRemoval,
+} from './webgpu-voxel-sim.js';
 
-export { simulateWebGpuVoxelStockRemoval };
+export { disposeWebGpuVoxelResources, simulateWebGpuVoxelStockRemoval };
 
 export const WEBGPU_VOXEL_SDF_3D_ENGINE: PluginStockSimEngine = {
   id: 'webgpu-voxel-sdf-3d',
@@ -14,6 +17,7 @@ export const WEBGPU_VOXEL_SDF_3D_ENGINE: PluginStockSimEngine = {
   qualityResolutions: { scrub: 64, fast: 96, high: 160, ultra: 256 },
   simulate: (doc, options) =>
     simulateWebGpuVoxelStockRemoval(doc, options as StockSimOptions | undefined),
+  dispose: disposeWebGpuVoxelResources,
 };
 
 export default function createWebGpuVoxelPlugin(): KmxPlugin {

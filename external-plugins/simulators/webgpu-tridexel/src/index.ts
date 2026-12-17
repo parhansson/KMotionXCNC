@@ -1,8 +1,11 @@
 import type { KmxPlugin, PluginStockSimEngine } from '@kmxcnc/plugin-sdk';
 import type { StockSimOptions } from '@kmxcnc/viewer-3d';
-import { simulateWebGpuTriDexelStockRemoval } from './webgpu-tridexel-sim.js';
+import {
+  disposeWebGpuTriDexelResources,
+  simulateWebGpuTriDexelStockRemoval,
+} from './webgpu-tridexel-sim.js';
 
-export { simulateWebGpuTriDexelStockRemoval };
+export { disposeWebGpuTriDexelResources, simulateWebGpuTriDexelStockRemoval };
 
 export const WEBGPU_TRIDEXEL_3D_ENGINE: PluginStockSimEngine = {
   id: 'webgpu-tridexel-3d',
@@ -14,6 +17,7 @@ export const WEBGPU_TRIDEXEL_3D_ENGINE: PluginStockSimEngine = {
   qualityResolutions: { scrub: 96, fast: 160, high: 256, ultra: 384 },
   simulate: (doc, options) =>
     simulateWebGpuTriDexelStockRemoval(doc, options as StockSimOptions | undefined),
+  dispose: disposeWebGpuTriDexelResources,
 };
 
 export default function createWebGpuTriDexelPlugin(): KmxPlugin {

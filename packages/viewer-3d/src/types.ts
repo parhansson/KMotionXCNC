@@ -77,6 +77,13 @@ export interface CameraViewState {
   target: Vec3;
 }
 
+/** 2D CSS pixel projection of a 3D work-coordinate point inside the viewer container. */
+export interface ScreenPoint {
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
 export type ViewerTheme = 'dark' | 'light';
 
 export interface RotaryAxisAOptions {
@@ -105,6 +112,10 @@ export interface ToolpathRenderer {
   setCameraPreset(preset: CameraPreset): void;
   getCameraState?(): CameraViewState | null;
   setCameraState?(state: CameraViewState): void;
+  /** Projects a 3D work-coordinate point into 2D CSS pixel coordinates inside the renderer container. */
+  projectToScreen?(pos: Vec3): ScreenPoint | null;
+  /** Subscribes to camera/frame updates so the host can position shared 2D screen overlays. */
+  onCameraChange?(handler: () => void): () => void;
   setTheme?(theme: ViewerTheme, palette?: ViewerThemePalette): void;
   setAppearance?(appearance: Partial<ViewerAppearanceConfig>): void;
   setStock?(stock: IgmStock | null, mesh?: MeshGeometryData | null): void;
@@ -163,6 +174,10 @@ export interface StockSimOptions {
   rotaryAxisA?: RotaryAxisAOptions;
   /** Optional 4/5-axis machine kinematics model (used by the 3D voxel SDF engine). */
   kinematics?: StockSimKinematicsOptions;
+  /** Optional cancellation signal for aborting long-running async/WebGPU simulations. */
+  signal?: AbortSignal;
+  /** Optional progress callback receiving a normalized fraction in `[0, 1]`. */
+  onProgress?: (fraction: number) => void;
 }
 
 export type BuiltinStockSimEngineId = 'heightmap-25d';
@@ -190,6 +205,8 @@ export interface StockSimEngine {
   capabilities: readonly StockSimCapability[];
   qualityResolutions: StockSimQualityPresets;
   simulate(doc: IgmDocument, options?: StockSimOptions): MeshGeometryData | Promise<MeshGeometryData>;
+  /** Optional cleanup hook to release cached GPU devices/pipelines or worker resources. */
+  dispose?(): void;
 }
 
 // --- 3D Renderer Backend Contracts ---
