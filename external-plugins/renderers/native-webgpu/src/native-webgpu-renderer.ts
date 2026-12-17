@@ -1,6 +1,7 @@
 import { sourceRefEquals } from '@kmxcnc/igm';
 import type {
   CameraPreset,
+  CameraViewState,
   IgmStock,
   IgmTool,
   MachineBounds,
@@ -10,19 +11,26 @@ import type {
   SourceRef,
   ToolpathRenderer,
   Vec3,
+  ViewerAppearanceConfig,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
+  ViewerLightingConfig,
+  ViewerLineStyle,
   ViewerTheme,
+  ViewerThemePalette,
 } from '@kmxcnc/viewer-3d';
+import { getDefaultViewerAppearance, hexToRgba } from '@kmxcnc/viewer-3d/theme';
 import {
   buildHelperLines,
   buildParametricToolMesh,
   buildStockPreviewMesh,
+  buildStockWireframeLines,
   packMeshVertices,
 } from './geometry.js';
 import {
   computeOrbitViewProj,
   distSqPointToSegment2D,
+  getOrbitCameraEye,
   mat4FromPositionAndZAxis,
   mat4Identity,
   mat4Multiply,
@@ -55,44 +63,12 @@ const GPU_TEXTURE_USAGE = {
   RENDER_ATTACHMENT: 0x0010,
 } as const;
 
+const GPU_SHADER_STAGE = {
+  VERTEX: 0x0001,
+  FRAGMENT: 0x0002,
+} as const;
+
 const MSAA_SAMPLES = 4;
-
-interface Palette {
-  bg: [number, number, number, number];
-  cut: [number, number, number, number];
-  rapid: [number, number, number, number];
-  geometry: [number, number, number, number];
-  executed: [number, number, number, number];
-  highlight: [number, number, number, number];
-  stockSolid: [number, number, number, number];
-  stockPreview: [number, number, number, number];
-  tool: [number, number, number, number];
-}
-
-const PALETTES: Record<ViewerTheme, Palette> = {
-  dark: {
-    bg: [0.059, 0.09, 0.165, 1],
-    cut: [0.133, 0.827, 0.933, 1],
-    rapid: [0.961, 0.62, 0.043, 0.82],
-    geometry: [0.655, 0.545, 0.98, 1],
-    executed: [0.063, 0.725, 0.506, 1],
-    highlight: [0.957, 0.247, 0.369, 1],
-    stockSolid: [0.62, 0.68, 0.76, 1],
-    stockPreview: [0.22, 0.74, 0.97, 0.32],
-    tool: [0.12, 0.78, 0.55, 1],
-  },
-  light: {
-    bg: [0.973, 0.98, 0.988, 1],
-    cut: [0.008, 0.518, 0.78, 1],
-    rapid: [0.851, 0.467, 0.024, 0.85],
-    geometry: [0.486, 0.227, 0.929, 1],
-    executed: [0.02, 0.588, 0.412, 1],
-    highlight: [0.882, 0.114, 0.282, 1],
-    stockSolid: [0.45, 0.5, 0.58, 1],
-    stockPreview: [0.01, 0.52, 0.78, 0.26],
-    tool: [0.02, 0.59, 0.41, 1],
-  },
-};
 
 interface SegmentLayerGpu {
   kind: MoveKind;
@@ -113,6 +89,12 @@ interface MeshGpu {
 
 export interface NativeWebGpuRendererOptions {
   theme?: ViewerTheme;
+  /** Host-injected color palette (no hardcoded plugin colors needed). */
+  palette?: ViewerThemePalette;
+  /** Host-injected workshop lighting & PBR material parameters. */
+  lighting?: ViewerLightingConfig;
+  /** Host-injected toolpath line style. */
+  lineStyle?: ViewerLineStyle;
   onBackendError?: (err: Error) => void;
 }
 
@@ -137,6 +119,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private texHeight = 1;
 
   private linePipeline: GpuPipelineLike | null = null;
+  private meshBindGroupLayout: GpuPipelineLike | null = null;
   private meshPipelineOpaque: GpuPipelineLike | null = null;
   private meshPipelineAlpha: GpuPipelineLike | null = null;
   private simpleLinePipeline: GpuPipelineLike | null = null;
@@ -144,6 +127,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private sceneLayersGpu: SegmentLayerGpu[] = [];
   private highlightGpu: SegmentLayerGpu | null = null;
   private stockMeshGpu: MeshGpu | null = null;
+  private stockWireBuf: GpuBufferLike | null = null;
+  private stockWireCount = 0;
   private stockIsTranslucent = false;
   private toolMeshGpu: MeshGpu | null = null;
   private helperLinesBuf: GpuBufferLike | null = null;
@@ -152,6 +137,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private helperBindGroup: GpuBindGroupLike | null = null;
 
   private theme: ViewerTheme;
+  private palette: ViewerThemePalette;
+  private lighting: ViewerLightingConfig;
+  private lineStyle: ViewerLineStyle;
   private readonly onBackendError?: (err: Error) => void;
   private mounted = false;
   private ready = false;
@@ -173,12 +161,18 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     zDir: 1,
     primaryPlane: 'XY',
   };
+  private currentDatum: ViewerDatumInfo = {
+    workLabel: 'G54',
+    machineZeroInWork: { x: 0, y: 0, z: 0 },
+    visible: true,
+  };
   private axesVisible = true;
   private currentToolPos: Vec3 = { x: 0, y: 0, z: 0 };
   private currentToolAxis: Vec3 = { x: 0, y: 0, z: 1 };
   private currentHighlight: SourceRef | null = null;
   private currentStock: IgmStock | null = null;
   private currentStockMesh: MeshGeometryData | null = null;
+  private currentStockOpacity: number | null = null;
   private currentTool: IgmTool | null = null;
   private currentToolMesh: MeshGeometryData | null = null;
   private executedCount: number | null = null;
@@ -194,6 +188,10 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
 
   constructor(options?: NativeWebGpuRendererOptions) {
     this.theme = options?.theme ?? 'dark';
+    const defaults = getDefaultViewerAppearance(this.theme);
+    this.palette = options?.palette ?? defaults.palette;
+    this.lighting = options?.lighting ?? defaults.lighting;
+    this.lineStyle = options?.lineStyle ?? defaults.lineStyle;
     this.onBackendError = options?.onBackendError;
   }
 
@@ -267,11 +265,22 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
 
   setCoordinateSystem(cs: ViewerCoordinateSystem): void {
     this.currentCoordSys = cs;
-    this.requestRender();
+    if (this.ready) {
+      this.uploadHelperLines();
+      this.requestRender();
+    }
   }
 
-  setDatumInfo(_datum: ViewerDatumInfo): void {
-    this.requestRender();
+  setDatumInfo(datum: ViewerDatumInfo): void {
+    this.currentDatum = {
+      workLabel: datum.workLabel,
+      machineZeroInWork: { ...datum.machineZeroInWork },
+      visible: datum.visible ?? true,
+    };
+    if (this.ready) {
+      this.uploadHelperLines();
+      this.requestRender();
+    }
   }
 
   setAxesVisible(visible: boolean): void {
@@ -300,11 +309,25 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
-  setTheme(theme: ViewerTheme): void {
-    if (this.theme === theme) return;
+  setTheme(theme: ViewerTheme, palette?: ViewerThemePalette): void {
+    const nextPalette = palette ?? getDefaultViewerAppearance(theme).palette;
+    if (this.theme === theme && this.palette === nextPalette) return;
     this.theme = theme;
+    this.palette = nextPalette;
     if (this.ready) {
       this.uploadHelperLines();
+      this.uploadStockMesh();
+      this.requestRender();
+    }
+  }
+
+  setAppearance(appearance: Partial<ViewerAppearanceConfig>): void {
+    if (appearance.palette) this.palette = appearance.palette;
+    if (appearance.lighting) this.lighting = appearance.lighting;
+    if (appearance.lineStyle) this.lineStyle = appearance.lineStyle;
+    if (this.ready) {
+      this.uploadHelperLines();
+      this.uploadStockMesh();
       this.requestRender();
     }
   }
@@ -316,6 +339,11 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.uploadStockMesh();
       this.requestRender();
     }
+  }
+
+  setStockOpacity(opacity: number): void {
+    this.currentStockOpacity = Math.max(0.1, Math.min(1, opacity));
+    this.requestRender();
   }
 
   setTool(tool: IgmTool | null, mesh?: MeshGeometryData | null): void {
@@ -334,6 +362,27 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   setExecutedProgress(completedSegmentCount: number | null): void {
     this.executedCount = completedSegmentCount;
     // Zero-rebuild live progress: only updates the shader uniform on next frame!
+    this.requestRender();
+  }
+
+  getCameraState(): CameraViewState | null {
+    return {
+      position: getOrbitCameraEye(this.camera),
+      target: { ...this.camera.target },
+    };
+  }
+
+  setCameraState(state: CameraViewState): void {
+    const dx = state.position.x - state.target.x;
+    const dy = state.position.y - state.target.y;
+    const dz = state.position.z - state.target.z;
+    const dist = Math.max(2, Math.hypot(dx, dy, dz));
+    const polar = Math.max(0.01, Math.min(Math.PI - 0.02, Math.acos(Math.max(-1, Math.min(1, dz / dist)))));
+    const azimuth = Math.atan2(dy, dx);
+    this.camera.target = { ...state.target };
+    this.camera.distance = dist;
+    this.camera.polar = polar;
+    this.camera.azimuth = azimuth;
     this.requestRender();
   }
 
@@ -458,8 +507,20 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         ],
       },
     ];
+    this.meshBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPU_SHADER_STAGE.VERTEX | GPU_SHADER_STAGE.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    });
+    const meshPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.meshBindGroupLayout],
+    });
     this.meshPipelineOpaque = device.createRenderPipeline({
-      layout: 'auto',
+      layout: meshPipelineLayout,
       vertex: { module: meshMod, entryPoint: 'vs_main', buffers: meshVertexLayout },
       fragment: { module: meshMod, entryPoint: 'fs_main', targets: [{ format: this.format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
@@ -467,14 +528,14 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       multisample: { count: MSAA_SAMPLES },
     });
     this.meshPipelineAlpha = device.createRenderPipeline({
-      layout: 'auto',
+      layout: meshPipelineLayout,
       vertex: { module: meshMod, entryPoint: 'vs_main', buffers: meshVertexLayout },
       fragment: {
         module: meshMod,
         entryPoint: 'fs_main',
         targets: [{ format: this.format, blend: blendAlpha }],
       },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
       multisample: { count: MSAA_SAMPLES },
     });
@@ -616,8 +677,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
-  private uploadMesh(mesh: MeshGeometryData, pipeline: GpuPipelineLike): MeshGpu | null {
-    if (!this.device || !pipeline || mesh.positions.length < 9) return null;
+  private uploadMesh(mesh: MeshGeometryData): MeshGpu | null {
+    if (!this.device || !this.meshBindGroupLayout || mesh.positions.length < 9) return null;
     const packed = packMeshVertices(mesh);
     const vertexBuffer = this.device.createBuffer({
       size: Math.max(24, packed.vertices.byteLength),
@@ -638,11 +699,11 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
 
     const uniformBuffer = this.device.createBuffer({
-      size: 160,
+      size: 240,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
     const bindGroup = this.device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
+      layout: this.meshBindGroupLayout,
       entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
     });
 
@@ -663,14 +724,35 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.stockMeshGpu.uniformBuffer.destroy?.();
       this.stockMeshGpu = null;
     }
-    if (this.currentStockMesh && this.meshPipelineOpaque) {
+    this.stockWireBuf?.destroy?.();
+    this.stockWireBuf = null;
+    this.stockWireCount = 0;
+
+    if (this.currentStockMesh && this.meshBindGroupLayout) {
       this.stockIsTranslucent = false;
-      this.stockMeshGpu = this.uploadMesh(this.currentStockMesh, this.meshPipelineOpaque);
-    } else if (this.currentStock && this.meshPipelineAlpha) {
+      this.stockMeshGpu = this.uploadMesh(this.currentStockMesh);
+    } else if (this.currentStock && this.meshBindGroupLayout) {
       const preview = buildStockPreviewMesh(this.currentStock);
       if (preview) {
         this.stockIsTranslucent = true;
-        this.stockMeshGpu = this.uploadMesh(preview, this.meshPipelineAlpha);
+        this.stockMeshGpu = this.uploadMesh(preview);
+      }
+    }
+
+    if (this.device && this.currentStock) {
+      const wire = buildStockWireframeLines(
+        this.currentStock,
+        this.stockIsTranslucent,
+        this.palette,
+      );
+      if (wire.vertexCount > 0) {
+        const buf = this.device.createBuffer({
+          size: Math.max(28, wire.vertices.byteLength),
+          usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST,
+        });
+        this.device.queue.writeBuffer(buf, 0, wire.vertices);
+        this.stockWireBuf = buf;
+        this.stockWireCount = wire.vertexCount;
       }
     }
   }
@@ -682,9 +764,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.toolMeshGpu.uniformBuffer.destroy?.();
       this.toolMeshGpu = null;
     }
-    if (!this.meshPipelineOpaque) return;
+    if (!this.meshBindGroupLayout) return;
     const mesh = this.currentToolMesh ?? buildParametricToolMesh(this.currentTool);
-    this.toolMeshGpu = this.uploadMesh(mesh, this.meshPipelineOpaque);
+    this.toolMeshGpu = this.uploadMesh(mesh);
   }
 
   private uploadHelperLines(): void {
@@ -695,7 +777,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     const { vertices, vertexCount } = buildHelperLines(
       this.currentBounds,
       this.axesVisible,
-      this.theme,
+      this.palette,
+      this.currentDatum,
+      this.currentCoordSys,
     );
     if (vertexCount <= 0) return;
     const buf = this.device.createBuffer({
@@ -720,6 +804,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.stockMeshGpu?.indexBuffer?.destroy?.();
     this.stockMeshGpu?.uniformBuffer.destroy?.();
     this.stockMeshGpu = null;
+    this.stockWireBuf?.destroy?.();
+    this.stockWireBuf = null;
+    this.stockWireCount = 0;
     this.toolMeshGpu?.vertexBuffer.destroy?.();
     this.toolMeshGpu?.indexBuffer?.destroy?.();
     this.toolMeshGpu?.uniformBuffer.destroy?.();
@@ -750,8 +837,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     model: Mat4,
     color: [number, number, number, number],
     eye: Vec3,
+    metalness: number,
+    roughness: number,
   ): void {
-    const data = new Float32Array(40);
+    const keyCol = hexToRgba(this.lighting.keyLight.color, this.lighting.keyLight.intensity);
+    const fillCol = hexToRgba(this.lighting.fillLight.color, this.lighting.fillLight.intensity);
+    const data = new Float32Array(60);
     data.set(viewProj, 0);
     data.set(model, 16);
     data.set(color, 32);
@@ -759,6 +850,20 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     data[37] = eye.y;
     data[38] = eye.z;
     data[39] = 1;
+    data[40] = metalness;
+    data[41] = roughness;
+    data[42] = this.lighting.ambient.intensity;
+    data[43] = 0;
+    data[44] = this.lighting.keyLight.position[0];
+    data[45] = this.lighting.keyLight.position[1];
+    data[46] = this.lighting.keyLight.position[2];
+    data[47] = 0;
+    data.set(keyCol, 48);
+    data[52] = this.lighting.fillLight.position[0];
+    data[53] = this.lighting.fillLight.position[1];
+    data[54] = this.lighting.fillLight.position[2];
+    data[55] = 0;
+    data.set(fillCol, 56);
     this.device.queue.writeBuffer(gpu.uniformBuffer, 0, data);
   }
 
@@ -767,7 +872,20 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       return;
     }
 
-    const pal = PALETTES[this.theme];
+    const themePal = this.palette;
+    const bgCol = hexToRgba(themePal.background, 1);
+    const cutCol = hexToRgba(themePal.cut, 1);
+    const rapidCol = hexToRgba(themePal.rapid, this.lineStyle.rapidOpacity);
+    const geomCol = hexToRgba(themePal.geometry, 1);
+    const execCol = hexToRgba(themePal.executed, 1);
+    const highlightCol = hexToRgba(themePal.highlight, 1);
+    const stockSolidCol = hexToRgba(themePal.stockSolid, 1);
+    const stockPreviewCol = hexToRgba(
+      themePal.stockTranslucent,
+      this.lighting.stockPreviewMaterial.opacity,
+    );
+    const toolCol = hexToRgba(themePal.tool, 1);
+
     const aspect = this.texWidth / Math.max(1, this.texHeight);
     const { viewProj, eye } = computeOrbitViewProj(this.camera, aspect);
     const workScale = mat4Scale(
@@ -789,7 +907,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         {
           view: this.msaaColorTex.createView(),
           resolveTarget: resolveView,
-          clearValue: { r: pal.bg[0], g: pal.bg[1], b: pal.bg[2], a: pal.bg[3] },
+          clearValue: { r: bgCol[0], g: bgCol[1], b: bgCol[2], a: bgCol[3] },
           loadOp: 'clear',
           storeOp: 'discard',
         },
@@ -810,9 +928,30 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       pass.draw(this.helperLinesCount);
     }
 
-    // 2. Opaque Cut-Sim Stock Mesh
-    if (this.stockMeshGpu && !this.stockIsTranslucent && this.meshPipelineOpaque) {
-      this.writeMeshUniforms(this.stockMeshGpu, viewProj, workScale, pal.stockSolid, eye);
+    // 2. Opaque Stock Mesh (when effective opacity >= 0.99)
+    const stockBaseColor = this.stockIsTranslucent ? stockPreviewCol : stockSolidCol;
+    const stockMat = this.stockIsTranslucent
+      ? this.lighting.stockPreviewMaterial
+      : this.lighting.stockSolidMaterial;
+    const stockAlpha = this.currentStockOpacity ?? stockBaseColor[3];
+    const stockDrawOpaque = stockAlpha >= 0.99;
+    const stockColor: [number, number, number, number] = [
+      stockBaseColor[0],
+      stockBaseColor[1],
+      stockBaseColor[2],
+      stockAlpha,
+    ];
+
+    if (this.stockMeshGpu && stockDrawOpaque && this.meshPipelineOpaque) {
+      this.writeMeshUniforms(
+        this.stockMeshGpu,
+        viewProj,
+        workScale,
+        stockColor,
+        eye,
+        stockMat.metalness,
+        stockMat.roughness,
+      );
       pass.setPipeline(this.meshPipelineOpaque);
       pass.setBindGroup(0, this.stockMeshGpu.bindGroup);
       pass.setVertexBuffer(0, this.stockMeshGpu.vertexBuffer);
@@ -832,7 +971,15 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         z: this.currentToolPos.z * this.currentCoordSys.zDir,
       };
       const toolModel = mat4FromPositionAndZAxis(toolOrigin, this.currentToolAxis);
-      this.writeMeshUniforms(this.toolMeshGpu, viewProj, toolModel, pal.tool, eye);
+      this.writeMeshUniforms(
+        this.toolMeshGpu,
+        viewProj,
+        toolModel,
+        toolCol,
+        eye,
+        this.lighting.toolMaterial.metalness,
+        this.lighting.toolMaterial.roughness,
+      );
       pass.setPipeline(this.meshPipelineOpaque);
       pass.setBindGroup(0, this.toolMeshGpu.bindGroup);
       pass.setVertexBuffer(0, this.toolMeshGpu.vertexBuffer);
@@ -844,29 +991,41 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       }
     }
 
-    // 4. Thick Anti-Aliased Toolpath Lines (with shader-driven dashes & live executed progress)
+    // 4. Crisp Anti-Aliased Toolpath Lines (matching shared VIEWER_THEME_PALETTES & VIEWER_LINE_STYLE)
     if (this.linePipeline) {
       pass.setPipeline(this.linePipeline);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       let remainingExecuted = this.executedCount ?? 0;
-      const useExecuted = this.executedCount !== null ? 1 : 0;
 
       for (const layer of this.sceneLayersGpu) {
+        const isMoveLayer = layer.kind === 'cut' || layer.kind === 'rapid';
         const color =
           layer.kind === 'rapid'
-            ? pal.rapid
+            ? rapidCol
             : layer.kind === 'geometry'
-              ? pal.geometry
-              : pal.cut;
-        const widthPx = (layer.kind === 'rapid' ? 1.5 : 2.4) * dpr;
-        const dashPx = layer.kind === 'rapid' ? 7 * dpr : 0;
-        const layerExec = Math.max(0, Math.min(layer.segmentCount, remainingExecuted));
-        remainingExecuted = Math.max(0, remainingExecuted - layer.segmentCount);
+              ? geomCol
+              : cutCol;
+        const widthPx =
+          (layer.kind === 'rapid'
+            ? this.lineStyle.rapidWidthPx
+            : layer.kind === 'geometry'
+              ? this.lineStyle.geometryWidthPx
+              : this.lineStyle.cutWidthPx) * dpr;
+        const dashPx = layer.kind === 'rapid' ? this.lineStyle.rapidDashPx * dpr : 0;
+
+        // Only cut layers change color to executed green; rapids stay amber and geometry stays purple
+        const useExecuted = this.executedCount !== null && layer.kind === 'cut' ? 1 : 0;
+        const layerExec = isMoveLayer
+          ? Math.max(0, Math.min(layer.segmentCount, remainingExecuted))
+          : 0;
+        if (isMoveLayer) {
+          remainingExecuted = Math.max(0, remainingExecuted - layer.segmentCount);
+        }
 
         const uData = new Float32Array(32);
         uData.set(workVP, 0);
         uData.set(color, 16);
-        uData.set(pal.executed, 20);
+        uData.set(execCol, 20);
         uData[24] = this.texWidth;
         uData[25] = this.texHeight;
         uData[26] = widthPx;
@@ -883,11 +1042,11 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       if (this.highlightGpu) {
         const uData = new Float32Array(32);
         uData.set(workVP, 0);
-        uData.set(pal.highlight, 16);
-        uData.set(pal.highlight, 20);
+        uData.set(highlightCol, 16);
+        uData.set(highlightCol, 20);
         uData[24] = this.texWidth;
         uData[25] = this.texHeight;
-        uData[26] = 4.2 * dpr;
+        uData[26] = this.lineStyle.highlightWidthPx * dpr;
         uData[27] = 0;
         uData[28] = 0;
         uData[29] = 0;
@@ -898,9 +1057,17 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       }
     }
 
-    // 5. Translucent Preview Stock Box/Cylinder (drawn last for clean alpha blending)
-    if (this.stockMeshGpu && this.stockIsTranslucent && this.meshPipelineAlpha) {
-      this.writeMeshUniforms(this.stockMeshGpu, viewProj, workScale, pal.stockPreview, eye);
+    // 5. Translucent Stock Mesh (preview or semi-transparent Cut Sim, drawn last for clean alpha blending)
+    if (this.stockMeshGpu && !stockDrawOpaque && this.meshPipelineAlpha) {
+      this.writeMeshUniforms(
+        this.stockMeshGpu,
+        viewProj,
+        workScale,
+        stockColor,
+        eye,
+        stockMat.metalness,
+        stockMat.roughness,
+      );
       pass.setPipeline(this.meshPipelineAlpha);
       pass.setBindGroup(0, this.stockMeshGpu.bindGroup);
       pass.setVertexBuffer(0, this.stockMeshGpu.vertexBuffer);
@@ -910,6 +1077,14 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       } else {
         pass.draw(this.stockMeshGpu.vertexCount);
       }
+    }
+
+    // 6. Stock Wireframe Outline (crisp edges on preview box/cylinder & subtle blank outline in Cut Sim)
+    if (this.simpleLinePipeline && this.stockWireBuf && this.stockWireCount > 0 && this.helperBindGroup) {
+      pass.setPipeline(this.simpleLinePipeline);
+      pass.setBindGroup(0, this.helperBindGroup);
+      pass.setVertexBuffer(0, this.stockWireBuf);
+      pass.draw(this.stockWireCount);
     }
 
     pass.end();
@@ -1002,11 +1177,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       const scale = this.camera.distance * 0.0014;
       const rightX = -Math.sin(this.camera.azimuth);
       const rightY = Math.cos(this.camera.azimuth);
-      const fwdX = -Math.cos(this.camera.azimuth) * Math.cos(this.camera.polar);
-      const fwdY = -Math.sin(this.camera.azimuth) * Math.cos(this.camera.polar);
+      // Camera screen-space up vector: right × look
+      const upX = -Math.cos(this.camera.azimuth) * Math.cos(this.camera.polar);
+      const upY = -Math.sin(this.camera.azimuth) * Math.cos(this.camera.polar);
       const upZ = Math.sin(this.camera.polar);
-      this.camera.target.x -= (rightX * dx + fwdX * dy) * scale;
-      this.camera.target.y -= (rightY * dx + fwdY * dy) * scale;
+      this.camera.target.x += (-rightX * dx + upX * dy) * scale;
+      this.camera.target.y += (-rightY * dx + upY * dy) * scale;
       this.camera.target.z += upZ * dy * scale;
     }
     this.requestRender();

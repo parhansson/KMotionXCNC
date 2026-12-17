@@ -17,6 +17,7 @@ import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
 import {
+  VIEWER_THEME_PALETTES,
   createStockSimWorkerClient,
   createToolpathRenderer,
   extractRadialToolProfile,
@@ -29,6 +30,7 @@ import {
   sourceRefEquals,
   tessellateIgm,
   type CameraPreset,
+  type CameraViewState,
   type MachineBounds,
   type MeshGeometryData,
   type RendererBackendId,
@@ -136,6 +138,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<ToolpathRenderer | null>(null);
+  const savedCameraRef = useRef<CameraViewState | null>(null);
   const simClientRef = useRef<StockSimWorkerClient | null>(null);
   const simSeqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -151,6 +154,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [showAxes, setShowAxes] = useState(true);
   const [compViewMode, setCompViewMode] = useState<CompViewMode>('both');
   const [cutSimEnabled, setCutSimEnabled] = useState(false);
+  const [stockOpacity, setStockOpacity] = useState<number>(1);
   const [simEngineId, setSimEngineId] = useState<StockSimEngineId>('auto');
   const [simQuality, setSimQuality] = useState<SimQuality>('high');
   const [isScrubbing, setIsScrubbing] = useState(false);
@@ -442,6 +446,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       });
       renderer = created.renderer;
       renderer.mount(el);
+      if (savedCameraRef.current) {
+        renderer.setCameraState?.(savedCameraRef.current);
+      }
       rendererRef.current = renderer;
       setWebglError(null);
       setRendererNotice(created.fallbackReason ?? null);
@@ -475,6 +482,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       unsubHover();
       simClientRef.current?.dispose();
       simClientRef.current = null;
+      const snap = renderer?.getCameraState?.();
+      if (snap) {
+        savedCameraRef.current = snap;
+      }
       renderer?.unmount();
       rendererRef.current = null;
     };
@@ -483,7 +494,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   // Theme sync
   useEffect(() => {
-    rendererRef.current?.setTheme?.(theme);
+    rendererRef.current?.setTheme?.(theme, VIEWER_THEME_PALETTES[theme]);
   }, [theme, rendererEpoch]);
 
   // Machine bounds sync
@@ -580,6 +591,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   useEffect(() => {
     rendererRef.current?.setTool?.(activeTool, activeToolMesh);
   }, [activeTool, activeToolMesh, rendererEpoch]);
+
+  useEffect(() => {
+    rendererRef.current?.setStockOpacity?.(cutSimEnabled ? stockOpacity : 0.18);
+  }, [stockOpacity, cutSimEnabled, rendererEpoch]);
 
   useEffect(() => {
     rendererRef.current?.setToolPosition(toolPosition);
@@ -924,6 +939,26 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     <option value="high">High ({resolvedSimEngine.qualityResolutions.high})</option>
                     <option value="ultra">Ultra ({resolvedSimEngine.qualityResolutions.ultra})</option>
                   </select>
+
+                  <label
+                    title="Stock opacity (applies to both WebGL and WebGPU renderers)"
+                    className="flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-2 py-1 text-[10px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm"
+                  >
+                    <span>Stock</span>
+                    <input
+                      type="range"
+                      aria-label="Stock opacity"
+                      min={20}
+                      max={100}
+                      step={5}
+                      value={Math.round(stockOpacity * 100)}
+                      onChange={(e) => setStockOpacity(Number(e.target.value) / 100)}
+                      className="h-1 w-14 cursor-pointer accent-emerald-400"
+                    />
+                    <span className="w-7 text-right font-mono-tabular">
+                      {Math.round(stockOpacity * 100)}%
+                    </span>
+                  </label>
                 </>
               )}
 

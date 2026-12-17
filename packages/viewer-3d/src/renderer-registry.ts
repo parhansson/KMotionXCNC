@@ -1,4 +1,5 @@
 import { ThreeToolpathRenderer, type ThreeToolpathRendererOptions } from './three-renderer';
+import { VIEWER_LIGHTING, VIEWER_LINE_STYLE, VIEWER_THEME_PALETTES } from './theme';
 import type {
   RendererBackendId,
   RendererBackendKind,
@@ -47,9 +48,18 @@ export class ToolpathRendererRegistry {
     preferredId: RendererBackendId = 'three-webgl',
     options?: ThreeToolpathRendererOptions,
   ): { renderer: ToolpathRenderer; activeId: RendererBackendId; fallbackReason?: string } {
+    const theme = options?.theme ?? 'dark';
+    const hostOptions: ThreeToolpathRendererOptions = {
+      ...options,
+      theme,
+      palette: options?.palette ?? VIEWER_THEME_PALETTES[theme],
+      lighting: options?.lighting ?? VIEWER_LIGHTING,
+      lineStyle: options?.lineStyle ?? VIEWER_LINE_STYLE,
+    };
+
     const requested = this.providers.get(preferredId);
     if (requested && requested.status !== 'planned' && requested.isSupported()) {
-      return { renderer: requested.create(options), activeId: requested.id };
+      return { renderer: requested.create(hostOptions), activeId: requested.id };
     }
 
     const fallback = this.providers.get('three-webgl');
@@ -64,7 +74,7 @@ export class ToolpathRendererRegistry {
         : `${requested.shortLabel} is not supported in this browser; falling back to ${fallback.shortLabel}.`;
 
     return {
-      renderer: fallback.create(options),
+      renderer: fallback.create(hostOptions),
       activeId: fallback.id,
       fallbackReason: preferredId === fallback.id ? undefined : reason,
     };

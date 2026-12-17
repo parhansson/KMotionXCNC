@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { VIEWER_THEME_PALETTES } from '@kmxcnc/viewer-3d/theme';
 import {
   computeOrbitViewProj,
   distSqPointToSegment2D,
@@ -61,7 +62,7 @@ describe('external-plugins/renderers/native-webgpu', () => {
     const helpers = buildHelperLines(
       { minX: -100, maxX: 100, minY: -100, maxY: 100, minZ: -50, maxZ: 50 },
       true,
-      'dark',
+      VIEWER_THEME_PALETTES.dark,
     );
     expect(helpers.vertexCount).toBeGreaterThan(60);
   });

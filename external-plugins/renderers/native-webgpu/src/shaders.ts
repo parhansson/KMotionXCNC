@@ -83,12 +83,13 @@ fn vs_main(
   }
 
   let baseClip = select(c0, c1, endT > 0.5);
-  let halfW = (u.lineWidthPx * 0.5) + 0.75;
+  let effectiveWidth = max(u.lineWidthPx, 1.0);
+  let halfW = (effectiveWidth * 0.5) + 0.45;
   let offsetNdc = (normal * side * halfW) / (0.5 * u.viewport);
 
   var out : VSOut;
   out.pos = vec4<f32>(baseClip.xy + offsetNdc * baseClip.w, baseClip.z, baseClip.w);
-  out.edgeCoord = side * (halfW / max(u.lineWidthPx * 0.5, 0.5));
+  out.edgeCoord = side * (halfW / max(effectiveWidth * 0.5, 0.5));
   out.alongPx = endT * segLenPx;
   out.segIndex = f32(iid);
   return out;
@@ -96,9 +97,9 @@ fn vs_main(
 
 @fragment
 fn fs_main(in : VSOut) -> @location(0) vec4<f32> {
-  // Smooth anti-aliased line edge
+  // Smooth anti-aliased hairline edge
   let dist = abs(in.edgeCoord);
-  let aa = 1.0 - smoothstep(0.72, 1.15, dist);
+  let aa = 1.0 - smoothstep(0.55, 1.05, dist);
   if (aa <= 0.01) {
     discard;
   }
@@ -123,6 +124,11 @@ struct MeshUniforms {
   model : mat4x4<f32>,
   color : vec4<f32>,
   cameraPos : vec4<f32>,
+  materialParams : vec4<f32>, // x = metalness, y = roughness, z = ambientIntensity
+  keyLightDir : vec4<f32>,    // xyz = position/direction
+  keyLightColor : vec4<f32>,  // rgb = sRGB color, w = intensity
+  fillLightDir : vec4<f32>,   // xyz = position/direction
+  fillLightColor : vec4<f32>, // rgb = sRGB color, w = intensity
 };
 
 @group(0) @binding(0) var<uniform> u : MeshUniforms;
@@ -137,6 +143,54 @@ struct VSOut {
   @location(0) worldPos : vec3<f32>,
   @location(1) worldNormal : vec3<f32>,
 };
+
+const PI : f32 = 3.14159265359;
+
+fn srgbToLinear(c : vec3<f32>) -> vec3<f32> {
+  return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+}
+
+fn linearToSrgb(c : vec3<f32>) -> vec3<f32> {
+  return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+}
+
+fn evalDirLightPbr(
+  n : vec3<f32>,
+  v : vec3<f32>,
+  l : vec3<f32>,
+  lightColor : vec3<f32>,
+  diffuseColor : vec3<f32>,
+  f0 : vec3<f32>,
+  roughness : f32
+) -> vec3<f32> {
+  let ndotl = max(dot(n, l), 0.0);
+  if (ndotl <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  let ndotv = max(dot(n, v), 0.001);
+  let h = normalize(l + v);
+  let ndoth = max(dot(n, h), 0.0);
+  let vdoth = max(dot(v, h), 0.0);
+
+  // GGX Normal Distribution (D)
+  let a = roughness * roughness;
+  let a2 = a * a;
+  let denomD = (ndoth * ndoth) * (a2 - 1.0) + 1.0;
+  let d = a2 / max(PI * denomD * denomD, 1e-5);
+
+  // Smith-Schlick Geometry (G)
+  let k = ((roughness + 1.0) * (roughness + 1.0)) * 0.125;
+  let gV = ndotv / (ndotv * (1.0 - k) + k);
+  let gL = ndotl / (ndotl * (1.0 - k) + k);
+  let g = gV * gL;
+
+  // Schlick Fresnel (F)
+  let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdoth, 5.0);
+
+  let spec = (d * g * f) / max(4.0 * ndotv * ndotl, 1e-4);
+  let diff = (vec3<f32>(1.0) - f) * diffuseColor / PI;
+  return (diff + spec) * lightColor * ndotl;
+}
 
 @vertex
 fn vs_main(in : VSIn) -> VSOut {
@@ -157,25 +211,28 @@ fn fs_main(in : VSOut, @builtin(front_facing) frontFacing : bool) -> @location(0
   }
   let v = normalize(u.cameraPos.xyz - in.worldPos);
 
-  // 3-point CNC workshop lighting (Z-up)
-  let keyDir = normalize(vec3<f32>(0.45, -0.55, 0.85));
-  let fillDir = normalize(vec3<f32>(-0.5, 0.65, 0.45));
-  let rimDir = normalize(vec3<f32>(0.0, 0.8, -0.35));
+  let albedo = srgbToLinear(u.color.rgb);
+  let metalness = clamp(u.materialParams.x, 0.0, 1.0);
+  let roughness = clamp(u.materialParams.y, 0.08, 1.0);
+  let ambientIntensity = u.materialParams.z;
 
-  let diffKey = max(dot(n, keyDir), 0.0) * 0.68;
-  let diffFill = max(dot(n, fillDir), 0.0) * 0.28;
-  let diffRim = max(dot(n, rimDir), 0.0) * 0.14;
+  let diffuseColor = albedo * (1.0 - metalness);
+  let f0 = mix(vec3<f32>(0.04), albedo, metalness);
 
-  // Crisp metallic specular highlight
-  let halfVec = normalize(keyDir + v);
-  let spec = pow(max(dot(n, halfVec), 0.0), 36.0) * 0.22;
+  // Host-injected physical CNC workshop lights (Three.js r155+ units)
+  let keyDir = normalize(u.keyLightDir.xyz);
+  let fillDir = normalize(u.fillLightDir.xyz);
+  let keyCol = srgbToLinear(u.keyLightColor.rgb) * u.keyLightColor.w;
+  let fillCol = srgbToLinear(u.fillLightColor.rgb) * u.fillLightColor.w;
 
-  // Subtle fresnel edge lift so machined pockets/chamfers pop clearly
-  let fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.12;
+  let directKey = evalDirLightPbr(n, v, keyDir, keyCol, diffuseColor, f0, roughness);
+  let directFill = evalDirLightPbr(n, v, fillDir, fillCol, diffuseColor, f0, roughness);
 
-  let ambient = 0.28;
-  let lit = u.color.rgb * (ambient + diffKey + diffFill + diffRim) + vec3<f32>(spec + fresnel);
-  return vec4<f32>(lit, u.color.a);
+  // Exact Three.js AmbientLight indirect diffuse: irradiance * diffuseColor / PI
+  let ambient = diffuseColor * (ambientIntensity / PI);
+
+  let litLinear = ambient + directKey + directFill;
+  return vec4<f32>(linearToSrgb(litLinear), u.color.a);
 }
 `;
 

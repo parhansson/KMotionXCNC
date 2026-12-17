@@ -6,6 +6,7 @@ import type {
   MoveKind,
   SourceRef,
 } from '@kmxcnc/igm';
+import type { ViewerAppearanceConfig, ViewerThemePalette } from './theme';
 
 export type { IgmStock, IgmTool, IgmToolType, MoveKind, SourceRef };
 export { sourceRefEquals } from '@kmxcnc/igm';
@@ -71,6 +72,11 @@ export interface RenderSceneData {
 
 export type CameraPreset = 'top' | 'front' | 'iso' | 'fit';
 
+export interface CameraViewState {
+  position: Vec3;
+  target: Vec3;
+}
+
 export type ViewerTheme = 'dark' | 'light';
 
 export interface RotaryAxisAOptions {
@@ -97,8 +103,12 @@ export interface ToolpathRenderer {
   setToolPosition(pos: Vec3): void;
   setHighlight(source: SourceRef | null): void;
   setCameraPreset(preset: CameraPreset): void;
-  setTheme?(theme: ViewerTheme): void;
+  getCameraState?(): CameraViewState | null;
+  setCameraState?(state: CameraViewState): void;
+  setTheme?(theme: ViewerTheme, palette?: ViewerThemePalette): void;
+  setAppearance?(appearance: Partial<ViewerAppearanceConfig>): void;
   setStock?(stock: IgmStock | null, mesh?: MeshGeometryData | null): void;
+  setStockOpacity?(opacity: number): void;
   setTool?(tool: IgmTool | null, mesh?: MeshGeometryData | null): void;
   setToolAxis?(axis: Vec3 | null): void;
   setKinematicsLinks?(segments: Array<[Vec3, Vec3]> | null): void;

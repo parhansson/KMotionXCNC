@@ -1,4 +1,14 @@
-import type { IgmStock, IgmTool, MachineBounds, MeshGeometryData, Vec3 } from '@kmxcnc/viewer-3d';
+import type {
+  IgmStock,
+  IgmTool,
+  MachineBounds,
+  MeshGeometryData,
+  Vec3,
+  ViewerCoordinateSystem,
+  ViewerDatumInfo,
+  ViewerThemePalette,
+} from '@kmxcnc/viewer-3d';
+import { computeViewerGridSpec, hexToRgba } from '@kmxcnc/viewer-3d/theme';
 
 /** Builds an interleaved [x, y, z, nx, ny, nz] vertex array from MeshGeometryData. */
 export function packMeshVertices(mesh: MeshGeometryData): {
@@ -232,7 +242,9 @@ export function buildParametricToolMesh(tool: IgmTool | null): MeshGeometryData 
 export function buildHelperLines(
   bounds: MachineBounds | null,
   showAxes: boolean,
-  theme: 'dark' | 'light',
+  palette: ViewerThemePalette,
+  datum?: Pick<ViewerDatumInfo, 'machineZeroInWork'> | null,
+  coordSys?: Pick<ViewerCoordinateSystem, 'primaryPlane'> | null,
 ): { vertices: Float32Array; vertexCount: number } {
   const out: number[] = [];
   const pushLine = (
@@ -250,20 +262,45 @@ export function buildHelperLines(
     out.push(x0, y0, z0, r, g, b, a, x1, y1, z1, r, g, b, a);
   };
 
-  const gridPrimary = theme === 'dark' ? [0.22, 0.28, 0.38, 0.7] : [0.58, 0.64, 0.72, 0.65];
-  const gridMinor = theme === 'dark' ? [0.14, 0.19, 0.27, 0.5] : [0.8, 0.85, 0.9, 0.55];
-  const boundsCol = theme === 'dark' ? [0.35, 0.45, 0.58, 0.7] : [0.4, 0.46, 0.55, 0.65];
+  const gridPrimary = hexToRgba(palette.gridPrimary, 0.8);
+  const gridMinor = hexToRgba(palette.gridSecondary, 0.65);
+  const boundsCol = hexToRgba(palette.bounds, 0.6);
 
-  const half = 200;
-  const step = 20;
-  for (let i = -half; i <= half; i += step) {
-    const c = i % 100 === 0 ? gridPrimary : gridMinor;
-    pushLine(i, -half, 0, i, half, 0, c[0]!, c[1]!, c[2]!, c[3]!);
-    pushLine(-half, i, 0, half, i, 0, c[0]!, c[1]!, c[2]!, c[3]!);
+  const spec = computeViewerGridSpec(bounds, datum, coordSys);
+  const c1 = spec.centerX;
+  const c2 = spec.plane === 'XZ' ? spec.centerZ : spec.centerY;
+  const min1 = c1 - spec.halfExtent;
+  const max1 = c1 + spec.halfExtent;
+  const min2 = c2 - spec.halfExtent;
+  const max2 = c2 + spec.halfExtent;
+
+  const pushGridSeg = (a1: number, a2: number, b1: number, b2: number, c: [number, number, number, number]) => {
+    if (spec.plane === 'XZ') {
+      pushLine(a1, 0, a2, b1, 0, b2, c[0], c[1], c[2], c[3]);
+    } else {
+      pushLine(a1, a2, 0, b1, b2, 0, c[0], c[1], c[2], c[3]);
+    }
+  };
+
+  for (let v = min1; v <= max1 + 1e-6; v += spec.step) {
+    const rounded = Math.round(v);
+    const c = Math.abs(rounded % spec.majorStep) < 1e-6 ? gridPrimary : gridMinor;
+    pushGridSeg(rounded, min2, rounded, max2, c);
+  }
+  for (let v = min2; v <= max2 + 1e-6; v += spec.step) {
+    const rounded = Math.round(v);
+    const c = Math.abs(rounded % spec.majorStep) < 1e-6 ? gridPrimary : gridMinor;
+    pushGridSeg(min1, rounded, max1, rounded, c);
   }
 
   if (bounds) {
-    const { minX, maxX, minY, maxY, minZ, maxZ } = bounds;
+    const m0 = datum?.machineZeroInWork ?? { x: 0, y: 0, z: 0 };
+    const minX = bounds.minX + m0.x;
+    const maxX = bounds.maxX + m0.x;
+    const minY = bounds.minY + m0.y;
+    const maxY = bounds.maxY + m0.y;
+    const minZ = bounds.minZ + m0.z;
+    const maxZ = bounds.maxZ + m0.z;
     const c = boundsCol;
     const edges: Array<[number, number, number, number, number, number]> = [
       [minX, minY, minZ, maxX, minY, minZ],
@@ -289,6 +326,66 @@ export function buildHelperLines(
     pushLine(0, 0, 0, L, 0, 0, 0.94, 0.27, 0.27, 1); // +X Red
     pushLine(0, 0, 0, 0, L, 0, 0.13, 0.77, 0.37, 1); // +Y Green
     pushLine(0, 0, 0, 0, 0, L, 0.23, 0.51, 0.96, 1); // +Z Blue
+  }
+
+  return { vertices: new Float32Array(out), vertexCount: out.length / 7 };
+}
+
+/** Builds wireframe edge lines [x, y, z, r, g, b, a] for box or cylinder stock (matching WebGL EdgesGeometry). */
+export function buildStockWireframeLines(
+  stock: IgmStock | null,
+  isPreview: boolean,
+  palette: ViewerThemePalette,
+): { vertices: Float32Array; vertexCount: number } {
+  if (!stock || stock.type === 'mesh') {
+    return { vertices: new Float32Array(0), vertexCount: 0 };
+  }
+  const col = isPreview
+    ? hexToRgba(palette.stockTranslucent, 0.85)
+    : hexToRgba(palette.stockWire, 0.45);
+  const out: number[] = [];
+  const pushLine = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+    out.push(x0, y0, z0, col[0], col[1], col[2], col[3], x1, y1, z1, col[0], col[1], col[2], col[3]);
+  };
+
+  if (stock.type === 'box') {
+    const x0 = Math.min(stock.min.x, stock.max.x);
+    const x1 = Math.max(stock.min.x, stock.max.x);
+    const y0 = Math.min(stock.min.y, stock.max.y);
+    const y1 = Math.max(stock.min.y, stock.max.y);
+    const z0 = Math.min(stock.min.z, stock.max.z);
+    const z1 = Math.max(stock.min.z, stock.max.z);
+    pushLine(x0, y0, z0, x1, y0, z0);
+    pushLine(x1, y0, z0, x1, y1, z0);
+    pushLine(x1, y1, z0, x0, y1, z0);
+    pushLine(x0, y1, z0, x0, y0, z0);
+    pushLine(x0, y0, z1, x1, y0, z1);
+    pushLine(x1, y0, z1, x1, y1, z1);
+    pushLine(x1, y1, z1, x0, y1, z1);
+    pushLine(x0, y1, z1, x0, y0, z1);
+    pushLine(x0, y0, z0, x0, y0, z1);
+    pushLine(x1, y0, z0, x1, y0, z1);
+    pushLine(x1, y1, z0, x1, y1, z1);
+    pushLine(x0, y1, z0, x0, y1, z1);
+  } else if (stock.type === 'cylinder' && isPreview) {
+    const r = Math.max(stock.radius, 0.5);
+    const halfH = Math.max(stock.height, 0.5) * 0.5;
+    const segs = 36;
+    const toWorld = (u: number, v: number, w: number): [number, number, number] => {
+      if (stock.axis === 'X') return [stock.center.x + w, stock.center.y + u, stock.center.z + v];
+      if (stock.axis === 'Y') return [stock.center.x + u, stock.center.y + w, stock.center.z + v];
+      return [stock.center.x + u, stock.center.y + v, stock.center.z + w];
+    };
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const b0 = toWorld(Math.cos(a0) * r, Math.sin(a0) * r, -halfH);
+      const b1 = toWorld(Math.cos(a1) * r, Math.sin(a1) * r, -halfH);
+      const t0 = toWorld(Math.cos(a0) * r, Math.sin(a0) * r, halfH);
+      const t1 = toWorld(Math.cos(a1) * r, Math.sin(a1) * r, halfH);
+      pushLine(b0[0], b0[1], b0[2], b1[0], b1[1], b1[2]);
+      pushLine(t0[0], t0[1], t0[2], t1[0], t1[1], t1[2]);
+    }
   }
 
   return { vertices: new Float32Array(out), vertexCount: out.length / 7 };

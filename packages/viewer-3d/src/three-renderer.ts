@@ -12,7 +12,6 @@ import {
   EdgesGeometry,
   Float32BufferAttribute,
   FrontSide,
-  GridHelper,
   Group,
   LineBasicMaterial,
   LineDashedMaterial,
@@ -38,6 +37,7 @@ import type { IgmStock, IgmTool, MoveKind, SourceRef } from '@kmxcnc/igm';
 import {
   sourceRefEquals,
   type CameraPreset,
+  type CameraViewState,
   type MachineBounds,
   type MeshGeometryData,
   type RenderLayerBuffer,
@@ -49,60 +49,19 @@ import {
   type ViewerTheme,
 } from './types';
 
-interface ThemePalette {
-  background: number;
-  gridPrimary: number;
-  gridSecondary: number;
-  bounds: number;
-  rapid: number;
-  cut: number;
-  geometry: number;
-  highlight: number;
-  executed: number;
-  tool: number;
-  toolShank: number;
-  toolCrosshair: number;
-  stockSolid: number;
-  stockTranslucent: number;
-  stockWire: number;
-}
+import {
+  VIEWER_LIGHTING,
+  VIEWER_LINE_STYLE,
+  VIEWER_THEME_PALETTES,
+  computeViewerGridSpec,
+  type ViewerAppearanceConfig,
+  type ViewerLightingConfig,
+  type ViewerLineStyle,
+  type ViewerThemePalette,
+} from './theme';
 
-const THEME_PALETTES: Record<ViewerTheme, ThemePalette> = {
-  dark: {
-    background: 0x0f172a,
-    gridPrimary: 0x334155,
-    gridSecondary: 0x1e293b,
-    bounds: 0x475569,
-    rapid: 0xf59e0b,
-    cut: 0x22d3ee,
-    geometry: 0xa78bfa,
-    highlight: 0xf43f5e,
-    executed: 0x10b981,
-    tool: 0x10b981,
-    toolShank: 0xcbd5e1,
-    toolCrosshair: 0x34d399,
-    stockSolid: 0x94a3b8,
-    stockTranslucent: 0x38bdf8,
-    stockWire: 0x64748b,
-  },
-  light: {
-    background: 0xf8fafc,
-    gridPrimary: 0x94a3b8,
-    gridSecondary: 0xe2e8f0,
-    bounds: 0x64748b,
-    rapid: 0xd97706,
-    cut: 0x0284c7,
-    geometry: 0x7c3aed,
-    highlight: 0xe11d48,
-    executed: 0x059669,
-    tool: 0x059669,
-    toolShank: 0x64748b,
-    toolCrosshair: 0x10b981,
-    stockSolid: 0x64748b,
-    stockTranslucent: 0x0284c7,
-    stockWire: 0x475569,
-  },
-};
+const THEME_PALETTES = VIEWER_THEME_PALETTES;
+type ThemePalette = ViewerThemePalette;
 
 const CLICK_DRAG_THRESHOLD_PX = 5;
 
@@ -118,6 +77,12 @@ export interface ThreeRendererBackend {
 
 export interface ThreeToolpathRendererOptions {
   theme?: ViewerTheme;
+  /** Optional host-injected color palette (defaults to `VIEWER_THEME_PALETTES[theme]`). */
+  palette?: ViewerThemePalette;
+  /** Optional host-injected workshop lighting & PBR material config. */
+  lighting?: ViewerLightingConfig;
+  /** Optional host-injected toolpath line style. */
+  lineStyle?: ViewerLineStyle;
   antialias?: boolean;
   /** Optional custom Three.js backend factory (e.g. `WebGPURenderer` from an external renderer plugin). */
   createBackend?: (opts: { antialias: boolean }) => ThreeRendererBackend;
@@ -308,7 +273,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private highlightLine: LineSegments | null = null;
   private executedProgressLine: LineSegments | null = null;
   private boundsLine: LineSegments | null = null;
-  private gridHelper: GridHelper | null = null;
+  private gridGroup: Group | null = null;
   private axesGroup: Group | null = null;
   private datumGroup: Group | null = null;
   private toolMarker: Group | null = null;
@@ -316,6 +281,9 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private kinematicsLinksLine: LineSegments | null = null;
 
   private theme: ViewerTheme;
+  private paletteOverride: ViewerThemePalette | null;
+  private lightingConfig: ViewerLightingConfig;
+  private lineStyleConfig: ViewerLineStyle;
   private antialias: boolean;
   private currentScene: RenderSceneData | null = null;
   private currentBounds: MachineBounds | null = null;
@@ -337,6 +305,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private currentHighlight: SourceRef | null = null;
   private currentStock: IgmStock | null = null;
   private currentStockMesh: MeshGeometryData | null = null;
+  private currentStockOpacity: number | null = null;
   private currentTool: IgmTool | null = null;
   private currentToolMesh: MeshGeometryData | null = null;
   private currentExecutedProgress: number | null = null;
@@ -354,9 +323,16 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
   constructor(options?: ThreeToolpathRendererOptions) {
     this.theme = options?.theme ?? 'dark';
+    this.paletteOverride = options?.palette ?? null;
+    this.lightingConfig = options?.lighting ?? VIEWER_LIGHTING;
+    this.lineStyleConfig = options?.lineStyle ?? VIEWER_LINE_STYLE;
     this.antialias = options?.antialias ?? true;
     this.createBackend = options?.createBackend;
     this.onBackendError = options?.onBackendError;
+  }
+
+  private getActivePalette(): ThemePalette {
+    return this.paletteOverride ?? THEME_PALETTES[this.theme];
   }
 
   mount(container: HTMLElement): void {
@@ -366,7 +342,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.container = container;
     this.mounted = true;
 
-    const palette = THEME_PALETTES[this.theme];
+    const palette = this.getActivePalette();
     const width = Math.max(container.clientWidth || 640, 1);
     const height = Math.max(container.clientHeight || 480, 1);
 
@@ -419,12 +395,21 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     controls.addEventListener('change', this.handleControlsChange);
     this.controls = controls;
 
-    // Ambient + key + fill directional lighting for crisp machined stock & 3D tools
-    const ambient = new AmbientLight(0xffffff, 0.65);
-    const keyLight = new DirectionalLight(0xffffff, 0.95);
-    keyLight.position.set(180, -180, 320);
-    const fillLight = new DirectionalLight(0xdbeafe, 0.45);
-    fillLight.position.set(-160, 200, 120);
+    // Shared ambient + key + fill directional lighting for crisp machined stock & 3D tools
+    const ambient = new AmbientLight(
+      this.lightingConfig.ambient.color,
+      this.lightingConfig.ambient.intensity,
+    );
+    const keyLight = new DirectionalLight(
+      this.lightingConfig.keyLight.color,
+      this.lightingConfig.keyLight.intensity,
+    );
+    keyLight.position.set(...this.lightingConfig.keyLight.position);
+    const fillLight = new DirectionalLight(
+      this.lightingConfig.fillLight.color,
+      this.lightingConfig.fillLight.intensity,
+    );
+    fillLight.position.set(...this.lightingConfig.fillLight.position);
     scene.add(ambient, keyLight, fillLight);
 
     // Root group scaled by coordinate system axis directions (xDir, yDir, zDir)
@@ -643,6 +628,14 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     }
   }
 
+  setStockOpacity(opacity: number): void {
+    this.currentStockOpacity = Math.max(0.1, Math.min(1, opacity));
+    if (this.mounted) {
+      this.rebuildStock();
+      this.requestRender();
+    }
+  }
+
   setTool(tool: IgmTool | null, mesh?: MeshGeometryData | null): void {
     this.currentTool = tool;
     this.currentToolMesh = mesh ?? null;
@@ -682,12 +675,24 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     }
   }
 
-  setTheme(theme: ViewerTheme): void {
-    if (this.theme === theme) return;
+  setTheme(theme: ViewerTheme, palette?: ViewerThemePalette): void {
+    const nextPalette = palette ?? null;
+    if (this.theme === theme && this.paletteOverride === nextPalette) return;
     this.theme = theme;
-    if (!this.mounted || !this.scene) return;
+    this.paletteOverride = nextPalette;
+    this.applyThemeToScene();
+  }
 
-    const palette = THEME_PALETTES[theme];
+  setAppearance(appearance: Partial<ViewerAppearanceConfig>): void {
+    if (appearance.palette) this.paletteOverride = appearance.palette;
+    if (appearance.lighting) this.lightingConfig = appearance.lighting;
+    if (appearance.lineStyle) this.lineStyleConfig = appearance.lineStyle;
+    this.applyThemeToScene();
+  }
+
+  private applyThemeToScene(): void {
+    if (!this.mounted || !this.scene) return;
+    const palette = this.getActivePalette();
     this.scene.background = new Color(palette.background);
     this.rebuildGridAndBounds();
     this.rebuildAxesAndDatums();
@@ -698,6 +703,30 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       this.rebuildExecutedProgress();
       this.rebuildHighlight();
     }
+    this.requestRender();
+  }
+
+  getCameraState(): CameraViewState | null {
+    if (!this.camera || !this.controls) return null;
+    return {
+      position: {
+        x: this.camera.position.x,
+        y: this.camera.position.y,
+        z: this.camera.position.z,
+      },
+      target: {
+        x: this.controls.target.x,
+        y: this.controls.target.y,
+        z: this.controls.target.z,
+      },
+    };
+  }
+
+  setCameraState(state: CameraViewState): void {
+    if (!this.camera || !this.controls) return;
+    this.camera.position.set(state.position.x, state.position.y, state.position.z);
+    this.controls.target.set(state.target.x, state.target.y, state.target.z);
+    this.controls.update();
     this.requestRender();
   }
 
@@ -902,25 +931,16 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.disposeGrid();
     this.disposeBounds();
 
-    const palette = THEME_PALETTES[this.theme];
+    const palette = this.getActivePalette();
     const bounds = this.currentBounds;
     const m0 = this.currentDatumInfo.machineZeroInWork;
-    const isLatheXZ = this.currentCoordinateSystem.primaryPlane === 'XZ';
-
-    let gridSize = 400;
-    let centerX = 0;
-    let centerY = 0;
-    let centerZ = 0;
-
     if (bounds) {
       const sizeX = Math.max(bounds.maxX - bounds.minX, 1);
       const sizeY = Math.max(bounds.maxY - bounds.minY, 1);
       const sizeZ = Math.max(bounds.maxZ - bounds.minZ, 1);
-      centerX = (bounds.minX + bounds.maxX) / 2 + m0.x;
-      centerY = (bounds.minY + bounds.maxY) / 2 + m0.y;
-      centerZ = (bounds.minZ + bounds.maxZ) / 2 + m0.z;
-
-      gridSize = Math.ceil(Math.max(sizeX, isLatheXZ ? sizeZ : sizeY) / 50) * 50 + 100;
+      const bCenterX = (bounds.minX + bounds.maxX) / 2 + m0.x;
+      const bCenterY = (bounds.minY + bounds.maxY) / 2 + m0.y;
+      const bCenterZ = (bounds.minZ + bounds.maxZ) / 2 + m0.z;
 
       const boxGeom = new BoxGeometry(sizeX, sizeY, sizeZ);
       const edgesGeom = new EdgesGeometry(boxGeom);
@@ -932,23 +952,64 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         opacity: 0.6,
       });
       const boundsLine = new LineSegments(edgesGeom, boundsMat);
-      boundsLine.position.set(centerX, centerY, centerZ);
+      boundsLine.position.set(bCenterX, bCenterY, bCenterZ);
       this.workRoot.add(boundsLine);
       this.boundsLine = boundsLine;
     }
 
-    const divisions = Math.max(10, Math.min(80, Math.round(gridSize / 10)));
-    const grid = new GridHelper(gridSize, divisions, palette.gridPrimary, palette.gridSecondary);
-    if (isLatheXZ) {
-      // GridHelper natively lies in XZ plane
-      grid.position.set(centerX, 0, centerZ);
-    } else {
-      // Rotate XZ grid onto XY plane (Z-up)
-      grid.rotation.x = Math.PI / 2;
-      grid.position.set(centerX, centerY, 0);
+    const spec = computeViewerGridSpec(bounds, this.currentDatumInfo, this.currentCoordinateSystem);
+    const majorCoords: number[] = [];
+    const minorCoords: number[] = [];
+    const c1 = spec.centerX;
+    const c2 = spec.plane === 'XZ' ? spec.centerZ : spec.centerY;
+    const min1 = c1 - spec.halfExtent;
+    const max1 = c1 + spec.halfExtent;
+    const min2 = c2 - spec.halfExtent;
+    const max2 = c2 + spec.halfExtent;
+
+    const pushSeg = (target: number[], a1: number, a2: number, b1: number, b2: number) => {
+      if (spec.plane === 'XZ') {
+        target.push(a1, 0, a2, b1, 0, b2);
+      } else {
+        target.push(a1, a2, 0, b1, b2, 0);
+      }
+    };
+
+    for (let v = min1; v <= max1 + 1e-6; v += spec.step) {
+      const rounded = Math.round(v);
+      const target = Math.abs(rounded % spec.majorStep) < 1e-6 ? majorCoords : minorCoords;
+      pushSeg(target, rounded, min2, rounded, max2);
     }
-    this.workRoot.add(grid);
-    this.gridHelper = grid;
+    for (let v = min2; v <= max2 + 1e-6; v += spec.step) {
+      const rounded = Math.round(v);
+      const target = Math.abs(rounded % spec.majorStep) < 1e-6 ? majorCoords : minorCoords;
+      pushSeg(target, min1, rounded, max1, rounded);
+    }
+
+    const gridGroup = new Group();
+    gridGroup.name = 'grid';
+    if (minorCoords.length > 0) {
+      const minorGeom = new BufferGeometry();
+      minorGeom.setAttribute('position', new Float32BufferAttribute(minorCoords, 3));
+      const minorMat = new LineBasicMaterial({
+        color: palette.gridSecondary,
+        transparent: true,
+        opacity: 0.65,
+      });
+      gridGroup.add(new LineSegments(minorGeom, minorMat));
+    }
+    if (majorCoords.length > 0) {
+      const majorGeom = new BufferGeometry();
+      majorGeom.setAttribute('position', new Float32BufferAttribute(majorCoords, 3));
+      const majorMat = new LineBasicMaterial({
+        color: palette.gridPrimary,
+        transparent: true,
+        opacity: 0.8,
+      });
+      gridGroup.add(new LineSegments(majorGeom, majorMat));
+    }
+    this.workRoot.add(gridGroup);
+    this.gridGroup = gridGroup;
   }
 
   private rebuildAxesAndDatums(): void {
@@ -1194,7 +1255,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     const meshData = this.currentStockMesh;
     if (!stock && !meshData) return;
 
-    const palette = THEME_PALETTES[this.theme];
+    const palette = this.getActivePalette();
     const meshSide = this.isLeftHanded() ? DoubleSide : FrontSide;
     const group = new Group();
     group.name = 'stock';
@@ -1211,10 +1272,15 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         geom.setIndex(new Uint32BufferAttribute(meshData.indices, 1));
       }
 
+      const solidOpacity = this.currentStockOpacity ?? 1;
+      const isTransparent = solidOpacity < 0.99;
       const mat = new MeshStandardMaterial({
         color: palette.stockSolid,
-        metalness: 0.45,
-        roughness: 0.42,
+        metalness: this.lightingConfig.stockSolidMaterial.metalness,
+        roughness: this.lightingConfig.stockSolidMaterial.roughness,
+        transparent: isTransparent,
+        opacity: solidOpacity,
+        depthWrite: !isTransparent,
         side: meshSide,
         polygonOffset: true,
         polygonOffsetFactor: 1,
@@ -1255,15 +1321,16 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       const cy = (stock.min.y + stock.max.y) / 2;
       const cz = (stock.min.z + stock.max.z) / 2;
 
+      const previewOpacity = this.currentStockOpacity ?? 0.18;
       const boxGeom = new BoxGeometry(sizeX, sizeY, sizeZ);
       const boxMat = new MeshStandardMaterial({
         color: palette.stockTranslucent,
-        transparent: true,
-        opacity: 0.18,
+        transparent: previewOpacity < 0.99,
+        opacity: previewOpacity,
         roughness: 0.5,
         metalness: 0.2,
         side: meshSide,
-        depthWrite: false,
+        depthWrite: previewOpacity >= 0.99,
       });
       const solidBox = new Mesh(boxGeom, boxMat);
       solidBox.position.set(cx, cy, cz);
@@ -1288,14 +1355,15 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         cylGeom.rotateZ(Math.PI / 2);
       }
 
+      const cylPreviewOpacity = this.currentStockOpacity ?? 0.18;
       const cylMat = new MeshStandardMaterial({
         color: palette.stockTranslucent,
-        transparent: true,
-        opacity: 0.18,
+        transparent: cylPreviewOpacity < 0.99,
+        opacity: cylPreviewOpacity,
         roughness: 0.5,
         metalness: 0.2,
         side: meshSide,
-        depthWrite: false,
+        depthWrite: cylPreviewOpacity >= 0.99,
       });
       const solidCyl = new Mesh(cylGeom, cylMat);
       solidCyl.position.set(stock.center.x, stock.center.y, stock.center.z);
@@ -1322,7 +1390,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (!this.workRoot) return;
     this.disposeToolMarker();
 
-    const palette = THEME_PALETTES[this.theme];
+    const palette = this.getActivePalette();
     const meshSide = this.isLeftHanded() ? DoubleSide : FrontSide;
     const group = new Group();
     group.name = 'tool-marker';
@@ -1548,7 +1616,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (!this.toolpathGroup) return;
     this.disposeToolpaths();
 
-    const palette = THEME_PALETTES[this.theme];
+    const palette = this.getActivePalette();
 
     for (const layer of data.layers) {
       if (layer.segmentCount === 0 || layer.positions.length === 0) continue;
@@ -1586,9 +1654,11 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
       const take = Math.min(layer.segmentCount, remaining);
       if (take > 0) {
-        const floatCount = take * 6;
-        chunks.push(layer.positions.subarray(0, floatCount));
-        totalFloats += floatCount;
+        if (layer.kind === 'cut') {
+          const floatCount = take * 6;
+          chunks.push(layer.positions.subarray(0, floatCount));
+          totalFloats += floatCount;
+        }
         remaining -= take;
       }
     }
@@ -1602,12 +1672,13 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       offset += chunk.length;
     }
 
-    const palette = THEME_PALETTES[this.theme];
+    const palette = this.getActivePalette();
     const geom = new BufferGeometry();
     geom.setAttribute('position', new Float32BufferAttribute(merged, 3));
     const mat = new LineBasicMaterial({
       color: palette.executed,
-      depthTest: false,
+      depthTest: true,
+      depthWrite: false,
     });
     const line = new LineSegments(geom, mat);
     line.renderOrder = 8;
@@ -1626,7 +1697,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
           dashSize: 3,
           gapSize: 2,
           transparent: true,
-          opacity: 0.75,
+          opacity: this.lineStyleConfig.rapidOpacity,
         });
       case 'cut':
         return new LineBasicMaterial({
@@ -1668,7 +1739,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
     if (coords.length === 0) return;
 
-    const palette = THEME_PALETTES[this.theme];
+    const palette = this.getActivePalette();
     const geom = new BufferGeometry();
     geom.setAttribute('position', new Float32BufferAttribute(new Float32Array(coords), 3));
     const mat = new LineBasicMaterial({
@@ -1804,15 +1875,10 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   private disposeGrid(): void {
-    if (!this.gridHelper) return;
-    this.workRoot?.remove(this.gridHelper);
-    this.gridHelper.geometry.dispose();
-    if (Array.isArray(this.gridHelper.material)) {
-      for (const mat of this.gridHelper.material) mat.dispose();
-    } else {
-      this.gridHelper.material.dispose();
-    }
-    this.gridHelper = null;
+    if (!this.gridGroup) return;
+    this.workRoot?.remove(this.gridGroup);
+    disposeGroupResources(this.gridGroup);
+    this.gridGroup = null;
   }
 
   private disposeAxesAndDatums(): void {

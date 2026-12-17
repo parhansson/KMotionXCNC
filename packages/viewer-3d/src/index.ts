@@ -2,6 +2,7 @@ export {
   sourceRefEquals,
   type BuiltinStockSimEngineId,
   type CameraPreset,
+  type CameraViewState,
   type IgmStock,
   type IgmTool,
   type IgmToolType,
@@ -83,5 +84,19 @@ export {
   registerToolpathRenderer,
   type ToolpathRendererProvider,
 } from './renderer-registry';
+
+export {
+  VIEWER_LIGHTING,
+  VIEWER_LINE_STYLE,
+  VIEWER_THEME_PALETTES,
+  computeViewerGridSpec,
+  getDefaultViewerAppearance,
+  hexToRgba,
+  type ViewerAppearanceConfig,
+  type ViewerGridSpec,
+  type ViewerLightingConfig,
+  type ViewerLineStyle,
+  type ViewerThemePalette,
+} from './theme';
 
 export { ToolPreviewRenderer } from './tool-preview-renderer';
