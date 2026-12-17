@@ -38,20 +38,16 @@ export {
   type StockSimOptions,
 } from './stock-sim';
 
-export { simulateCylindricalStockRemoval } from './stock-sim-cylindrical';
-export { simulateVoxelStockRemoval } from './stock-sim-voxel';
-
 export {
-  CYLINDRICAL_4AXIS_ENGINE,
   HEIGHTMAP_25D_ENGINE,
   StockSimEngineRegistry,
-  VOXEL_SDF_3D_ENGINE,
   defaultStockSimRegistry,
   getStockSimEngine,
   listStockSimEngines,
   registerStockSimEngine,
   resolveAutoStockSimEngineId,
   simulateStockWithEngine,
+  simulateStockWithEngineAsync,
   type BuiltinStockSimEngineId,
   type StockSimCapability,
   type StockSimEngine,

@@ -8,8 +8,13 @@ import {
   type IgmTool,
   type Vec8,
 } from '@kmxcnc/igm';
-import type { StockSimKinematicsOptions, StockSimOptions } from './stock-sim';
-import type { MeshGeometryData, RotaryAxisAOptions, Vec3 } from './types';
+import type {
+  MeshGeometryData,
+  RotaryAxisAOptions,
+  StockSimKinematicsOptions,
+  StockSimOptions,
+  Vec3,
+} from '@kmxcnc/viewer-3d';
 
 const DEFAULT_TOOL: IgmTool = {
   number: 1,

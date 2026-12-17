@@ -290,6 +290,23 @@ export async function registerExternalPluginFromManifestUrl(
   const entryUrl = resolvePluginEntryUrl(trimmed, manifest.entry);
   assertTrustedUrl(entryUrl, options.trustedPrefixes);
 
-  registry.registerLazyPlugin(manifest, () => loadExternalEsmPlugin(entryUrl, sdk, options));
-  return manifest;
+  const enrichedManifest: ExternalPluginManifestFile = {
+    ...manifest,
+    entryUrl,
+  };
+
+  registry.registerLazyPlugin(enrichedManifest, async () => {
+    const loaded = await loadExternalEsmPlugin(entryUrl, sdk, options);
+    if (loaded.stockSimEngines?.length) {
+      return {
+        ...loaded,
+        stockSimEngines: loaded.stockSimEngines.map((e) => ({
+          ...e,
+          entryUrl: e.entryUrl ?? entryUrl,
+        })),
+      };
+    }
+    return loaded;
+  });
+  return enrichedManifest;
 }

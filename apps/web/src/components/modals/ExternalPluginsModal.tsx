@@ -17,14 +17,16 @@ const KIND_LABELS: Record<ExternalPluginKind, string> = {
   generator: 'Generator',
   importer: 'Importer',
   exporter: 'Exporter',
+  simulator: 'Simulator',
 };
 
-type PluginSectionId = 'dialects' | 'formats' | 'generators' | 'other';
+type PluginSectionId = 'dialects' | 'formats' | 'generators' | 'simulators' | 'other';
 
 const SECTION_META: readonly { id: PluginSectionId; label: string }[] = [
   { id: 'dialects', label: 'Dialects' },
   { id: 'formats', label: 'Formats' },
   { id: 'generators', label: 'Generators' },
+  { id: 'simulators', label: 'Simulators' },
   { id: 'other', label: 'Other' },
 ];
 
@@ -33,6 +35,7 @@ function classifyPluginSection(entry: ExternalPluginEntry): PluginSectionId {
   if (kinds.includes('dialect') || kinds.includes('postProcessor')) return 'dialects';
   if (kinds.includes('importer') || kinds.includes('exporter')) return 'formats';
   if (kinds.includes('generator')) return 'generators';
+  if (kinds.includes('simulator')) return 'simulators';
   return 'other';
 }
 
@@ -127,6 +130,7 @@ export const ExternalPluginsModal: React.FC<ExternalPluginsModalProps> = ({ open
       dialects: [],
       formats: [],
       generators: [],
+      simulators: [],
       other: [],
     };
 

@@ -1,5 +1,15 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { IgmDocument, IgmSegment, IgmStock, IgmTool } from '@kmxcnc/igm';
+import {
+  CYLINDRICAL_4AXIS_ENGINE,
+  simulateCylindricalStockRemoval,
+} from '../../../external-plugins/simulators/cylindrical-4axis/src/index';
+import {
+  VOXEL_SDF_3D_ENGINE,
+  simulateVoxelStockRemoval,
+} from '../../../external-plugins/simulators/voxel-sdf-3d/src/index';
 import {
   StockSimEngineRegistry,
   ToolpathRendererRegistry,
@@ -8,9 +18,6 @@ import {
   createStockSimWorkerClient,
   listStockSimEngines,
   resolveAutoStockSimEngineId,
-  simulateCylindricalStockRemoval,
-  simulateStockWithEngine,
-  simulateVoxelStockRemoval,
   type MeshGeometryData,
   type ToolpathRenderer,
 } from './index';
@@ -60,11 +67,11 @@ function assertValidMesh(mesh: MeshGeometryData): void {
 }
 
 describe('Pluggable StockSimEngineRegistry', () => {
-  it('registers built-in 2.5D, 4-axis cylindrical, and 3D voxel SDF engines', () => {
+  it('registers built-in heightmap-25d base engine by default (4-axis/voxel are external plugins)', () => {
     const ids = listStockSimEngines().map((e) => e.id);
     expect(ids).toContain('heightmap-25d');
-    expect(ids).toContain('cylindrical-4axis');
-    expect(ids).toContain('voxel-sdf-3d');
+    expect(ids).not.toContain('cylindrical-4axis');
+    expect(ids).not.toContain('voxel-sdf-3d');
   });
 
   it('auto-selects the optimal engine based on kinematics and rotary axes', () => {
@@ -263,7 +270,7 @@ describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
       [{ number: 1, type: 'flat', diameter: 8, length: 30 }],
     );
 
-    const mesh = simulateStockWithEngine('voxel-sdf-3d', doc, {
+    const mesh = simulateVoxelStockRemoval(doc, {
       resolution: 36,
       kinematics: { type: '5AxisGimbalAB' },
     });
@@ -287,7 +294,7 @@ describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
     expect(hasCavityWall).toBe(true);
   });
 
-  it('works through createStockSimWorkerClient with explicit engineId', async () => {
+  it('lazy-loads built external simulator plugins via createStockSimWorkerClient(engineEntryUrl)', async () => {
     const client = createStockSimWorkerClient();
     const doc = makeDoc([
       {
@@ -299,13 +306,24 @@ describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
       },
     ]);
 
-    const voxelMesh = await client.simulate(doc, { resolution: 24 }, 'voxel-sdf-3d');
+    const voxelUrl = pathToFileURL(
+      path.resolve(process.cwd(), 'apps/web/public/plugins/simulators/voxel-sdf-3d/voxel-sdf-3d.mjs'),
+    ).href;
+    const cylUrl = pathToFileURL(
+      path.resolve(
+        process.cwd(),
+        'apps/web/public/plugins/simulators/cylindrical-4axis/cylindrical-4axis.mjs',
+      ),
+    ).href;
+
+    const voxelMesh = await client.simulate(doc, { resolution: 24 }, VOXEL_SDF_3D_ENGINE.id, voxelUrl);
     assertValidMesh(voxelMesh);
 
     const cylMesh = await client.simulate(
       doc,
       { resolution: 32, rotaryAxisA: { enabled: true, radiusMm: 20 } },
-      'cylindrical-4axis',
+      CYLINDRICAL_4AXIS_ENGINE.id,
+      cylUrl,
     );
     assertValidMesh(cylMesh);
     client.dispose();

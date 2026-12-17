@@ -203,17 +203,55 @@ export interface PluginPostProcessorManifest {
   fileExtension?: string;
 }
 
+export type PluginStockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts';
+
+export interface PluginStockSimQualityPresets {
+  scrub: number;
+  fast: number;
+  high: number;
+  ultra: number;
+}
+
+export interface PluginStockSimMeshData {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices?: Uint32Array;
+  colors?: Float32Array;
+}
+
+/** Lightweight synchronous metadata for a lazy-loaded stock simulation engine contribution. */
+export interface PluginStockSimManifest {
+  id: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+  capabilities: readonly PluginStockSimCapability[];
+  qualityResolutions: PluginStockSimQualityPresets;
+  /** Resolved ESM module URL used by dedicated Web Workers to lazy-load this engine off the main thread. */
+  entryUrl?: string;
+}
+
+export interface PluginStockSimEngine extends PluginStockSimManifest {
+  simulate(
+    doc: IgmDocument,
+    options?: Record<string, unknown>,
+  ): PluginStockSimMeshData | Promise<PluginStockSimMeshData>;
+}
+
 export interface KmxPluginManifest {
   id: string;
   name: string;
   version: string;
   description?: string;
   capabilities?: string[];
+  /** Resolved ESM entry URL for external plugins (populated by manifest loader). */
+  entryUrl?: string;
   dialects?: readonly PluginDialectManifest[];
   postProcessors?: readonly PluginPostProcessorManifest[];
   generators?: readonly PluginGeneratorManifest[];
   importers?: readonly PluginImporterManifest[];
   exporters?: readonly PluginExporterManifest[];
+  stockSimEngines?: readonly PluginStockSimManifest[];
 }
 
 export type LazyPluginLoader = () => Promise<KmxPlugin>;
@@ -378,6 +416,7 @@ export interface KmxPlugin {
   exporters?: PluginExporter[];
   postProcessors?: PluginPostProcessor[];
   dialects?: PluginDialect[];
+  stockSimEngines?: PluginStockSimEngine[];
   /** Optional declarative flavour-base factories contributed by this plugin (e.g. `{ rs274: ... }`). */
   flavourBases?: Record<string, FlavourBaseFactory>;
   settingsSections?: PluginSettingsSection[];

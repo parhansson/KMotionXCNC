@@ -8,12 +8,64 @@ import {
   type IgmTool,
   type Vec8,
 } from '@kmxcnc/igm';
-import {
-  evaluateToolProfileZ,
-  type RadialToolProfile,
-  type StockSimOptions,
-} from './stock-sim';
-import type { MeshGeometryData } from './types';
+import type {
+  MeshGeometryData,
+  RadialToolProfile,
+  StockSimOptions,
+} from '@kmxcnc/viewer-3d';
+
+function evaluateRadialProfileZ(
+  profile: RadialToolProfile,
+  dist: number,
+  radius: number,
+): number {
+  const samples = profile.samples;
+  if (samples.length === 0 || radius <= 1e-6) return 0;
+  const u = Math.min(Math.max(dist / radius, 0), 1);
+  const pos = u * (samples.length - 1);
+  const i0 = Math.floor(pos);
+  const i1 = Math.min(samples.length - 1, i0 + 1);
+  const t = pos - i0;
+  return samples[i0]! * (1 - t) + samples[i1]! * t;
+}
+
+function evaluateToolProfileZ(
+  tool: IgmTool,
+  dist: number,
+  radialProfile?: RadialToolProfile | null,
+): number {
+  const radius =
+    tool.diameter > 0
+      ? Math.max(tool.diameter / 2, 0.1)
+      : Math.max(radialProfile?.radius ?? 3, 0.1);
+  if (radialProfile && radialProfile.samples.length > 0) {
+    return evaluateRadialProfileZ(radialProfile, dist, radius);
+  }
+  const clamped = Math.min(Math.max(dist, 0), radius);
+  switch (tool.type) {
+    case 'ball':
+      return radius - Math.sqrt(Math.max(0, radius * radius - clamped * clamped));
+    case 'bullnose': {
+      const cr = Math.min(Math.max(tool.cornerRadius ?? radius * 0.25, 0), radius);
+      const flatR = Math.max(0, radius - cr);
+      if (clamped <= flatR) return 0;
+      const d = clamped - flatR;
+      return cr - Math.sqrt(Math.max(0, cr * cr - d * d));
+    }
+    case 'vbit':
+    case 'drill': {
+      const defaultAngle = tool.type === 'drill' ? 118 : 90;
+      const angleDeg = Math.max(5, Math.min(175, tool.tipAngleDeg ?? defaultAngle));
+      const halfRad = (angleDeg * Math.PI) / 360;
+      return clamped / Math.tan(halfRad);
+    }
+    case 'flat':
+    case 'laser':
+    case 'custom':
+    default:
+      return 0;
+  }
+}
 
 const DEFAULT_TOOL: IgmTool = {
   number: 1,

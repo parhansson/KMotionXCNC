@@ -1,7 +1,10 @@
 import type { IgmDocument } from '@kmxcnc/igm';
 import type { StockSimOptions } from './stock-sim';
 import {
-  simulateStockWithEngine,
+  getStockSimEngine,
+  registerStockSimEngine,
+  simulateStockWithEngineAsync,
+  type StockSimEngine,
   type StockSimEngineId,
 } from './stock-sim-registry';
 import type { MeshGeometryData } from './types';
@@ -11,6 +14,8 @@ export interface StockSimWorkerRequest {
   doc: IgmDocument;
   options?: StockSimOptions;
   engineId?: StockSimEngineId;
+  /** Optional absolute ESM URL for lazy-loading an external simulator plugin inside the worker. */
+  engineEntryUrl?: string;
 }
 
 export type StockSimWorkerResponse =
@@ -22,8 +27,58 @@ export interface StockSimWorkerClient {
     doc: IgmDocument,
     options?: StockSimOptions,
     engineId?: StockSimEngineId,
+    engineEntryUrl?: string,
   ): Promise<MeshGeometryData>;
   dispose(): void;
+}
+
+const loadedPluginUrls = new Map<string, Promise<void>>();
+
+async function ensureExternalEngineLoaded(
+  engineId: StockSimEngineId | undefined,
+  engineEntryUrl: string | undefined,
+): Promise<void> {
+  if (!engineEntryUrl || !engineId || engineId === 'auto') return;
+  if (getStockSimEngine(engineId)) return;
+
+  let inflight = loadedPluginUrls.get(engineEntryUrl);
+  if (!inflight) {
+    inflight = (async () => {
+      const mod = (await import(/* @vite-ignore */ engineEntryUrl)) as {
+        default?:
+          | { stockSimEngines?: readonly StockSimEngine[] }
+          | ((sdk?: unknown) =>
+              | { stockSimEngines?: readonly StockSimEngine[] }
+              | Promise<{ stockSimEngines?: readonly StockSimEngine[] }>);
+      };
+      const exported = mod?.default;
+      const plugin =
+        typeof exported === 'function' ? await exported({ sdkVersion: 1 }) : exported;
+      for (const engine of plugin?.stockSimEngines ?? []) {
+        registerStockSimEngine(engine);
+      }
+    })();
+    loadedPluginUrls.set(engineEntryUrl, inflight);
+  }
+  try {
+    await inflight;
+  } catch (err) {
+    loadedPluginUrls.delete(engineEntryUrl);
+    throw err;
+  }
+}
+
+function resolveAbsoluteEntryUrl(entryUrl?: string): string | undefined {
+  if (!entryUrl) return undefined;
+  const trimmed = entryUrl.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return trimmed;
+  }
+  if (typeof document !== 'undefined' && document.baseURI) {
+    return new URL(trimmed, document.baseURI).href;
+  }
+  return trimmed;
 }
 
 interface WorkerScopeLike {
@@ -43,25 +98,28 @@ function isDedicatedWorkerContext(): boolean {
 if (isDedicatedWorkerContext()) {
   const workerSelf = self as unknown as WorkerScopeLike;
   workerSelf.onmessage = (event: MessageEvent<StockSimWorkerRequest>) => {
-    const { id, doc, options, engineId } = event.data;
-    try {
-      const result = simulateStockWithEngine(engineId, doc, options);
-      const transfer: ArrayBuffer[] = [result.positions.buffer as ArrayBuffer];
-      if (result.normals.buffer !== result.positions.buffer) {
-        transfer.push(result.normals.buffer as ArrayBuffer);
+    const { id, doc, options, engineId, engineEntryUrl } = event.data;
+    void (async () => {
+      try {
+        await ensureExternalEngineLoaded(engineId, engineEntryUrl);
+        const result = await simulateStockWithEngineAsync(engineId, doc, options);
+        const transfer: ArrayBuffer[] = [result.positions.buffer as ArrayBuffer];
+        if (result.normals.buffer !== result.positions.buffer) {
+          transfer.push(result.normals.buffer as ArrayBuffer);
+        }
+        if (
+          result.indices &&
+          result.indices.buffer !== result.positions.buffer &&
+          result.indices.buffer !== result.normals.buffer
+        ) {
+          transfer.push(result.indices.buffer as ArrayBuffer);
+        }
+        workerSelf.postMessage({ id, result }, transfer);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        workerSelf.postMessage({ id, error: message });
       }
-      if (
-        result.indices &&
-        result.indices.buffer !== result.positions.buffer &&
-        result.indices.buffer !== result.normals.buffer
-      ) {
-        transfer.push(result.indices.buffer as ArrayBuffer);
-      }
-      workerSelf.postMessage({ id, result }, transfer);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      workerSelf.postMessage({ id, error: message });
-    }
+    })();
   };
 }
 
@@ -130,24 +188,30 @@ export function createStockSimWorkerClient(
       doc: IgmDocument,
       options?: StockSimOptions,
       engineId?: StockSimEngineId,
+      engineEntryUrl?: string,
     ): Promise<MeshGeometryData> {
       if (disposed) {
         return Promise.reject(new Error('StockSimWorkerClient has been disposed'));
       }
 
+      const resolvedUrl = resolveAbsoluteEntryUrl(engineEntryUrl);
       const activeWorker = tryInitWorker();
       if (!activeWorker) {
-        try {
-          return Promise.resolve(simulateStockWithEngine(engineId, doc, options));
-        } catch (err) {
-          return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-        }
+        return ensureExternalEngineLoaded(engineId, resolvedUrl).then(() =>
+          simulateStockWithEngineAsync(engineId, doc, options),
+        );
       }
 
       const id = nextId++;
       return new Promise<MeshGeometryData>((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        const request: StockSimWorkerRequest = { id, doc, options, engineId };
+        const request: StockSimWorkerRequest = {
+          id,
+          doc,
+          options,
+          engineId,
+          ...(resolvedUrl ? { engineEntryUrl: resolvedUrl } : {}),
+        };
         activeWorker.postMessage(request);
       });
     },

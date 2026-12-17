@@ -1,11 +1,9 @@
 import type { IgmDocument } from '@kmxcnc/igm';
 import { simulateStockRemoval, type StockSimOptions } from './stock-sim';
-import { simulateCylindricalStockRemoval } from './stock-sim-cylindrical';
-import { simulateVoxelStockRemoval } from './stock-sim-voxel';
 import type { MeshGeometryData } from './types';
 
-export type BuiltinStockSimEngineId = 'heightmap-25d' | 'cylindrical-4axis' | 'voxel-sdf-3d';
-export type StockSimEngineId = BuiltinStockSimEngineId | 'auto' | (string & {});
+export type BuiltinStockSimEngineId = 'heightmap-25d';
+export type StockSimEngineId = BuiltinStockSimEngineId | 'cylindrical-4axis' | 'voxel-sdf-3d' | 'auto' | (string & {});
 
 export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts';
 
@@ -23,11 +21,11 @@ export interface StockSimEngine {
   description: string;
   capabilities: readonly StockSimCapability[];
   qualityResolutions: StockSimQualityPresets;
-  simulate(doc: IgmDocument, options?: StockSimOptions): MeshGeometryData;
+  simulate(doc: IgmDocument, options?: StockSimOptions): MeshGeometryData | Promise<MeshGeometryData>;
 }
 
 /**
- * Inspects the document & options to pick the best built-in simulation engine:
+ * Inspects the document & options to pick the best simulation engine:
  * - `'voxel-sdf-3d'` when 5-axis kinematics or B/C rotary moves are present
  * - `'cylindrical-4axis'` when 4th-axis rotary A projection is enabled (or A-axis moves exist)
  * - `'heightmap-25d'` otherwise (fastest & sharpest for 3-axis milling)
@@ -35,7 +33,7 @@ export interface StockSimEngine {
 export function resolveAutoStockSimEngineId(
   doc: IgmDocument,
   options?: StockSimOptions,
-): BuiltinStockSimEngineId {
+): Exclude<StockSimEngineId, 'auto'> {
   const kinType = options?.kinematics?.type;
   if (kinType && kinType !== 'Cartesian') {
     return 'voxel-sdf-3d';
@@ -118,7 +116,20 @@ export class StockSimEngineRegistry {
     options?: StockSimOptions,
   ): MeshGeometryData {
     const engine = this.resolve(engineId, doc, options);
-    return engine.simulate(doc, options);
+    const result = engine.simulate(doc, options);
+    if (result instanceof Promise) {
+      throw new Error(`StockSimEngine "${engine.id}" is asynchronous; use simulateAsync().`);
+    }
+    return result;
+  }
+
+  async simulateAsync(
+    engineId: StockSimEngineId | undefined,
+    doc: IgmDocument,
+    options?: StockSimOptions,
+  ): Promise<MeshGeometryData> {
+    const engine = this.resolve(engineId, doc, options);
+    return await engine.simulate(doc, options);
   }
 }
 
@@ -132,31 +143,8 @@ export const HEIGHTMAP_25D_ENGINE: StockSimEngine = {
   simulate: simulateStockRemoval,
 };
 
-export const CYLINDRICAL_4AXIS_ENGINE: StockSimEngine = {
-  id: 'cylindrical-4axis',
-  label: '4-Axis Cylindrical (A)',
-  shortLabel: '4-Axis Cyl',
-  description: 'Cylindrical radial heightmap wrapped around the X/A rotary axis.',
-  capabilities: ['4axis'],
-  qualityResolutions: { scrub: 128, fast: 160, high: 256, ultra: 384 },
-  simulate: simulateCylindricalStockRemoval,
-};
-
-export const VOXEL_SDF_3D_ENGINE: StockSimEngine = {
-  id: 'voxel-sdf-3d',
-  label: '3D Voxel SDF (4/5-Axis)',
-  shortLabel: '3D Voxel',
-  description:
-    'High-res Sparse 3D Signed Distance Field + Sharp Dual Contouring supporting undercuts and 4/5-axis tilts.',
-  capabilities: ['3axis', '4axis', '5axis', 'undercuts'],
-  qualityResolutions: { scrub: 64, fast: 128, high: 256, ultra: 384 },
-  simulate: simulateVoxelStockRemoval,
-};
-
 export const defaultStockSimRegistry = new StockSimEngineRegistry();
 defaultStockSimRegistry.register(HEIGHTMAP_25D_ENGINE);
-defaultStockSimRegistry.register(CYLINDRICAL_4AXIS_ENGINE);
-defaultStockSimRegistry.register(VOXEL_SDF_3D_ENGINE);
 
 export function registerStockSimEngine(engine: StockSimEngine): void {
   defaultStockSimRegistry.register(engine);
@@ -176,4 +164,12 @@ export function simulateStockWithEngine(
   options?: StockSimOptions,
 ): MeshGeometryData {
   return defaultStockSimRegistry.simulate(engineId, doc, options);
+}
+
+export function simulateStockWithEngineAsync(
+  engineId: StockSimEngineId | undefined,
+  doc: IgmDocument,
+  options?: StockSimOptions,
+): Promise<MeshGeometryData> {
+  return defaultStockSimRegistry.simulateAsync(engineId, doc, options);
 }

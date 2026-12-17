@@ -92,7 +92,8 @@ export type ExternalPluginKind =
   | 'postProcessor'
   | 'generator'
   | 'importer'
-  | 'exporter';
+  | 'exporter'
+  | 'simulator';
 
 export interface ExternalPluginEntry {
   url: string;
@@ -111,6 +112,7 @@ function extractManifestKinds(manifest: {
   generators?: readonly unknown[];
   importers?: readonly unknown[];
   exporters?: readonly unknown[];
+  stockSimEngines?: readonly unknown[];
 }): ExternalPluginKind[] {
   const kinds: ExternalPluginKind[] = [];
   if (manifest.dialects?.length) kinds.push('dialect');
@@ -118,6 +120,7 @@ function extractManifestKinds(manifest: {
   if (manifest.generators?.length) kinds.push('generator');
   if (manifest.importers?.length) kinds.push('importer');
   if (manifest.exporters?.length) kinds.push('exporter');
+  if (manifest.stockSimEngines?.length) kinds.push('simulator');
   return kinds;
 }
 

@@ -15,10 +15,10 @@ import { formatSourceRefLabel, type IgmDocument, type IgmStock, type IgmTool, ty
 import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
+import { useCncRuntime } from '../../context/CncContext';
 import {
   createStockSimWorkerClient,
   createToolpathRenderer,
-  defaultStockSimRegistry,
   extractRadialToolProfile,
   listStockSimEngines,
   listToolpathRenderers,
@@ -30,14 +30,27 @@ import {
   type MachineBounds,
   type MeshGeometryData,
   type RendererBackendId,
+  type StockSimCapability,
   type StockSimEngineId,
   type StockSimKinematicsOptions,
+  type StockSimQualityPresets,
   type StockSimWorkerClient,
   type ToolpathRenderer,
   type Vec3,
   type ViewerCoordinateSystem,
   type ViewerDatumInfo,
 } from '@kmxcnc/viewer-3d';
+
+interface AvailableStockSimEngine {
+  id: Exclude<StockSimEngineId, 'auto'>;
+  label: string;
+  shortLabel: string;
+  description: string;
+  capabilities: readonly StockSimCapability[];
+  qualityResolutions: StockSimQualityPresets;
+  entryUrl?: string;
+  pluginId?: string;
+}
 
 type SimQuality = 'fast' | 'high' | 'ultra';
 type CompViewMode = 'both' | 'compensated' | 'original';
@@ -300,7 +313,38 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const effectiveProgress =
     isRunning && liveProgressInfo ? liveProgressInfo.fraction : simProgress;
 
-  const simEngines = useMemo(() => listStockSimEngines(), []);
+  const { pluginRegistry } = useCncRuntime();
+  const [pluginRev, setPluginRev] = useState(0);
+  useEffect(() => pluginRegistry.subscribe(() => setPluginRev((n) => n + 1)), [pluginRegistry]);
+
+  const simEngines = useMemo<AvailableStockSimEngine[]>(() => {
+    const byId = new Map<string, AvailableStockSimEngine>();
+    for (const eng of listStockSimEngines()) {
+      byId.set(eng.id, {
+        id: eng.id,
+        label: eng.label,
+        shortLabel: eng.shortLabel,
+        description: eng.description,
+        capabilities: eng.capabilities,
+        qualityResolutions: eng.qualityResolutions,
+      });
+    }
+    for (const manifest of pluginRegistry.getStockSimManifests()) {
+      if (byId.has(manifest.id)) continue;
+      byId.set(manifest.id, {
+        id: manifest.id,
+        label: manifest.label,
+        shortLabel: manifest.shortLabel,
+        description: manifest.description,
+        capabilities: manifest.capabilities,
+        qualityResolutions: manifest.qualityResolutions,
+        pluginId: manifest.pluginId,
+        ...(manifest.entryUrl ? { entryUrl: manifest.entryUrl } : {}),
+      });
+    }
+    return Array.from(byId.values());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pluginRegistry, pluginRev]);
   const rendererProviders = useMemo(() => listToolpathRenderers(), []);
 
   const resolvedSimEngine = useMemo(() => {
@@ -315,7 +359,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
         : simEngineId === 'auto'
           ? 'heightmap-25d'
           : simEngineId;
-    return defaultStockSimRegistry.get(resolvedId) ?? simEngines[0]!;
+    return simEngines.find((e) => e.id === resolvedId) ?? simEngines[0]!;
   }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, kinematics, simEngines]);
 
   // Mount pluggable ToolpathRenderer (WebGL / future WebGPU) & stock-sim worker client
@@ -531,17 +575,22 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       targetResolution > 112;
 
     const timer = window.setTimeout(() => {
+      const targetEngineId = resolvedSimEngine.id;
+      const targetEntryUrl = resolvedSimEngine.entryUrl;
+      const targetPluginId = resolvedSimEngine.pluginId;
       if (useProgressiveRefine) {
         const previewRes = Math.min(80, presets.scrub + 16);
         void client
-          .simulate(igm, { ...baseOpts, resolution: previewRes }, simEngineId)
+          .simulate(igm, { ...baseOpts, resolution: previewRes }, targetEngineId, targetEntryUrl)
           .then((previewMesh) => {
+            if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
             if (simSeqRef.current !== seq) return;
             setSimMesh(previewMesh);
             return client.simulate(
               igm,
               { ...baseOpts, resolution: targetResolution },
-              simEngineId,
+              targetEngineId,
+              targetEntryUrl,
             );
           })
           .then((fullMesh) => {
@@ -557,8 +606,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           });
       } else {
         void client
-          .simulate(igm, { ...baseOpts, resolution: targetResolution }, simEngineId)
+          .simulate(igm, { ...baseOpts, resolution: targetResolution }, targetEngineId, targetEntryUrl)
           .then((mesh) => {
+            if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
             if (simSeqRef.current === seq) {
               setSimMesh(mesh);
               setSimulating(false);

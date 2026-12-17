@@ -18,6 +18,8 @@ import type {
   PluginPostProcessorManifest,
   PluginRoute,
   PluginSettingsSection,
+  PluginStockSimEngine,
+  PluginStockSimManifest,
 } from './types.js';
 import { parseFlavourManifest, type FlavourManifest } from './flavour-manifest.js';
 
@@ -41,6 +43,7 @@ export function getDefaultParams(
  */
 export class PluginRegistry {
   private readonly plugins = new Map<string, KmxPlugin>();
+  private readonly externalLoadedIds = new Set<string>();
   private readonly lazyPlugins = new Map<
     string,
     { manifest: KmxPluginManifest; loader: LazyPluginLoader; inflight?: Promise<KmxPlugin> }
@@ -91,7 +94,17 @@ export class PluginRegistry {
   }
 
   isPluginLoaded(pluginId: string): boolean {
-    return this.plugins.has(pluginId);
+    return this.plugins.has(pluginId) || this.externalLoadedIds.has(pluginId);
+  }
+
+  /**
+   * Marks a lazy plugin as loaded when its code was imported in an isolated runtime
+   * (e.g. a dedicated Web Worker) without duplicating module parsing on the main thread.
+   */
+  markPluginLoaded(pluginId: string): void {
+    if (!pluginId || this.isPluginLoaded(pluginId)) return;
+    this.externalLoadedIds.add(pluginId);
+    this.notify();
   }
 
   /** Registers a base dialect family factory (e.g. `'rs274'`) for instantiating `*.flavour.json` manifests. */
@@ -127,10 +140,11 @@ export class PluginRegistry {
   unregister(pluginId: string): boolean {
     const removedLoaded = this.plugins.delete(pluginId);
     const removedLazy = this.lazyPlugins.delete(pluginId);
-    if (removedLoaded || removedLazy) {
+    const removedExt = this.externalLoadedIds.delete(pluginId);
+    if (removedLoaded || removedLazy || removedExt) {
       this.notify();
     }
-    return removedLoaded || removedLazy;
+    return removedLoaded || removedLazy || removedExt;
   }
 
   getPlugin(pluginId: string): KmxPlugin | undefined {
@@ -487,6 +501,70 @@ export class PluginRegistry {
     if (!manifest) return undefined;
     await this.ensurePluginLoaded(manifest.pluginId);
     return this.getPostProcessors().find((p) => p.id === id);
+  }
+
+  getStockSimEngines(
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginStockSimEngine>[] {
+    const engines: WithPluginId<PluginStockSimEngine>[] = [];
+    for (const plugin of this.listPlugins(filter)) {
+      for (const engine of plugin.stockSimEngines ?? []) {
+        engines.push({ ...engine, pluginId: plugin.id });
+      }
+    }
+    return engines;
+  }
+
+  getStockSimEngine(id: string): WithPluginId<PluginStockSimEngine> | undefined {
+    return this.getStockSimEngines().find((e) => e.id === id);
+  }
+
+  getStockSimManifests(
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginStockSimManifest>[] {
+    const seen = new Set<string>();
+    const out: WithPluginId<PluginStockSimManifest>[] = [];
+    for (const plugin of this.listPlugins(filter)) {
+      for (const engine of plugin.stockSimEngines ?? []) {
+        if (seen.has(engine.id)) continue;
+        seen.add(engine.id);
+        out.push({
+          id: engine.id,
+          label: engine.label,
+          shortLabel: engine.shortLabel,
+          description: engine.description,
+          capabilities: engine.capabilities,
+          qualityResolutions: engine.qualityResolutions,
+          ...(engine.entryUrl ? { entryUrl: engine.entryUrl } : {}),
+          pluginId: plugin.id,
+        });
+      }
+    }
+    for (const { manifest } of this.lazyPlugins.values()) {
+      for (const engine of manifest.stockSimEngines ?? []) {
+        if (seen.has(engine.id)) continue;
+        seen.add(engine.id);
+        out.push({
+          ...engine,
+          ...(engine.entryUrl ?? manifest.entryUrl
+            ? { entryUrl: engine.entryUrl ?? manifest.entryUrl }
+            : {}),
+          pluginId: manifest.id,
+        });
+      }
+    }
+    return out;
+  }
+
+  async loadStockSimEngine(
+    id: string,
+  ): Promise<WithPluginId<PluginStockSimEngine> | undefined> {
+    const loaded = this.getStockSimEngine(id);
+    if (loaded) return loaded;
+    const manifest = this.getStockSimManifests().find((e) => e.id === id);
+    if (!manifest) return undefined;
+    await this.ensurePluginLoaded(manifest.pluginId);
+    return this.getStockSimEngine(id);
   }
 
   getSettingsSections(
