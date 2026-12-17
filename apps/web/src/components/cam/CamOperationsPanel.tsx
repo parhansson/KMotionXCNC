@@ -128,7 +128,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
   return (
     <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
-      <div className="flex items-center justify-between gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
         <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
           <ListOrdered className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
           CAM Operations ({operations.length})
@@ -141,7 +141,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             </span>
           )}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => onAddOperation('pocket')}

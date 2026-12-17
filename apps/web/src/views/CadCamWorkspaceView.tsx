@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { loadCadCamUiPrefs, saveCadCamUiPrefs } from '../lib/ui-preferences';
 import {
   Box,
   Check,
@@ -392,9 +393,12 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const [activeLayerId, setActiveLayerId] = useState<string>(
     () => workingIgm.layers[0]?.id ?? 'sketch',
   );
+  const initialUiPrefs = useMemo(() => loadCadCamUiPrefs(), []);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(workspaceMode === 'cam' ? 'cam' : 'design');
-  const [viewportMode, setViewportMode] = useState<ViewportMode>('3d');
-  const [showCodePreview, setShowCodePreview] = useState(false);
+  const [viewportMode, setViewportMode] = useState<ViewportMode>(
+    initialUiPrefs.viewportMode ?? '3d',
+  );
+  const [showCodePreview, setShowCodePreview] = useState(initialUiPrefs.showCodePreview ?? false);
   const [copiedCode, setCopiedCode] = useState(false);
 
   // Sync sidebar & parametric tool when switching between top-level CAD and CAM views
@@ -548,7 +552,13 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const [shortestPath, setShortestPath] = useState(true);
   const [camMirrorX, setCamMirrorX] = useState(false);
   const [camMirrorY, setCamMirrorY] = useState(false);
-  const [selectedPostId, setSelectedPostId] = useState<string>('mill');
+  const [selectedPostId, setSelectedPostId] = useState<string>(
+    initialUiPrefs.selectedPostId ?? 'mill',
+  );
+
+  useEffect(() => {
+    saveCadCamUiPrefs({ viewportMode, showCodePreview, selectedPostId });
+  }, [viewportMode, showCodePreview, selectedPostId]);
   const [preserveExecutableZ, setPreserveExecutableZ] = useState(true);
   const [postParamsById, setPostParamsById] = useState<
     Record<string, Record<string, number | string | boolean>>

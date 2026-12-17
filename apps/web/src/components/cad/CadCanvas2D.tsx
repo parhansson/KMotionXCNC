@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { loadCadCamUiPrefs, saveCadCamUiPrefs } from '../../lib/ui-preferences';
 import {
   Activity,
   ArrowUpRight,
@@ -247,12 +248,17 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   onDeleteSelection,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const initialUiPrefs = useMemo(() => loadCadCamUiPrefs(), []);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const toolbarMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [openMenu, setOpenMenu] = useState<'generators' | null>(null);
   const [size, setSize] = useState({ width: 640, height: 420 });
-  const [camera, setCamera] = useState<Camera2D>({ cx: 60, cy: 40, zoom: 4 });
+  const [camera, setCamera] = useState<Camera2D>(
+    initialUiPrefs.canvas2dCamera ?? { cx: 60, cy: 40, zoom: 4 },
+  );
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
   const [tool, setTool] = useState<CadToolId>('select');
   const [actionAnchor, setActionAnchor] = useState<Point2D | null>(null);
   const isCamMode = mode === 'cam';
@@ -273,9 +279,26 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
       setOpenMenu(null);
     }
   }, [isCamMode, tool]);
-  const [snapEnabled, setSnapEnabled] = useState(true);
-  const [gridStepMm, setGridStepMm] = useState(5);
-  const [showDimensions, setShowDimensions] = useState(true);
+  const [snapEnabled, setSnapEnabled] = useState(initialUiPrefs.snapEnabled ?? true);
+  const [gridStepMm, setGridStepMm] = useState(initialUiPrefs.gridStepMm ?? 5);
+  const [showDimensions, setShowDimensions] = useState(initialUiPrefs.showDimensions ?? true);
+
+  useEffect(() => {
+    saveCadCamUiPrefs({ snapEnabled, gridStepMm, showDimensions });
+  }, [snapEnabled, gridStepMm, showDimensions]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveCadCamUiPrefs({ canvas2dCamera: camera });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [camera]);
+
+  useEffect(() => {
+    return () => {
+      saveCadCamUiPrefs({ canvas2dCamera: cameraRef.current });
+    };
+  }, []);
 
   // Interactive drawing / drag states
   const [draftPoints, setDraftPoints] = useState<Point2D[]>([]);
@@ -307,7 +330,7 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
     | { segmentId: string; kind: 'spline'; splineIndex: number; point: Point2D }
     | null
   >(null);
-  const hasAutoFitRef = useRef(false);
+  const hasAutoFitRef = useRef(Boolean(initialUiPrefs.canvas2dCamera));
 
   // If exactly one Bezier or Spline segment is selected, expose it for control-point handle editing
   const singleSelectedCurve = useMemo<BezierSegment | SplineSegment | null>(() => {

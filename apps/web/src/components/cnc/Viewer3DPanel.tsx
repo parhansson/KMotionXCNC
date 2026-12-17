@@ -16,6 +16,12 @@ import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
+import {
+  loadViewer3dPrefs,
+  saveViewer3dCamera,
+  saveViewer3dPrefs,
+  type Viewer3dViewId,
+} from '../../lib/ui-preferences';
 import { ViewerScreenLabelsOverlay } from './ViewerScreenLabelsOverlay';
 import {
   VIEWER_THEME_PALETTES,
@@ -137,9 +143,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   onSelectSource,
   onHoverSource,
 }) => {
+  const viewId: Viewer3dViewId = mode === 'run' ? 'cnc' : 'cadcam';
+  const initialPrefs = useMemo(() => loadViewer3dPrefs(), []);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<ToolpathRenderer | null>(null);
-  const savedCameraRef = useRef<CameraViewState | null>(null);
+  const savedCameraRef = useRef<CameraViewState | null>(initialPrefs.cameras?.[viewId] ?? null);
   const simClientRef = useRef<StockSimWorkerClient | null>(null);
   const simSeqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -147,17 +155,43 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [hoveredRef, setHoveredRef] = useState<SourceRef | null>(null);
   const [segmentCount, setSegmentCount] = useState(0);
   const [webglError, setWebglError] = useState<string | null>(null);
-  const [selectedRendererId, setSelectedRendererId] = useState<RendererBackendId>(rendererBackend);
+  const [selectedRendererId, setSelectedRendererId] = useState<RendererBackendId>(
+    initialPrefs.rendererId ?? rendererBackend,
+  );
   const [rendererNotice, setRendererNotice] = useState<string | null>(null);
   const [rendererEpoch, setRendererEpoch] = useState(0);
 
-  // Stock cut simulation & reference 3D model state
-  const [showAxes, setShowAxes] = useState(true);
-  const [compViewMode, setCompViewMode] = useState<CompViewMode>('both');
-  const [cutSimEnabled, setCutSimEnabled] = useState(false);
-  const [stockOpacity, setStockOpacity] = useState<number>(1);
-  const [simEngineId, setSimEngineId] = useState<StockSimEngineId>('auto');
-  const [simQuality, setSimQuality] = useState<SimQuality>('high');
+  // Stock cut simulation & reference 3D model state (hydrated from localStorage)
+  const [showAxes, setShowAxes] = useState(initialPrefs.showAxes ?? true);
+  const [compViewMode, setCompViewMode] = useState<CompViewMode>(
+    initialPrefs.compViewMode ?? 'both',
+  );
+  const [cutSimEnabled, setCutSimEnabled] = useState(initialPrefs.cutSimEnabled ?? false);
+  const [stockOpacity, setStockOpacity] = useState<number>(initialPrefs.stockOpacity ?? 1);
+  const [simEngineId, setSimEngineId] = useState<StockSimEngineId>(
+    initialPrefs.simEngineId ?? 'auto',
+  );
+  const [simQuality, setSimQuality] = useState<SimQuality>(initialPrefs.simQuality ?? 'high');
+
+  useEffect(() => {
+    saveViewer3dPrefs({
+      rendererId: selectedRendererId,
+      cutSimEnabled,
+      simEngineId,
+      simQuality,
+      stockOpacity,
+      showAxes,
+      compViewMode,
+    });
+  }, [
+    selectedRendererId,
+    cutSimEnabled,
+    simEngineId,
+    simQuality,
+    stockOpacity,
+    showAxes,
+    compViewMode,
+  ]);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [simProgress, setSimProgress] = useState(1);
   const [simulating, setSimulating] = useState(false);
@@ -412,7 +446,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedRendererId, pluginRegistry]);
+  }, [selectedRendererId, pluginRegistry, pluginRev]);
 
   const resolvedSimEngine = useMemo(() => {
     const resolvedId =
@@ -470,6 +504,19 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       onHoverRef.current?.(src);
     });
 
+    let cameraSaveTimer: number | null = null;
+    const unsubCamera = renderer.onCameraChange?.(() => {
+      if (cameraSaveTimer !== null) window.clearTimeout(cameraSaveTimer);
+      cameraSaveTimer = window.setTimeout(() => {
+        cameraSaveTimer = null;
+        const snap = renderer?.getCameraState?.();
+        if (snap) {
+          savedCameraRef.current = snap;
+          saveViewer3dCamera(viewId, snap);
+        }
+      }, 250);
+    });
+
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (rect && rect.width > 0 && rect.height > 0) {
@@ -479,14 +526,17 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     ro.observe(el);
 
     return () => {
+      if (cameraSaveTimer !== null) window.clearTimeout(cameraSaveTimer);
       ro.disconnect();
       unsubSelect();
       unsubHover();
+      unsubCamera?.();
       simClientRef.current?.dispose();
       simClientRef.current = null;
       const snap = renderer?.getCameraState?.();
       if (snap) {
         savedCameraRef.current = snap;
+        saveViewer3dCamera(viewId, snap);
       }
       renderer?.unmount();
       rendererRef.current = null;
