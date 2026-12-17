@@ -12,7 +12,7 @@ export default defineConfig({
     lib: {
       entry: path.resolve(__dirname, 'src/index.ts'),
       formats: ['es'],
-      fileName: () => 'three-webgpu.mjs',
+      fileName: () => 'webgpu-heightmap.mjs',
     },
   },
 });

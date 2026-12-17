@@ -1,0 +1,17 @@
+{
+  "id": "sim-webgpu-heightmap",
+  "name": "WebGPU Compute 2.5D Stock Simulator",
+  "version": "1.0.0",
+  "description": "GPU-accelerated 2.5D heightmap stock removal simulator using WGSL Compute Shaders (atomicMin up to 1024x1024).",
+  "entry": "./webgpu-heightmap.mjs",
+  "stockSimEngines": [
+    {
+      "id": "webgpu-heightmap-25d",
+      "label": "2.5D WebGPU Compute (Ultra)",
+      "shortLabel": "WebGPU 2.5D",
+      "description": "GPU-accelerated 2.5D heightmap via WGSL Compute Shaders (falls back to CPU if WebGPU unavailable).",
+      "capabilities": ["3axis"],
+      "qualityResolutions": { "scrub": 256, "fast": 384, "high": 640, "ultra": 1024 }
+    }
+  ]
+}

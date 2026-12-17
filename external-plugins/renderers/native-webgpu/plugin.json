@@ -1,0 +1,17 @@
+{
+  "id": "renderer-native-webgpu",
+  "name": "Native WebGPU 3D Renderer (WGSL)",
+  "version": "1.0.0",
+  "description": "Zero-dependency native WebGPU renderer with custom WGSL thick anti-aliased toolpath lines, dashed rapids, zero-rebuild live progress, and shaded stock/tool meshes.",
+  "entry": "./native-webgpu.mjs",
+  "renderers": [
+    {
+      "id": "native-webgpu",
+      "label": "Native WebGPU (WGSL)",
+      "shortLabel": "WebGPU Native",
+      "description": "Zero-dependency native WebGPU renderer with custom WGSL shaders (~20 KB).",
+      "backend": "webgpu",
+      "status": "experimental"
+    }
+  ]
+}

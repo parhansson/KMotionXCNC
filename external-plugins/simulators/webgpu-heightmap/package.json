@@ -1,5 +1,5 @@
 {
-  "name": "@kmxcnc/plugin-renderer-three-webgpu",
+  "name": "@kmxcnc/plugin-sim-webgpu-heightmap",
   "version": "1.0.0",
   "private": true,
   "type": "module",

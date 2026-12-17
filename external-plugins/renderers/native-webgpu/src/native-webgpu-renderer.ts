@@ -1,0 +1,1056 @@
+import { sourceRefEquals } from '@kmxcnc/igm';
+import type {
+  CameraPreset,
+  IgmStock,
+  IgmTool,
+  MachineBounds,
+  MeshGeometryData,
+  MoveKind,
+  RenderSceneData,
+  SourceRef,
+  ToolpathRenderer,
+  Vec3,
+  ViewerCoordinateSystem,
+  ViewerDatumInfo,
+  ViewerTheme,
+} from '@kmxcnc/viewer-3d';
+import {
+  buildHelperLines,
+  buildParametricToolMesh,
+  buildStockPreviewMesh,
+  packMeshVertices,
+} from './geometry.js';
+import {
+  computeOrbitViewProj,
+  distSqPointToSegment2D,
+  mat4FromPositionAndZAxis,
+  mat4Identity,
+  mat4Multiply,
+  mat4Scale,
+  projectWorldToScreen,
+  type Mat4,
+  type OrbitCameraState,
+} from './math.js';
+import { SHADED_MESH_WGSL, SIMPLE_LINE_WGSL, THICK_LINE_WGSL } from './shaders.js';
+
+// Minimal structural WebGPU types so plugins compile cleanly without requiring @webgpu/types
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type GpuDeviceLike = any;
+type GpuContextLike = any;
+type GpuBufferLike = any;
+type GpuTextureLike = any;
+type GpuPipelineLike = any;
+type GpuBindGroupLike = any;
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+const GPU_BUFFER_USAGE = {
+  VERTEX: 0x0020,
+  INDEX: 0x0010,
+  UNIFORM: 0x0040,
+  STORAGE: 0x0080,
+  COPY_DST: 0x0008,
+} as const;
+
+const GPU_TEXTURE_USAGE = {
+  RENDER_ATTACHMENT: 0x0010,
+} as const;
+
+const MSAA_SAMPLES = 4;
+
+interface Palette {
+  bg: [number, number, number, number];
+  cut: [number, number, number, number];
+  rapid: [number, number, number, number];
+  geometry: [number, number, number, number];
+  executed: [number, number, number, number];
+  highlight: [number, number, number, number];
+  stockSolid: [number, number, number, number];
+  stockPreview: [number, number, number, number];
+  tool: [number, number, number, number];
+}
+
+const PALETTES: Record<ViewerTheme, Palette> = {
+  dark: {
+    bg: [0.059, 0.09, 0.165, 1],
+    cut: [0.133, 0.827, 0.933, 1],
+    rapid: [0.961, 0.62, 0.043, 0.82],
+    geometry: [0.655, 0.545, 0.98, 1],
+    executed: [0.063, 0.725, 0.506, 1],
+    highlight: [0.957, 0.247, 0.369, 1],
+    stockSolid: [0.62, 0.68, 0.76, 1],
+    stockPreview: [0.22, 0.74, 0.97, 0.32],
+    tool: [0.12, 0.78, 0.55, 1],
+  },
+  light: {
+    bg: [0.973, 0.98, 0.988, 1],
+    cut: [0.008, 0.518, 0.78, 1],
+    rapid: [0.851, 0.467, 0.024, 0.85],
+    geometry: [0.486, 0.227, 0.929, 1],
+    executed: [0.02, 0.588, 0.412, 1],
+    highlight: [0.882, 0.114, 0.282, 1],
+    stockSolid: [0.45, 0.5, 0.58, 1],
+    stockPreview: [0.01, 0.52, 0.78, 0.26],
+    tool: [0.02, 0.59, 0.41, 1],
+  },
+};
+
+interface SegmentLayerGpu {
+  kind: MoveKind;
+  buffer: GpuBufferLike;
+  uniformBuffer: GpuBufferLike;
+  bindGroup: GpuBindGroupLike;
+  segmentCount: number;
+}
+
+interface MeshGpu {
+  vertexBuffer: GpuBufferLike;
+  indexBuffer: GpuBufferLike | null;
+  vertexCount: number;
+  indexCount: number;
+  uniformBuffer: GpuBufferLike;
+  bindGroup: GpuBindGroupLike;
+}
+
+export interface NativeWebGpuRendererOptions {
+  theme?: ViewerTheme;
+  onBackendError?: (err: Error) => void;
+}
+
+function sourceRefMatches(a: SourceRef | null, b: SourceRef | null): boolean {
+  return sourceRefEquals(a, b);
+}
+
+/**
+ * Zero-dependency Native WebGPU implementation of `ToolpathRenderer` using custom WGSL
+ * shaders for thick anti-aliased toolpath lines, dashed G0 rapids, zero-rebuild live
+ * execution progress, and 3-point shaded CNC stock/tool meshes.
+ */
+export class NativeWebGpuRenderer implements ToolpathRenderer {
+  private container: HTMLElement | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private device: GpuDeviceLike | null = null;
+  private context: GpuContextLike | null = null;
+  private format = 'bgra8unorm';
+  private msaaColorTex: GpuTextureLike | null = null;
+  private depthTex: GpuTextureLike | null = null;
+  private texWidth = 1;
+  private texHeight = 1;
+
+  private linePipeline: GpuPipelineLike | null = null;
+  private meshPipelineOpaque: GpuPipelineLike | null = null;
+  private meshPipelineAlpha: GpuPipelineLike | null = null;
+  private simpleLinePipeline: GpuPipelineLike | null = null;
+
+  private sceneLayersGpu: SegmentLayerGpu[] = [];
+  private highlightGpu: SegmentLayerGpu | null = null;
+  private stockMeshGpu: MeshGpu | null = null;
+  private stockIsTranslucent = false;
+  private toolMeshGpu: MeshGpu | null = null;
+  private helperLinesBuf: GpuBufferLike | null = null;
+  private helperLinesCount = 0;
+  private helperUniformBuf: GpuBufferLike | null = null;
+  private helperBindGroup: GpuBindGroupLike | null = null;
+
+  private theme: ViewerTheme;
+  private readonly onBackendError?: (err: Error) => void;
+  private mounted = false;
+  private ready = false;
+  private rafId: number | null = null;
+
+  private camera: OrbitCameraState = {
+    target: { x: 0, y: 0, z: 0 },
+    azimuth: -Math.PI * 0.28,
+    polar: Math.PI * 0.32,
+    distance: 320,
+    fovYRad: (45 * Math.PI) / 180,
+  };
+
+  private currentScene: RenderSceneData | null = null;
+  private currentBounds: MachineBounds | null = null;
+  private currentCoordSys: ViewerCoordinateSystem = {
+    xDir: 1,
+    yDir: 1,
+    zDir: 1,
+    primaryPlane: 'XY',
+  };
+  private axesVisible = true;
+  private currentToolPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private currentToolAxis: Vec3 = { x: 0, y: 0, z: 1 };
+  private currentHighlight: SourceRef | null = null;
+  private currentStock: IgmStock | null = null;
+  private currentStockMesh: MeshGeometryData | null = null;
+  private currentTool: IgmTool | null = null;
+  private currentToolMesh: MeshGeometryData | null = null;
+  private executedCount: number | null = null;
+  private lastHovered: SourceRef | null = null;
+
+  private readonly selectHandlers = new Set<(source: SourceRef | null) => void>();
+  private readonly hoverHandlers = new Set<(source: SourceRef | null) => void>();
+
+  // Pointer interaction state
+  private dragMode: 'none' | 'orbit' | 'pan' = 'none';
+  private lastPointer = { x: 0, y: 0 };
+  private pointerDown = { x: 0, y: 0 };
+
+  constructor(options?: NativeWebGpuRendererOptions) {
+    this.theme = options?.theme ?? 'dark';
+    this.onBackendError = options?.onBackendError;
+  }
+
+  mount(container: HTMLElement): void {
+    if (this.mounted) this.unmount();
+    this.container = container;
+    this.mounted = true;
+    this.ready = false;
+
+    const canvas = document.createElement('canvas');
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.touchAction = 'none';
+    container.appendChild(canvas);
+    this.canvas = canvas;
+
+    this.attachPointerListeners(canvas);
+    void this.initGpu(canvas);
+  }
+
+  unmount(): void {
+    this.mounted = false;
+    this.ready = false;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.canvas) {
+      this.detachPointerListeners(this.canvas);
+      if (this.canvas.parentNode === this.container) {
+        this.container?.removeChild(this.canvas);
+      }
+      this.canvas = null;
+    }
+    this.disposeGpuResources();
+    this.device = null;
+    this.context = null;
+    this.container = null;
+  }
+
+  resize(width: number, height: number): void {
+    if (!this.canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.max(1, Math.round(width * dpr));
+    const ph = Math.max(1, Math.round(height * dpr));
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw;
+      this.canvas.height = ph;
+      this.rebuildRenderTargets(pw, ph);
+    }
+    this.requestRender();
+  }
+
+  setScene(data: RenderSceneData): void {
+    this.currentScene = data;
+    if (this.ready) {
+      this.uploadSceneLayers();
+      this.uploadHighlight();
+      this.requestRender();
+    }
+  }
+
+  setMachineBounds(bounds: MachineBounds): void {
+    this.currentBounds = bounds;
+    if (this.ready) {
+      this.uploadHelperLines();
+      this.requestRender();
+    }
+  }
+
+  setCoordinateSystem(cs: ViewerCoordinateSystem): void {
+    this.currentCoordSys = cs;
+    this.requestRender();
+  }
+
+  setDatumInfo(_datum: ViewerDatumInfo): void {
+    this.requestRender();
+  }
+
+  setAxesVisible(visible: boolean): void {
+    this.axesVisible = visible;
+    if (this.ready) {
+      this.uploadHelperLines();
+      this.requestRender();
+    }
+  }
+
+  setToolPosition(pos: Vec3): void {
+    this.currentToolPos = { ...pos };
+    this.requestRender();
+  }
+
+  setToolAxis(axis: Vec3 | null): void {
+    this.currentToolAxis = axis ? { ...axis } : { x: 0, y: 0, z: 1 };
+    this.requestRender();
+  }
+
+  setHighlight(source: SourceRef | null): void {
+    this.currentHighlight = source;
+    if (this.ready) {
+      this.uploadHighlight();
+      this.requestRender();
+    }
+  }
+
+  setTheme(theme: ViewerTheme): void {
+    if (this.theme === theme) return;
+    this.theme = theme;
+    if (this.ready) {
+      this.uploadHelperLines();
+      this.requestRender();
+    }
+  }
+
+  setStock(stock: IgmStock | null, mesh?: MeshGeometryData | null): void {
+    this.currentStock = stock;
+    this.currentStockMesh = mesh ?? null;
+    if (this.ready) {
+      this.uploadStockMesh();
+      this.requestRender();
+    }
+  }
+
+  setTool(tool: IgmTool | null, mesh?: MeshGeometryData | null): void {
+    this.currentTool = tool;
+    this.currentToolMesh = mesh ?? null;
+    if (this.ready) {
+      this.uploadToolMesh();
+      this.requestRender();
+    }
+  }
+
+  setKinematicsLinks(_segments: Array<[Vec3, Vec3]> | null): void {
+    this.requestRender();
+  }
+
+  setExecutedProgress(completedSegmentCount: number | null): void {
+    this.executedCount = completedSegmentCount;
+    // Zero-rebuild live progress: only updates the shader uniform on next frame!
+    this.requestRender();
+  }
+
+  setCameraPreset(preset: CameraPreset): void {
+    const b = this.getActiveBounds();
+    const cx = (b.min.x + b.max.x) * 0.5 * this.currentCoordSys.xDir;
+    const cy = (b.min.y + b.max.y) * 0.5 * this.currentCoordSys.yDir;
+    const cz = (b.min.z + b.max.z) * 0.5 * this.currentCoordSys.zDir;
+    const span = Math.max(
+      b.max.x - b.min.x,
+      b.max.y - b.min.y,
+      b.max.z - b.min.z,
+      40,
+    );
+    this.camera.target = { x: cx, y: cy, z: cz };
+    this.camera.distance = span * 1.65;
+
+    if (preset === 'top') {
+      this.camera.azimuth = -Math.PI / 2;
+      this.camera.polar = 0.01;
+    } else if (preset === 'front') {
+      this.camera.azimuth = -Math.PI / 2;
+      this.camera.polar = Math.PI / 2 - 0.02;
+    } else {
+      // 'iso' & 'fit'
+      this.camera.azimuth = -Math.PI * 0.28;
+      this.camera.polar = Math.PI * 0.32;
+    }
+    this.requestRender();
+  }
+
+  onSelect(handler: (source: SourceRef | null) => void): () => void {
+    this.selectHandlers.add(handler);
+    return () => this.selectHandlers.delete(handler);
+  }
+
+  onHover(handler: (source: SourceRef | null) => void): () => void {
+    this.hoverHandlers.add(handler);
+    return () => this.hoverHandlers.delete(handler);
+  }
+
+  // --- GPU Initialization & Resource Management ---
+
+  private async initGpu(canvas: HTMLCanvasElement): Promise<void> {
+    try {
+      const gpu = (navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown>; getPreferredCanvasFormat: () => string } }).gpu;
+      if (!gpu) {
+        throw new Error('WebGPU (navigator.gpu) is not available in this browser');
+      }
+      const adapter = (await gpu.requestAdapter()) as { requestDevice: () => Promise<GpuDeviceLike> } | null;
+      if (!adapter) {
+        throw new Error('No WebGPU adapter found');
+      }
+      const device = await adapter.requestDevice();
+      if (!this.mounted || this.canvas !== canvas) {
+        device.destroy?.();
+        return;
+      }
+
+      const context = canvas.getContext('webgpu') as GpuContextLike;
+      if (!context) {
+        throw new Error('Could not acquire WebGPU canvas context');
+      }
+
+      this.device = device;
+      this.context = context;
+      this.format = gpu.getPreferredCanvasFormat();
+      context.configure({
+        device,
+        format: this.format,
+        alphaMode: 'premultiplied',
+      });
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const pw = Math.max(1, Math.round((this.container?.clientWidth || 640) * dpr));
+      const ph = Math.max(1, Math.round((this.container?.clientHeight || 480) * dpr));
+      canvas.width = pw;
+      canvas.height = ph;
+      this.rebuildRenderTargets(pw, ph);
+      this.createPipelines(device);
+
+      this.ready = true;
+      this.uploadHelperLines();
+      this.uploadSceneLayers();
+      this.uploadHighlight();
+      this.uploadStockMesh();
+      this.uploadToolMesh();
+      this.requestRender();
+    } catch (err) {
+      if (!this.mounted) return;
+      this.onBackendError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private createPipelines(device: GpuDeviceLike): void {
+    const blendAlpha = {
+      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    };
+
+    const lineMod = device.createShaderModule({ code: THICK_LINE_WGSL });
+    this.linePipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: lineMod, entryPoint: 'vs_main' },
+      fragment: {
+        module: lineMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: this.format, blend: blendAlpha }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+      multisample: { count: MSAA_SAMPLES },
+    });
+
+    const meshMod = device.createShaderModule({ code: SHADED_MESH_WGSL });
+    const meshVertexLayout = [
+      {
+        arrayStride: 24,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        ],
+      },
+    ];
+    this.meshPipelineOpaque = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: meshMod, entryPoint: 'vs_main', buffers: meshVertexLayout },
+      fragment: { module: meshMod, entryPoint: 'fs_main', targets: [{ format: this.format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      multisample: { count: MSAA_SAMPLES },
+    });
+    this.meshPipelineAlpha = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: meshMod, entryPoint: 'vs_main', buffers: meshVertexLayout },
+      fragment: {
+        module: meshMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: this.format, blend: blendAlpha }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+      multisample: { count: MSAA_SAMPLES },
+    });
+
+    const simpleMod = device.createShaderModule({ code: SIMPLE_LINE_WGSL });
+    this.simpleLinePipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: {
+        module: simpleMod,
+        entryPoint: 'vs_main',
+        buffers: [
+          {
+            arrayStride: 28,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x4' },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module: simpleMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: this.format, blend: blendAlpha }],
+      },
+      primitive: { topology: 'line-list' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+      multisample: { count: MSAA_SAMPLES },
+    });
+
+    this.helperUniformBuf = device.createBuffer({
+      size: 64,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.helperBindGroup = device.createBindGroup({
+      layout: this.simpleLinePipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.helperUniformBuf } }],
+    });
+  }
+
+  private rebuildRenderTargets(width: number, height: number): void {
+    if (!this.device) return;
+    this.msaaColorTex?.destroy?.();
+    this.depthTex?.destroy?.();
+    this.texWidth = Math.max(1, width);
+    this.texHeight = Math.max(1, height);
+    this.msaaColorTex = this.device.createTexture({
+      size: [this.texWidth, this.texHeight],
+      sampleCount: MSAA_SAMPLES,
+      format: this.format,
+      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT,
+    });
+    this.depthTex = this.device.createTexture({
+      size: [this.texWidth, this.texHeight],
+      sampleCount: MSAA_SAMPLES,
+      format: 'depth24plus',
+      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT,
+    });
+  }
+
+  private createSegmentLayerGpu(kind: MoveKind, positions: Float32Array): SegmentLayerGpu | null {
+    const segCount = Math.floor(positions.length / 6);
+    if (!this.device || !this.linePipeline || segCount <= 0) return null;
+
+    // Pack into array<Segment> (8 floats = 32 bytes per segment: p0.xyz + pad, p1.xyz + pad)
+    const packed = new Float32Array(segCount * 8);
+    for (let i = 0; i < segCount; i++) {
+      const s6 = i * 6;
+      const d8 = i * 8;
+      packed[d8 + 0] = positions[s6 + 0]!;
+      packed[d8 + 1] = positions[s6 + 1]!;
+      packed[d8 + 2] = positions[s6 + 2]!;
+      packed[d8 + 4] = positions[s6 + 3]!;
+      packed[d8 + 5] = positions[s6 + 4]!;
+      packed[d8 + 6] = positions[s6 + 5]!;
+    }
+
+    const buffer = this.device.createBuffer({
+      size: Math.max(32, packed.byteLength),
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.device.queue.writeBuffer(buffer, 0, packed);
+
+    const uniformBuffer = this.device.createBuffer({
+      size: 128,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    const bindGroup = this.device.createBindGroup({
+      layout: this.linePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: { buffer } },
+      ],
+    });
+
+    return { kind, buffer, uniformBuffer, bindGroup, segmentCount: segCount };
+  }
+
+  private uploadSceneLayers(): void {
+    for (const layer of this.sceneLayersGpu) {
+      layer.buffer.destroy?.();
+      layer.uniformBuffer.destroy?.();
+    }
+    this.sceneLayersGpu = [];
+    if (!this.currentScene) return;
+
+    for (const layer of this.currentScene.layers) {
+      const gpu = this.createSegmentLayerGpu(layer.kind, layer.positions);
+      if (gpu) this.sceneLayersGpu.push(gpu);
+    }
+  }
+
+  private uploadHighlight(): void {
+    if (this.highlightGpu) {
+      this.highlightGpu.buffer.destroy?.();
+      this.highlightGpu.uniformBuffer.destroy?.();
+      this.highlightGpu = null;
+    }
+    if (!this.currentScene || !this.currentHighlight) return;
+
+    const coords: number[] = [];
+    for (const layer of this.currentScene.layers) {
+      for (let i = 0; i < layer.segmentCount; i++) {
+        if (sourceRefMatches(layer.sourceRefs[i] ?? null, this.currentHighlight)) {
+          const s6 = i * 6;
+          coords.push(
+            layer.positions[s6]!,
+            layer.positions[s6 + 1]!,
+            layer.positions[s6 + 2]!,
+            layer.positions[s6 + 3]!,
+            layer.positions[s6 + 4]!,
+            layer.positions[s6 + 5]!,
+          );
+        }
+      }
+    }
+    if (coords.length >= 6) {
+      this.highlightGpu = this.createSegmentLayerGpu('cut', new Float32Array(coords));
+    }
+  }
+
+  private uploadMesh(mesh: MeshGeometryData, pipeline: GpuPipelineLike): MeshGpu | null {
+    if (!this.device || !pipeline || mesh.positions.length < 9) return null;
+    const packed = packMeshVertices(mesh);
+    const vertexBuffer = this.device.createBuffer({
+      size: Math.max(24, packed.vertices.byteLength),
+      usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.device.queue.writeBuffer(vertexBuffer, 0, packed.vertices);
+
+    let indexBuffer: GpuBufferLike | null = null;
+    let indexCount = 0;
+    if (packed.indices && packed.indices.length > 0) {
+      indexCount = packed.indices.length;
+      const alignedSize = Math.ceil(packed.indices.byteLength / 4) * 4;
+      indexBuffer = this.device.createBuffer({
+        size: Math.max(4, alignedSize),
+        usage: GPU_BUFFER_USAGE.INDEX | GPU_BUFFER_USAGE.COPY_DST,
+      });
+      this.device.queue.writeBuffer(indexBuffer, 0, packed.indices);
+    }
+
+    const uniformBuffer = this.device.createBuffer({
+      size: 160,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    const bindGroup = this.device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
+    });
+
+    return {
+      vertexBuffer,
+      indexBuffer,
+      vertexCount: packed.vertexCount,
+      indexCount,
+      uniformBuffer,
+      bindGroup,
+    };
+  }
+
+  private uploadStockMesh(): void {
+    if (this.stockMeshGpu) {
+      this.stockMeshGpu.vertexBuffer.destroy?.();
+      this.stockMeshGpu.indexBuffer?.destroy?.();
+      this.stockMeshGpu.uniformBuffer.destroy?.();
+      this.stockMeshGpu = null;
+    }
+    if (this.currentStockMesh && this.meshPipelineOpaque) {
+      this.stockIsTranslucent = false;
+      this.stockMeshGpu = this.uploadMesh(this.currentStockMesh, this.meshPipelineOpaque);
+    } else if (this.currentStock && this.meshPipelineAlpha) {
+      const preview = buildStockPreviewMesh(this.currentStock);
+      if (preview) {
+        this.stockIsTranslucent = true;
+        this.stockMeshGpu = this.uploadMesh(preview, this.meshPipelineAlpha);
+      }
+    }
+  }
+
+  private uploadToolMesh(): void {
+    if (this.toolMeshGpu) {
+      this.toolMeshGpu.vertexBuffer.destroy?.();
+      this.toolMeshGpu.indexBuffer?.destroy?.();
+      this.toolMeshGpu.uniformBuffer.destroy?.();
+      this.toolMeshGpu = null;
+    }
+    if (!this.meshPipelineOpaque) return;
+    const mesh = this.currentToolMesh ?? buildParametricToolMesh(this.currentTool);
+    this.toolMeshGpu = this.uploadMesh(mesh, this.meshPipelineOpaque);
+  }
+
+  private uploadHelperLines(): void {
+    this.helperLinesBuf?.destroy?.();
+    this.helperLinesBuf = null;
+    this.helperLinesCount = 0;
+    if (!this.device) return;
+    const { vertices, vertexCount } = buildHelperLines(
+      this.currentBounds,
+      this.axesVisible,
+      this.theme,
+    );
+    if (vertexCount <= 0) return;
+    const buf = this.device.createBuffer({
+      size: Math.max(28, vertices.byteLength),
+      usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.device.queue.writeBuffer(buf, 0, vertices);
+    this.helperLinesBuf = buf;
+    this.helperLinesCount = vertexCount;
+  }
+
+  private disposeGpuResources(): void {
+    for (const l of this.sceneLayersGpu) {
+      l.buffer.destroy?.();
+      l.uniformBuffer.destroy?.();
+    }
+    this.sceneLayersGpu = [];
+    this.highlightGpu?.buffer.destroy?.();
+    this.highlightGpu?.uniformBuffer.destroy?.();
+    this.highlightGpu = null;
+    this.stockMeshGpu?.vertexBuffer.destroy?.();
+    this.stockMeshGpu?.indexBuffer?.destroy?.();
+    this.stockMeshGpu?.uniformBuffer.destroy?.();
+    this.stockMeshGpu = null;
+    this.toolMeshGpu?.vertexBuffer.destroy?.();
+    this.toolMeshGpu?.indexBuffer?.destroy?.();
+    this.toolMeshGpu?.uniformBuffer.destroy?.();
+    this.toolMeshGpu = null;
+    this.helperLinesBuf?.destroy?.();
+    this.helperLinesBuf = null;
+    this.helperUniformBuf?.destroy?.();
+    this.helperUniformBuf = null;
+    this.msaaColorTex?.destroy?.();
+    this.msaaColorTex = null;
+    this.depthTex?.destroy?.();
+    this.depthTex = null;
+  }
+
+  // --- Render Loop (On-Demand) ---
+
+  private requestRender(): void {
+    if (!this.mounted || !this.ready || this.rafId !== null) return;
+    this.rafId = requestAnimationFrame(() => {
+      this.rafId = null;
+      this.renderFrame();
+    });
+  }
+
+  private writeMeshUniforms(
+    gpu: MeshGpu,
+    viewProj: Mat4,
+    model: Mat4,
+    color: [number, number, number, number],
+    eye: Vec3,
+  ): void {
+    const data = new Float32Array(40);
+    data.set(viewProj, 0);
+    data.set(model, 16);
+    data.set(color, 32);
+    data[36] = eye.x;
+    data[37] = eye.y;
+    data[38] = eye.z;
+    data[39] = 1;
+    this.device.queue.writeBuffer(gpu.uniformBuffer, 0, data);
+  }
+
+  private renderFrame(): void {
+    if (!this.mounted || !this.ready || !this.device || !this.context || !this.msaaColorTex || !this.depthTex) {
+      return;
+    }
+
+    const pal = PALETTES[this.theme];
+    const aspect = this.texWidth / Math.max(1, this.texHeight);
+    const { viewProj, eye } = computeOrbitViewProj(this.camera, aspect);
+    const workScale = mat4Scale(
+      this.currentCoordSys.xDir,
+      this.currentCoordSys.yDir,
+      this.currentCoordSys.zDir,
+    );
+    const workVP = mat4Multiply(viewProj, workScale);
+
+    // Helper lines uniform
+    if (this.helperUniformBuf) {
+      this.device.queue.writeBuffer(this.helperUniformBuf, 0, workVP);
+    }
+
+    const encoder = this.device.createCommandEncoder();
+    const resolveView = this.context.getCurrentTexture().createView();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.msaaColorTex.createView(),
+          resolveTarget: resolveView,
+          clearValue: { r: pal.bg[0], g: pal.bg[1], b: pal.bg[2], a: pal.bg[3] },
+          loadOp: 'clear',
+          storeOp: 'discard',
+        },
+      ],
+      depthStencilAttachment: {
+        view: this.depthTex.createView(),
+        depthClearValue: 1.0,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'discard',
+      },
+    });
+
+    // 1. Grid + Machine Bounds + Z-up Axes
+    if (this.simpleLinePipeline && this.helperLinesBuf && this.helperLinesCount > 0 && this.helperBindGroup) {
+      pass.setPipeline(this.simpleLinePipeline);
+      pass.setBindGroup(0, this.helperBindGroup);
+      pass.setVertexBuffer(0, this.helperLinesBuf);
+      pass.draw(this.helperLinesCount);
+    }
+
+    // 2. Opaque Cut-Sim Stock Mesh
+    if (this.stockMeshGpu && !this.stockIsTranslucent && this.meshPipelineOpaque) {
+      this.writeMeshUniforms(this.stockMeshGpu, viewProj, workScale, pal.stockSolid, eye);
+      pass.setPipeline(this.meshPipelineOpaque);
+      pass.setBindGroup(0, this.stockMeshGpu.bindGroup);
+      pass.setVertexBuffer(0, this.stockMeshGpu.vertexBuffer);
+      if (this.stockMeshGpu.indexBuffer) {
+        pass.setIndexBuffer(this.stockMeshGpu.indexBuffer, 'uint32');
+        pass.drawIndexed(this.stockMeshGpu.indexCount);
+      } else {
+        pass.draw(this.stockMeshGpu.vertexCount);
+      }
+    }
+
+    // 3. 3D Tool Marker
+    if (this.toolMeshGpu && this.meshPipelineOpaque) {
+      const toolOrigin: Vec3 = {
+        x: this.currentToolPos.x * this.currentCoordSys.xDir,
+        y: this.currentToolPos.y * this.currentCoordSys.yDir,
+        z: this.currentToolPos.z * this.currentCoordSys.zDir,
+      };
+      const toolModel = mat4FromPositionAndZAxis(toolOrigin, this.currentToolAxis);
+      this.writeMeshUniforms(this.toolMeshGpu, viewProj, toolModel, pal.tool, eye);
+      pass.setPipeline(this.meshPipelineOpaque);
+      pass.setBindGroup(0, this.toolMeshGpu.bindGroup);
+      pass.setVertexBuffer(0, this.toolMeshGpu.vertexBuffer);
+      if (this.toolMeshGpu.indexBuffer) {
+        pass.setIndexBuffer(this.toolMeshGpu.indexBuffer, 'uint32');
+        pass.drawIndexed(this.toolMeshGpu.indexCount);
+      } else {
+        pass.draw(this.toolMeshGpu.vertexCount);
+      }
+    }
+
+    // 4. Thick Anti-Aliased Toolpath Lines (with shader-driven dashes & live executed progress)
+    if (this.linePipeline) {
+      pass.setPipeline(this.linePipeline);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      let remainingExecuted = this.executedCount ?? 0;
+      const useExecuted = this.executedCount !== null ? 1 : 0;
+
+      for (const layer of this.sceneLayersGpu) {
+        const color =
+          layer.kind === 'rapid'
+            ? pal.rapid
+            : layer.kind === 'geometry'
+              ? pal.geometry
+              : pal.cut;
+        const widthPx = (layer.kind === 'rapid' ? 1.5 : 2.4) * dpr;
+        const dashPx = layer.kind === 'rapid' ? 7 * dpr : 0;
+        const layerExec = Math.max(0, Math.min(layer.segmentCount, remainingExecuted));
+        remainingExecuted = Math.max(0, remainingExecuted - layer.segmentCount);
+
+        const uData = new Float32Array(32);
+        uData.set(workVP, 0);
+        uData.set(color, 16);
+        uData.set(pal.executed, 20);
+        uData[24] = this.texWidth;
+        uData[25] = this.texHeight;
+        uData[26] = widthPx;
+        uData[27] = dashPx;
+        uData[28] = layerExec;
+        uData[29] = useExecuted;
+        this.device.queue.writeBuffer(layer.uniformBuffer, 0, uData);
+
+        pass.setBindGroup(0, layer.bindGroup);
+        pass.draw(6, layer.segmentCount);
+      }
+
+      // Highlighted selected line
+      if (this.highlightGpu) {
+        const uData = new Float32Array(32);
+        uData.set(workVP, 0);
+        uData.set(pal.highlight, 16);
+        uData.set(pal.highlight, 20);
+        uData[24] = this.texWidth;
+        uData[25] = this.texHeight;
+        uData[26] = 4.2 * dpr;
+        uData[27] = 0;
+        uData[28] = 0;
+        uData[29] = 0;
+        this.device.queue.writeBuffer(this.highlightGpu.uniformBuffer, 0, uData);
+
+        pass.setBindGroup(0, this.highlightGpu.bindGroup);
+        pass.draw(6, this.highlightGpu.segmentCount);
+      }
+    }
+
+    // 5. Translucent Preview Stock Box/Cylinder (drawn last for clean alpha blending)
+    if (this.stockMeshGpu && this.stockIsTranslucent && this.meshPipelineAlpha) {
+      this.writeMeshUniforms(this.stockMeshGpu, viewProj, workScale, pal.stockPreview, eye);
+      pass.setPipeline(this.meshPipelineAlpha);
+      pass.setBindGroup(0, this.stockMeshGpu.bindGroup);
+      pass.setVertexBuffer(0, this.stockMeshGpu.vertexBuffer);
+      if (this.stockMeshGpu.indexBuffer) {
+        pass.setIndexBuffer(this.stockMeshGpu.indexBuffer, 'uint32');
+        pass.drawIndexed(this.stockMeshGpu.indexCount);
+      } else {
+        pass.draw(this.stockMeshGpu.vertexCount);
+      }
+    }
+
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+  }
+
+  // --- Camera Controls & Screen-Space Picking ---
+
+  private getActiveBounds(): { min: Vec3; max: Vec3 } {
+    if (this.currentScene && this.currentScene.totalSegments > 0) {
+      return this.currentScene.bounds;
+    }
+    if (this.currentBounds) {
+      return {
+        min: { x: this.currentBounds.minX, y: this.currentBounds.minY, z: this.currentBounds.minZ },
+        max: { x: this.currentBounds.maxX, y: this.currentBounds.maxY, z: this.currentBounds.maxZ },
+      };
+    }
+    return { min: { x: -50, y: -50, z: -20 }, max: { x: 50, y: 50, z: 20 } };
+  }
+
+  private pickSourceAt(clientX: number, clientY: number): SourceRef | null {
+    if (!this.canvas || !this.currentScene || this.currentScene.totalSegments === 0) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    const aspect = rect.width / rect.height;
+    const { viewProj } = computeOrbitViewProj(this.camera, aspect);
+    const workVP = mat4Multiply(
+      viewProj,
+      mat4Scale(this.currentCoordSys.xDir, this.currentCoordSys.yDir, this.currentCoordSys.zDir),
+    );
+
+    const maxDistSq = 9 * 9;
+    let bestDistSq = maxDistSq;
+    let bestDepth = Infinity;
+    let bestRef: SourceRef | null = null;
+
+    for (const layer of this.currentScene.layers) {
+      const pos = layer.positions;
+      for (let i = 0; i < layer.segmentCount; i++) {
+        const ref = layer.sourceRefs[i];
+        if (!ref) continue;
+        const s6 = i * 6;
+        const a = projectWorldToScreen(workVP, pos[s6]!, pos[s6 + 1]!, pos[s6 + 2]!, rect.width, rect.height);
+        const b = projectWorldToScreen(workVP, pos[s6 + 3]!, pos[s6 + 4]!, pos[s6 + 5]!, rect.width, rect.height);
+        if (!a || !b) continue;
+        const { distSq, t } = distSqPointToSegment2D(px, py, a.x, a.y, b.x, b.y);
+        if (distSq < bestDistSq) {
+          const depth = a.depth + (b.depth - a.depth) * t;
+          if (distSq < bestDistSq * 0.7 || depth < bestDepth) {
+            bestDistSq = distSq;
+            bestDepth = depth;
+            bestRef = ref;
+          }
+        }
+      }
+    }
+    return bestRef;
+  }
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    this.canvas?.setPointerCapture?.(e.pointerId);
+    this.pointerDown = { x: e.clientX, y: e.clientY };
+    this.lastPointer = { x: e.clientX, y: e.clientY };
+    this.dragMode = e.button === 2 || e.button === 1 || e.shiftKey ? 'pan' : 'orbit';
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (this.dragMode === 'none') {
+      if (this.hoverHandlers.size > 0) {
+        const hovered = this.pickSourceAt(e.clientX, e.clientY);
+        if (!sourceRefMatches(hovered, this.lastHovered) && (hovered !== null || this.lastHovered !== null)) {
+          this.lastHovered = hovered;
+          for (const h of this.hoverHandlers) h(hovered);
+        }
+      }
+      return;
+    }
+
+    const dx = e.clientX - this.lastPointer.x;
+    const dy = e.clientY - this.lastPointer.y;
+    this.lastPointer = { x: e.clientX, y: e.clientY };
+
+    if (this.dragMode === 'orbit') {
+      this.camera.azimuth -= dx * 0.007;
+      this.camera.polar = Math.max(0.01, Math.min(Math.PI - 0.02, this.camera.polar - dy * 0.007));
+    } else if (this.dragMode === 'pan') {
+      const scale = this.camera.distance * 0.0014;
+      const rightX = -Math.sin(this.camera.azimuth);
+      const rightY = Math.cos(this.camera.azimuth);
+      const fwdX = -Math.cos(this.camera.azimuth) * Math.cos(this.camera.polar);
+      const fwdY = -Math.sin(this.camera.azimuth) * Math.cos(this.camera.polar);
+      const upZ = Math.sin(this.camera.polar);
+      this.camera.target.x -= (rightX * dx + fwdX * dy) * scale;
+      this.camera.target.y -= (rightY * dx + fwdY * dy) * scale;
+      this.camera.target.z += upZ * dy * scale;
+    }
+    this.requestRender();
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    const moved = Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y);
+    this.dragMode = 'none';
+    if (moved < 5 && e.button === 0 && this.selectHandlers.size > 0) {
+      const picked = this.pickSourceAt(e.clientX, e.clientY);
+      for (const h of this.selectHandlers) h(picked);
+    }
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    // Normalize pixel / line / page wheel deltas (smooth on Mac trackpads & discrete mouse wheels)
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 16;
+    else if (e.deltaMode === 2) dy *= 400;
+    // Clamp extreme spikes and apply exponential proportional zoom matching OrbitControls feel
+    const clamped = Math.max(-240, Math.min(240, dy));
+    const factor = Math.pow(0.95, -clamped / 100);
+    this.camera.distance = Math.max(2, Math.min(20000, this.camera.distance * factor));
+    this.requestRender();
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private attachPointerListeners(canvas: HTMLCanvasElement): void {
+    canvas.addEventListener('pointerdown', this.handlePointerDown);
+    canvas.addEventListener('pointermove', this.handlePointerMove);
+    canvas.addEventListener('pointerup', this.handlePointerUp);
+    canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    canvas.addEventListener('contextmenu', this.handleContextMenu);
+  }
+
+  private detachPointerListeners(canvas: HTMLCanvasElement): void {
+    canvas.removeEventListener('pointerdown', this.handlePointerDown);
+    canvas.removeEventListener('pointermove', this.handlePointerMove);
+    canvas.removeEventListener('pointerup', this.handlePointerUp);
+    canvas.removeEventListener('wheel', this.handleWheel);
+    canvas.removeEventListener('contextmenu', this.handleContextMenu);
+  }
+}
