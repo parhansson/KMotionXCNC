@@ -1,23 +1,13 @@
 import { ThreeToolpathRenderer, type ThreeToolpathRendererOptions } from './three-renderer';
-import type { ToolpathRenderer } from './types';
+import type {
+  RendererBackendId,
+  RendererBackendKind,
+  ToolpathRenderer,
+  ToolpathRendererProvider as BaseToolpathRendererProvider,
+} from './types';
 
-export type RendererBackendId = 'three-webgl' | 'three-webgpu' | (string & {});
-
-export type RendererBackendKind = 'webgl' | 'webgpu' | 'custom';
-
-export interface ToolpathRendererProvider {
-  id: RendererBackendId;
-  label: string;
-  shortLabel: string;
-  description: string;
-  backend: RendererBackendKind;
-  /** Whether this backend is ready for production rendering vs planned/experimental. */
-  status: 'ready' | 'experimental' | 'planned';
-  /** Runtime feature check (e.g. WebGL / navigator.gpu availability). */
-  isSupported(): boolean;
-  /** Instantiates a ToolpathRenderer for this backend. */
-  create(options?: ThreeToolpathRendererOptions): ToolpathRenderer;
-}
+export type { RendererBackendId, RendererBackendKind };
+export type ToolpathRendererProvider = BaseToolpathRendererProvider<ThreeToolpathRendererOptions>;
 
 /**
  * Checks whether the current browser/runtime exposes the WebGPU API (`navigator.gpu`).
@@ -92,24 +82,8 @@ export const THREE_WEBGL_RENDERER_PROVIDER: ToolpathRendererProvider = {
   create: (options) => new ThreeToolpathRenderer(options),
 };
 
-/**
- * Placeholder provider for the upcoming Three.js WebGPU backend.
- * Can be replaced at runtime via `registerToolpathRenderer({ id: 'three-webgpu', status: 'ready', ... })`.
- */
-export const THREE_WEBGPU_RENDERER_PROVIDER: ToolpathRendererProvider = {
-  id: 'three-webgpu',
-  label: 'Three.js (WebGPU — Planned)',
-  shortLabel: 'WebGPU',
-  description: 'Future WebGPU renderer backend (falls back to WebGL until enabled).',
-  backend: 'webgpu',
-  status: 'planned',
-  isSupported: isWebGpuSupported,
-  create: (options) => new ThreeToolpathRenderer(options),
-};
-
 export const defaultRendererRegistry = new ToolpathRendererRegistry();
 defaultRendererRegistry.register(THREE_WEBGL_RENDERER_PROVIDER);
-defaultRendererRegistry.register(THREE_WEBGPU_RENDERER_PROVIDER);
 
 export function registerToolpathRenderer(provider: ToolpathRendererProvider): void {
   defaultRendererRegistry.register(provider);

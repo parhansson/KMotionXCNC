@@ -62,6 +62,11 @@ export interface KmxExternalEditorSdk {
   ): unknown;
 }
 
+export interface KmxExternalViewer3dSdk {
+  /** Instantiates a host ThreeToolpathRenderer, optionally using a custom backend (e.g. WebGPURenderer). */
+  createThreeToolpathRenderer(options?: Record<string, unknown>): unknown;
+}
+
 export interface KmxExternalPluginSdk {
   readonly sdkVersion: 1;
   /** Base directory URL of the loaded external plugin (trailing slash), e.g. for resolving sidecar assets (`standard_fonts/`, workers). */
@@ -99,6 +104,8 @@ export interface KmxExternalPluginSdk {
   readonly defineDialectPlugin: typeof defineDialectPlugin;
   /** Optional editor integration helpers injected by the web host (e.g. CodeMirror 6 stream language). */
   readonly editor?: KmxExternalEditorSdk;
+  /** Optional 3D viewer helpers injected by the web host (e.g. shared ThreeToolpathRenderer factory). */
+  readonly viewer3d?: KmxExternalViewer3dSdk;
   /** Optional dialect-family helpers injected by host (e.g. `families.rs274`). */
   readonly families?: Record<string, unknown>;
 }
@@ -106,6 +113,7 @@ export interface KmxExternalPluginSdk {
 export interface CreateExternalPluginSdkOptions {
   families?: Record<string, unknown>;
   editor?: KmxExternalEditorSdk;
+  viewer3d?: KmxExternalViewer3dSdk;
 }
 
 export function createExternalPluginSdk(
@@ -113,12 +121,17 @@ export function createExternalPluginSdk(
 ): KmxExternalPluginSdk {
   const isOpts =
     familiesOrOptions &&
-    ('families' in familiesOrOptions || 'editor' in familiesOrOptions);
+    ('families' in familiesOrOptions ||
+      'editor' in familiesOrOptions ||
+      'viewer3d' in familiesOrOptions);
   const families = isOpts
     ? (familiesOrOptions as CreateExternalPluginSdkOptions).families
     : (familiesOrOptions as Record<string, unknown> | undefined);
   const editor = isOpts
     ? (familiesOrOptions as CreateExternalPluginSdkOptions).editor
+    : undefined;
+  const viewer3d = isOpts
+    ? (familiesOrOptions as CreateExternalPluginSdkOptions).viewer3d
     : undefined;
   return {
     sdkVersion: 1,
@@ -154,6 +167,7 @@ export function createExternalPluginSdk(
     },
     defineDialectPlugin,
     ...(editor ? { editor } : {}),
+    ...(viewer3d ? { viewer3d } : {}),
     ...(families ? { families } : {}),
   };
 }

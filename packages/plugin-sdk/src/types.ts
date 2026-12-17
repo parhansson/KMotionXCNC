@@ -238,6 +238,23 @@ export interface PluginStockSimEngine extends PluginStockSimManifest {
   ): PluginStockSimMeshData | Promise<PluginStockSimMeshData>;
 }
 
+export type PluginRendererBackendKind = 'webgl' | 'webgpu' | 'custom';
+
+/** Lightweight synchronous metadata for a lazy-loaded 3D renderer backend contribution. */
+export interface PluginRendererManifest {
+  id: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+  backend: PluginRendererBackendKind;
+  status: 'ready' | 'experimental' | 'planned';
+}
+
+export interface PluginRendererProvider extends PluginRendererManifest {
+  isSupported(): boolean;
+  create(options?: Record<string, unknown>): unknown;
+}
+
 export interface KmxPluginManifest {
   id: string;
   name: string;
@@ -252,6 +269,7 @@ export interface KmxPluginManifest {
   importers?: readonly PluginImporterManifest[];
   exporters?: readonly PluginExporterManifest[];
   stockSimEngines?: readonly PluginStockSimManifest[];
+  renderers?: readonly PluginRendererManifest[];
 }
 
 export type LazyPluginLoader = () => Promise<KmxPlugin>;
@@ -417,6 +435,7 @@ export interface KmxPlugin {
   postProcessors?: PluginPostProcessor[];
   dialects?: PluginDialect[];
   stockSimEngines?: PluginStockSimEngine[];
+  renderers?: PluginRendererProvider[];
   /** Optional declarative flavour-base factories contributed by this plugin (e.g. `{ rs274: ... }`). */
   flavourBases?: Record<string, FlavourBaseFactory>;
   settingsSections?: PluginSettingsSection[];

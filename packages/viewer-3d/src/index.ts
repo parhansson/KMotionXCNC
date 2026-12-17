@@ -1,5 +1,6 @@
 export {
   sourceRefEquals,
+  type BuiltinStockSimEngineId,
   type CameraPreset,
   type IgmStock,
   type IgmTool,
@@ -7,10 +8,19 @@ export {
   type MachineBounds,
   type MeshGeometryData,
   type MoveKind,
+  type RadialToolProfile,
   type RenderLayerBuffer,
   type RenderSceneData,
+  type RendererBackendId,
+  type RendererBackendKind,
   type RotaryAxisAOptions,
   type SourceRef,
+  type StockSimCapability,
+  type StockSimEngine,
+  type StockSimEngineId,
+  type StockSimKinematicsOptions,
+  type StockSimOptions,
+  type StockSimQualityPresets,
   type TessellateOptions,
   type ToolpathRenderer,
   type Vec3,
@@ -32,14 +42,11 @@ export {
   evaluateRadialProfileZ,
   evaluateToolProfileZ,
   extractRadialToolProfile,
-  simulateStockRemoval,
-  type RadialToolProfile,
-  type StockSimKinematicsOptions,
-  type StockSimOptions,
-} from './stock-sim';
+} from './stock-sim-tool-profile';
+
+export { HEIGHTMAP_25D_ENGINE, simulateStockRemoval } from './stock-sim-heightmap';
 
 export {
-  HEIGHTMAP_25D_ENGINE,
   StockSimEngineRegistry,
   defaultStockSimRegistry,
   getStockSimEngine,
@@ -48,11 +55,6 @@ export {
   resolveAutoStockSimEngineId,
   simulateStockWithEngine,
   simulateStockWithEngineAsync,
-  type BuiltinStockSimEngineId,
-  type StockSimCapability,
-  type StockSimEngine,
-  type StockSimEngineId,
-  type StockSimQualityPresets,
 } from './stock-sim-registry';
 
 export {
@@ -66,12 +68,12 @@ export { load3dMeshFile } from './mesh-loaders';
 
 export {
   ThreeToolpathRenderer,
+  type ThreeRendererBackend,
   type ThreeToolpathRendererOptions,
 } from './three-renderer';
 
 export {
   THREE_WEBGL_RENDERER_PROVIDER,
-  THREE_WEBGPU_RENDERER_PROVIDER,
   ToolpathRendererRegistry,
   createToolpathRenderer,
   defaultRendererRegistry,
@@ -79,8 +81,6 @@ export {
   isWebGpuSupported,
   listToolpathRenderers,
   registerToolpathRenderer,
-  type RendererBackendId,
-  type RendererBackendKind,
   type ToolpathRendererProvider,
 } from './renderer-registry';
 

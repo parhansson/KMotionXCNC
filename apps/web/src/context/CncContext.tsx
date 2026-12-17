@@ -35,6 +35,7 @@ import {
 } from '@kmxcnc/plugin-sdk';
 import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
+import { ThreeToolpathRenderer, type ThreeToolpathRendererOptions } from '@kmxcnc/viewer-3d';
 import { registerBuiltinLazyPlugins } from '../lib/builtin-lazy-plugins';
 import type { ConnectionSettings } from '../components/modals/ConnectionModal';
 
@@ -93,7 +94,8 @@ export type ExternalPluginKind =
   | 'generator'
   | 'importer'
   | 'exporter'
-  | 'simulator';
+  | 'simulator'
+  | 'renderer';
 
 export interface ExternalPluginEntry {
   url: string;
@@ -113,6 +115,7 @@ function extractManifestKinds(manifest: {
   importers?: readonly unknown[];
   exporters?: readonly unknown[];
   stockSimEngines?: readonly unknown[];
+  renderers?: readonly unknown[];
 }): ExternalPluginKind[] {
   const kinds: ExternalPluginKind[] = [];
   if (manifest.dialects?.length) kinds.push('dialect');
@@ -121,6 +124,7 @@ function extractManifestKinds(manifest: {
   if (manifest.importers?.length) kinds.push('importer');
   if (manifest.exporters?.length) kinds.push('exporter');
   if (manifest.stockSimEngines?.length) kinds.push('simulator');
+  if (manifest.renderers?.length) kinds.push('renderer');
   return kinds;
 }
 
@@ -207,6 +211,11 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     { tag: tags.meta, color: '#94a3b8' },
                   ]);
             return [lang, syntaxHighlighting(style)];
+          },
+        },
+        viewer3d: {
+          createThreeToolpathRenderer(options) {
+            return new ThreeToolpathRenderer(options as ThreeToolpathRendererOptions | undefined);
           },
         },
       }),

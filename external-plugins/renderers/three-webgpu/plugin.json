@@ -1,0 +1,17 @@
+{
+  "id": "renderer-three-webgpu",
+  "name": "Three.js WebGPU 3D Renderer",
+  "version": "1.0.0",
+  "description": "Hardware-accelerated Three.js WebGPU renderer backend (lazy-loaded when selected in browsers with navigator.gpu).",
+  "entry": "./three-webgpu.mjs",
+  "renderers": [
+    {
+      "id": "three-webgpu",
+      "label": "Three.js (WebGPU)",
+      "shortLabel": "WebGPU",
+      "description": "Hardware-accelerated Three.js WebGPU renderer backend (falls back to WebGL if unavailable).",
+      "backend": "webgpu",
+      "status": "experimental"
+    }
+  ]
+}

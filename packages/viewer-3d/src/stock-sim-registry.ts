@@ -1,28 +1,23 @@
 import type { IgmDocument } from '@kmxcnc/igm';
-import { simulateStockRemoval, type StockSimOptions } from './stock-sim';
-import type { MeshGeometryData } from './types';
+import { HEIGHTMAP_25D_ENGINE } from './stock-sim-heightmap';
+import type {
+  BuiltinStockSimEngineId,
+  MeshGeometryData,
+  StockSimCapability,
+  StockSimEngine,
+  StockSimEngineId,
+  StockSimOptions,
+  StockSimQualityPresets,
+} from './types';
 
-export type BuiltinStockSimEngineId = 'heightmap-25d';
-export type StockSimEngineId = BuiltinStockSimEngineId | 'cylindrical-4axis' | 'voxel-sdf-3d' | 'auto' | (string & {});
-
-export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts';
-
-export interface StockSimQualityPresets {
-  scrub: number;
-  fast: number;
-  high: number;
-  ultra: number;
-}
-
-export interface StockSimEngine {
-  id: Exclude<StockSimEngineId, 'auto'>;
-  label: string;
-  shortLabel: string;
-  description: string;
-  capabilities: readonly StockSimCapability[];
-  qualityResolutions: StockSimQualityPresets;
-  simulate(doc: IgmDocument, options?: StockSimOptions): MeshGeometryData | Promise<MeshGeometryData>;
-}
+export { HEIGHTMAP_25D_ENGINE };
+export type {
+  BuiltinStockSimEngineId,
+  StockSimCapability,
+  StockSimEngine,
+  StockSimEngineId,
+  StockSimQualityPresets,
+};
 
 /**
  * Inspects the document & options to pick the best simulation engine:
@@ -132,16 +127,6 @@ export class StockSimEngineRegistry {
     return await engine.simulate(doc, options);
   }
 }
-
-export const HEIGHTMAP_25D_ENGINE: StockSimEngine = {
-  id: 'heightmap-25d',
-  label: '2.5D Heightmap (Fast)',
-  shortLabel: '2.5D',
-  description: 'High-speed analytical 2.5D top-down heightmap for 3-axis milling.',
-  capabilities: ['3axis'],
-  qualityResolutions: { scrub: 160, fast: 200, high: 384, ultra: 512 },
-  simulate: simulateStockRemoval,
-};
 
 export const defaultStockSimRegistry = new StockSimEngineRegistry();
 defaultStockSimRegistry.register(HEIGHTMAP_25D_ENGINE);

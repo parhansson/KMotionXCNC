@@ -106,9 +106,23 @@ const THEME_PALETTES: Record<ViewerTheme, ThemePalette> = {
 
 const CLICK_DRAG_THRESHOLD_PX = 5;
 
+export interface ThreeRendererBackend {
+  readonly domElement: HTMLCanvasElement;
+  setPixelRatio(ratio: number): void;
+  setSize(width: number, height: number, updateStyle?: boolean): void;
+  render(scene: Scene, camera: PerspectiveCamera): void;
+  dispose(): void;
+  /** Optional async initialization (required by Three.js WebGPURenderer before first render). */
+  init?: () => Promise<unknown>;
+}
+
 export interface ThreeToolpathRendererOptions {
   theme?: ViewerTheme;
   antialias?: boolean;
+  /** Optional custom Three.js backend factory (e.g. `WebGPURenderer` from an external renderer plugin). */
+  createBackend?: (opts: { antialias: boolean }) => ThreeRendererBackend;
+  /** Optional callback invoked if async backend initialization fails. */
+  onBackendError?: (err: Error) => void;
 }
 
 function disposeGroupResources(group: Group): void {
@@ -280,7 +294,10 @@ function createDatumTargetSprite(color: string, worldSize: number): Sprite {
  */
 export class ThreeToolpathRenderer implements ToolpathRenderer {
   private container: HTMLElement | null = null;
-  private renderer: WebGLRenderer | null = null;
+  private renderer: ThreeRendererBackend | null = null;
+  private rendererReady = true;
+  private readonly createBackend?: (opts: { antialias: boolean }) => ThreeRendererBackend;
+  private readonly onBackendError?: (err: Error) => void;
   private scene: Scene | null = null;
   private camera: PerspectiveCamera | null = null;
   private controls: OrbitControls | null = null;
@@ -338,6 +355,8 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   constructor(options?: ThreeToolpathRendererOptions) {
     this.theme = options?.theme ?? 'dark';
     this.antialias = options?.antialias ?? true;
+    this.createBackend = options?.createBackend;
+    this.onBackendError = options?.onBackendError;
   }
 
   mount(container: HTMLElement): void {
@@ -361,10 +380,12 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     camera.position.set(200, -220, 180);
     this.camera = camera;
 
-    const renderer = new WebGLRenderer({
-      antialias: this.antialias,
-      powerPreference: 'high-performance',
-    });
+    const renderer: ThreeRendererBackend = this.createBackend
+      ? this.createBackend({ antialias: this.antialias })
+      : new WebGLRenderer({
+          antialias: this.antialias,
+          powerPreference: 'high-performance',
+        });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.domElement.style.display = 'block';
@@ -372,6 +393,23 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     renderer.domElement.style.height = '100%';
     container.appendChild(renderer.domElement);
     this.renderer = renderer;
+
+    if (typeof renderer.init === 'function') {
+      this.rendererReady = false;
+      void renderer
+        .init()
+        .then(() => {
+          if (!this.mounted || this.renderer !== renderer) return;
+          this.rendererReady = true;
+          this.requestRender();
+        })
+        .catch((err) => {
+          if (!this.mounted || this.renderer !== renderer) return;
+          this.onBackendError?.(err instanceof Error ? err : new Error(String(err)));
+        });
+    } else {
+      this.rendererReady = true;
+    }
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = false; // Keep on-demand rendering deterministic
@@ -743,7 +781,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   private renderFrame(): void {
-    if (!this.mounted || !this.renderer || !this.scene || !this.camera) return;
+    if (!this.mounted || !this.renderer || !this.rendererReady || !this.scene || !this.camera) return;
     this.updateOverlayScreenScale();
     this.renderer.render(this.scene, this.camera);
   }

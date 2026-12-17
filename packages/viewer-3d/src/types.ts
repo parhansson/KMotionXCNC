@@ -1,4 +1,5 @@
 import type {
+  IgmDocument,
   IgmStock,
   IgmTool,
   IgmToolType,
@@ -104,6 +105,101 @@ export interface ToolpathRenderer {
   setExecutedProgress?(completedSegmentCount: number | null): void;
   onSelect(handler: (source: SourceRef | null) => void): () => void;
   onHover(handler: (source: SourceRef | null) => void): () => void;
+}
+
+// --- Stock Material-Removal Simulation Contracts ---
+
+/**
+ * Serializable kinematics specification passed to 4/5-axis stock simulation engines.
+ * Matches KMotionX `KinematicsType` identifiers from `@kmxcnc/cnc-core`.
+ */
+export interface StockSimKinematicsOptions {
+  type: string;
+  params?: Record<string, number>;
+}
+
+/**
+ * Rotationally symmetric 1D radial height profile extracted from a 3D tool mesh
+ * (`.wrl`, `.obj`, `.stl`, `.3mf`).
+ *
+ * `samples[i]` stores the height offset `>= 0` above the tool tip at normalized
+ * radius `i / (samples.length - 1)` in `[0, 1]`.
+ */
+export interface RadialToolProfile {
+  /** Native maximum radius of the source mesh in mm. */
+  radius: number;
+  /** Monotonically sampled Z offsets above the tip (`samples[0] === 0`). */
+  samples: Float32Array;
+}
+
+export interface StockSimOptions {
+  /** Override stock geometry (defaults to `doc.stock` or `doc.bounds` padded by 5mm). */
+  stock?: IgmStock;
+  /** Tool table used to resolve `segment.toolNumber`. */
+  tools?: IgmTool[];
+  /** Fallback tool when no matching tool is found (defaults to 6mm flat endmill). */
+  defaultTool?: IgmTool;
+  /** Optional radial cutting profiles extracted from 3D tool meshes, keyed by tool number. */
+  toolProfiles?: Record<number, RadialToolProfile>;
+  /** Fallback radial cutting profile when `defaultTool` has a loaded 3D mesh. */
+  defaultToolProfile?: RadialToolProfile;
+  /** Number of grid cells along the primary axis (engine-specific defaults/clamps). */
+  resolution?: number;
+  /** Fraction of cut segments to simulate in [0, 1] (default: 1). */
+  progress?: number;
+  /** Maximum chord error in mm when tessellating arcs/rotary moves (default: 0.05). */
+  arcToleranceMm?: number;
+  /** Optional 4th-axis cylindrical rotary A projection parameters (used by cylindrical & voxel engines). */
+  rotaryAxisA?: RotaryAxisAOptions;
+  /** Optional 4/5-axis machine kinematics model (used by the 3D voxel SDF engine). */
+  kinematics?: StockSimKinematicsOptions;
+}
+
+export type BuiltinStockSimEngineId = 'heightmap-25d';
+export type StockSimEngineId =
+  | BuiltinStockSimEngineId
+  | 'cylindrical-4axis'
+  | 'voxel-sdf-3d'
+  | 'auto'
+  | (string & {});
+
+export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts';
+
+export interface StockSimQualityPresets {
+  scrub: number;
+  fast: number;
+  high: number;
+  ultra: number;
+}
+
+export interface StockSimEngine {
+  id: Exclude<StockSimEngineId, 'auto'>;
+  label: string;
+  shortLabel: string;
+  description: string;
+  capabilities: readonly StockSimCapability[];
+  qualityResolutions: StockSimQualityPresets;
+  simulate(doc: IgmDocument, options?: StockSimOptions): MeshGeometryData | Promise<MeshGeometryData>;
+}
+
+// --- 3D Renderer Backend Contracts ---
+
+export type RendererBackendId = 'three-webgl' | 'three-webgpu' | (string & {});
+
+export type RendererBackendKind = 'webgl' | 'webgpu' | 'custom';
+
+export interface ToolpathRendererProvider<TOptions = Record<string, unknown>> {
+  id: RendererBackendId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  backend: RendererBackendKind;
+  /** Whether this backend is ready for production rendering vs planned/experimental. */
+  status: 'ready' | 'experimental' | 'planned';
+  /** Runtime feature check (e.g. WebGL / navigator.gpu availability). */
+  isSupported(): boolean;
+  /** Instantiates a ToolpathRenderer for this backend. */
+  create(options?: TOptions): ToolpathRenderer;
 }
 
 

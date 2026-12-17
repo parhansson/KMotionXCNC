@@ -20,9 +20,11 @@ import {
   createStockSimWorkerClient,
   createToolpathRenderer,
   extractRadialToolProfile,
+  getToolpathRendererProvider,
   listStockSimEngines,
   listToolpathRenderers,
   load3dMeshFile,
+  registerToolpathRenderer,
   resolveAutoStockSimEngineId,
   sourceRefEquals,
   tessellateIgm,
@@ -36,6 +38,7 @@ import {
   type StockSimQualityPresets,
   type StockSimWorkerClient,
   type ToolpathRenderer,
+  type ToolpathRendererProvider,
   type Vec3,
   type ViewerCoordinateSystem,
   type ViewerDatumInfo,
@@ -345,7 +348,65 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     return Array.from(byId.values());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pluginRegistry, pluginRev]);
-  const rendererProviders = useMemo(() => listToolpathRenderers(), []);
+  const [rendererRegistryRev, setRendererRegistryRev] = useState(0);
+
+  const rendererProviders = useMemo(() => {
+    const byId = new Map<
+      string,
+      { id: RendererBackendId; label: string; shortLabel: string; description: string; status: 'ready' | 'experimental' | 'planned' }
+    >();
+    for (const p of listToolpathRenderers()) {
+      byId.set(p.id, {
+        id: p.id,
+        label: p.label,
+        shortLabel: p.shortLabel,
+        description: p.description,
+        status: p.status,
+      });
+    }
+    for (const m of pluginRegistry.getRendererManifests()) {
+      if (byId.has(m.id)) continue;
+      byId.set(m.id, {
+        id: m.id,
+        label: m.label,
+        shortLabel: m.shortLabel,
+        description: m.description,
+        status: m.status,
+      });
+    }
+    return Array.from(byId.values());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pluginRegistry, pluginRev, rendererRegistryRev]);
+
+  // Lazy-load external renderer plugin when selected by the user
+  useEffect(() => {
+    if (getToolpathRendererProvider(selectedRendererId)) return;
+    const manifest = pluginRegistry.getRendererManifests().find((r) => r.id === selectedRendererId);
+    if (!manifest) return;
+    let cancelled = false;
+    setRendererNotice(`Loading ${manifest.shortLabel} renderer plugin…`);
+    void pluginRegistry
+      .loadRenderer(selectedRendererId)
+      .then((loaded) => {
+        if (cancelled) return;
+        if (loaded) {
+          registerToolpathRenderer(loaded as unknown as ToolpathRendererProvider);
+          setRendererRegistryRev((n) => n + 1);
+        } else {
+          setRendererNotice(`Renderer plugin "${manifest.shortLabel}" failed to load; using WebGL.`);
+          setSelectedRendererId('three-webgl');
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setRendererNotice(`${manifest.shortLabel} failed to load (${msg}); using WebGL.`);
+        setSelectedRendererId('three-webgl');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRendererId, pluginRegistry]);
 
   const resolvedSimEngine = useMemo(() => {
     const resolvedId =
@@ -362,14 +423,23 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     return simEngines.find((e) => e.id === resolvedId) ?? simEngines[0]!;
   }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, kinematics, simEngines]);
 
-  // Mount pluggable ToolpathRenderer (WebGL / future WebGPU) & stock-sim worker client
+  // Mount pluggable ToolpathRenderer (WebGL / lazy external WebGPU) & stock-sim worker client
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
 
     let renderer: ToolpathRenderer | null = null;
     try {
-      const created = createToolpathRenderer(selectedRendererId, { theme, antialias: true });
+      const created = createToolpathRenderer(selectedRendererId, {
+        theme,
+        antialias: true,
+        onBackendError: (err) => {
+          setRendererNotice(`${selectedRendererId} init failed (${err.message}); falling back to WebGL.`);
+          if (selectedRendererId !== 'three-webgl') {
+            setSelectedRendererId('three-webgl');
+          }
+        },
+      });
       renderer = created.renderer;
       renderer.mount(el);
       rendererRef.current = renderer;
@@ -409,7 +479,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       rendererRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedRendererId]);
+  }, [selectedRendererId, rendererRegistryRev]);
 
   // Theme sync
   useEffect(() => {

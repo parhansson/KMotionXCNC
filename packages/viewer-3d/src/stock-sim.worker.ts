@@ -1,13 +1,15 @@
 import type { IgmDocument } from '@kmxcnc/igm';
-import type { StockSimOptions } from './stock-sim';
 import {
   getStockSimEngine,
   registerStockSimEngine,
   simulateStockWithEngineAsync,
-  type StockSimEngine,
-  type StockSimEngineId,
 } from './stock-sim-registry';
-import type { MeshGeometryData } from './types';
+import type {
+  MeshGeometryData,
+  StockSimEngine,
+  StockSimEngineId,
+  StockSimOptions,
+} from './types';
 
 export interface StockSimWorkerRequest {
   id: number;

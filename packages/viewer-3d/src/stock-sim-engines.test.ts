@@ -14,12 +14,12 @@ import {
   StockSimEngineRegistry,
   ToolpathRendererRegistry,
   THREE_WEBGL_RENDERER_PROVIDER,
-  THREE_WEBGPU_RENDERER_PROVIDER,
   createStockSimWorkerClient,
   listStockSimEngines,
   resolveAutoStockSimEngineId,
   type MeshGeometryData,
   type ToolpathRenderer,
+  type ToolpathRendererProvider,
 } from './index';
 
 function makeDoc(segments: IgmSegment[], stock?: IgmStock, tools?: IgmTool[]): IgmDocument {
@@ -345,9 +345,20 @@ describe('Pluggable ToolpathRendererRegistry (WebGL / future WebGPU)', () => {
       onHover: () => () => {},
     };
 
+    const plannedWebGpu: ToolpathRendererProvider = {
+      id: 'three-webgpu',
+      label: 'Three.js (WebGPU — Planned)',
+      shortLabel: 'WebGPU',
+      description: 'Test planned WebGPU provider',
+      backend: 'webgpu',
+      status: 'planned',
+      isSupported: () => false,
+      create: () => stubRenderer,
+    };
+
     const registry = new ToolpathRendererRegistry();
     registry.register({ ...THREE_WEBGL_RENDERER_PROVIDER, create: () => stubRenderer });
-    registry.register(THREE_WEBGPU_RENDERER_PROVIDER);
+    registry.register(plannedWebGpu);
 
     // Requesting planned WebGPU falls back to WebGL with diagnostic notice
     const resFallback = registry.create('three-webgpu');
@@ -356,7 +367,7 @@ describe('Pluggable ToolpathRendererRegistry (WebGL / future WebGPU)', () => {
 
     // Registering a ready WebGPU provider makes 'three-webgpu' selectable immediately
     registry.register({
-      ...THREE_WEBGPU_RENDERER_PROVIDER,
+      ...plannedWebGpu,
       status: 'ready',
       isSupported: () => true,
       create: () => stubRenderer,

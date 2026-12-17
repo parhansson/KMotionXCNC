@@ -16,6 +16,8 @@ import type {
   PluginPanel,
   PluginPostProcessor,
   PluginPostProcessorManifest,
+  PluginRendererManifest,
+  PluginRendererProvider,
   PluginRoute,
   PluginSettingsSection,
   PluginStockSimEngine,
@@ -565,6 +567,63 @@ export class PluginRegistry {
     if (!manifest) return undefined;
     await this.ensurePluginLoaded(manifest.pluginId);
     return this.getStockSimEngine(id);
+  }
+
+  getRenderers(
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginRendererProvider>[] {
+    const renderers: WithPluginId<PluginRendererProvider>[] = [];
+    for (const plugin of this.listPlugins(filter)) {
+      for (const renderer of plugin.renderers ?? []) {
+        renderers.push({ ...renderer, pluginId: plugin.id });
+      }
+    }
+    return renderers;
+  }
+
+  getRenderer(id: string): WithPluginId<PluginRendererProvider> | undefined {
+    return this.getRenderers().find((r) => r.id === id);
+  }
+
+  getRendererManifests(
+    filter?: PluginFilterOptions,
+  ): WithPluginId<PluginRendererManifest>[] {
+    const seen = new Set<string>();
+    const out: WithPluginId<PluginRendererManifest>[] = [];
+    for (const plugin of this.listPlugins(filter)) {
+      for (const r of plugin.renderers ?? []) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        out.push({
+          id: r.id,
+          label: r.label,
+          shortLabel: r.shortLabel,
+          description: r.description,
+          backend: r.backend,
+          status: r.status,
+          pluginId: plugin.id,
+        });
+      }
+    }
+    for (const { manifest } of this.lazyPlugins.values()) {
+      for (const r of manifest.renderers ?? []) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        out.push({ ...r, pluginId: manifest.id });
+      }
+    }
+    return out;
+  }
+
+  async loadRenderer(
+    id: string,
+  ): Promise<WithPluginId<PluginRendererProvider> | undefined> {
+    const loaded = this.getRenderer(id);
+    if (loaded) return loaded;
+    const manifest = this.getRendererManifests().find((r) => r.id === id);
+    if (!manifest) return undefined;
+    await this.ensurePluginLoaded(manifest.pluginId);
+    return this.getRenderer(id);
   }
 
   getSettingsSections(
