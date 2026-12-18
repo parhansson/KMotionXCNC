@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Axis3d,
   Box,
   Compass,
@@ -47,6 +48,7 @@ import {
   type RadialToolProfile,
   type RendererBackendId,
   type StockSimCapability,
+  type StockSimCollision,
   type StockSimEngineId,
   type StockSimKinematicsOptions,
   type StockSimQualityPresets,
@@ -72,6 +74,20 @@ interface AvailableStockSimEngine {
 
 type SimQuality = 'fast' | 'high' | 'ultra';
 type CompViewMode = 'both' | 'compensated' | 'original';
+
+// Matches `toolSlotColor()` in `RAYMARCH_SDF_WGSL` 1:1
+const TOOL_SLOT_HEX = [
+  '#38bdf8', // Sky blue (slot 1)
+  '#34d399', // Emerald (slot 2)
+  '#fbbf24', // Amber (slot 3)
+  '#c084fc', // Violet (slot 4)
+  '#fb923c', // Orange (slot 5)
+  '#f472b6', // Pink (slot 6)
+  '#2dd4bf', // Teal (slot 7)
+  '#a3e635', // Lime (slot 8)
+  '#60a5fa', // Blue (slot 9)
+  '#e879f9', // Fuchsia (slot 10)
+] as const;
 
 export interface Viewer3DPanelProps {
   /** 'run' shows a streamlined operator toolbar for CNC Control; 'cam' shows full Stock, Cut Sim & 3D Model tools. */
@@ -214,6 +230,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [simulating, setSimulating] = useState(false);
   const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
   const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
+  const [stockColorByTool, setStockColorByTool] = useState(false);
+  const [simCollisions, setSimCollisions] = useState<StockSimCollision[]>([]);
+  const [simCollisionIdx, setSimCollisionIdx] = useState(0);
+  const [simToolLegend, setSimToolLegend] = useState<Array<{ slot: number; toolNumber: number }>>([]);
   const [loadedModel, setLoadedModel] = useState<{
     filename: string;
     geometry: MeshGeometryData;
@@ -944,6 +964,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [activeClipPlane, rendererEpoch]);
 
   useEffect(() => {
+    rendererRef.current?.setStockColorByTool?.(stockColorByTool);
+  }, [stockColorByTool, rendererEpoch]);
+
+  useEffect(() => {
     rendererRef.current?.setToolPosition(displayedToolPosition);
   }, [displayedToolPosition, rendererEpoch]);
 
@@ -965,6 +989,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   useEffect(() => {
     if (!cutSimEnabled || !igm || !hasCutSegments) {
       setSimMesh(null);
+      setSimCollisions([]);
+      setSimToolLegend([]);
       rendererRef.current?.setSdfVolume?.(null);
       setSimulating(false);
       return;
@@ -1028,7 +1054,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               simulateGpuVolume?: (
                 device: unknown,
                 doc: IgmDocument,
-                opts: typeof runOpts & { resolution: number },
+                opts: typeof runOpts & { resolution: number; detectCollisions?: boolean },
               ) => Promise<import('@kmxcnc/viewer-3d').SdfVolumeDescriptor | null>;
             } | null;
             if (!gpuDevice || !eng?.simulateGpuVolume) return null;
@@ -1036,12 +1062,18 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             return eng.simulateGpuVolume(gpuDevice, igm, {
               ...runOpts,
               resolution: targetResolution,
+              detectCollisions: !isScrubbing,
             });
           })
           .then((vol) => {
             if (simSeqRef.current !== seq) return;
             setSimMesh(null);
             rendererRef.current?.setSdfVolume?.(vol);
+            setSimToolLegend(vol?.toolLegend ?? []);
+            if (!isScrubbing) {
+              setSimCollisions(vol?.collisions ?? []);
+              setSimCollisionIdx(0);
+            }
             setSimulating(false);
             setSimProgressPct(null);
           })
@@ -1058,6 +1090,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       }
 
       rendererRef.current?.setSdfVolume?.(null);
+      setSimCollisions([]);
+      setSimToolLegend([]);
       if (useProgressiveRefine) {
         const previewRes = Math.min(80, presets.scrub + 16);
         void client
@@ -1791,6 +1825,69 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               {Math.round(effectiveProgress * 100)}%
             </span>
           </div>
+
+          {typeof rendererRef.current?.setStockColorByTool === 'function' &&
+            resolvedSimEngine.capabilities.includes('gpu-volume') && (
+              <div className="flex items-center gap-1.5 border-l border-[var(--border-subtle)] pl-2.5">
+                <button
+                  type="button"
+                  onClick={() => setStockColorByTool((v) => !v)}
+                  title="Color machined stock surfaces by cutting tool (T1, T2, …)"
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase transition ${
+                    stockColorByTool
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
+                      : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Tool Colors
+                </button>
+                {stockColorByTool && simToolLegend.length > 0 && (
+                  <div className="hidden items-center gap-1 sm:flex">
+                    {simToolLegend.slice(0, 6).map((t) => (
+                      <span
+                        key={t.slot}
+                        className="inline-flex items-center gap-1 rounded bg-[var(--bg-surface)] px-1 py-0.5 font-mono-tabular text-[10px] text-[var(--text-secondary)]"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{
+                            backgroundColor: TOOL_SLOT_HEX[(t.slot - 1) % TOOL_SLOT_HEX.length],
+                          }}
+                        />
+                        T{t.toolNumber}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+          {simCollisions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const col = simCollisions[simCollisionIdx % simCollisions.length];
+                setSimCollisionIdx((i) => (i + 1) % simCollisions.length);
+                if (col?.source) {
+                  onSelectSource?.(col.source);
+                }
+              }}
+              title="Click to jump to colliding G-code line (red highlight on stock)"
+              className="inline-flex items-center gap-1 rounded border border-red-500/70 bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300 transition hover:bg-red-500/30"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span>
+                {simCollisions.length} {simCollisions.length === 1 ? 'Collision' : 'Collisions'}
+                {(() => {
+                  const cur = simCollisions[simCollisionIdx % simCollisions.length];
+                  if (!cur) return '';
+                  const tag = cur.kind === 'rapid-crash' ? 'G0' : 'Shank';
+                  const line = cur.source?.line ? ` L${cur.source.line}` : '';
+                  return ` (${tag}${line})`;
+                })()}
+              </span>
+            </button>
+          )}
 
           {typeof rendererRef.current?.setClipPlane === 'function' && (
             <div className="flex items-center gap-1.5 border-l border-[var(--border-subtle)] pl-2.5">

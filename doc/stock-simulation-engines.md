@@ -81,15 +81,15 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 
 Nu när vi har en ren **0-triangels WebGPU Raymarching SDF**-pipeline öppnar sig flera verkstadsfunktioner som annars bara finns i dyra CAM-system (Fusion 360 / Mastercam / Vericut) — och som är förvånansvärt smidiga att bygga ovanpå samma 3D-volym:
 
-### 4.1. Färgkodning per verktyg (`toolId`-volym)
-- **Idé:** Spara vilket verktygsnummer (`T1`, `T2`, `T3`…) som senast skar varje voxel i en kompakt 8-bitars 3D-textur (`r8uint`, ~14–28 MB vid `256³–304³`) parallellt med `sdfTex`.
-- **Effekt i verkstaden:** Man ser direkt på den frästa biten vilken yta som skars av grovfräsen, finfräsen, borren eller fasfräsen — ovärderligt vid fleroperationsjobb.
-- **Komplexitet:** Låg (1 extra bindning i `cs_carve` och `RAYMARCH_SDF_WGSL`).
+### 4.1. ✅ Färgkodning per verktyg (`toolId`-volym) — *Implementerad*
+- **Hur det fungerar:** Varje fräst voxel lagrar ett 1-baserat `toolSlot` (`1..254`) race-fritt i de lägsta 8 bitarna av den kvantiserade `i32` SDF-volymen (`packed = q * 256 + meta`), som packas till en parallell `r8uint` 3D-textur (`metaTexture`).
+- **Effekt i verkstaden:** En 0 ms-knapp (**Tool Colors**) i Cut Sim-raden färgar varje yta efter vilket verktyg (`T1`, `T2`, `T3`…) som skar den, komplett med färgkodad verktygslegend.
 
-### 4.2. G0-krasch- & skaft-/hållarkollisionsdetektion på GPU
-- **Idé:** Testa alla **G0-snabbmatningar** (och verktygets ogängade skaft/hållare ovanför `fluteLengthMm`) mot det aktuella SDF-fältet (`sdf < 0` = inuti solid metall!).
-- **Effekt i verkstaden:** Flaggning av exakt G-kodrad + knallröd markering på kollisionsstället i 3D-vyn **innan** man trycker Cycle Start i fräsen.
-- **Komplexitet:** Låg–medel (ett enkelt compute-pass som läser `sdfGrid` + atomisk flagga per segment).
+### 4.2. ✅ G0-krasch- & skaft-/hållarkollisionsdetektion på GPU — *Implementerad*
+- **Hur det fungerar:** Kronologiskt GPU-kollisionspass (`CHECK_COLLISIONS_WGSL`) som testar:
+  - **G0-snabbmatningar** mot det exakta mellanstadiet av råämnet i det ögonblick de körs.
+  - **Ogängat skaft/hållare** ovanför verktygets skärlängd (`fluteLen`) mot solid metall.
+- **Effekt i verkstaden:** Kollisionsställen målas automatiskt knallröda (`meta = 255`) direkt på 3D-biten (oavsett om *Tool Colors* är på eller av), och en klickbar röd varningsbadge (**`⚠ N Collisions (G0 L42)`**) hoppar direkt till den felande G-kodraden. (Under live-scrubbing skippas readback så 60 fps behålls.)
 
 ### 4.3. Fristående STL-export av färdigfräst bit (simulator-oberoende)
 - **Idé:** En fristående `meshToBinaryStl(mesh: MeshGeometryData)`-exporter som fungerar på **alla** simulatorer — för `webgpu-raymarch-3d` körs mesh-extraktionen bara on-demand i det ögonblick man klickar *Export STL*.
@@ -116,9 +116,6 @@ Nu när vi har en ren **0-triangels WebGPU Raymarching SDF**-pipeline öppnar si
 
 ## 5. Rekommenderad roadmap
 
-1. **Klart idag:** 4 renodlade motorer utan överlapp — `webgpu-raymarch-3d` (Auto på WebGPU, 0 trianglar, 304³, live-snittplan), plus CPU-motorerna `heightmap-25d`, `cylindrical-4axis` och `voxel-sdf-3d` för WebGL / 4-axel.
-2. **Snabba verkstads-vinster (högst nytta per rad kod):**
-   - **Färgkodning per verktyg (`toolId`-volym)**
-   - **G0-krasch- & hållarkollisionsdetektion**
-   - **Fristående STL-export**
+1. **Klart idag:** 4 renodlade motorer utan överlapp — `webgpu-raymarch-3d` (Auto på WebGPU, 0 trianglar, 304³, live-snittplan, **färgkodning per verktyg** och **kronologisk GPU G0-/skaftkollisionsdetektion**), plus CPU-motorerna `heightmap-25d`, `cylindrical-4axis` och `voxel-sdf-3d` för WebGL / 4-axel.
+2. **Nästa snabba verkstads-vinst:** **Fristående STL-export** av färdigfräst bit (bygger på `MeshGeometryData`, med on-demand extraktion från `webgpu-raymarch-3d`).
 3. **Nästa stora steg:** **CAD-vs-Fräst avvikelsekarta (Gouge/Rest heatmap)** och **Sparse Brick-Grid SDF (`512³–1024³`)** för stora bitar med mikrodetaljer.

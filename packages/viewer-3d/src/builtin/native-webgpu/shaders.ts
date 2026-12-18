@@ -297,7 +297,7 @@ struct RaymarchUniforms {
   fillLightColor : vec4<f32>,
   volOrigin : vec4<f32>,      // xyz = origin, w = voxelSize
   volInvExtent : vec4<f32>,   // xyz = 1 / extent, w = stockKind (0=box, 1=cylX, 2=cylY, 3=cylZ)
-  stockMin : vec4<f32>,
+  stockMin : vec4<f32>,       // xyz = stockMin, w = colorByTool (> 0.5 enabled)
   stockMax : vec4<f32>,
   clipPlane : vec4<f32>,      // xyz = clip normal (discard if dot(p, xyz) > w), (0,0,0,0) = disabled
 };
@@ -305,6 +305,7 @@ struct RaymarchUniforms {
 @group(0) @binding(0) var<uniform> u : RaymarchUniforms;
 @group(0) @binding(1) var sdfTex : texture_3d<f32>;
 @group(0) @binding(2) var sdfSampler : sampler;
+@group(0) @binding(3) var metaTex : texture_3d<u32>;
 
 struct VSOut {
   @builtin(position) pos : vec4<f32>,
@@ -356,6 +357,32 @@ fn evalDirLightPbr(
 fn sampleSdf(p : vec3<f32>) -> f32 {
   let uvw = (p - u.volOrigin.xyz) * u.volInvExtent.xyz;
   return textureSampleLevel(sdfTex, sdfSampler, clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0).r;
+}
+
+fn sampleMeta(p : vec3<f32>) -> u32 {
+  let uvw = clamp((p - u.volOrigin.xyz) * u.volInvExtent.xyz, vec3<f32>(0.0), vec3<f32>(0.999999));
+  let dims = textureDimensions(metaTex);
+  let maxCoord = max(vec3<i32>(dims) - vec3<i32>(1, 1, 1), vec3<i32>(0, 0, 0));
+  let coord = clamp(vec3<i32>(floor(uvw * vec3<f32>(dims))), vec3<i32>(0, 0, 0), maxCoord);
+  return textureLoad(metaTex, coord, 0i).r;
+}
+
+fn toolSlotColor(slot : u32) -> vec3<f32> {
+  let idx = (slot - 1u) % 10u;
+  var c = vec3<f32>(0.91, 0.47, 0.98);
+  switch (idx) {
+    case 0u: { c = vec3<f32>(0.22, 0.74, 0.97); }
+    case 1u: { c = vec3<f32>(0.20, 0.83, 0.60); }
+    case 2u: { c = vec3<f32>(0.98, 0.75, 0.14); }
+    case 3u: { c = vec3<f32>(0.75, 0.52, 0.99); }
+    case 4u: { c = vec3<f32>(0.98, 0.57, 0.24); }
+    case 5u: { c = vec3<f32>(0.96, 0.45, 0.71); }
+    case 6u: { c = vec3<f32>(0.18, 0.83, 0.75); }
+    case 7u: { c = vec3<f32>(0.64, 0.90, 0.21); }
+    case 8u: { c = vec3<f32>(0.38, 0.65, 0.98); }
+    default: { c = vec3<f32>(0.91, 0.47, 0.98); }
+  }
+  return c;
 }
 
 // Quintic-filtered sampling removes C0 trilinear cell-boundary creases in specular shading at 1x sample cost!
@@ -585,10 +612,14 @@ fn fs_main(in : VSOut) -> FSOut {
   var n = hitNormal;
   if (dot(n, v) < 0.0) { n = -n; }
 
-  // Match the exact host stock solid color & PBR material (with subtle CAD hatch on solid cross-section caps)
+  // Match host stock solid color, optional per-tool surface coloring, and always-visible red crash highlights
   let baseAlbedo = srgbToLinear(u.color.rgb);
+  let voxelMeta = sampleMeta(hitPos);
   var albedo = select(baseAlbedo, min(baseAlbedo * 1.04, vec3<f32>(1.0)), isCarved);
-  if (isClipCap) {
+  if (voxelMeta == 255u) {
+    // G0 rapid crash or non-cutting shank/holder collision — always highlight in vivid danger red
+    albedo = srgbToLinear(vec3<f32>(0.98, 0.16, 0.18));
+  } else if (isClipCap) {
     let cnAbs = abs(u.clipPlane.xyz);
     var uv : vec2<f32> = hitPos.xy;
     if (cnAbs.x > 0.5) { uv = hitPos.yz; }
@@ -596,6 +627,8 @@ fn fs_main(in : VSOut) -> FSOut {
     let stripe = step(0.86, fract((uv.x + uv.y) * 0.28));
     let capTint = baseAlbedo * vec3<f32>(0.84, 0.88, 0.94);
     albedo = mix(capTint, capTint * 0.68, stripe * 0.55);
+  } else if (isCarved && u.stockMin.w > 0.5 && voxelMeta >= 1u) {
+    albedo = srgbToLinear(toolSlotColor(voxelMeta));
   }
   let metalness = clamp(u.materialParams.x, 0.0, 1.0);
   let roughness = clamp(select(u.materialParams.y, max(u.materialParams.y * 0.9, 0.12), isCarved), 0.08, 1.0);

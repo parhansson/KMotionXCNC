@@ -150,6 +150,8 @@ export interface ToolpathRenderer {
   /** Exposes the renderer's active WebGPU `GPUDevice` (or a promise while booting) so GPU-direct simulators can share textures. */
   getGpuDevice?(): unknown | Promise<unknown | null> | null;
   setStockOpacity?(opacity: number): void;
+  /** Optional 0 ms toggle to color machined stock surfaces by cutting tool slot (`T1`, `T2`, …). */
+  setStockColorByTool?(enabled: boolean): void;
   /** Optional live cross-section clipping plane applied to the stock (raymarch or mesh). */
   setClipPlane?(plane: ViewerClipPlane | null): void;
   setTool?(tool: IgmTool | null, mesh?: MeshGeometryData | null): void;
@@ -217,6 +219,20 @@ export interface StockSimOptions {
   signal?: AbortSignal;
   /** Optional progress callback receiving a normalized fraction in `[0, 1]`. */
   onProgress?: (fraction: number) => void;
+  /** When true, reads back detected G0 rapid crashes & non-cutting shank collisions (disable while scrubbing for 0-readback 60 fps). */
+  detectCollisions?: boolean;
+}
+
+export type StockSimCollisionKind = 'rapid-crash' | 'shank-collision';
+
+export interface StockSimCollision {
+  kind: StockSimCollisionKind;
+  /** G-code / IGM source reference for highlighting the offending line. */
+  source?: SourceRef;
+  /** Tool number active during the collision. */
+  toolNumber?: number;
+  /** Approximate 3D work coordinate of the collision. */
+  position: Vec3;
 }
 
 export type BuiltinStockSimEngineId = 'heightmap-25d';
@@ -255,6 +271,17 @@ export interface SdfVolumeDescriptor {
   stockMax: Vec3;
   /** 0 = box, 1 = cylinder X, 2 = cylinder Y, 3 = cylinder Z. */
   stockKind: number;
+  /**
+   * Optional 3D `r8uint` metadata texture matching `texture` dimensions:
+   * - `0` = untouched raw stock
+   * - `1..254` = tool color slot (1-based)
+   * - `255` = collision / crash (G0 rapid crash or non-cutting shank collision)
+   */
+  metaTexture?: unknown;
+  /** Mapping from `metaTexture` tool slots (1..254) to tool numbers for optional UI legend. */
+  toolLegend?: Array<{ slot: number; toolNumber: number }>;
+  /** GPU-detected G0 rapid crashes & non-cutting shank collisions (when `detectCollisions` is enabled). */
+  collisions?: StockSimCollision[];
 }
 
 export interface StockSimEngine {

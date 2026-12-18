@@ -19,6 +19,8 @@ export {
   type SdfVolumeDescriptor,
   type SourceRef,
   type StockSimCapability,
+  type StockSimCollision,
+  type StockSimCollisionKind,
   type StockSimEngine,
   type StockSimEngineId,
   type StockSimKinematicsOptions,

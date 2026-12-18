@@ -155,7 +155,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private raymarchUniformBuf: GpuBufferLike | null = null;
   private raymarchSampler: unknown | null = null;
   private raymarchBindGroup: GpuBindGroupLike | null = null;
+  private dummyMetaTex: GpuTextureLike | null = null;
   private currentSdfVolume: SdfVolumeDescriptor | null = null;
+  private stockColorByTool = false;
 
   // Stencil cross-section solid cap for triangle stock meshes
   private meshStencilPipeline: GpuPipelineLike | null = null;
@@ -398,6 +400,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
 
   setStockOpacity(opacity: number): void {
     this.currentStockOpacity = Math.max(0.1, Math.min(1, opacity));
+    this.requestRender();
+  }
+
+  setStockColorByTool(enabled: boolean): void {
+    if (this.stockColorByTool === enabled) return;
+    this.stockColorByTool = enabled;
     this.requestRender();
   }
 
@@ -679,13 +687,27 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         { binding: 0, visibility: GPU_SHADER_STAGE.VERTEX | GPU_SHADER_STAGE.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
         { binding: 2, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: 'uint', viewDimension: '3d' } },
       ],
     });
     const raymarchPipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.raymarchBindGroupLayout],
     });
-    const raymarchMod = device.createShaderModule({ code: RAYMARCH_SDF_WGSL });
+    const raymarchMod = device.createShaderModule({
+      label: 'RAYMARCH_SDF_WGSL',
+      code: RAYMARCH_SDF_WGSL,
+    });
+    if (typeof raymarchMod.getCompilationInfo === 'function') {
+      void raymarchMod.getCompilationInfo().then((info: { messages: Array<{ type: string; lineNum: number; message: string }> }) => {
+        for (const msg of info.messages) {
+          if (msg.type === 'error') {
+            console.error(`[NativeWebGpuRenderer] RAYMARCH_SDF_WGSL line ${msg.lineNum}: ${msg.message}`);
+          }
+        }
+      });
+    }
     this.raymarchPipelineOpaque = device.createRenderPipeline({
+      label: 'raymarchPipelineOpaque',
       layout: raymarchPipelineLayout,
       vertex: { module: raymarchMod, entryPoint: 'vs_main' },
       fragment: {
@@ -698,6 +720,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       multisample: { count: MSAA_SAMPLES },
     });
     this.raymarchPipelineAlpha = device.createRenderPipeline({
+      label: 'raymarchPipelineAlpha',
       layout: raymarchPipelineLayout,
       vertex: { module: raymarchMod, entryPoint: 'vs_main' },
       fragment: {
@@ -720,6 +743,18 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       addressModeV: 'clamp-to-edge',
       addressModeW: 'clamp-to-edge',
     });
+    this.dummyMetaTex = device.createTexture({
+      size: { width: 1, height: 1, depthOrArrayLayers: 1 },
+      dimension: '3d',
+      format: 'r8uint',
+      usage: 0x0002 | 0x0004, // COPY_DST | TEXTURE_BINDING
+    });
+    device.queue.writeTexture(
+      { texture: this.dummyMetaTex },
+      new Uint8Array([0]),
+      { bytesPerRow: 1, rowsPerImage: 1 },
+      { width: 1, height: 1, depthOrArrayLayers: 1 },
+    );
     this.rebuildRaymarchBindGroup();
 
     // Stencil solid cross-section cap pipelines for triangle stock meshes (Tri-Dexel, Voxel, Heightmap)
@@ -829,12 +864,20 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       return;
     }
     const tex = this.currentSdfVolume.texture as { createView: () => unknown };
+    const metaTex = (this.currentSdfVolume.metaTexture ?? this.dummyMetaTex) as {
+      createView: () => unknown;
+    } | null;
+    if (!metaTex) {
+      this.raymarchBindGroup = null;
+      return;
+    }
     this.raymarchBindGroup = this.device.createBindGroup({
       layout: this.raymarchBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: this.raymarchUniformBuf } },
         { binding: 1, resource: tex.createView() },
         { binding: 2, resource: this.raymarchSampler },
+        { binding: 3, resource: metaTex.createView() },
       ],
     });
   }
@@ -902,7 +945,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     data[68] = vol.stockMin.x;
     data[69] = vol.stockMin.y;
     data[70] = vol.stockMin.z;
-    data[71] = 0;
+    data[71] = this.stockColorByTool ? 1 : 0;
     data[72] = vol.stockMax.x;
     data[73] = vol.stockMax.y;
     data[74] = vol.stockMax.z;
@@ -1225,6 +1268,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.msaaColorTex = null;
     this.depthTex?.destroy?.();
     this.depthTex = null;
+    this.dummyMetaTex?.destroy?.();
+    this.dummyMetaTex = null;
   }
 
   // --- Render Loop (On-Demand) ---
