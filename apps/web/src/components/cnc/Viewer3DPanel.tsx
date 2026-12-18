@@ -54,6 +54,7 @@ import {
   type ToolpathRenderer,
   type ToolpathRendererProvider,
   type Vec3,
+  type ViewerClipPlane,
   type ViewerCoordinateSystem,
   type ViewerDatumInfo,
 } from '@kmxcnc/viewer-3d';
@@ -207,6 +208,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   ]);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [simProgress, setSimProgress] = useState(1);
+  const [clipAxis, setClipAxis] = useState<'off' | 'X' | 'Y' | 'Z'>('off');
+  const [clipFraction, setClipFraction] = useState(0.5);
+  const [clipFlip, setClipFlip] = useState(false);
   const [simulating, setSimulating] = useState(false);
   const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
   const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
@@ -887,6 +891,44 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setStockOpacity?.(cutSimEnabled ? stockOpacity : 0.18);
   }, [stockOpacity, cutSimEnabled, rendererEpoch]);
 
+  // Compute stock axis range & sync optional live cross-section clip plane to active renderer
+  const clipRange = useMemo((): [number, number] => {
+    const s = effectiveStock;
+    if (s?.type === 'box') {
+      if (clipAxis === 'X') return [Math.min(s.min.x, s.max.x), Math.max(s.min.x, s.max.x)];
+      if (clipAxis === 'Y') return [Math.min(s.min.y, s.max.y), Math.max(s.min.y, s.max.y)];
+      return [Math.min(s.min.z, s.max.z), Math.max(s.min.z, s.max.z)];
+    }
+    if (s?.type === 'cylinder') {
+      const halfH = s.height * 0.5;
+      const r = s.radius;
+      if (clipAxis === 'X') return s.axis === 'X' ? [s.center.x - halfH, s.center.x + halfH] : [s.center.x - r, s.center.x + r];
+      if (clipAxis === 'Y') return s.axis === 'Y' ? [s.center.y - halfH, s.center.y + halfH] : [s.center.y - r, s.center.y + r];
+      return s.axis === 'Z' ? [s.center.z - halfH, s.center.z + halfH] : [s.center.z - r, s.center.z + r];
+    }
+    const b = igm?.bounds;
+    if (b && !b.empty) {
+      if (clipAxis === 'X') return [b.min.x - 5, b.max.x + 5];
+      if (clipAxis === 'Y') return [b.min.y - 5, b.max.y + 5];
+      return [Math.min(b.min.z - 2, -10), Math.max(b.max.z, 0)];
+    }
+    return [-50, 50];
+  }, [effectiveStock, igm?.bounds, clipAxis]);
+
+  const activeClipPlane = useMemo<ViewerClipPlane | null>(() => {
+    if (!cutSimEnabled || clipAxis === 'off') return null;
+    const [lo, hi] = clipRange;
+    return {
+      axis: clipAxis,
+      positionMm: lo + (hi - lo) * clipFraction,
+      flip: clipFlip,
+    };
+  }, [cutSimEnabled, clipAxis, clipRange, clipFraction, clipFlip]);
+
+  useEffect(() => {
+    rendererRef.current?.setClipPlane?.(activeClipPlane);
+  }, [activeClipPlane, rendererEpoch]);
+
   useEffect(() => {
     rendererRef.current?.setToolPosition(displayedToolPosition);
   }, [displayedToolPosition, rendererEpoch]);
@@ -904,10 +946,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setHighlight(highlight);
   }, [highlight, rendererEpoch]);
 
-  // Run Web Worker stock cut simulation using the selected pluggable engine (with Progressive LOD)
+  // Run stock cut simulation: zero-readback GPU-direct raymarching when supported by both
+  // the selected engine and active renderer, otherwise Web Worker mesh simulation.
   useEffect(() => {
     if (!cutSimEnabled || !igm || !hasCutSegments) {
       setSimMesh(null);
+      rendererRef.current?.setSdfVolume?.(null);
       setSimulating(false);
       return;
     }
@@ -916,11 +960,19 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     if (!client) return;
 
     const seq = ++simSeqRef.current;
+    const targetEngineId = resolvedSimEngine.id;
+    const targetEntryUrl = resolvedSimEngine.entryUrl;
+    const targetPluginId = resolvedSimEngine.pluginId;
+    const hasGpuDirectRenderer =
+      resolvedSimEngine.capabilities.includes('gpu-volume') &&
+      typeof rendererRef.current?.getGpuDevice === 'function' &&
+      typeof rendererRef.current?.setSdfVolume === 'function';
+
     setSimulating(true);
 
     const presets = resolvedSimEngine.qualityResolutions;
     const targetResolution = isScrubbing ? presets.scrub : presets[simQuality];
-    const debounceMs = isScrubbing ? 25 : 60;
+    const debounceMs = hasGpuDirectRenderer ? (isScrubbing ? 0 : 16) : isScrubbing ? 25 : 60;
 
     const baseOpts = {
       stock: effectiveStock ?? undefined,
@@ -937,6 +989,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
     // For high-res 3D voxel passes, render an instant preview first, then refine in background
     const useProgressiveRefine =
+      !hasGpuDirectRenderer &&
       !isScrubbing &&
       resolvedSimEngine.id === 'voxel-sdf-3d' &&
       targetResolution > 112;
@@ -950,10 +1003,47 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     const runOpts = { ...baseOpts, signal: abortController.signal, onProgress };
 
     const timer = window.setTimeout(() => {
-      const targetEngineId = resolvedSimEngine.id;
-      const targetEntryUrl = resolvedSimEngine.entryUrl;
-      const targetPluginId = resolvedSimEngine.pluginId;
       setSimProgressPct(null);
+      if (hasGpuDirectRenderer) {
+        void Promise.all([
+          Promise.resolve(rendererRef.current?.getGpuDevice?.() ?? null),
+          pluginRegistry.loadStockSimEngine(targetEngineId),
+        ])
+          .then(async ([gpuDevice, loaded]) => {
+            const eng = loaded as unknown as {
+              simulateGpuVolume?: (
+                device: unknown,
+                doc: IgmDocument,
+                opts: typeof runOpts & { resolution: number },
+              ) => Promise<import('@kmxcnc/viewer-3d').SdfVolumeDescriptor | null>;
+            } | null;
+            if (!gpuDevice || !eng?.simulateGpuVolume) return null;
+            if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
+            return eng.simulateGpuVolume(gpuDevice, igm, {
+              ...runOpts,
+              resolution: targetResolution,
+            });
+          })
+          .then((vol) => {
+            if (simSeqRef.current !== seq) return;
+            setSimMesh(null);
+            rendererRef.current?.setSdfVolume?.(vol);
+            setSimulating(false);
+            setSimProgressPct(null);
+          })
+          .catch((err) => {
+            if (!abortController.signal.aborted) {
+              console.error('[webgpu-raymarch] Direct GPU volume simulation failed:', err);
+            }
+            if (simSeqRef.current === seq) {
+              setSimulating(false);
+              setSimProgressPct(null);
+            }
+          });
+        return;
+      }
+
+      rendererRef.current?.setSdfVolume?.(null);
       if (useProgressiveRefine) {
         const previewRes = Math.min(80, presets.scrub + 16);
         void client
@@ -976,7 +1066,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               setSimProgressPct(null);
             }
           })
-          .catch(() => {
+          .catch((err) => {
+            if (!abortController.signal.aborted) {
+              console.error('[stock-sim] Progressive stock simulation failed:', err);
+            }
             if (simSeqRef.current === seq) {
               setSimulating(false);
               setSimProgressPct(null);
@@ -993,7 +1086,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               setSimProgressPct(null);
             }
           })
-          .catch(() => {
+          .catch((err) => {
+            if (!abortController.signal.aborted) {
+              console.error('[stock-sim] Stock simulation failed:', err);
+            }
             if (simSeqRef.current === seq) {
               setSimulating(false);
               setSimProgressPct(null);
@@ -1016,7 +1112,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     effectiveProgress,
     effectiveStock,
     simEngineId,
-    resolvedSimEngine,
+    resolvedSimEngine.id,
+    resolvedSimEngine.entryUrl,
     simQuality,
     isScrubbing,
     rotary4thAxis,
@@ -1657,27 +1754,82 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
       {/* Cut Progress Scrubber (shown when Cut Sim is active or running) */}
       {(cutSimEnabled || isRunning) && segmentCount > 0 && (
-        <div className="pointer-events-auto absolute bottom-10 left-2 right-2 z-10 flex items-center gap-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-3 py-1.5 text-[11px] shadow backdrop-blur-sm">
-          <span className="shrink-0 font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            {isRunning ? 'Live Cut' : 'Cut Progress'}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={Math.round(effectiveProgress * 100)}
-            disabled={isRunning}
-            onPointerDown={() => setIsScrubbing(true)}
-            onPointerUp={() => setIsScrubbing(false)}
-            onPointerCancel={() => setIsScrubbing(false)}
-            onBlur={() => setIsScrubbing(false)}
-            onChange={(e) => setSimProgress(Number(e.target.value) / 100)}
-            className="h-1.5 flex-1 cursor-pointer accent-emerald-400 disabled:cursor-default"
-          />
-          <span className="w-9 shrink-0 text-right font-mono-tabular font-bold text-emerald-400">
-            {Math.round(effectiveProgress * 100)}%
-          </span>
+        <div className="pointer-events-auto absolute bottom-10 left-2 right-2 z-10 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-3 py-1.5 text-[11px] shadow backdrop-blur-sm">
+          <div className="flex min-w-[200px] flex-1 items-center gap-2">
+            <span className="shrink-0 font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              {isRunning ? 'Live Cut' : 'Cut Progress'}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(effectiveProgress * 100)}
+              disabled={isRunning}
+              onPointerDown={() => setIsScrubbing(true)}
+              onPointerUp={() => setIsScrubbing(false)}
+              onPointerCancel={() => setIsScrubbing(false)}
+              onBlur={() => setIsScrubbing(false)}
+              onChange={(e) => setSimProgress(Number(e.target.value) / 100)}
+              className="h-1.5 flex-1 cursor-pointer accent-emerald-400 disabled:cursor-default"
+            />
+            <span className="w-9 shrink-0 text-right font-mono-tabular font-bold text-emerald-400">
+              {Math.round(effectiveProgress * 100)}%
+            </span>
+          </div>
+
+          {typeof rendererRef.current?.setClipPlane === 'function' && (
+            <div className="flex items-center gap-1.5 border-l border-[var(--border-subtle)] pl-2.5">
+              <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Section
+              </span>
+              {(['off', 'X', 'Y', 'Z'] as const).map((ax) => (
+                <button
+                  key={ax}
+                  type="button"
+                  onClick={() => setClipAxis(ax)}
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase transition ${
+                    clipAxis === ax
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
+                      : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {ax === 'off' ? 'Off' : ax}
+                </button>
+              ))}
+              {clipAxis !== 'off' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setClipFlip((f) => !f)}
+                    title="Flip which half of the stock is clipped away"
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                      clipFlip
+                        ? 'border-amber-400/70 bg-amber-400/15 text-amber-300'
+                        : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Flip
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={clipFraction * 100}
+                    onChange={(e) => setClipFraction(Number(e.target.value) / 100)}
+                    className="h-1.5 w-24 cursor-pointer accent-sky-400"
+                    title="Cross-section plane position"
+                  />
+                  <span className="w-16 shrink-0 text-right font-mono-tabular text-[10px] text-sky-300">
+                    {activeClipPlane
+                      ? `${toUiLen(activeClipPlane.positionMm).toFixed(1)}${displayUnit}`
+                      : ''}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1699,7 +1851,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           )}
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-emerald-400" /> Tool
-            {activeTool ? ` T${activeTool.number} Ø${activeTool.diameter.toFixed(1)}` : ''}
+            {displayedTool ? ` T${displayedTool.number} Ø${displayedTool.diameter.toFixed(1)}` : ''}
           </span>
           {datumInfo && datumInfo.visible !== false && (
             <span

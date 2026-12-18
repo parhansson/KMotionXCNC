@@ -116,6 +116,14 @@ export interface ToolpathRendererOptions {
   onBackendError?: (err: Error) => void;
 }
 
+export interface ViewerClipPlane {
+  axis: 'X' | 'Y' | 'Z';
+  /** Cut plane coordinate in work coordinates (mm). */
+  positionMm: number;
+  /** When false (default), clips away coordinates `> positionMm`; when true, clips away `< positionMm`. */
+  flip?: boolean;
+}
+
 export interface ToolpathRenderer {
   mount(container: HTMLElement): void;
   unmount(): void;
@@ -137,7 +145,13 @@ export interface ToolpathRenderer {
   setTheme?(theme: ViewerTheme, palette?: ViewerThemePalette): void;
   setAppearance?(appearance: Partial<ViewerAppearanceConfig>): void;
   setStock?(stock: IgmStock | null, mesh?: MeshGeometryData | null): void;
+  /** Optional zero-readback GPU 3D SDF volume for Direct GPU Raymarching (WebGPU renderers). */
+  setSdfVolume?(volume: SdfVolumeDescriptor | null): void;
+  /** Exposes the renderer's active WebGPU `GPUDevice` (or a promise while booting) so GPU-direct simulators can share textures. */
+  getGpuDevice?(): unknown | Promise<unknown | null> | null;
   setStockOpacity?(opacity: number): void;
+  /** Optional live cross-section clipping plane applied to the stock (raymarch or mesh). */
+  setClipPlane?(plane: ViewerClipPlane | null): void;
   setTool?(tool: IgmTool | null, mesh?: MeshGeometryData | null): void;
   setToolAxis?(axis: Vec3 | null): void;
   setKinematicsLinks?(segments: Array<[Vec3, Vec3]> | null): void;
@@ -213,13 +227,34 @@ export type StockSimEngineId =
   | 'auto'
   | (string & {});
 
-export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts';
+export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts' | 'gpu-volume';
 
 export interface StockSimQualityPresets {
   scrub: number;
   fast: number;
   high: number;
   ultra: number;
+}
+
+/**
+ * GPU-resident 3D Signed Distance Field volume descriptor passed directly from a
+ * WebGPU compute simulator to `NativeWebGpuRenderer.setSdfVolume()` with zero CPU readback.
+ */
+export interface SdfVolumeDescriptor {
+  /** `GPUTexture` (`dimension: '3d'`, `format: 'r16float' | 'r32float'`) on the shared `GPUDevice`. */
+  texture: unknown;
+  /** World-space origin `(minX, minY, minZ)` corresponding to voxel `(0, 0, 0)`. */
+  origin: Vec3;
+  /** World-space span `(sizeX, sizeY, sizeZ)` of the 3D texture across UVW `[0, 1]^3`. */
+  extent: Vec3;
+  /** Voxel grid spacing in mm. */
+  voxelSize: number;
+  /** Exact analytical stock bounding box min (used for razor-sharp outer stock walls/corners). */
+  stockMin: Vec3;
+  /** Exact analytical stock bounding box max. */
+  stockMax: Vec3;
+  /** 0 = box, 1 = cylinder X, 2 = cylinder Y, 3 = cylinder Z. */
+  stockKind: number;
 }
 
 export interface StockSimEngine {
@@ -230,6 +265,15 @@ export interface StockSimEngine {
   capabilities: readonly StockSimCapability[];
   qualityResolutions: StockSimQualityPresets;
   simulate(doc: IgmDocument, options?: StockSimOptions): MeshGeometryData | Promise<MeshGeometryData>;
+  /**
+   * Optional zero-readback GPU volume simulation sharing the renderer's `GPUDevice`.
+   * When supported by both the engine and the active renderer, bypasses CPU readback & meshing.
+   */
+  simulateGpuVolume?(
+    device: unknown,
+    doc: IgmDocument,
+    options?: StockSimOptions,
+  ): Promise<SdfVolumeDescriptor | null>;
   /** Optional cleanup hook to release cached GPU devices/pipelines or worker resources. */
   dispose?(): void;
 }

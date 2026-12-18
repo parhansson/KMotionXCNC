@@ -203,7 +203,7 @@ export interface PluginPostProcessorManifest {
   fileExtension?: string;
 }
 
-export type PluginStockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts';
+export type PluginStockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts' | 'gpu-volume';
 
 export interface PluginStockSimQualityPresets {
   scrub: number;
@@ -236,6 +236,12 @@ export interface PluginStockSimEngine extends PluginStockSimManifest {
     doc: IgmDocument,
     options?: Record<string, unknown>,
   ): PluginStockSimMeshData | Promise<PluginStockSimMeshData>;
+  /** Optional zero-readback GPU volume simulation sharing the renderer's `GPUDevice`. */
+  simulateGpuVolume?(
+    device: unknown,
+    doc: IgmDocument,
+    options?: Record<string, unknown>,
+  ): Promise<unknown | null>;
   dispose?(): void;
 }
 

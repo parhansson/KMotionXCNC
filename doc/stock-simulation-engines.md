@@ -1,6 +1,6 @@
 # KMotionXCNC – 3D Stock Simulation Engines (Cut Sim)
 
-Detta dokument sammanfattar samtliga **materialborttagningsmotorer (Stock Simulation / Cut Sim)** i KMotionXCNC — både de **6 motorer som är implementerade idag** och de **4 framtida algoritmer** vi analyserat, inklusive för- och nackdelar, styrkor, svagheter, minneskrav och arkitekturpåverkan.
+Detta dokument sammanfattar samtliga **materialborttagningsmotorer (Stock Simulation / Cut Sim)** i KMotionXCNC — både de **7 motorer som är implementerade** och de **3 framtida algoritmer** vi analyserat, inklusive för- och nackdelar, styrkor, svagheter, minneskrav och arkitekturpåverkan.
 
 ---
 
@@ -8,10 +8,13 @@ Detta dokument sammanfattar samtliga **materialborttagningsmotorer (Stock Simula
 
 Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3d/src/types.ts`](../packages/viewer-3d/src/types.ts):
 
-- **Körning i Web Worker:** [`stock-sim.worker.ts`](../packages/viewer-3d/src/stock-sim.worker.ts) laddar externa simulator-plugins dynamiskt via ESM (`import(engineEntryUrl)`), kör beräkningen utanför UI-tråden och skickar tillbaka `MeshGeometryData` (`positions`, `normals`, `indices`) med zero-copy `Transferable ArrayBuffer`.
-- **Livscykel & responsivitet:** Kontraktet stöder avbrytning (`signal?: AbortSignal`), löpande förlopp (`onProgress?: (fraction) => void`) samt städning av GPU-resurser (`dispose?()`).
-- **Frikoppling från renderare:** Eftersom nuvarande motorer returnerar ren `MeshGeometryData` fungerar **alla 6 implementerade simulatorer** sömlöst med både **Three.js WebGL** och **Native WebGPU** (inklusive WebGPU Compute-simulatorer i WebGL-läge).
-- **Framtida WebGPU-only-spår:** Motorer som helt skippar CPU-readback (GPU-meshing och Direct Raymarching) kräver att simulatorn och renderaren delar samma `GPUDevice` / `GPUBuffer` / 3D-textur, vilket innebär att de enbart kan köras tillsammans med **Native WebGPU**-renderaren.
+- **Inbyggt vs externt:** `NativeWebGpuRenderer` ([`packages/viewer-3d/src/builtin/native-webgpu/`](../packages/viewer-3d/src/builtin/native-webgpu/)) och `heightmap-25d` ([`packages/viewer-3d/src/builtin/heightmap-25d/`](../packages/viewer-3d/src/builtin/heightmap-25d/)) är inbyggda bas-plugins. Three.js WebGL ([`external-plugins/renderers/three-webgl/`](../external-plugins/renderers/three-webgl/)) och övriga simulatorer är externa lazy-laddade ESM-plugins.
+- **Mesh-spår (Web Worker, alla renderare):** [`stock-sim.worker.ts`](../packages/viewer-3d/src/stock-sim.worker.ts) laddar simulator-plugins dynamiskt via ESM (`import(engineEntryUrl)`), kör beräkningen utanför UI-tråden och returnerar `MeshGeometryData` (`positions`, `normals`, `indices`) med zero-copy `Transferable ArrayBuffer`. Fungerar med både **Native WebGPU** och **Three.js WebGL**.
+- **GPU-direktspår (WebGPU-only, 0 trianglar, 0 CPU-readback):** Motorer som implementerar `simulateGpuVolume?(device, doc, options)` delar `GPUDevice` med `NativeWebGpuRenderer` och lämnar över en `texture_3d<f32>` (`r16float`) via `renderer.setSdfVolume(volume)` för direkt fragment-shader-raymarching (med automatisk fallback till `MeshGeometryData` i WebGL-läge).
+- **Gemensamma verktygs- & skrubbfunktioner i samtliga motorer:**
+  - **Roterade custom 3D-profiler (`R(z)` + `z(r)`):** Stöder T-spår, laxstjärtar (dovetails), lollipop och godtyckliga formfräsar via `normalizeToolMesh` (auto-axel, skaft-centrering för 1/3-skärs fräsar, `fluteLengthMm` för att ignorera verktygshållare). Används enbart för `tool.type === 'custom'`.
+  - **Parametriska verktyg & axiell plunge:** Fullt stöd för `flat`, `ball`, `bullnose`, `vbit` och `drill` (t.ex. 118° borrspets) inklusive exakt axiellt plunge-svep och mjuk del-segments-skrubbning (`progress`).
+  - **Livscykel:** `signal?: AbortSignal`, `onProgress?: (fraction) => void` och `dispose?()`.
 
 ---
 
@@ -25,17 +28,17 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 | **3D Voxel SDF** (`voxel-sdf-3d`) | ✅ Plugin | 3/4/5-axel + undercuts | `160³` | Alla (WebGL + WebGPU) | CPU |
 | **3D WebGPU Voxel SDF** (`webgpu-voxel-sdf-3d`) | ✅ Plugin | 3/4/5-axel + undercuts | `256³` (~64 MB) | Alla (WebGL + WebGPU) | WebGPU Compute (+ CPU fallback) |
 | **3D WebGPU Tri-Dexel** (`webgpu-tridexel-3d`) | ✅ Plugin | 3/4/5-axel + undercuts | `384³` (~56 MB) | Alla (WebGL + WebGPU) | WebGPU Compute (+ CPU fallback) |
+| **3D WebGPU Raymarch SDF** (`webgpu-raymarch-3d`) | ✅ Plugin | 3/4/5-axel + undercuts | `256³` `r16float` (~32 MB), **0 trianglar** | **Native WebGPU** (+ fallback) | WebGPU Compute + Fragment Shader |
 | **Sparse Brick-Grid / Octree SDF** | ⬜ Förslag | 3/4/5-axel + undercuts | `512³–1024³` | Alla (eller WebGPU-only) | WebGPU Compute |
 | **GPU Dual Contouring / Marching Cubes** | ⬜ Förslag | 3/4/5-axel + undercuts | `256³–384³` @ 60 fps | **Endast WebGPU** | WebGPU Compute + Indirect Draw |
-| **Direct GPU Raymarching (Sphere Tracing)** | ⬜ Förslag | 3/4/5-axel + undercuts | Pixel-exakt (0 trianglar) | **Endast WebGPU** | WebGPU Compute + Fragment Shader |
 | **Exakt B-Rep / CSG (Manifold / OCCT)** | ⬜ Förslag | Full 3D CAD-exakt | Analytisk (oändlig) | Alla (WebGL + WebGPU) | WASM (CPU) |
 
 ---
 
-## 3. Implementerade motorer (6 st)
+## 3. Implementerade motorer (7 st)
 
 ### 3.1. 2.5D Heightmap (CPU — Inbyggd basmotor)
-- **Kod:** [`packages/viewer-3d/src/stock-sim-heightmap.ts`](../packages/viewer-3d/src/stock-sim-heightmap.ts)
+- **Kod:** [`packages/viewer-3d/src/builtin/heightmap-25d/stock-sim-heightmap.ts`](../packages/viewer-3d/src/builtin/heightmap-25d/stock-sim-heightmap.ts)
 - **Presets:** `scrub: 96`, `fast: 160`, `high: 256`, `ultra: 512`
 - **Hur den fungerar:** Ett 2D-rutnät lagrar högsta kvarvarande Z-värde för varje `(x, y)`-cell. Varje frässegment sänker Z-värdet utifrån verktygets exakta radiella profil (planfräs, kulfräs, V-bit, borr, bullnose eller uppladdad 3D-verktygsmesh).
 - **Styrkor:**
@@ -121,9 +124,23 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
   - Fortfarande CPU-readback + CPU-meshing i nuvarande version.
 - **Bäst för:** Högupplöst 3D-simulering (`256³–384³`) med skarpa kanter, fickor, hål och undercuts.
 
+### 3.7. 3D WebGPU Direct Raymarching / Sphere Tracing (0 trianglar)
+- **Kod:** [`external-plugins/simulators/webgpu-raymarch/`](../external-plugins/simulators/webgpu-raymarch/src/webgpu-raymarch-sim.ts) + fragment-shader i [`packages/viewer-3d/src/builtin/native-webgpu/shaders.ts`](../packages/viewer-3d/src/builtin/native-webgpu/shaders.ts)
+- **Presets:** `scrub: 96`, `fast: 128`, `high: 192`, `ultra: 256`
+- **Hur den fungerar:** Kör `cs_init` + `cs_carve` (med fullt stöd för `R(z)`-undercuts, 118° borrplunge, 5-axliga lutningar och box/cylinder-stock) direkt på `NativeWebGpuRenderer`:s delade `GPUDevice`, packar SDF-fältet till `r16float` (`pack2x16float`) och kopierar på GPU till en `texture_3d<f32>` (0 byte CPU-readback, 0 trianglar). Fragment-shadern klipper strålen analytiskt mot råämnets exakta ytterväggar (knivskarpa 90°-hörn!), sphere-tracar frästa ytor med hårdvaru-trilinjär filtrering + 5-stegs bisektion och skriver `@builtin(frag_depth)`.
+- **Styrkor:**
+  - **0 trianglar, 0 ms mesh-bygge, 0 byte CPU-readback** → silkeslen 60 fps live-scrubbing.
+  - **Perfekt släta hål, borrkäglor och 3D-radier** utan triangel-facettering.
+  - **Knivskarpa analytiska ytterhörn** på råämnet + subtil visuell kontrast mellan råyta och fräst yta.
+  - Halva VRAM-åtgången jämfört med `f32` (`256³` `r16float` = 32 MB).
+- **Svagheter:**
+  - Kräver **Native WebGPU**-renderaren för direkt 3D-texturrendering (i WebGL-läge faller motorn tillbaka på vanlig mesh-simulering).
+  - Exporterar ingen direkt STL-mesh utan ett separat extraktionspass.
+- **Bäst för:** Daglig interaktiv 3D-simulering och live-scrubbing med snyggast möjliga ytor.
+
 ---
 
-## 4. Föreslagna framtida motorer (4 st)
+## 4. Föreslagna framtida motorer (3 st)
 
 ### 4.1. Sparse Brick-Grid / Octree SDF (NanoVDB-stil på GPU)
 - **Idé:** Dela in 3D-volymen i små block (t.ex. `8 × 8 × 8` voxlar = "bricks") som bara allokeras där råämnets yta eller verktygsbanor faktiskt passerar. Insidan av solid metall och tom luft tar nästan noll minne.
@@ -151,24 +168,7 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 
 ---
 
-### 4.3. Direct GPU Raymarching / Sphere Tracing (WebGPU-only, 0 trianglar)
-- **Idé:** Hoppa över mesh/trianglar helt! Compute-shadern skriver 3D SDF-volymen (eller Sparse Brick-Grid) till en `texture_3d<f32>` i VRAM, och en specialiserad fragment-shader i `NativeWebGpuRenderer` raymarchar varje skärmpixel direkt mot SDF-fältet (med `@builtin(frag_depth)` för korrekt djupklippning mot verktygsbanor och verktyg).
-- **Styrkor:**
-  - **0 trianglar, 0 ms mesh-byggtid, 0 byte CPU-readback:** Så fort compute-shadern är klar syns den färdigfrästa biten direkt på nästa bildruta.
-  - **Perfekt släta hål, cylindrar och radier** utan triangel-facettering oavsett hur långt du zoomar in.
-  - Öppnar enkelt för avancerade CNC-funktioner som annars är svåra med meshes:
-    - **Live-snittplan (cross-section)** för att titta inuti djupa hål, kanaler och gängor.
-    - **Färgkodning per verktyg/operation** (t.ex. grönt för T1 grovfräs, blått för T2 finfräs) via en extra 8-bitars `toolId`-volym.
-    - **Kollisions-/gouge-markering** direkt per pixel.
-- **Svagheter:**
-  - **WebGPU-only** och kräver delad `GPUDevice` / 3D-textur mellan simulator och `NativeWebGpuRenderer`.
-  - Per-pixel-kostnad vid stora 4K-fönster (kräver bounding-box-start och gärna brick-skipping för att hålla 60–120 fps även på svagare integrerade GPU:er).
-  - Kan inte exporteras direkt som STL-mesh utan ett separat extraktionspass.
-- **När det är värt att bygga:** För "nästa generations" CNC-visualisering med snittplan, verktygsfärger och noll lagg vid live-simulering.
-
----
-
-### 4.4. Exakt B-Rep / CSG (Manifold / OpenCASCADE i WASM)
+### 4.3. Exakt B-Rep / CSG (Manifold / OpenCASCADE i WASM)
 - **Idé:** Matematiskt exakta booleanska subtraktioner (solid block minus svepta analytiska verktygsvolymer) med en CAD-kärna kompilerad till WebAssembly (t.ex. `manifold-3d` eller `opencascade.js`).
 - **Styrkor:**
   - **100% CAD-exakta** ytor, skarpa kanter och toleranser — inga voxel- eller rutnätsartefakter alls.
@@ -183,8 +183,6 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 
 ## 5. Rekommenderad väg framåt
 
-1. **Idag (redan klart):** De 6 befintliga motorerna täcker i praktiken alla vanliga CNC-behov — `webgpu-heightmap-25d` (`1024²`) för knivskarp 2.5D/3-axel och `webgpu-tridexel-3d` (`384³`) / `webgpu-voxel-sdf-3d` (`256³`) för full 3D, 4/5-axel och undercuts.
-2. **Nästa stora prestandalyft (WebGPU-only):** Om live-scrubbing i full 3D ska kännas ögonblicklig, introducera en valfri **delad `GPUDevice`-brygga** mellan `NativeWebGpuRenderer` och WebGPU-simulatorerna — då kan man bygga antingen:
-   - **Direct GPU Raymarching** (för 0 ms mesh-tid + snittplan + färgkodning per verktyg), eller
-   - **GPU Dual Contouring (`indirect draw`)** (för 5–10× snabbare triangel-rendering med befintlig PBR-pipeline).
-3. **Nästa stora upplösningslyft:** **Sparse Brick-Grid SDF** om man behöver `512³–1024³` i full 3D.
+1. **Idag (klart):** 7 motorer täcker hela spannet — `webgpu-raymarch-3d` (0 trianglar, 60 fps live-scrubbing), `webgpu-tridexel-3d` (`384³`), `webgpu-voxel-sdf-3d` (`256³`), `webgpu-heightmap-25d` (`1024²`), samt CPU-motorerna för WebGL/icke-WebGPU.
+2. **Nästa stora verkstadslyft på Raymarch-spåret:** Lägg till **live-snittplan (X/Y/Z cross-section)** för att se inuti T-spår och borrhål, samt en 8-bitars **`toolId`-volym** för färgkodning per verktyg (`T1`/`T2`/`T3`).
+3. **Nästa stora upplösningslyft:** **Sparse Brick-Grid SDF** (`512³–1024³`) kopplad direkt till Raymarch-renderaren för stora detaljer med mikrodetaljer.

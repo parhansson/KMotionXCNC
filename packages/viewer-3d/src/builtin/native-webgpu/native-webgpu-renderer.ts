@@ -9,10 +9,12 @@ import type {
   MoveKind,
   RenderSceneData,
   ScreenPoint,
+  SdfVolumeDescriptor,
   SourceRef,
   ToolpathRenderer,
   ToolpathRendererOptions,
   Vec3,
+  ViewerClipPlane,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
   ViewerTheme,
@@ -39,13 +41,20 @@ import {
   distSqPointToSegment2D,
   getOrbitCameraEye,
   mat4FromPositionAndZAxis,
+  mat4Invert,
   mat4Multiply,
   mat4Scale,
   projectWorldToScreen,
   type Mat4,
   type OrbitCameraState,
 } from './math';
-import { SHADED_MESH_WGSL, SIMPLE_LINE_WGSL, THICK_LINE_WGSL } from './shaders';
+import {
+  CLIP_CAP_WGSL,
+  RAYMARCH_SDF_WGSL,
+  SHADED_MESH_WGSL,
+  SIMPLE_LINE_WGSL,
+  THICK_LINE_WGSL,
+} from './shaders';
 
 // Minimal structural WebGPU types so plugins compile cleanly without requiring @webgpu/types
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -139,6 +148,23 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private kinematicsLinksBuf: GpuBufferLike | null = null;
   private kinematicsLinksCount = 0;
 
+  // Direct GPU Raymarching (0-triangle 3D SDF volume rendering)
+  private raymarchBindGroupLayout: GpuBindGroupLike | null = null;
+  private raymarchPipelineOpaque: GpuPipelineLike | null = null;
+  private raymarchPipelineAlpha: GpuPipelineLike | null = null;
+  private raymarchUniformBuf: GpuBufferLike | null = null;
+  private raymarchSampler: unknown | null = null;
+  private raymarchBindGroup: GpuBindGroupLike | null = null;
+  private currentSdfVolume: SdfVolumeDescriptor | null = null;
+
+  // Stencil cross-section solid cap for triangle stock meshes
+  private meshStencilPipeline: GpuPipelineLike | null = null;
+  private clipCapBindGroupLayout: GpuBindGroupLike | null = null;
+  private clipCapPipeline: GpuPipelineLike | null = null;
+  private clipCapPipelineAlpha: GpuPipelineLike | null = null;
+  private clipCapUniformBuf: GpuBufferLike | null = null;
+  private clipCapBindGroup: GpuBindGroupLike | null = null;
+
   private theme: ViewerTheme;
   private palette: ViewerThemePalette;
   private lighting: ViewerLightingConfig;
@@ -146,6 +172,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private readonly onBackendError?: (err: Error) => void;
   private mounted = false;
   private ready = false;
+  private initGpuPromise: Promise<void> | null = null;
   private rafId: number | null = null;
 
   private camera: OrbitCameraState = {
@@ -176,6 +203,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private currentStock: IgmStock | null = null;
   private currentStockMesh: MeshGeometryData | null = null;
   private currentStockOpacity: number | null = null;
+  private currentClipPlane: ViewerClipPlane | null = null;
   private currentTool: IgmTool | null = null;
   private currentToolMesh: MeshGeometryData | null = null;
   private currentKinematicsLinks: Array<[Vec3, Vec3]> | null = null;
@@ -215,7 +243,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.canvas = canvas;
 
     this.attachPointerListeners(canvas);
-    void this.initGpu(canvas);
+    this.initGpuPromise = this.initGpu(canvas);
   }
 
   unmount(): void {
@@ -350,8 +378,31 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
+  getGpuDevice(): unknown | Promise<unknown | null> | null {
+    if (this.ready && this.device) return this.device;
+    if (this.initGpuPromise) {
+      return this.initGpuPromise.then(() => (this.ready ? this.device : null));
+    }
+    return null;
+  }
+
+  setSdfVolume(volume: SdfVolumeDescriptor | null): void {
+    const hadVolume = this.currentSdfVolume !== null;
+    this.currentSdfVolume = volume;
+    this.rebuildRaymarchBindGroup();
+    if (this.ready && hadVolume !== (volume !== null)) {
+      this.uploadStockMesh();
+    }
+    this.requestRender();
+  }
+
   setStockOpacity(opacity: number): void {
     this.currentStockOpacity = Math.max(0.1, Math.min(1, opacity));
+    this.requestRender();
+  }
+
+  setClipPlane(plane: ViewerClipPlane | null): void {
+    this.currentClipPlane = plane ? { ...plane } : null;
     this.requestRender();
   }
 
@@ -531,7 +582,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         targets: [{ format: this.format, blend: blendAlpha }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less-equal' },
       multisample: { count: MSAA_SAMPLES },
     });
 
@@ -562,7 +613,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       vertex: { module: meshMod, entryPoint: 'vs_main', buffers: meshVertexLayout },
       fragment: { module: meshMod, entryPoint: 'fs_main', targets: [{ format: this.format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less' },
       multisample: { count: MSAA_SAMPLES },
     });
     this.meshPipelineAlpha = device.createRenderPipeline({
@@ -574,7 +625,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         targets: [{ format: this.format, blend: blendAlpha }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare: 'less' },
       multisample: { count: MSAA_SAMPLES },
     });
 
@@ -600,7 +651,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         targets: [{ format: this.format, blend: blendAlpha }],
       },
       primitive: { topology: 'line-list' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare: 'less-equal' },
       multisample: { count: MSAA_SAMPLES },
     });
 
@@ -621,6 +672,243 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       layout: this.simpleLinePipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: this.toolCrosshairUniformBuf } }],
     });
+
+    // Direct GPU Raymarching pipelines (explicit shared bindGroupLayout for both opaque & alpha!)
+    this.raymarchBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPU_SHADER_STAGE.VERTEX | GPU_SHADER_STAGE.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+        { binding: 2, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    const raymarchPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.raymarchBindGroupLayout],
+    });
+    const raymarchMod = device.createShaderModule({ code: RAYMARCH_SDF_WGSL });
+    this.raymarchPipelineOpaque = device.createRenderPipeline({
+      layout: raymarchPipelineLayout,
+      vertex: { module: raymarchMod, entryPoint: 'vs_main' },
+      fragment: {
+        module: raymarchMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: this.format }],
+      },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less-equal' },
+      multisample: { count: MSAA_SAMPLES },
+    });
+    this.raymarchPipelineAlpha = device.createRenderPipeline({
+      layout: raymarchPipelineLayout,
+      vertex: { module: raymarchMod, entryPoint: 'vs_main' },
+      fragment: {
+        module: raymarchMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: this.format, blend: blendAlpha }],
+      },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare: 'less-equal' },
+      multisample: { count: MSAA_SAMPLES },
+    });
+    this.raymarchUniformBuf = device.createBuffer({
+      size: 320,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.raymarchSampler = device.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      addressModeW: 'clamp-to-edge',
+    });
+    this.rebuildRaymarchBindGroup();
+
+    // Stencil solid cross-section cap pipelines for triangle stock meshes (Tri-Dexel, Voxel, Heightmap)
+    this.meshStencilPipeline = device.createRenderPipeline({
+      layout: meshPipelineLayout,
+      vertex: {
+        module: meshMod,
+        entryPoint: 'vs_main',
+        buffers: [
+          {
+            arrayStride: 24,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module: meshMod,
+        entryPoint: 'fs_stencil',
+        targets: [{ format: this.format, writeMask: 0 }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: {
+        format: 'depth24plus-stencil8',
+        depthWriteEnabled: false,
+        depthCompare: 'always',
+        stencilFront: { compare: 'always', passOp: 'decrement-wrap', failOp: 'keep', depthFailOp: 'keep' },
+        stencilBack: { compare: 'always', passOp: 'increment-wrap', failOp: 'keep', depthFailOp: 'keep' },
+      },
+      multisample: { count: MSAA_SAMPLES },
+    });
+
+    this.clipCapBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPU_SHADER_STAGE.VERTEX | GPU_SHADER_STAGE.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    });
+    const clipCapPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.clipCapBindGroupLayout],
+    });
+    const capMod = device.createShaderModule({ code: CLIP_CAP_WGSL });
+    this.clipCapPipeline = device.createRenderPipeline({
+      layout: clipCapPipelineLayout,
+      vertex: { module: capMod, entryPoint: 'vs_cap' },
+      fragment: {
+        module: capMod,
+        entryPoint: 'fs_cap',
+        targets: [{ format: this.format }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: {
+        format: 'depth24plus-stencil8',
+        depthWriteEnabled: true,
+        depthCompare: 'less-equal',
+        depthBias: -2,
+        depthBiasSlopeScale: -1,
+        stencilFront: { compare: 'not-equal', passOp: 'zero', failOp: 'zero', depthFailOp: 'zero' },
+        stencilBack: { compare: 'not-equal', passOp: 'zero', failOp: 'zero', depthFailOp: 'zero' },
+      },
+      multisample: { count: MSAA_SAMPLES },
+    });
+    this.clipCapPipelineAlpha = device.createRenderPipeline({
+      layout: clipCapPipelineLayout,
+      vertex: { module: capMod, entryPoint: 'vs_cap' },
+      fragment: {
+        module: capMod,
+        entryPoint: 'fs_cap',
+        targets: [{ format: this.format, blend: blendAlpha }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: {
+        format: 'depth24plus-stencil8',
+        depthWriteEnabled: false,
+        depthCompare: 'less-equal',
+        depthBias: -2,
+        depthBiasSlopeScale: -1,
+        stencilFront: { compare: 'not-equal', passOp: 'zero', failOp: 'zero', depthFailOp: 'zero' },
+        stencilBack: { compare: 'not-equal', passOp: 'zero', failOp: 'zero', depthFailOp: 'zero' },
+      },
+      multisample: { count: MSAA_SAMPLES },
+    });
+    this.clipCapUniformBuf = device.createBuffer({
+      size: 208,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.clipCapBindGroup = device.createBindGroup({
+      layout: this.clipCapBindGroupLayout,
+      entries: [{ binding: 0, resource: { buffer: this.clipCapUniformBuf } }],
+    });
+  }
+
+  private rebuildRaymarchBindGroup(): void {
+    if (
+      !this.device ||
+      !this.raymarchBindGroupLayout ||
+      !this.raymarchUniformBuf ||
+      !this.raymarchSampler ||
+      !this.currentSdfVolume?.texture
+    ) {
+      this.raymarchBindGroup = null;
+      return;
+    }
+    const tex = this.currentSdfVolume.texture as { createView: () => unknown };
+    this.raymarchBindGroup = this.device.createBindGroup({
+      layout: this.raymarchBindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.raymarchUniformBuf } },
+        { binding: 1, resource: tex.createView() },
+        { binding: 2, resource: this.raymarchSampler },
+      ],
+    });
+  }
+
+  private encodeClipPlaneVec4(
+    apply: boolean,
+    space: 'work' | 'display' = 'work',
+  ): [number, number, number, number] {
+    if (!apply || !this.currentClipPlane) return [0, 0, 0, 0];
+    const sign = this.currentClipPlane.flip ? -1 : 1;
+    const pos = this.currentClipPlane.positionMm * sign;
+    const sx = space === 'display' ? this.currentCoordSys.xDir : 1;
+    const sy = space === 'display' ? this.currentCoordSys.yDir : 1;
+    const sz = space === 'display' ? this.currentCoordSys.zDir : 1;
+    if (this.currentClipPlane.axis === 'X') return [sign * sx, 0, 0, pos];
+    if (this.currentClipPlane.axis === 'Y') return [0, sign * sy, 0, pos];
+    return [0, 0, sign * sz, pos];
+  }
+
+  private writeRaymarchUniforms(
+    workVP: Mat4,
+    color: [number, number, number, number],
+    eye: Vec3,
+    metalness: number,
+    roughness: number,
+  ): void {
+    if (!this.device || !this.raymarchUniformBuf || !this.currentSdfVolume) return;
+    const vol = this.currentSdfVolume;
+    const invWorkVP = mat4Invert(workVP);
+    const key = this.lighting.keyLight;
+    const fill = this.lighting.fillLight;
+    const keyCol = hexToRgba(key.color, key.intensity);
+    const fillCol = hexToRgba(fill.color, fill.intensity);
+
+    const data = new Float32Array(80);
+    data.set(workVP, 0);
+    data.set(invWorkVP, 16);
+    data.set(color, 32);
+    data[36] = eye.x * this.currentCoordSys.xDir;
+    data[37] = eye.y * this.currentCoordSys.yDir;
+    data[38] = eye.z * this.currentCoordSys.zDir;
+    data[39] = 1;
+    data[40] = metalness;
+    data[41] = roughness;
+    data[42] = this.lighting.ambient.intensity;
+    data[43] = 0;
+    data[44] = key.position[0];
+    data[45] = key.position[1];
+    data[46] = key.position[2];
+    data[47] = 0;
+    data.set(keyCol, 48);
+    data[52] = fill.position[0];
+    data[53] = fill.position[1];
+    data[54] = fill.position[2];
+    data[55] = 0;
+    data.set(fillCol, 56);
+    data[60] = vol.origin.x;
+    data[61] = vol.origin.y;
+    data[62] = vol.origin.z;
+    data[63] = vol.voxelSize;
+    data[64] = 1 / Math.max(vol.extent.x, 1e-4);
+    data[65] = 1 / Math.max(vol.extent.y, 1e-4);
+    data[66] = 1 / Math.max(vol.extent.z, 1e-4);
+    data[67] = vol.stockKind;
+    data[68] = vol.stockMin.x;
+    data[69] = vol.stockMin.y;
+    data[70] = vol.stockMin.z;
+    data[71] = 0;
+    data[72] = vol.stockMax.x;
+    data[73] = vol.stockMax.y;
+    data[74] = vol.stockMax.z;
+    data[75] = 0;
+    data.set(this.encodeClipPlaneVec4(true), 76);
+    this.device.queue.writeBuffer(this.raymarchUniformBuf, 0, data);
   }
 
   private rebuildRenderTargets(width: number, height: number): void {
@@ -638,7 +926,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.depthTex = this.device.createTexture({
       size: [this.texWidth, this.texHeight],
       sampleCount: MSAA_SAMPLES,
-      format: 'depth24plus',
+      format: 'depth24plus-stencil8',
       usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT,
     });
   }
@@ -746,7 +1034,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
 
     const uniformBuffer = this.device.createBuffer({
-      size: 240,
+      size: 256,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
     const bindGroup = this.device.createBindGroup({
@@ -789,7 +1077,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     if (this.device && this.currentStock) {
       const wire = buildStockWireframeLines(
         this.currentStock,
-        this.stockIsTranslucent,
+        this.stockIsTranslucent && !this.currentSdfVolume,
         this.palette,
       );
       if (wire.vertexCount > 0) {
@@ -904,6 +1192,13 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.stockMeshGpu?.indexBuffer?.destroy?.();
     this.stockMeshGpu?.uniformBuffer.destroy?.();
     this.stockMeshGpu = null;
+    this.raymarchUniformBuf?.destroy?.();
+    this.raymarchUniformBuf = null;
+    this.raymarchBindGroup = null;
+    this.currentSdfVolume = null;
+    this.clipCapUniformBuf?.destroy?.();
+    this.clipCapUniformBuf = null;
+    this.clipCapBindGroup = null;
     this.stockWireBuf?.destroy?.();
     this.stockWireBuf = null;
     this.stockWireCount = 0;
@@ -950,10 +1245,11 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     eye: Vec3,
     metalness: number,
     roughness: number,
+    applyClip = false,
   ): void {
     const keyCol = hexToRgba(this.lighting.keyLight.color, this.lighting.keyLight.intensity);
     const fillCol = hexToRgba(this.lighting.fillLight.color, this.lighting.fillLight.intensity);
-    const data = new Float32Array(60);
+    const data = new Float32Array(64);
     data.set(viewProj, 0);
     data.set(model, 16);
     data.set(color, 32);
@@ -975,7 +1271,89 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     data[54] = this.lighting.fillLight.position[2];
     data[55] = 0;
     data.set(fillCol, 56);
+    data.set(this.encodeClipPlaneVec4(applyClip, 'display'), 60);
     this.device.queue.writeBuffer(gpu.uniformBuffer, 0, data);
+  }
+
+  private drawStencilClipCap(
+    pass: {
+      setPipeline: (p: GpuPipelineLike) => void;
+      setBindGroup: (i: number, bg: GpuBindGroupLike) => void;
+      setVertexBuffer: (i: number, b: GpuBufferLike) => void;
+      setIndexBuffer: (b: GpuBufferLike, fmt: string) => void;
+      setStencilReference: (ref: number) => void;
+      draw: (count: number) => void;
+      drawIndexed: (count: number) => void;
+    },
+    workVP: Mat4,
+    stockColor: [number, number, number, number],
+    eye: Vec3,
+    metalness: number,
+    roughness: number,
+    opaque: boolean,
+  ): void {
+    const capPipeline = opaque ? this.clipCapPipeline : this.clipCapPipelineAlpha;
+    if (
+      !this.currentClipPlane ||
+      !this.stockMeshGpu ||
+      !this.meshStencilPipeline ||
+      !capPipeline ||
+      !this.clipCapUniformBuf ||
+      !this.clipCapBindGroup
+    ) {
+      return;
+    }
+
+    // Pass A: Back-face increment / Front-face decrement into stencil buffer
+    pass.setPipeline(this.meshStencilPipeline);
+    pass.setBindGroup(0, this.stockMeshGpu.bindGroup);
+    pass.setVertexBuffer(0, this.stockMeshGpu.vertexBuffer);
+    if (this.stockMeshGpu.indexBuffer) {
+      pass.setIndexBuffer(this.stockMeshGpu.indexBuffer, 'uint32');
+      pass.drawIndexed(this.stockMeshGpu.indexCount);
+    } else {
+      pass.draw(this.stockMeshGpu.vertexCount);
+    }
+
+    // Pass B: Draw solid (or alpha-matched) hatched PBR cap quad wherever stencil != 0
+    const clipVec = this.encodeClipPlaneVec4(true, 'work');
+    const capData = new Float32Array(52);
+    const keyCol = hexToRgba(this.lighting.keyLight.color, this.lighting.keyLight.intensity);
+    const fillCol = hexToRgba(this.lighting.fillLight.color, this.lighting.fillLight.intensity);
+    capData.set(workVP, 0);
+    capData.set(stockColor, 16);
+    capData[20] = eye.x * this.currentCoordSys.xDir;
+    capData[21] = eye.y * this.currentCoordSys.yDir;
+    capData[22] = eye.z * this.currentCoordSys.zDir;
+    capData[23] = 1;
+    capData[24] = metalness;
+    capData[25] = roughness;
+    capData[26] = this.lighting.ambient.intensity;
+    capData[27] = 0;
+    capData[28] = this.lighting.keyLight.position[0];
+    capData[29] = this.lighting.keyLight.position[1];
+    capData[30] = this.lighting.keyLight.position[2];
+    capData[31] = 0;
+    capData.set(keyCol, 32);
+    capData[36] = this.lighting.fillLight.position[0];
+    capData[37] = this.lighting.fillLight.position[1];
+    capData[38] = this.lighting.fillLight.position[2];
+    capData[39] = 0;
+    capData.set(fillCol, 40);
+    capData.set(clipVec, 44);
+    const targetWorkX = this.camera.target.x * this.currentCoordSys.xDir;
+    const targetWorkY = this.camera.target.y * this.currentCoordSys.yDir;
+    const targetWorkZ = this.camera.target.z * this.currentCoordSys.zDir;
+    capData[48] = this.currentClipPlane.axis === 'X' ? this.currentClipPlane.positionMm : targetWorkX;
+    capData[49] = this.currentClipPlane.axis === 'Y' ? this.currentClipPlane.positionMm : targetWorkY;
+    capData[50] = this.currentClipPlane.axis === 'Z' ? this.currentClipPlane.positionMm : targetWorkZ;
+    capData[51] = Math.max(500, this.camera.distance * 4);
+    this.device.queue.writeBuffer(this.clipCapUniformBuf, 0, capData);
+
+    pass.setPipeline(capPipeline);
+    pass.setBindGroup(0, this.clipCapBindGroup);
+    pass.setStencilReference(0);
+    pass.draw(6);
   }
 
   private renderFrame(): void {
@@ -1030,6 +1408,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         depthClearValue: 1.0,
         depthLoadOp: 'clear',
         depthStoreOp: 'discard',
+        stencilClearValue: 0,
+        stencilLoadOp: 'clear',
+        stencilStoreOp: 'discard',
       },
     });
 
@@ -1041,11 +1422,14 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       pass.draw(this.helperLinesCount);
     }
 
-    // 2. Opaque Stock Mesh (when effective opacity >= 0.99)
-    const stockBaseColor = this.stockIsTranslucent ? stockPreviewCol : stockSolidCol;
-    const stockMat = this.stockIsTranslucent
-      ? this.lighting.stockPreviewMaterial
-      : this.lighting.stockSolidMaterial;
+    // 2. Opaque Stock (Direct GPU Raymarching SDF volume OR triangle mesh)
+    const hasRaymarchVol = Boolean(this.currentSdfVolume && this.raymarchBindGroup);
+    const stockBaseColor =
+      this.stockIsTranslucent && !hasRaymarchVol ? stockPreviewCol : stockSolidCol;
+    const stockMat =
+      this.stockIsTranslucent && !hasRaymarchVol
+        ? this.lighting.stockPreviewMaterial
+        : this.lighting.stockSolidMaterial;
     const stockAlpha = this.currentStockOpacity ?? stockBaseColor[3];
     const stockDrawOpaque = stockAlpha >= 0.99;
     const stockColor: [number, number, number, number] = [
@@ -1055,7 +1439,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       stockAlpha,
     ];
 
-    if (this.stockMeshGpu && stockDrawOpaque && this.meshPipelineOpaque) {
+    if (hasRaymarchVol && stockDrawOpaque && this.raymarchPipelineOpaque) {
+      this.writeRaymarchUniforms(workVP, stockColor, eye, stockMat.metalness, stockMat.roughness);
+      pass.setPipeline(this.raymarchPipelineOpaque);
+      pass.setBindGroup(0, this.raymarchBindGroup);
+      pass.draw(3);
+    } else if (!hasRaymarchVol && this.stockMeshGpu && stockDrawOpaque && this.meshPipelineOpaque) {
       this.writeMeshUniforms(
         this.stockMeshGpu,
         viewProj,
@@ -1064,6 +1453,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         eye,
         stockMat.metalness,
         stockMat.roughness,
+        true,
       );
       pass.setPipeline(this.meshPipelineOpaque);
       pass.setBindGroup(0, this.stockMeshGpu.bindGroup);
@@ -1074,6 +1464,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       } else {
         pass.draw(this.stockMeshGpu.vertexCount);
       }
+
+      // Solid CAD-hatched cross-section cap via GPU stencil buffer when a clip plane is active
+      this.drawStencilClipCap(pass, workVP, stockColor, eye, stockMat.metalness, stockMat.roughness, true);
     }
 
     // 3. 3D Tool Marker (shared multi-part geometry: cutting tip + steel shank + crosshair)
@@ -1200,7 +1593,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         }
       }
     }
-    if (this.stockMeshGpu && !stockDrawOpaque && this.meshPipelineAlpha) {
+    if (hasRaymarchVol && !stockDrawOpaque && this.raymarchPipelineAlpha) {
+      this.writeRaymarchUniforms(workVP, stockColor, eye, stockMat.metalness, stockMat.roughness);
+      pass.setPipeline(this.raymarchPipelineAlpha);
+      pass.setBindGroup(0, this.raymarchBindGroup);
+      pass.draw(3);
+    } else if (!hasRaymarchVol && this.stockMeshGpu && !stockDrawOpaque && this.meshPipelineAlpha) {
       this.writeMeshUniforms(
         this.stockMeshGpu,
         viewProj,
@@ -1209,6 +1607,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         eye,
         stockMat.metalness,
         stockMat.roughness,
+        true,
       );
       pass.setPipeline(this.meshPipelineAlpha);
       pass.setBindGroup(0, this.stockMeshGpu.bindGroup);
@@ -1219,6 +1618,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       } else {
         pass.draw(this.stockMeshGpu.vertexCount);
       }
+
+      // Translucent CAD-hatched cross-section cap matching stock opacity
+      this.drawStencilClipCap(pass, workVP, stockColor, eye, stockMat.metalness, stockMat.roughness, false);
     }
 
     // 6. Stock Wireframe Outline & Kinematics Links

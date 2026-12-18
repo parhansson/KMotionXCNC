@@ -1,23 +1,31 @@
 import {
+  AlwaysStencilFunc,
   AmbientLight,
+  BackSide,
   Box3,
   BoxGeometry,
   BufferGeometry,
   Color,
   ConeGeometry,
   CylinderGeometry,
+  DecrementWrapStencilOp,
   DirectionalLight,
   DoubleSide,
   EdgesGeometry,
   Float32BufferAttribute,
   FrontSide,
   Group,
+  IncrementWrapStencilOp,
   LineBasicMaterial,
   LineDashedMaterial,
   LineSegments,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
+  NotEqualStencilFunc,
   PerspectiveCamera,
+  Plane,
+  PlaneGeometry,
   Quaternion,
   Raycaster,
   Scene,
@@ -28,6 +36,7 @@ import {
   Vector2,
   Vector3,
   WebGLRenderer,
+  ZeroStencilOp,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { IgmStock, IgmTool, MoveKind, SourceRef } from '@kmxcnc/igm';
@@ -42,6 +51,7 @@ import type {
   ScreenPoint,
   ToolpathRenderer,
   Vec3,
+  ViewerClipPlane,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
   ViewerTheme,
@@ -68,6 +78,7 @@ export interface ThreeRendererBackend {
   readonly domElement: HTMLCanvasElement;
   setPixelRatio(ratio: number): void;
   setSize(width: number, height: number, updateStyle?: boolean): void;
+  localClippingEnabled?: boolean;
   render(scene: Scene, camera: PerspectiveCamera): void;
   dispose(): void;
   /** Optional async initialization (required by Three.js WebGPURenderer before first render). */
@@ -167,6 +178,11 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private currentStock: IgmStock | null = null;
   private currentStockMesh: MeshGeometryData | null = null;
   private currentStockOpacity: number | null = null;
+  private currentClipPlane: ViewerClipPlane | null = null;
+  private threeClipPlane: Plane | null = null;
+  private clipCapMesh: Mesh | null = null;
+  private clipStencilBackMesh: Mesh | null = null;
+  private clipStencilFrontMesh: Mesh | null = null;
   private currentTool: IgmTool | null = null;
   private currentToolMesh: MeshGeometryData | null = null;
   private currentExecutedProgress: number | null = null;
@@ -222,10 +238,12 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       ? this.createBackend({ antialias: this.antialias })
       : new WebGLRenderer({
           antialias: this.antialias,
+          stencil: true,
           powerPreference: 'high-performance',
         });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
+    renderer.localClippingEnabled = true;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -421,6 +439,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.currentCoordinateSystem = { ...cs };
     if (this.mounted && this.workRoot) {
       this.workRoot.scale.set(cs.xDir, cs.yDir, cs.zDir);
+      this.syncThreeClipPlane();
       this.rebuildGridAndBounds();
       this.rebuildAxesAndDatums();
       this.rebuildStock();
@@ -495,6 +514,78 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (this.mounted) {
       this.rebuildStock();
       this.requestRender();
+    }
+  }
+
+  setClipPlane(plane: ViewerClipPlane | null): void {
+    this.currentClipPlane = plane ? { ...plane } : null;
+    this.syncThreeClipPlane();
+    this.applyClipPlaneToStock();
+    this.requestRender();
+  }
+
+  private syncThreeClipPlane(): void {
+    const plane = this.currentClipPlane;
+    if (!plane) {
+      this.threeClipPlane = null;
+      return;
+    }
+    const sign = plane.flip ? 1 : -1;
+    const nx = plane.axis === 'X' ? sign * this.currentCoordinateSystem.xDir : 0;
+    const ny = plane.axis === 'Y' ? sign * this.currentCoordinateSystem.yDir : 0;
+    const nz = plane.axis === 'Z' ? sign * this.currentCoordinateSystem.zDir : 0;
+    const constant = -sign * plane.positionMm;
+    if (!this.threeClipPlane) {
+      this.threeClipPlane = new Plane(new Vector3(nx, ny, nz), constant);
+    } else {
+      this.threeClipPlane.normal.set(nx, ny, nz);
+      this.threeClipPlane.constant = constant;
+    }
+  }
+
+  private positionClipCapMesh(capMesh: Mesh): void {
+    const plane = this.currentClipPlane;
+    if (!plane) return;
+    const sign = plane.flip ? 1 : -1;
+    const localNormal = new Vector3(
+      plane.axis === 'X' ? sign : 0,
+      plane.axis === 'Y' ? sign : 0,
+      plane.axis === 'Z' ? sign : 0,
+    );
+    capMesh.position.set(
+      plane.axis === 'X' ? plane.positionMm : 0,
+      plane.axis === 'Y' ? plane.positionMm : 0,
+      plane.axis === 'Z' ? plane.positionMm : 0,
+    );
+    capMesh.quaternion.setFromUnitVectors(new Vector3(0, 0, 1), localNormal);
+  }
+
+  private applyClipPlaneToStock(): void {
+    if (!this.stockGroup) return;
+    const planes = this.threeClipPlane ? [this.threeClipPlane] : [];
+    const active = Boolean(this.threeClipPlane);
+    this.stockGroup.traverse((obj) => {
+      if (obj === this.clipCapMesh || obj === this.clipStencilBackMesh || obj === this.clipStencilFrontMesh) {
+        return;
+      }
+      if (obj instanceof Mesh && obj.material instanceof MeshStandardMaterial) {
+        obj.material.clippingPlanes = planes;
+        obj.material.needsUpdate = true;
+      }
+    });
+    if (this.clipStencilBackMesh && this.clipStencilFrontMesh && this.clipCapMesh) {
+      this.clipStencilBackMesh.visible = active;
+      this.clipStencilFrontMesh.visible = active;
+      this.clipCapMesh.visible = active;
+      const bm = this.clipStencilBackMesh.material as MeshBasicMaterial;
+      const fm = this.clipStencilFrontMesh.material as MeshBasicMaterial;
+      bm.clippingPlanes = planes;
+      bm.needsUpdate = true;
+      fm.clippingPlanes = planes;
+      fm.needsUpdate = true;
+      if (active) {
+        this.positionClipCapMesh(this.clipCapMesh);
+      }
     }
   }
 
@@ -1039,6 +1130,10 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (!this.workRoot) return;
     this.disposeStock();
 
+    this.clipCapMesh = null;
+    this.clipStencilBackMesh = null;
+    this.clipStencilFrontMesh = null;
+
     const stock = this.currentStock;
     const meshData = this.currentStockMesh;
     if (!stock && !meshData) return;
@@ -1075,10 +1170,80 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         polygonOffsetUnits: 1,
       });
       const mesh = new Mesh(geom, mat);
+      if (this.threeClipPlane) {
+        mat.clippingPlanes = [this.threeClipPlane];
+      }
       if (stock?.type === 'mesh' && stock.offset) {
         mesh.position.set(stock.offset.x, stock.offset.y, stock.offset.z);
       }
       group.add(mesh);
+
+      // Stencil solid cross-section cap meshes (shared BufferGeometry, 0 extra geometry memory!)
+      const activePlanes = this.threeClipPlane ? [this.threeClipPlane] : [];
+      const backStencilMat = new MeshBasicMaterial({
+        colorWrite: false,
+        depthWrite: false,
+        depthTest: false,
+        side: BackSide,
+        clippingPlanes: activePlanes,
+        stencilWrite: true,
+        stencilFunc: AlwaysStencilFunc,
+        stencilFail: IncrementWrapStencilOp,
+        stencilZFail: IncrementWrapStencilOp,
+        stencilZPass: IncrementWrapStencilOp,
+      });
+      const frontStencilMat = new MeshBasicMaterial({
+        colorWrite: false,
+        depthWrite: false,
+        depthTest: false,
+        side: FrontSide,
+        clippingPlanes: activePlanes,
+        stencilWrite: true,
+        stencilFunc: AlwaysStencilFunc,
+        stencilFail: DecrementWrapStencilOp,
+        stencilZFail: DecrementWrapStencilOp,
+        stencilZPass: DecrementWrapStencilOp,
+      });
+      const backStencil = new Mesh(geom, backStencilMat);
+      const frontStencil = new Mesh(geom, frontStencilMat);
+      backStencil.position.copy(mesh.position);
+      frontStencil.position.copy(mesh.position);
+      backStencil.renderOrder = 1;
+      frontStencil.renderOrder = 1;
+      backStencil.visible = Boolean(this.threeClipPlane);
+      frontStencil.visible = Boolean(this.threeClipPlane);
+      group.add(backStencil);
+      group.add(frontStencil);
+      this.clipStencilBackMesh = backStencil;
+      this.clipStencilFrontMesh = frontStencil;
+
+      const capGeom = new PlaneGeometry(4000, 4000);
+      const capMat = new MeshStandardMaterial({
+        color: new Color(palette.stockSolid).multiplyScalar(0.82),
+        roughness: 0.5,
+        metalness: 0.35,
+        transparent: isTransparent,
+        opacity: solidOpacity,
+        depthWrite: !isTransparent,
+        side: DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+        stencilWrite: true,
+        stencilRef: 0,
+        stencilFunc: NotEqualStencilFunc,
+        stencilFail: ZeroStencilOp,
+        stencilZFail: ZeroStencilOp,
+        stencilZPass: ZeroStencilOp,
+      });
+      const capMesh = new Mesh(capGeom, capMat);
+      capMesh.renderOrder = 2;
+      capMesh.visible = Boolean(this.threeClipPlane);
+      if (this.threeClipPlane) {
+        this.positionClipCapMesh(capMesh);
+      }
+      group.add(capMesh);
+      this.clipCapMesh = capMesh;
 
       // Subtle wireframe outline for box stock when rendering carved mesh
       if (stock?.type === 'box') {
@@ -1121,6 +1286,9 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         depthWrite: previewOpacity >= 0.99,
       });
       const solidBox = new Mesh(boxGeom, boxMat);
+      if (this.threeClipPlane) {
+        boxMat.clippingPlanes = [this.threeClipPlane];
+      }
       solidBox.position.set(cx, cy, cz);
       group.add(solidBox);
 

@@ -175,7 +175,7 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
   let top0 = s.p0 + axis * h;
   let top1 = s.p1 + axis * h;
 
-  let pad = r + g.voxelSize * 1.5;
+  let pad = r + g.voxelSize * 3.0;
   let bMin = min(min(s.p0, s.p1), min(top0, top1)) - vec3<f32>(pad);
   let bMax = max(max(s.p0, s.p1), max(top0, top1)) + vec3<f32>(pad);
 
@@ -235,8 +235,8 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
           dTool = sdToolAtPoint(wp, tip, axis, r, h, s.toolKind);
         }
 
-        // Only update voxels near or inside the carved tool volume
-        if (dTool < g.voxelSize * 1.5) {
+        // Only update voxels near or inside the carved tool volume (3-voxel band for clean normals)
+        if (dTool < g.voxelSize * 3.0) {
           let qCut = i32(round(clamp(-dTool, -10000.0, 10000.0) * g.sdfScale));
           atomicMax(&sdfGrid[yzOff + u32(ix)], qCut);
         }
