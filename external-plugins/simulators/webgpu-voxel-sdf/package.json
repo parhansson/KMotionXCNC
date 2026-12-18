@@ -1,9 +1,0 @@
-{
-  "name": "@kmxcnc/plugin-sim-webgpu-voxel-sdf",
-  "version": "1.0.0",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "build": "vite build && cp plugin.json dist/plugin.json"
-  }
-}

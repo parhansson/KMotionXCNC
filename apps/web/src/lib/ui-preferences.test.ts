@@ -44,7 +44,7 @@ describe('ui-preferences', () => {
     saveViewer3dPrefs({
       rendererId: 'native-webgpu',
       cutSimEnabled: true,
-      simEngineId: 'webgpu-tridexel-3d',
+      simEngineId: 'webgpu-raymarch-3d',
       simQuality: 'ultra',
       stockOpacity: 0.65,
       showAxes: false,
@@ -62,7 +62,7 @@ describe('ui-preferences', () => {
     const loaded = loadViewer3dPrefs();
     expect(loaded.rendererId).toBe('native-webgpu');
     expect(loaded.cutSimEnabled).toBe(true);
-    expect(loaded.simEngineId).toBe('webgpu-tridexel-3d');
+    expect(loaded.simEngineId).toBe('webgpu-raymarch-3d');
     expect(loaded.simQuality).toBe('ultra');
     expect(loaded.stockOpacity).toBe(0.65);
     expect(loaded.showAxes).toBe(false);

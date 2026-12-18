@@ -15,7 +15,7 @@ import type {
   Vec3,
 } from '@kmxcnc/viewer-3d';
 import { buildParametricAxialProfile } from '@kmxcnc/viewer-3d/theme';
-import { simulateWebGpuVoxelStockRemoval } from '../../webgpu-voxel-sdf/src/webgpu-voxel-sim.js';
+import { simulateVoxelStockRemoval } from '../../voxel-sdf-3d/src/stock-sim-voxel.js';
 import {
   CARVE_VOXEL_SDF_WGSL,
   INIT_VOXEL_STOCK_WGSL,
@@ -675,5 +675,5 @@ export async function simulateWebGpuRaymarchFallbackMesh(
   doc: IgmDocument,
   options?: StockSimOptions,
 ): Promise<MeshGeometryData> {
-  return simulateWebGpuVoxelStockRemoval(doc, options);
+  return simulateVoxelStockRemoval(doc, options);
 }

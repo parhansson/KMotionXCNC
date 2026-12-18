@@ -438,19 +438,33 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [selectedRendererId, pluginRegistry, pluginRev]);
 
   const resolvedSimEngine = useMemo(() => {
-    const resolvedId =
-      simEngineId === 'auto' && igm
+    if (simEngineId === 'auto') {
+      const resolvedId = igm
         ? resolveAutoStockSimEngineId(igm, {
             rotaryAxisA: rotary4thAxis
               ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
               : { enabled: false, radiusMm: rotaryRadiusMm },
             kinematics: kinematics ?? undefined,
           })
-        : simEngineId === 'auto'
-          ? 'heightmap-25d'
-          : simEngineId;
-    return simEngines.find((e) => e.id === resolvedId) ?? simEngines[0]!;
-  }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, kinematics, simEngines]);
+        : 'heightmap-25d';
+
+      // Prefer a capability-advertised direct GPU volume engine (e.g. WebGPU Raymarching)
+      // whenever the active renderer supports zero-readback GPU volumes, except for
+      // specialized 4th-axis cylindrical rotary A projection.
+      if (resolvedId !== 'cylindrical-4axis') {
+        const rendererSupportsGpuVolume =
+          typeof rendererRef.current?.getGpuDevice === 'function' &&
+          typeof rendererRef.current?.setSdfVolume === 'function';
+        if (rendererSupportsGpuVolume) {
+          const gpuVolumeEngine = simEngines.find((e) => e.capabilities.includes('gpu-volume'));
+          if (gpuVolumeEngine) return gpuVolumeEngine;
+        }
+      }
+
+      return simEngines.find((e) => e.id === resolvedId) ?? simEngines[0]!;
+    }
+    return simEngines.find((e) => e.id === simEngineId) ?? simEngines[0]!;
+  }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, kinematics, simEngines, rendererEpoch]);
 
   // Mount pluggable ToolpathRenderer (built-in WebGPU default / lazy external WebGL fallback)
   useEffect(() => {
