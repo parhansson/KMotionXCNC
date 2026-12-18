@@ -22,7 +22,30 @@ export interface ViewerThemePalette {
   stockSolid: number;
   stockTranslucent: number;
   stockWire: number;
+  /** Highlight color for G0 rapid crashes & non-cutting shank/holder collisions on stock. */
+  stockCollision: number;
 }
+
+/**
+ * Shared 10-color workshop palette for per-tool stock surface coloring (`T1`, `T2`, …).
+ * Single source of truth consumed by both `NativeWebGpuRenderer` (WGSL uniform) and UI legends.
+ */
+export const VIEWER_TOOL_SLOT_PALETTE: readonly number[] = [
+  0x38bdf8, // Sky blue (slot 1)
+  0x34d399, // Emerald (slot 2)
+  0xfbbf24, // Amber (slot 3)
+  0xc084fc, // Violet (slot 4)
+  0xfb923c, // Orange (slot 5)
+  0xf472b6, // Pink (slot 6)
+  0x2dd4bf, // Teal (slot 7)
+  0xa3e635, // Lime (slot 8)
+  0x60a5fa, // Blue (slot 9)
+  0xe879f9, // Fuchsia (slot 10)
+] as const;
+
+export const VIEWER_TOOL_SLOT_HEX: readonly string[] = VIEWER_TOOL_SLOT_PALETTE.map(
+  (c) => `#${c.toString(16).padStart(6, '0')}`,
+);
 
 export const VIEWER_THEME_PALETTES: Record<ViewerTheme, ViewerThemePalette> = {
   dark: {
@@ -41,6 +64,7 @@ export const VIEWER_THEME_PALETTES: Record<ViewerTheme, ViewerThemePalette> = {
     stockSolid: 0x94a3b8,
     stockTranslucent: 0x38bdf8,
     stockWire: 0x64748b,
+    stockCollision: 0xfa292e,
   },
   light: {
     background: 0xf8fafc,
@@ -58,6 +82,7 @@ export const VIEWER_THEME_PALETTES: Record<ViewerTheme, ViewerThemePalette> = {
     stockSolid: 0x64748b,
     stockTranslucent: 0x0284c7,
     stockWire: 0x475569,
+    stockCollision: 0xdc2626,
   },
 };
 

@@ -116,6 +116,8 @@ export {
   VIEWER_LIGHTING,
   VIEWER_LINE_STYLE,
   VIEWER_THEME_PALETTES,
+  VIEWER_TOOL_SLOT_HEX,
+  VIEWER_TOOL_SLOT_PALETTE,
   buildRevolvedProfileMesh,
   buildToolRenderParts,
   computeViewerGridSpec,

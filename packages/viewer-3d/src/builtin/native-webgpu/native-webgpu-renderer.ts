@@ -20,6 +20,7 @@ import type {
   ViewerTheme,
 } from '../../types';
 import {
+  VIEWER_TOOL_SLOT_PALETTE,
   buildToolRenderParts,
   getDefaultViewerAppearance,
   hexToRgba,
@@ -733,7 +734,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       multisample: { count: MSAA_SAMPLES },
     });
     this.raymarchUniformBuf = device.createBuffer({
-      size: 320,
+      size: 496,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
     this.raymarchSampler = device.createSampler({
@@ -912,7 +913,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     const keyCol = hexToRgba(key.color, key.intensity);
     const fillCol = hexToRgba(fill.color, fill.intensity);
 
-    const data = new Float32Array(80);
+    const data = new Float32Array(124);
     data.set(workVP, 0);
     data.set(invWorkVP, 16);
     data.set(color, 32);
@@ -951,6 +952,10 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     data[74] = vol.stockMax.z;
     data[75] = 0;
     data.set(this.encodeClipPlaneVec4(true), 76);
+    data.set(hexToRgba(this.palette.stockCollision ?? 0xfa292e, 1), 80);
+    for (let i = 0; i < 10; i++) {
+      data.set(hexToRgba(VIEWER_TOOL_SLOT_PALETTE[i] ?? 0x38bdf8, 1), 84 + i * 4);
+    }
     this.device.queue.writeBuffer(this.raymarchUniformBuf, 0, data);
   }
 

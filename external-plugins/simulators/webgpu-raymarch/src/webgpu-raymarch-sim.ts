@@ -16,8 +16,8 @@ import type {
   StockSimOptions,
   Vec3,
 } from '@kmxcnc/viewer-3d';
+import { HEIGHTMAP_25D_ENGINE } from '@kmxcnc/viewer-3d/heightmap';
 import { buildParametricAxialProfile } from '@kmxcnc/viewer-3d/theme';
-import { simulateVoxelStockRemoval } from '../../voxel-sdf-3d/src/stock-sim-voxel.js';
 import {
   CARVE_VOXEL_SDF_WGSL,
   CHECK_COLLISIONS_WGSL,
@@ -1074,12 +1074,12 @@ export async function simulateWebGpuRaymarchVolume(
 }
 
 /**
- * Fallback mesh-based simulation when invoked on a WebGL renderer without a shared WebGPU device
- * (and usable for on-demand STL export).
+ * Minimal standalone mesh fallback when `simulate()` is invoked directly outside a WebGPU renderer
+ * (in the UI, `Viewer3DPanel` automatically delegates to a registered 3D CPU engine such as `voxel-sdf-3d`).
  */
 export async function simulateWebGpuRaymarchFallbackMesh(
   doc: IgmDocument,
   options?: StockSimOptions,
 ): Promise<MeshGeometryData> {
-  return simulateVoxelStockRemoval(doc, options);
+  return HEIGHTMAP_25D_ENGINE.simulate(doc, options);
 }

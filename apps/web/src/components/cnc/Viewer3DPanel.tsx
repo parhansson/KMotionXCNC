@@ -28,6 +28,7 @@ import {
 import { ViewerScreenLabelsOverlay } from './ViewerScreenLabelsOverlay';
 import {
   VIEWER_THEME_PALETTES,
+  VIEWER_TOOL_SLOT_HEX,
   buildRevolvedProfileMesh,
   createStockSimWorkerClient,
   createToolpathRenderer,
@@ -47,6 +48,7 @@ import {
   type MeshGeometryData,
   type RadialToolProfile,
   type RendererBackendId,
+  type SdfVolumeDescriptor,
   type StockSimCapability,
   type StockSimCollision,
   type StockSimEngineId,
@@ -74,20 +76,6 @@ interface AvailableStockSimEngine {
 
 type SimQuality = 'fast' | 'high' | 'ultra';
 type CompViewMode = 'both' | 'compensated' | 'original';
-
-// Matches `toolSlotColor()` in `RAYMARCH_SDF_WGSL` 1:1
-const TOOL_SLOT_HEX = [
-  '#38bdf8', // Sky blue (slot 1)
-  '#34d399', // Emerald (slot 2)
-  '#fbbf24', // Amber (slot 3)
-  '#c084fc', // Violet (slot 4)
-  '#fb923c', // Orange (slot 5)
-  '#f472b6', // Pink (slot 6)
-  '#2dd4bf', // Teal (slot 7)
-  '#a3e635', // Lime (slot 8)
-  '#60a5fa', // Blue (slot 9)
-  '#e879f9', // Fuchsia (slot 10)
-] as const;
 
 export interface Viewer3DPanelProps {
   /** 'run' shows a streamlined operator toolbar for CNC Control; 'cam' shows full Stock, Cut Sim & 3D Model tools. */
@@ -458,6 +446,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [selectedRendererId, pluginRegistry, pluginRev]);
 
   const resolvedSimEngine = useMemo(() => {
+    const rendererSupportsGpuVolume =
+      typeof rendererRef.current?.getGpuDevice === 'function' &&
+      typeof rendererRef.current?.setSdfVolume === 'function';
+
     if (simEngineId === 'auto') {
       const resolvedId = igm
         ? resolveAutoStockSimEngineId(igm, {
@@ -471,19 +463,25 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       // Prefer a capability-advertised direct GPU volume engine (e.g. WebGPU Raymarching)
       // whenever the active renderer supports zero-readback GPU volumes, except for
       // specialized 4th-axis cylindrical rotary A projection.
-      if (resolvedId !== 'cylindrical-4axis') {
-        const rendererSupportsGpuVolume =
-          typeof rendererRef.current?.getGpuDevice === 'function' &&
-          typeof rendererRef.current?.setSdfVolume === 'function';
-        if (rendererSupportsGpuVolume) {
-          const gpuVolumeEngine = simEngines.find((e) => e.capabilities.includes('gpu-volume'));
-          if (gpuVolumeEngine) return gpuVolumeEngine;
-        }
+      if (resolvedId !== 'cylindrical-4axis' && rendererSupportsGpuVolume) {
+        const gpuVolumeEngine = simEngines.find((e) => e.capabilities.includes('gpu-volume'));
+        if (gpuVolumeEngine) return gpuVolumeEngine;
       }
 
       return simEngines.find((e) => e.id === resolvedId) ?? simEngines[0]!;
     }
-    return simEngines.find((e) => e.id === simEngineId) ?? simEngines[0]!;
+    const chosen = simEngines.find((e) => e.id === simEngineId) ?? simEngines[0]!;
+    // If a GPU-volume-only engine is selected on a non-WebGPU renderer (e.g. Three.js WebGL),
+    // cleanly delegate to a registered 3D CPU engine supporting undercuts (e.g. voxel-sdf-3d)
+    // instead of coupling external plugins to each other.
+    if (chosen.capabilities.includes('gpu-volume') && !rendererSupportsGpuVolume) {
+      const cpu3dFallback =
+        simEngines.find(
+          (e) => !e.capabilities.includes('gpu-volume') && e.capabilities.includes('undercuts'),
+        ) ?? simEngines.find((e) => !e.capabilities.includes('gpu-volume'));
+      if (cpu3dFallback) return cpu3dFallback;
+    }
+    return chosen;
   }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, kinematics, simEngines, rendererEpoch]);
 
   // Mount pluggable ToolpathRenderer (built-in WebGPU default / lazy external WebGL fallback)
@@ -1049,21 +1047,15 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           Promise.resolve(rendererRef.current?.getGpuDevice?.() ?? null),
           pluginRegistry.loadStockSimEngine(targetEngineId),
         ])
-          .then(async ([gpuDevice, loaded]) => {
-            const eng = loaded as unknown as {
-              simulateGpuVolume?: (
-                device: unknown,
-                doc: IgmDocument,
-                opts: typeof runOpts & { resolution: number; detectCollisions?: boolean },
-              ) => Promise<import('@kmxcnc/viewer-3d').SdfVolumeDescriptor | null>;
-            } | null;
-            if (!gpuDevice || !eng?.simulateGpuVolume) return null;
+          .then(async ([gpuDevice, loaded]): Promise<SdfVolumeDescriptor | null> => {
+            if (!gpuDevice || !loaded?.simulateGpuVolume) return null;
             if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
-            return eng.simulateGpuVolume(gpuDevice, igm, {
+            const result = await loaded.simulateGpuVolume(gpuDevice, igm, {
               ...runOpts,
               resolution: targetResolution,
               detectCollisions: !isScrubbing,
             });
+            return (result as SdfVolumeDescriptor | null) ?? null;
           })
           .then((vol) => {
             if (simSeqRef.current !== seq) return;
@@ -1851,7 +1843,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                         <span
                           className="h-2 w-2 rounded-full"
                           style={{
-                            backgroundColor: TOOL_SLOT_HEX[(t.slot - 1) % TOOL_SLOT_HEX.length],
+                            backgroundColor:
+                              VIEWER_TOOL_SLOT_HEX[(t.slot - 1) % VIEWER_TOOL_SLOT_HEX.length],
                           }}
                         />
                         T{t.toolNumber}

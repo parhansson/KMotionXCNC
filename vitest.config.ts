@@ -11,6 +11,10 @@ export default defineConfig({
       '@kmxcnc/cam-engine': path.resolve(__dirname, 'packages/cam-engine/src/index.ts'),
       '@kmxcnc/cad-importers': path.resolve(__dirname, 'packages/cad-importers/src/index.ts'),
       '@kmxcnc/viewer-3d/theme': path.resolve(__dirname, 'packages/viewer-3d/src/theme.ts'),
+      '@kmxcnc/viewer-3d/heightmap': path.resolve(
+        __dirname,
+        'packages/viewer-3d/src/builtin/heightmap-25d/stock-sim-heightmap.ts',
+      ),
       '@kmxcnc/viewer-3d': path.resolve(__dirname, 'packages/viewer-3d/src/index.ts'),
       '@kmxcnc/plugin-sdk': path.resolve(__dirname, 'packages/plugin-sdk/src/index.ts'),
       '@kmxcnc/dialect-rs274': path.resolve(__dirname, 'dialects/rs274/src/index.ts'),

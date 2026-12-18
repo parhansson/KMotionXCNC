@@ -300,6 +300,8 @@ struct RaymarchUniforms {
   stockMin : vec4<f32>,       // xyz = stockMin, w = colorByTool (> 0.5 enabled)
   stockMax : vec4<f32>,
   clipPlane : vec4<f32>,      // xyz = clip normal (discard if dot(p, xyz) > w), (0,0,0,0) = disabled
+  collisionColor : vec4<f32>, // host-injected sRGB collision highlight color (from VIEWER_THEME_PALETTES)
+  toolPalette : array<vec4<f32>, 10>, // host-injected sRGB per-tool surface palette (from VIEWER_TOOL_SLOT_PALETTE)
 };
 
 @group(0) @binding(0) var<uniform> u : RaymarchUniforms;
@@ -368,21 +370,7 @@ fn sampleMeta(p : vec3<f32>) -> u32 {
 }
 
 fn toolSlotColor(slot : u32) -> vec3<f32> {
-  let idx = (slot - 1u) % 10u;
-  var c = vec3<f32>(0.91, 0.47, 0.98);
-  switch (idx) {
-    case 0u: { c = vec3<f32>(0.22, 0.74, 0.97); }
-    case 1u: { c = vec3<f32>(0.20, 0.83, 0.60); }
-    case 2u: { c = vec3<f32>(0.98, 0.75, 0.14); }
-    case 3u: { c = vec3<f32>(0.75, 0.52, 0.99); }
-    case 4u: { c = vec3<f32>(0.98, 0.57, 0.24); }
-    case 5u: { c = vec3<f32>(0.96, 0.45, 0.71); }
-    case 6u: { c = vec3<f32>(0.18, 0.83, 0.75); }
-    case 7u: { c = vec3<f32>(0.64, 0.90, 0.21); }
-    case 8u: { c = vec3<f32>(0.38, 0.65, 0.98); }
-    default: { c = vec3<f32>(0.91, 0.47, 0.98); }
-  }
-  return c;
+  return u.toolPalette[(slot - 1u) % 10u].rgb;
 }
 
 // Quintic-filtered sampling removes C0 trilinear cell-boundary creases in specular shading at 1x sample cost!
@@ -617,8 +605,8 @@ fn fs_main(in : VSOut) -> FSOut {
   let voxelMeta = sampleMeta(hitPos);
   var albedo = select(baseAlbedo, min(baseAlbedo * 1.04, vec3<f32>(1.0)), isCarved);
   if (voxelMeta == 255u) {
-    // G0 rapid crash or non-cutting shank/holder collision — always highlight in vivid danger red
-    albedo = srgbToLinear(vec3<f32>(0.98, 0.16, 0.18));
+    // G0 rapid crash or non-cutting shank/holder collision — host-injected theme collision color
+    albedo = srgbToLinear(u.collisionColor.rgb);
   } else if (isClipCap) {
     let cnAbs = abs(u.clipPlane.xyz);
     var uv : vec2<f32> = hitPos.xy;
