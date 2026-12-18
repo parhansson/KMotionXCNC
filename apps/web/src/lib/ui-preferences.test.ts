@@ -47,6 +47,10 @@ describe('ui-preferences', () => {
       simEngineId: 'webgpu-raymarch-3d',
       simQuality: 'ultra',
       stockOpacity: 0.65,
+      stockColorByTool: true,
+      clipAxis: 'Y',
+      clipFraction: 0.35,
+      clipFlip: true,
       showAxes: false,
       compViewMode: 'compensated',
     });
@@ -65,6 +69,10 @@ describe('ui-preferences', () => {
     expect(loaded.simEngineId).toBe('webgpu-raymarch-3d');
     expect(loaded.simQuality).toBe('ultra');
     expect(loaded.stockOpacity).toBe(0.65);
+    expect(loaded.stockColorByTool).toBe(true);
+    expect(loaded.clipAxis).toBe('Y');
+    expect(loaded.clipFraction).toBe(0.35);
+    expect(loaded.clipFlip).toBe(true);
     expect(loaded.showAxes).toBe(false);
     expect(loaded.compViewMode).toBe('compensated');
     expect(loaded.cameras?.cadcam?.position.x).toBe(100);

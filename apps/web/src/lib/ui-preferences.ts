@@ -6,6 +6,7 @@ export const CADCAM_UI_PREFS_STORAGE_KEY = 'kmxcnc:cadcam-ui-prefs';
 export type Viewer3dViewId = 'cnc' | 'cadcam' | 'default';
 export type Viewer3dSimQuality = 'fast' | 'high' | 'ultra';
 export type Viewer3dCompViewMode = 'both' | 'compensated' | 'original';
+export type Viewer3dClipAxis = 'off' | 'X' | 'Y' | 'Z';
 
 export interface Viewer3dPreferences {
   rendererId?: RendererBackendId;
@@ -13,6 +14,10 @@ export interface Viewer3dPreferences {
   simEngineId?: StockSimEngineId;
   simQuality?: Viewer3dSimQuality;
   stockOpacity?: number;
+  stockColorByTool?: boolean;
+  clipAxis?: Viewer3dClipAxis;
+  clipFraction?: number;
+  clipFlip?: boolean;
   showAxes?: boolean;
   compViewMode?: Viewer3dCompViewMode;
   cameras?: Partial<Record<Viewer3dViewId, CameraViewState>>;
@@ -88,6 +93,23 @@ export function loadViewer3dPrefs(): Viewer3dPreferences {
     }
     if (isFiniteNum(parsed.stockOpacity)) {
       out.stockOpacity = Math.max(0.2, Math.min(1, parsed.stockOpacity));
+    }
+    if (typeof parsed.stockColorByTool === 'boolean') {
+      out.stockColorByTool = parsed.stockColorByTool;
+    }
+    if (
+      parsed.clipAxis === 'off' ||
+      parsed.clipAxis === 'X' ||
+      parsed.clipAxis === 'Y' ||
+      parsed.clipAxis === 'Z'
+    ) {
+      out.clipAxis = parsed.clipAxis;
+    }
+    if (isFiniteNum(parsed.clipFraction)) {
+      out.clipFraction = Math.max(0, Math.min(1, parsed.clipFraction));
+    }
+    if (typeof parsed.clipFlip === 'boolean') {
+      out.clipFlip = parsed.clipFlip;
     }
     if (typeof parsed.showAxes === 'boolean') {
       out.showAxes = parsed.showAxes;

@@ -182,6 +182,15 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     initialPrefs.simEngineId ?? 'auto',
   );
   const [simQuality, setSimQuality] = useState<SimQuality>(initialPrefs.simQuality ?? 'high');
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [simProgress, setSimProgress] = useState(1);
+  const [clipAxis, setClipAxis] = useState<'off' | 'X' | 'Y' | 'Z'>(initialPrefs.clipAxis ?? 'off');
+  const [clipFraction, setClipFraction] = useState(initialPrefs.clipFraction ?? 0.5);
+  const [clipFlip, setClipFlip] = useState(initialPrefs.clipFlip ?? false);
+  const [simulating, setSimulating] = useState(false);
+  const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
+  const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
+  const [stockColorByTool, setStockColorByTool] = useState(initialPrefs.stockColorByTool ?? false);
 
   useEffect(() => {
     return subscribeViewer3dPrefs((prefs) => {
@@ -198,6 +207,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       simEngineId,
       simQuality,
       stockOpacity,
+      stockColorByTool,
+      clipAxis,
+      clipFraction,
+      clipFlip,
       showAxes,
       compViewMode,
     });
@@ -207,18 +220,13 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     simEngineId,
     simQuality,
     stockOpacity,
+    stockColorByTool,
+    clipAxis,
+    clipFraction,
+    clipFlip,
     showAxes,
     compViewMode,
   ]);
-  const [isScrubbing, setIsScrubbing] = useState(false);
-  const [simProgress, setSimProgress] = useState(1);
-  const [clipAxis, setClipAxis] = useState<'off' | 'X' | 'Y' | 'Z'>('off');
-  const [clipFraction, setClipFraction] = useState(0.5);
-  const [clipFlip, setClipFlip] = useState(false);
-  const [simulating, setSimulating] = useState(false);
-  const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
-  const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
-  const [stockColorByTool, setStockColorByTool] = useState(false);
   const [simCollisions, setSimCollisions] = useState<StockSimCollision[]>([]);
   const [simCollisionIdx, setSimCollisionIdx] = useState(0);
   const [simToolLegend, setSimToolLegend] = useState<Array<{ slot: number; toolNumber: number }>>([]);
