@@ -203,7 +203,8 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
     rendererRef.current?.setTool(selectedTool, previewMesh);
   }, [open, scope, selectedTool, previewMesh]);
 
-  const selectedShapeFile = selectedTool?.shapeFile?.trim() ?? '';
+  const selectedShapeFile =
+    selectedTool?.type === 'custom' ? (selectedTool.shapeFile?.trim() ?? '') : '';
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -389,7 +390,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
       const updatedNames = await listLibraryToolMeshes();
       setLibraryMeshNames(updatedNames);
       if (safeIdx >= 0) {
-        updateToolAt(safeIdx, { shapeFile: filename });
+        updateToolAt(safeIdx, { type: 'custom', shapeFile: filename });
       }
       setLoadedMesh(geometry);
       setMeshStatus(`3D mesh stored in library: ${filename}`);

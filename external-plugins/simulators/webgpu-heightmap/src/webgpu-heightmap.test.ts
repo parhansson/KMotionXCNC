@@ -69,4 +69,54 @@ describe('external-plugins/simulators/webgpu-heightmap', () => {
     expect(carvedZ).toBeCloseTo(-4, 1);
     expect(uncutZ).toBeCloseTo(0, 1);
   });
+
+  it('carves a pure vertical plunge down into stock and interpolates partial progress', async () => {
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: true,
+      stock: { type: 'box', min: { x: 0, y: 0, z: -12 }, max: { x: 20, y: 20, z: 0 } },
+      tools: [{ number: 1, type: 'flat', diameter: 6, length: 40 }],
+      layers: [
+        {
+          id: 'plunge',
+          name: 'Plunge',
+          visible: true,
+          segments: [
+            {
+              id: 'p1',
+              type: 'line',
+              kind: 'cut',
+              start: { x: 10, y: 10, z: 4 },
+              end: { x: 10, y: 10, z: -8 },
+              layer: 'plunge',
+              toolNumber: 1,
+            },
+          ],
+        },
+      ],
+      bounds: { empty: false, min: { x: 0, y: 0, z: -12 }, max: { x: 20, y: 20, z: 4 } },
+    };
+
+    const fullMesh = await simulateWebGpuHeightmapStockRemoval(doc, { resolution: 48, progress: 1 });
+    let fullMinZ = 0;
+    for (let i = 0; i < fullMesh.positions.length; i += 3) {
+      const x = fullMesh.positions[i]!;
+      const y = fullMesh.positions[i + 1]!;
+      const z = fullMesh.positions[i + 2]!;
+      if (Math.hypot(x - 10, y - 10) < 1.5 && z > -11) fullMinZ = Math.min(fullMinZ, z);
+    }
+    expect(fullMinZ).toBeCloseTo(-8, 1);
+
+    // At progress = 0.5, z goes from +4 to -2 (halfway along the 12 mm plunge!)
+    const midMesh = await simulateWebGpuHeightmapStockRemoval(doc, { resolution: 48, progress: 0.5 });
+    let midMinZ = 0;
+    for (let i = 0; i < midMesh.positions.length; i += 3) {
+      const x = midMesh.positions[i]!;
+      const y = midMesh.positions[i + 1]!;
+      const z = midMesh.positions[i + 2]!;
+      if (Math.hypot(x - 10, y - 10) < 1.5 && z > -11) midMinZ = Math.min(midMinZ, z);
+    }
+    expect(midMinZ).toBeCloseTo(-2, 1);
+  });
 });

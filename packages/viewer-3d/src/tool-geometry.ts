@@ -80,7 +80,7 @@ export function buildToolRenderParts(
   tool: IgmTool | null,
   importedMesh?: MeshGeometryData | null,
 ): ToolMeshPart[] {
-  if (importedMesh && importedMesh.positions.length >= 9) {
+  if ((!tool || tool.type === 'custom') && importedMesh && importedMesh.positions.length >= 9) {
     return [{ mesh: importedMesh, role: 'imported' }];
   }
 

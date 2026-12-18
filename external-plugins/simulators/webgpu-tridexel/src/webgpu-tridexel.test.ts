@@ -229,4 +229,98 @@ describe('external-plugins/simulators/webgpu-tridexel', () => {
     expect(hasDovetailWall).toBe(true);
     expect(hasCenterRoof).toBe(false);
   });
+
+  it('carves a pure vertical plunge down into stock (with partial progress interpolation)', async () => {
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: true,
+      stock: { type: 'box', min: { x: 0, y: 0, z: -12 }, max: { x: 20, y: 20, z: 0 } },
+      tools: [{ number: 1, type: 'flat', diameter: 6, length: 40 }],
+      layers: [
+        {
+          id: 'plunge',
+          name: 'Plunge',
+          visible: true,
+          segments: [
+            {
+              id: 'p1',
+              type: 'line',
+              kind: 'cut',
+              start: { x: 10, y: 10, z: 4 },
+              end: { x: 10, y: 10, z: -8 },
+              layer: 'plunge',
+              toolNumber: 1,
+            },
+          ],
+        },
+      ],
+      bounds: { empty: false, min: { x: 0, y: 0, z: -12 }, max: { x: 20, y: 20, z: 4 } },
+    };
+
+    const fullMesh = await simulateWebGpuTriDexelStockRemoval(doc, { resolution: 40, progress: 1 });
+    let fullMinZ = 0;
+    for (let i = 0; i < fullMesh.positions.length; i += 3) {
+      const x = fullMesh.positions[i]!;
+      const y = fullMesh.positions[i + 1]!;
+      const z = fullMesh.positions[i + 2]!;
+      if (Math.hypot(x - 10, y - 10) < 1.5 && z > -11) fullMinZ = Math.min(fullMinZ, z);
+    }
+    expect(fullMinZ).toBeCloseTo(-8, 1);
+
+    const midMesh = await simulateWebGpuTriDexelStockRemoval(doc, { resolution: 40, progress: 0.5 });
+    let midMinZ = 0;
+    for (let i = 0; i < midMesh.positions.length; i += 3) {
+      const x = midMesh.positions[i]!;
+      const y = midMesh.positions[i + 1]!;
+      const z = midMesh.positions[i + 2]!;
+      if (Math.hypot(x - 10, y - 10) < 1.5 && z > -11) midMinZ = Math.min(midMinZ, z);
+    }
+    expect(midMinZ).toBeCloseTo(-2, 1);
+  });
+
+  it('carves full drill body diameter (not a thin tip needle) during a pure vertical drill plunge', async () => {
+    // Ø8 mm 118° drill plunging from z = +4 down to z = -10 at (10, 10)
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: true,
+      stock: { type: 'box', min: { x: 0, y: 0, z: -15 }, max: { x: 20, y: 20, z: 0 } },
+      tools: [{ number: 1, type: 'drill', diameter: 8, length: 40, tipAngleDeg: 118 }],
+      layers: [
+        {
+          id: 'drill',
+          name: 'Drill',
+          visible: true,
+          segments: [
+            {
+              id: 'd1',
+              type: 'line',
+              kind: 'cut',
+              start: { x: 10, y: 10, z: 4 },
+              end: { x: 10, y: 10, z: -10 },
+              layer: 'drill',
+              toolNumber: 1,
+            },
+          ],
+        },
+      ],
+      bounds: { empty: false, min: { x: 0, y: 0, z: -15 }, max: { x: 20, y: 20, z: 4 } },
+    };
+
+    const mesh = await simulateWebGpuTriDexelStockRemoval(doc, { resolution: 44 });
+    // At z in [-5, -1] (well above the 2.4 mm conical tip at z = -10), bore wall must sit at radius ≈ 4 mm
+    let maxBoreRadius = 0;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const x = mesh.positions[i]!;
+      const y = mesh.positions[i + 1]!;
+      const z = mesh.positions[i + 2]!;
+      if (z <= -1 && z >= -5) {
+        const d = Math.hypot(x - 10, y - 10);
+        if (d < 6 && d > maxBoreRadius) maxBoreRadius = d;
+      }
+    }
+    expect(maxBoreRadius).toBeGreaterThan(3.6);
+    expect(maxBoreRadius).toBeLessThan(4.4);
+  });
 });

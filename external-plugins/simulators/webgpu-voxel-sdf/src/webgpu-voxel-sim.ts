@@ -258,7 +258,10 @@ function collectVoxelCutSegments(doc: IgmDocument, options?: StockSimOptions): C
   const rawCuts = doc.layers
     .filter((l) => l.visible)
     .flatMap((l) => l.segments.filter((s) => s.kind === 'cut'));
-  const limit = Math.ceil(rawCuts.length * progress);
+  const exactCount = rawCuts.length * progress;
+  const fullCount = Math.floor(exactCount);
+  const partial = exactCount - fullCount;
+  const limit = partial > 1e-6 ? Math.min(fullCount + 1, rawCuts.length) : fullCount;
 
   const packedProfiles: Float32Array[] = [];
   const profileCache = new Map<string, { kind: number; height: number }>();
@@ -318,19 +321,35 @@ function collectVoxelCutSegments(doc: IgmDocument, options?: StockSimOptions): C
     });
   };
 
+  const lerpVec8 = (a: Vec8, b: Vec8, t: number): Vec8 => {
+    const pt: Vec8 = {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      z: a.z + (b.z - a.z) * t,
+    };
+    if (a.a !== undefined || b.a !== undefined) pt.a = (a.a ?? 0) + ((b.a ?? a.a ?? 0) - (a.a ?? 0)) * t;
+    if (a.b !== undefined || b.b !== undefined) pt.b = (a.b ?? 0) + ((b.b ?? a.b ?? 0) - (a.b ?? 0)) * t;
+    if (a.c !== undefined || b.c !== undefined) pt.c = (a.c ?? 0) + ((b.c ?? a.c ?? 0) - (a.c ?? 0)) * t;
+    return pt;
+  };
+
   for (let i = 0; i < limit; i++) {
     const seg = rawCuts[i]!;
     const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
     const tool = mappedTool ?? fallbackTool;
     const usedFallbackTool = mappedTool === undefined;
+    const segFrac = i === fullCount && partial > 1e-6 && partial < 1 ? partial : 1;
     if (seg.type === 'line') {
-      pushPair(seg.start, seg.end, tool, usedFallbackTool);
+      const endPt = segFrac < 1 ? lerpVec8(seg.start, seg.end, segFrac) : seg.end;
+      pushPair(seg.start, endPt, tool, usedFallbackTool);
     } else if (seg.type === 'arc') {
       const pts = tessellateArc3D(seg, tol);
-      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
+      const maxK = segFrac < 1 ? Math.max(1, Math.ceil((pts.length - 1) * segFrac)) : pts.length - 1;
+      for (let k = 0; k < maxK; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
     } else if (seg.type === 'bezier' || seg.type === 'spline') {
       const pts = seg.type === 'bezier' ? sampleBezier(seg, 20) : sampleSpline(seg, 28);
-      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
+      const maxK = segFrac < 1 ? Math.max(1, Math.ceil((pts.length - 1) * segFrac)) : pts.length - 1;
+      for (let k = 0; k < maxK; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
     }
   }
 
@@ -427,6 +446,42 @@ function evaluateCpuSdfFallback(
     const vy = s.p1.y - s.p0.y;
     const vz = s.p1.z - s.p0.z;
     const vLenSq = vx * vx + vy * vy + vz * vz;
+    const segDotAx = vx * ax.x + vy * ax.y + vz * ax.z;
+    const isAxialPlunge = vLenSq > 1e-8 && Math.abs(segDotAx) >= 0.999 * Math.sqrt(vLenSq);
+    const pBot = segDotAx < 0 ? s.p1 : s.p0;
+    const pTop = segDotAx < 0 ? s.p0 : s.p1;
+
+    const sampleProfAt = (kind: number, axialVal: number): number => {
+      const pBase = (kind - 2) * AXIAL_PROFILE_BINS;
+      const clampedAx = Math.max(0, Math.min(h, axialVal));
+      const u = (clampedAx / Math.max(h, 1e-4)) * (AXIAL_PROFILE_BINS - 1);
+      const i0 = Math.min(Math.floor(u), AXIAL_PROFILE_BINS - 1);
+      const i1 = Math.min(i0 + 1, AXIAL_PROFILE_BINS - 1);
+      const frac = u - i0;
+      return profileRadii[pBase + i0]! * (1 - frac) + profileRadii[pBase + i1]! * frac;
+    };
+
+    const sampleMaxR = (kind: number, aLo: number, aHi: number): number => {
+      if (kind === 0) return r;
+      if (kind === 1) {
+        const hi = Math.max(0, Math.min(h, aHi));
+        if (hi >= r) return r;
+        const d = r - hi;
+        return Math.sqrt(Math.max(0, r * r - d * d));
+      }
+      const lo = Math.max(0, Math.min(h, aLo));
+      const hi = Math.max(lo, Math.min(h, aHi));
+      let maxR = Math.max(sampleProfAt(kind, lo), sampleProfAt(kind, hi));
+      const pBase = (kind - 2) * AXIAL_PROFILE_BINS;
+      const invH = (AXIAL_PROFILE_BINS - 1) / Math.max(h, 1e-4);
+      const iStart = Math.min(Math.ceil(lo * invH), AXIAL_PROFILE_BINS - 1);
+      const iEnd = Math.min(Math.floor(hi * invH), AXIAL_PROFILE_BINS - 1);
+      for (let bi = iStart; bi <= iEnd; bi++) {
+        const rb = profileRadii[pBase + bi]!;
+        if (rb > maxR) maxR = rb;
+      }
+      return maxR;
+    };
 
     for (let iz = iz0; iz <= iz1; iz++) {
       const wz = origin.z + iz * voxelSize;
@@ -436,38 +491,56 @@ function evaluateCpuSdfFallback(
         const yzOff = zOff + iy * nx;
         for (let ix = ix0; ix <= ix1; ix++) {
           const wx = origin.x + ix * voxelSize;
-          const t =
-            vLenSq > 1e-8
-              ? Math.max(0, Math.min(1, ((wx - s.p0.x) * vx + (wy - s.p0.y) * vy + (wz - s.p0.z) * vz) / vLenSq))
-              : 0;
-          const relX = wx - (s.p0.x + vx * t);
-          const relY = wy - (s.p0.y + vy * t);
-          const relZ = wz - (s.p0.z + vz * t);
-          const axial = relX * ax.x + relY * ax.y + relZ * ax.z;
-          const radX = relX - ax.x * axial;
-          const radY = relY - ax.y * axial;
-          const radZ = relZ - ax.z * axial;
-          const radial = Math.hypot(radX, radY, radZ);
-
           let dTool: number;
-          if (s.toolKind >= 2) {
-            const pBase = (s.toolKind - 2) * AXIAL_PROFILE_BINS;
-            const clampedAx = Math.max(0, Math.min(h, axial));
-            const u = (clampedAx / Math.max(h, 1e-4)) * (AXIAL_PROFILE_BINS - 1);
-            const i0 = Math.min(Math.floor(u), AXIAL_PROFILE_BINS - 1);
-            const i1 = Math.min(i0 + 1, AXIAL_PROFILE_BINS - 1);
-            const frac = u - i0;
-            const rAtZ = profileRadii[pBase + i0]! * (1 - frac) + profileRadii[pBase + i1]! * frac;
-            const dRad = radial - rAtZ;
-            const dAx = Math.max(-axial, axial - h);
+          if (isAxialPlunge) {
+            const relBX = wx - pBot.x;
+            const relBY = wy - pBot.y;
+            const relBZ = wz - pBot.z;
+            const aHi = relBX * ax.x + relBY * ax.y + relBZ * ax.z;
+            const aLo = (wx - pTop.x) * ax.x + (wy - pTop.y) * ax.y + (wz - pTop.z) * ax.z;
+            const radial = Math.hypot(relBX - ax.x * aHi, relBY - ax.y * aHi, relBZ - ax.z * aHi);
+            const rSwept =
+              aHi < 0
+                ? s.toolKind >= 2
+                  ? sampleProfAt(s.toolKind, 0)
+                  : s.toolKind === 1
+                    ? 0
+                    : r
+                : aLo > h
+                  ? s.toolKind >= 2
+                    ? sampleProfAt(s.toolKind, h)
+                    : r
+                  : sampleMaxR(s.toolKind, Math.max(0, aLo), Math.min(h, aHi));
+            const dRad = radial - rSwept;
+            const dAx = Math.max(-aHi, aLo - h);
             dTool = Math.hypot(Math.max(dRad, 0), Math.max(dAx, 0)) + Math.min(Math.max(dRad, dAx), 0);
-          } else if (s.toolKind === 1) {
-            const ch = Math.max(r, Math.min(Math.max(r, h), axial));
-            dTool = Math.hypot(relX - ax.x * ch, relY - ax.y * ch, relZ - ax.z * ch) - r;
           } else {
-            const dRad = radial - r;
-            const dAx = Math.max(-axial, axial - h);
-            dTool = Math.hypot(Math.max(dRad, 0), Math.max(dAx, 0)) + Math.min(Math.max(dRad, dAx), 0);
+            const t =
+              vLenSq > 1e-8
+                ? Math.max(0, Math.min(1, ((wx - s.p0.x) * vx + (wy - s.p0.y) * vy + (wz - s.p0.z) * vz) / vLenSq))
+                : 0;
+            const relX = wx - (s.p0.x + vx * t);
+            const relY = wy - (s.p0.y + vy * t);
+            const relZ = wz - (s.p0.z + vz * t);
+            const axial = relX * ax.x + relY * ax.y + relZ * ax.z;
+            const radX = relX - ax.x * axial;
+            const radY = relY - ax.y * axial;
+            const radZ = relZ - ax.z * axial;
+            const radial = Math.hypot(radX, radY, radZ);
+
+            if (s.toolKind >= 2) {
+              const rAtZ = sampleProfAt(s.toolKind, axial);
+              const dRad = radial - rAtZ;
+              const dAx = Math.max(-axial, axial - h);
+              dTool = Math.hypot(Math.max(dRad, 0), Math.max(dAx, 0)) + Math.min(Math.max(dRad, dAx), 0);
+            } else if (s.toolKind === 1) {
+              const ch = Math.max(r, Math.min(Math.max(r, h), axial));
+              dTool = Math.hypot(relX - ax.x * ch, relY - ax.y * ch, relZ - ax.z * ch) - r;
+            } else {
+              const dRad = radial - r;
+              const dAx = Math.max(-axial, axial - h);
+              dTool = Math.hypot(Math.max(dRad, 0), Math.max(dAx, 0)) + Math.min(Math.max(dRad, dAx), 0);
+            }
           }
 
           if (dTool < pad) {

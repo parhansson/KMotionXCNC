@@ -130,6 +130,30 @@ fn sampleAxialRadius(kind : u32, axial : f32, h : f32) -> f32 {
   return mix(profileRadii[pBase + i0], profileRadii[pBase + i1], frac);
 }
 
+// Maximum outer radius R(a) swept across axial interval [aLo, aHi] during an axial plunge.
+fn sampleMaxAxialRadius(kind : u32, aLo : f32, aHi : f32, r : f32, h : f32) -> f32 {
+  if (kind == 0u) {
+    return r;
+  }
+  if (kind == 1u) {
+    let hi = clamp(aHi, 0.0, h);
+    if (hi >= r) { return r; }
+    let d = r - hi;
+    return sqrt(max(0.0, r * r - d * d));
+  }
+  let lo = clamp(aLo, 0.0, h);
+  let hi = clamp(aHi, lo, h);
+  var maxR = max(sampleAxialRadius(kind, lo, h), sampleAxialRadius(kind, hi, h));
+  let pBase = (kind - 2u) * 64u;
+  let invH = 63.0 / max(h, 1e-4);
+  let iStart = min(u32(ceil(lo * invH)), 63u);
+  let iEnd = min(u32(floor(hi * invH)), 63u);
+  for (var bi : u32 = iStart; bi <= iEnd; bi = bi + 1u) {
+    maxR = max(maxR, profileRadii[pBase + bi]);
+  }
+  return maxR;
+}
+
 // Signed distance from 3D point p to a tool positioned at tip along unit axis.
 fn sdTool(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, h : f32, kind : u32) -> f32 {
   let rel = p - tip;
@@ -248,6 +272,28 @@ fn intersectRaySweptTool(
     }
   }
 
+  // Fast exact analytical path for pure vertical plunges on X-rays & Y-rays
+  // Sweeps the full tool cross-section R(a) across a in [max(0, z - zTop), min(h, z - zBot)]!
+  if (abs(axis.z) > 0.9995 && u.rayAxis != 0u) {
+    let dxPlunge = s.p1.x - s.p0.x;
+    let dyPlunge = s.p1.y - s.p0.y;
+    if (dxPlunge * dxPlunge + dyPlunge * dyPlunge <= 1e-6) {
+      let zBot = min(s.p0.z, s.p1.z);
+      let zTop = max(s.p0.z, s.p1.z);
+      if (rayOrigin.z < zBot || rayOrigin.z > zTop + h) {
+        return vec2<f32>(0.0, 0.0);
+      }
+      let aLo = max(0.0, rayOrigin.z - zTop);
+      let aHi = min(h, rayOrigin.z - zBot);
+      let rSwept = sampleMaxAxialRadius(s.toolKind, aLo, aHi, r, h);
+      if (rSwept <= 1e-4) {
+        return vec2<f32>(0.0, 0.0);
+      }
+      let fixedC = select(rayOrigin.x, rayOrigin.y, u.rayAxis == 1u);
+      return intersectLine2DCapsule(u.rayAxis == 1u, fixedC, s.p0.xy, s.p0.xy, rSwept);
+    }
+  }
+
   // Fast analytical Z-ray for 3-axis vertical tools (flat, ball, and revolved R(z) undercut profiles)
   if (abs(dot(rayDir, axis)) > 0.9995 && u.rayAxis == 0u) {
     let vx = s.p1.x - s.p0.x;
@@ -263,7 +309,9 @@ fn intersectRaySweptTool(
     if (distSq > r * r) {
       return vec2<f32>(0.0, 0.0);
     }
-    let tipZ = s.p0.z + (s.p1.z - s.p0.z) * segT;
+    let isVerticalPlunge = vLenSq <= 1e-8;
+    let tipZ = select(s.p0.z + (s.p1.z - s.p0.z) * segT, min(s.p0.z, s.p1.z), isVerticalPlunge);
+    let topTipZ = select(tipZ, max(s.p0.z, s.p1.z), isVerticalPlunge);
     if (s.toolKind >= 2u) {
       let dist = sqrt(distSq);
       let pBase = (s.toolKind - 2u) * 64u;
@@ -281,12 +329,12 @@ fn intersectRaySweptTool(
               zEnter = tipZ + (f32(bi - 1u) + f) * dz;
             }
           }
-          var zExit = tipZ + f32(bi) * dz;
+          var zExit = topTipZ + f32(bi) * dz;
           if (bi < 63u) {
             let rNext = profileRadii[pBase + bi + 1u];
             if (rNext < dist && rb > rNext + 1e-6) {
               let f = (rb - dist) / (rb - rNext);
-              zExit = tipZ + (f32(bi) + f) * dz;
+              zExit = topTipZ + (f32(bi) + f) * dz;
             }
           }
           zLo = min(zLo, zEnter);
@@ -302,7 +350,7 @@ fn intersectRaySweptTool(
     if (s.toolKind == 1u) {
       cutBot = tipZ + (r - sqrt(max(0.0, r * r - distSq)));
     }
-    return vec2<f32>(cutBot, tipZ + h);
+    return vec2<f32>(cutBot, topTipZ + h);
   }
 
   // General 3D swept tool intersection along ray within [tStart, tEnd]

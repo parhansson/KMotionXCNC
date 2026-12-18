@@ -174,4 +174,47 @@ describe('external-plugins/simulators/webgpu-voxel-sdf', () => {
     expect(hasUndercutCavity).toBe(true);
     expect(hasCenterRoof).toBe(false);
   });
+
+  it('carves full drill body diameter during a pure vertical drill plunge', async () => {
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: true,
+      stock: { type: 'box', min: { x: 0, y: 0, z: -15 }, max: { x: 20, y: 20, z: 0 } },
+      tools: [{ number: 1, type: 'drill', diameter: 8, length: 40, tipAngleDeg: 118 }],
+      layers: [
+        {
+          id: 'drill',
+          name: 'Drill',
+          visible: true,
+          segments: [
+            {
+              id: 'd1',
+              type: 'line',
+              kind: 'cut',
+              start: { x: 10, y: 10, z: 4 },
+              end: { x: 10, y: 10, z: -10 },
+              layer: 'drill',
+              toolNumber: 1,
+            },
+          ],
+        },
+      ],
+      bounds: { empty: false, min: { x: 0, y: 0, z: -15 }, max: { x: 20, y: 20, z: 4 } },
+    };
+
+    const mesh = await simulateWebGpuVoxelStockRemoval(doc, { resolution: 40 });
+    let maxBoreRadius = 0;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const x = mesh.positions[i]!;
+      const y = mesh.positions[i + 1]!;
+      const z = mesh.positions[i + 2]!;
+      if (z <= -1 && z >= -5) {
+        const d = Math.hypot(x - 10, y - 10);
+        if (d < 6 && d > maxBoreRadius) maxBoreRadius = d;
+      }
+    }
+    expect(maxBoreRadius).toBeGreaterThan(3.5);
+    expect(maxBoreRadius).toBeLessThan(4.5);
+  });
 });

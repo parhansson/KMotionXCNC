@@ -128,7 +128,7 @@ fn cs_main(@builtin(global_invocation_id) gid : vec3<u32>) {
       let qy = s.y0 + vy * t;
       let distSq = (wx - qx) * (wx - qx) + (wy - qy) * (wy - qy);
       if (distSq <= rSq) {
-        let tipZ = s.z0 + (s.z1 - s.z0) * t;
+        let tipZ = select(min(s.z0, s.z1), s.z0 + (s.z1 - s.z0) * t, vLenSq > 1e-8);
         let cutZ = tipZ + evalToolProfileZ(s.toolKind, r, s.toolParam, sqrt(distSq));
         let clampedZ = clamp(cutZ, g.minZ, g.maxZ);
         let qz = u32(round((clampedZ - g.minZ) * g.zScale));

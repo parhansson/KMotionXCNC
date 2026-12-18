@@ -104,7 +104,8 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
   const safeSelectedIdx =
     draft.length === 0 ? -1 : Math.min(Math.max(selectedIdx, 0), draft.length - 1);
   const selectedTool = safeSelectedIdx >= 0 ? draft[safeSelectedIdx]! : null;
-  const selectedShapeFile = selectedTool?.shapeFile?.trim() ?? '';
+  const selectedShapeFile =
+    selectedTool?.type === 'custom' ? (selectedTool.shapeFile?.trim() ?? '') : '';
 
   // Automatically load selected tool's 3D shape from data/ToolImages/<shapeFile>
   useEffect(() => {
@@ -293,7 +294,7 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
       setAvailableToolImages((prev) =>
         prev.includes(filename) ? prev : [...prev, filename].sort((a, b) => a.localeCompare(b)),
       );
-      updateToolAt(safeSelectedIdx, { shapeFile: filename });
+      updateToolAt(safeSelectedIdx, { type: 'custom', shapeFile: filename });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {

@@ -219,7 +219,10 @@ function collectCutSegments(doc: IgmDocument, options?: StockSimOptions): Collec
   const rawCutSegs = doc.layers
     .filter((l) => l.visible)
     .flatMap((l) => l.segments.filter((s) => s.kind === 'cut'));
-  const limit = Math.ceil(rawCutSegs.length * progress);
+  const exactCount = rawCutSegs.length * progress;
+  const fullCount = Math.floor(exactCount);
+  const partial = exactCount - fullCount;
+  const limit = partial > 1e-6 ? Math.min(fullCount + 1, rawCutSegs.length) : fullCount;
 
   const packedProfiles: Float32Array[] = [];
   const profileCache = new Map<string, number>();
@@ -250,20 +253,22 @@ function collectCutSegments(doc: IgmDocument, options?: StockSimOptions): Collec
     const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
     const tool = mappedTool ?? fallbackTool;
     const enc = resolveTool(tool, mappedTool === undefined);
+    const segFrac = i === fullCount && partial > 1e-6 && partial < 1 ? partial : 1;
 
     if (seg.type === 'line') {
       out.push({
         x0: seg.start.x,
         y0: seg.start.y,
         z0: seg.start.z,
-        x1: seg.end.x,
-        y1: seg.end.y,
-        z1: seg.end.z,
+        x1: seg.start.x + (seg.end.x - seg.start.x) * segFrac,
+        y1: seg.start.y + (seg.end.y - seg.start.y) * segFrac,
+        z1: seg.start.z + (seg.end.z - seg.start.z) * segFrac,
         ...enc,
       });
     } else if (seg.type === 'arc') {
       const pts = tessellateArc(seg, tol);
-      for (let k = 0; k < pts.length - 1; k++) {
+      const maxK = segFrac < 1 ? Math.max(1, Math.ceil((pts.length - 1) * segFrac)) : pts.length - 1;
+      for (let k = 0; k < maxK; k++) {
         out.push({
           x0: pts[k]!.x,
           y0: pts[k]!.y,
@@ -277,7 +282,8 @@ function collectCutSegments(doc: IgmDocument, options?: StockSimOptions): Collec
     } else if (seg.type === 'bezier' || seg.type === 'spline') {
       const pts =
         seg.type === 'bezier' ? sampleBezier(seg, 24) : sampleSpline(seg, 32);
-      for (let k = 0; k < pts.length - 1; k++) {
+      const maxK = segFrac < 1 ? Math.max(1, Math.ceil((pts.length - 1) * segFrac)) : pts.length - 1;
+      for (let k = 0; k < maxK; k++) {
         out.push({
           x0: pts[k]!.x,
           y0: pts[k]!.y,
@@ -349,7 +355,8 @@ function carveHeightmapCpuFallback(
           } else if (s.toolKind === 3) {
             profZ = dist / Math.max(s.toolParam, 0.01);
           }
-          const cutZ = Math.max(box.minZ, s.z0 + (s.z1 - s.z0) * t + profZ);
+          const tipZ = vLenSq > 1e-8 ? s.z0 + (s.z1 - s.z0) * t : Math.min(s.z0, s.z1);
+          const cutZ = Math.max(box.minZ, tipZ + profZ);
           const cell = row + ix;
           if (cutZ < grid[cell]!) grid[cell] = cutZ;
         }

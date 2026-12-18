@@ -101,6 +101,37 @@ struct VoxelCutSeg {
 @group(0) @binding(2) var<storage, read_write> sdfGrid : array<atomic<i32>>;
 @group(0) @binding(3) var<storage, read> profileRadii : array<f32>;
 
+fn sampleAxialRadius(kind : u32, axial : f32, h : f32) -> f32 {
+  let pBase = (kind - 2u) * 64u;
+  let clampedAx = clamp(axial, 0.0, h);
+  let u = (clampedAx / max(h, 1e-4)) * 63.0;
+  let i0 = min(u32(floor(u)), 63u);
+  let i1 = min(i0 + 1u, 63u);
+  let frac = u - f32(i0);
+  return mix(profileRadii[pBase + i0], profileRadii[pBase + i1], frac);
+}
+
+fn sampleMaxAxialRadius(kind : u32, aLo : f32, aHi : f32, r : f32, h : f32) -> f32 {
+  if (kind == 0u) { return r; }
+  if (kind == 1u) {
+    let hi = clamp(aHi, 0.0, h);
+    if (hi >= r) { return r; }
+    let d = r - hi;
+    return sqrt(max(0.0, r * r - d * d));
+  }
+  let lo = clamp(aLo, 0.0, h);
+  let hi = clamp(aHi, lo, h);
+  var maxR = max(sampleAxialRadius(kind, lo, h), sampleAxialRadius(kind, hi, h));
+  let pBase = (kind - 2u) * 64u;
+  let invH = 63.0 / max(h, 1e-4);
+  let iStart = min(u32(ceil(lo * invH)), 63u);
+  let iEnd = min(u32(floor(hi * invH)), 63u);
+  for (var bi : u32 = iStart; bi <= iEnd; bi = bi + 1u) {
+    maxR = max(maxR, profileRadii[pBase + bi]);
+  }
+  return maxR;
+}
+
 fn sdToolAtPoint(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, h : f32, kind : u32) -> f32 {
   let rel = p - tip;
   let axial = dot(rel, axis);
@@ -109,13 +140,7 @@ fn sdToolAtPoint(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, h : 
 
   if (kind >= 2u) {
     // Revolved custom tool profile R(z) over axial in [0, h] (supports T-slot / dovetail undercuts)
-    let pBase = (kind - 2u) * 64u;
-    let clampedAx = clamp(axial, 0.0, h);
-    let u = (clampedAx / max(h, 1e-4)) * 63.0;
-    let i0 = min(u32(floor(u)), 63u);
-    let i1 = min(i0 + 1u, 63u);
-    let frac = u - f32(i0);
-    let rAtZ = mix(profileRadii[pBase + i0], profileRadii[pBase + i1], frac);
+    let rAtZ = sampleAxialRadius(kind, axial, h);
     let dRad = radial - rAtZ;
     let dAx = max(-axial, axial - h);
     return length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
@@ -167,6 +192,10 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
 
   let segVec = s.p1 - s.p0;
   let segLenSq = dot(segVec, segVec);
+  let segDotAxis = dot(segVec, axis);
+  let isAxialPlunge = segLenSq > 1e-8 && abs(segDotAxis) >= 0.999 * sqrt(segLenSq);
+  let pBot = select(s.p0, s.p1, segDotAxis < 0.0);
+  let pTop = select(s.p1, s.p0, segDotAxis < 0.0);
   let nx = g.dims.x;
   let nxy = g.dims.x * g.dims.y;
 
@@ -180,13 +209,31 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
         let wx = g.origin.x + f32(ix) * g.voxelSize;
         let wp = vec3<f32>(wx, wy, wz);
 
-        // Closest point along the linear tool-tip motion path
-        var t : f32 = 0.0;
-        if (segLenSq > 1e-8) {
-          t = clamp(dot(wp - s.p0, segVec) / segLenSq, 0.0, 1.0);
+        var dTool : f32 = 0.0;
+        if (isAxialPlunge) {
+          let relBot = wp - pBot;
+          let aHi = dot(relBot, axis);
+          let aLo = dot(wp - pTop, axis);
+          if (aHi < 0.0) {
+            dTool = sdToolAtPoint(wp, pBot, axis, r, h, s.toolKind);
+          } else if (aLo > h) {
+            dTool = sdToolAtPoint(wp, pTop, axis, r, h, s.toolKind);
+          } else {
+            let radial = length(relBot - axis * aHi);
+            let rSwept = sampleMaxAxialRadius(s.toolKind, max(0.0, aLo), min(h, aHi), r, h);
+            let dRad = radial - rSwept;
+            let dAx = max(-aHi, aLo - h);
+            dTool = length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
+          }
+        } else {
+          // Closest point along the linear tool-tip motion path
+          var t : f32 = 0.0;
+          if (segLenSq > 1e-8) {
+            t = clamp(dot(wp - s.p0, segVec) / segLenSq, 0.0, 1.0);
+          }
+          let tip = s.p0 + segVec * t;
+          dTool = sdToolAtPoint(wp, tip, axis, r, h, s.toolKind);
         }
-        let tip = s.p0 + segVec * t;
-        let dTool = sdToolAtPoint(wp, tip, axis, r, h, s.toolKind);
 
         // Only update voxels near or inside the carved tool volume
         if (dTool < g.voxelSize * 1.5) {

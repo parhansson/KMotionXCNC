@@ -642,14 +642,15 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const toolShapeFilesKey = useMemo(() => {
     const files = new Set<string>();
     for (const t of igm?.tools ?? []) {
+      if (t.type !== 'custom') continue;
       const sf = t.shapeFile?.trim();
       if (sf) files.add(sf);
     }
-    if (activeTool?.shapeFile?.trim()) {
+    if (activeTool?.type === 'custom' && activeTool.shapeFile?.trim()) {
       files.add(activeTool.shapeFile.trim());
     }
     return Array.from(files).sort().join('|');
-  }, [igm?.tools, activeTool?.shapeFile]);
+  }, [igm?.tools, activeTool?.type, activeTool?.shapeFile]);
 
   useEffect(() => {
     if (!toolShapeFilesKey) {
@@ -695,6 +696,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       allTools.push(activeTool);
     }
     for (const tool of allTools) {
+      if (tool.type !== 'custom') continue;
       const sf = tool.shapeFile?.trim();
       const raw = sf ? rawToolMeshesByFile[sf] : undefined;
       if (!raw) continue;
@@ -711,7 +713,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [igm?.tools, activeTool, rawToolMeshesByFile]);
 
   const normalizedPassedActiveMesh = useMemo(
-    () => (activeToolMesh ? normalizeToolMesh(activeToolMesh, activeTool).mesh : null),
+    () =>
+      activeTool?.type === 'custom' && activeToolMesh
+        ? normalizeToolMesh(activeToolMesh, activeTool).mesh
+        : null,
     [activeToolMesh, activeTool],
   );
 
@@ -728,16 +733,140 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       : null;
   }, [activeTool, normalizedPassedActiveMesh, loadedToolShapes]);
 
-  const effectiveActiveToolMesh = useMemo(() => {
-    const loaded = activeTool ? loadedToolShapes[activeTool.number] : undefined;
-    if (cutSimEnabled) {
-      if (loaded) return loaded.revolved;
-      if (activeToolProfile) {
-        return buildRevolvedProfileMesh(activeToolProfile) ?? normalizedPassedActiveMesh;
+  // Resolve active tool & interpolated 3D position while scrubbing cut simulation,
+  // and fall back to the first visible cut tool when activeTool is null (e.g. op 1 disabled)
+  const visibleCutSegments = useMemo(() => {
+    if (!igm) return [];
+    const out: IgmDocument['layers'][number]['segments'] = [];
+    for (const layer of igm.layers) {
+      if (!layer.visible) continue;
+      for (const seg of layer.segments) {
+        if (seg.kind === 'cut') out.push(seg);
       }
     }
-    return loaded?.mesh ?? normalizedPassedActiveMesh ?? null;
-  }, [activeTool, normalizedPassedActiveMesh, activeToolProfile, cutSimEnabled, loadedToolShapes]);
+    return out;
+  }, [igm]);
+
+  const scrubToolState = useMemo(() => {
+    const toolMap = new Map<number, IgmTool>();
+    for (const t of igm?.tools ?? []) toolMap.set(t.number, t);
+
+    let firstVisibleTool: IgmTool | null = null;
+    for (const seg of visibleCutSegments) {
+      if (seg.toolNumber !== undefined) {
+        const found = toolMap.get(seg.toolNumber);
+        if (found) {
+          firstVisibleTool = found;
+          break;
+        }
+      }
+    }
+
+    if (!cutSimEnabled || isRunning || visibleCutSegments.length === 0) {
+      return {
+        tool: activeTool ?? firstVisibleTool ?? igm?.tools?.[0] ?? null,
+        position: null as Vec3 | null,
+      };
+    }
+
+    const p = Math.max(0, Math.min(1, effectiveProgress));
+    let segIdx = 0;
+    let frac = 0;
+    if (p > 0) {
+      const exact = visibleCutSegments.length * p;
+      const full = Math.floor(exact);
+      const partial = exact - full;
+      if (partial > 1e-6 && full < visibleCutSegments.length) {
+        segIdx = full;
+        frac = partial;
+      } else {
+        segIdx = Math.max(0, Math.min(visibleCutSegments.length - 1, full - 1));
+        frac = 1;
+      }
+    }
+
+    const seg = visibleCutSegments[segIdx]!;
+    const segTool =
+      (seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined) ??
+      activeTool ??
+      firstVisibleTool ??
+      igm?.tools?.[0] ??
+      null;
+
+    let position: Vec3;
+    if (seg.type === 'arc') {
+      const { start, end, center, clockwise, plane } = seg;
+      const get2 = (pt: Vec3): [number, number] =>
+        plane === 'ZX' ? [pt.x, pt.z] : plane === 'YZ' ? [pt.y, pt.z] : [pt.x, pt.y];
+      const [sx, sy] = get2(start);
+      const [ex, ey] = get2(end);
+      const [cx, cy] =
+        plane === 'ZX'
+          ? [center.x, center.z ?? start.z]
+          : plane === 'YZ'
+            ? [center.y, center.z ?? start.z]
+            : [center.x, center.y];
+      const r = Math.hypot(sx - cx, sy - cy);
+      if (r > 1e-5) {
+        const a0 = Math.atan2(sy - cy, sx - cx);
+        const a1 = Math.atan2(ey - cy, ex - cx);
+        let sweep = a1 - a0;
+        const fullCircle = Math.hypot(sx - ex, sy - ey) < 1e-4;
+        if (fullCircle) sweep = clockwise ? -Math.PI * 2 : Math.PI * 2;
+        else if (clockwise && sweep >= 0) sweep -= Math.PI * 2;
+        else if (!clockwise && sweep <= 0) sweep += Math.PI * 2;
+        const a = a0 + sweep * frac;
+        const u = cx + Math.cos(a) * r;
+        const v = cy + Math.sin(a) * r;
+        position =
+          plane === 'ZX'
+            ? { x: u, y: start.y + (end.y - start.y) * frac, z: v }
+            : plane === 'YZ'
+              ? { x: start.x + (end.x - start.x) * frac, y: u, z: v }
+              : { x: u, y: v, z: start.z + (end.z - start.z) * frac };
+      } else {
+        position = {
+          x: start.x + (end.x - start.x) * frac,
+          y: start.y + (end.y - start.y) * frac,
+          z: start.z + (end.z - start.z) * frac,
+        };
+      }
+    } else if (seg.type === 'point') {
+      position = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
+    } else {
+      position = {
+        x: seg.start.x + (seg.end.x - seg.start.x) * frac,
+        y: seg.start.y + (seg.end.y - seg.start.y) * frac,
+        z: seg.start.z + (seg.end.z - seg.start.z) * frac,
+      };
+    }
+
+    return { tool: segTool, position };
+  }, [igm, visibleCutSegments, cutSimEnabled, isRunning, effectiveProgress, activeTool]);
+
+  const displayedTool = scrubToolState.tool;
+  const displayedToolPosition = scrubToolState.position ?? toolPosition;
+
+  const displayedToolMesh = useMemo(() => {
+    const loaded = displayedTool ? loadedToolShapes[displayedTool.number] : undefined;
+    const isSameAsActiveProp =
+      displayedTool !== null && activeTool !== null && displayedTool.number === activeTool.number;
+    if (cutSimEnabled) {
+      if (loaded) return loaded.revolved;
+      if (isSameAsActiveProp && activeToolProfile) {
+        return buildRevolvedProfileMesh(activeToolProfile) ?? normalizedPassedActiveMesh;
+      }
+      return null;
+    }
+    return loaded?.mesh ?? (isSameAsActiveProp ? normalizedPassedActiveMesh : null);
+  }, [
+    displayedTool,
+    activeTool,
+    normalizedPassedActiveMesh,
+    activeToolProfile,
+    cutSimEnabled,
+    loadedToolShapes,
+  ]);
 
   const allToolProfiles = useMemo(() => {
     const map: Record<number, RadialToolProfile> = {};
@@ -751,16 +880,16 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [loadedToolShapes, activeTool, activeToolProfile]);
 
   useEffect(() => {
-    rendererRef.current?.setTool?.(activeTool, effectiveActiveToolMesh);
-  }, [activeTool, effectiveActiveToolMesh, rendererEpoch]);
+    rendererRef.current?.setTool?.(displayedTool, displayedToolMesh);
+  }, [displayedTool, displayedToolMesh, rendererEpoch]);
 
   useEffect(() => {
     rendererRef.current?.setStockOpacity?.(cutSimEnabled ? stockOpacity : 0.18);
   }, [stockOpacity, cutSimEnabled, rendererEpoch]);
 
   useEffect(() => {
-    rendererRef.current?.setToolPosition(toolPosition);
-  }, [toolPosition, rendererEpoch]);
+    rendererRef.current?.setToolPosition(displayedToolPosition);
+  }, [displayedToolPosition, rendererEpoch]);
 
   useEffect(() => {
     rendererRef.current?.setToolAxis?.(toolAxis);

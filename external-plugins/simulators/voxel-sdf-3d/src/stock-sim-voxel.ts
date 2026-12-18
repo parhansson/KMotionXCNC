@@ -713,6 +713,12 @@ class SparseSdfGrid {
     const ax = axisMid.x;
     const ay = axisMid.y;
     const az = axisMid.z;
+    const segDotAx = segDx * ax + segDy * ay + segDz * az;
+    const isAxialPlunge =
+      segLenSq > 1e-8 && Math.abs(segDotAx) >= 0.999 * Math.sqrt(segLenSq);
+    const pBotX = segDotAx < 0 ? pose1.tip.x : p0x;
+    const pBotY = segDotAx < 0 ? pose1.tip.y : p0y;
+    const pBotZ = segDotAx < 0 ? pose1.tip.z : p0z;
     const hasCustomProfile = Boolean(
       profile?.axialRadiusSamples && profile.axialRadiusSamples.length > 0 && (profile.height ?? 0) > 0,
     );
@@ -792,21 +798,72 @@ class SparseSdfGrid {
                   const maxRH = dR > dH ? dR : dH;
                   toolDist = Math.sqrt(oR * oR + oH * oH) + (maxRH < 0 ? maxRH : 0);
                 } else {
-                  toolDist = evaluateToolSdf3D(
-                    wx,
-                    wy,
-                    wz,
-                    tipX,
-                    tipY,
-                    tipZ,
-                    ax,
-                    ay,
-                    az,
-                    tool,
-                    radius,
-                    length,
-                    profile,
-                  );
+                  if (isAxialPlunge) {
+                    // For axial plunge (drill/V-bit/ball/custom), evaluate against the deepest tip position
+                    // (plus swept max radius across [aLo, aHi] when a non-monotonic undercut profile is used)
+                    const relBX = wx - pBotX;
+                    const relBY = wy - pBotY;
+                    const relBZ = wz - pBotZ;
+                    const aHi = relBX * ax + relBY * ay + relBZ * az;
+                    if (hasCustomProfile && profile) {
+                      const pTopX = segDotAx < 0 ? p0x : pose1.tip.x;
+                      const pTopY = segDotAx < 0 ? p0y : pose1.tip.y;
+                      const pTopZ = segDotAx < 0 ? p0z : pose1.tip.z;
+                      const aLo = (wx - pTopX) * ax + (wy - pTopY) * ay + (wz - pTopZ) * az;
+                      const rSqB = relBX * relBX + relBY * relBY + relBZ * relBZ - aHi * aHi;
+                      const radial = rSqB > 0 ? Math.sqrt(rSqB) : 0;
+                      const lo = Math.max(0, Math.min(length, aLo));
+                      const hi = Math.max(lo, Math.min(length, aHi));
+                      let rSwept = Math.max(
+                        evaluateAxialProfileRadius(profile, lo, radius),
+                        evaluateAxialProfileRadius(profile, hi, radius),
+                      );
+                      const steps = 16;
+                      for (let k = 1; k < steps; k++) {
+                        const a = lo + ((hi - lo) * k) / steps;
+                        const rk = evaluateAxialProfileRadius(profile, a, radius);
+                        if (rk > rSwept) rSwept = rk;
+                      }
+                      const dR = radial - rSwept;
+                      const dH = -aHi > aLo - length ? -aHi : aLo - length;
+                      const oR = dR > 0 ? dR : 0;
+                      const oH = dH > 0 ? dH : 0;
+                      const maxRH = dR > dH ? dR : dH;
+                      toolDist = Math.sqrt(oR * oR + oH * oH) + (maxRH < 0 ? maxRH : 0);
+                    } else {
+                      toolDist = evaluateToolSdf3D(
+                        wx,
+                        wy,
+                        wz,
+                        pBotX,
+                        pBotY,
+                        pBotZ,
+                        ax,
+                        ay,
+                        az,
+                        tool,
+                        radius,
+                        length + Math.abs(segDotAx),
+                        profile,
+                      );
+                    }
+                  } else {
+                    toolDist = evaluateToolSdf3D(
+                      wx,
+                      wy,
+                      wz,
+                      tipX,
+                      tipY,
+                      tipZ,
+                      ax,
+                      ay,
+                      az,
+                      tool,
+                      radius,
+                      length,
+                      profile,
+                    );
+                  }
                 }
 
                 const carved = -toolDist;

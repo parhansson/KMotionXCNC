@@ -244,7 +244,10 @@ function collectDexelSegments(doc: IgmDocument, options?: StockSimOptions): Coll
   const rawCuts = doc.layers
     .filter((l) => l.visible)
     .flatMap((l) => l.segments.filter((s) => s.kind === 'cut'));
-  const limit = Math.ceil(rawCuts.length * progress);
+  const exactCount = rawCuts.length * progress;
+  const fullCount = Math.floor(exactCount);
+  const partial = exactCount - fullCount;
+  const limit = partial > 1e-6 ? Math.min(fullCount + 1, rawCuts.length) : fullCount;
 
   const packedProfiles: Float32Array[] = [];
   const profileCache = new Map<string, { kind: number; height: number }>();
@@ -318,18 +321,35 @@ function collectDexelSegments(doc: IgmDocument, options?: StockSimOptions): Coll
     });
   };
 
+  const lerpVec8 = (a: Vec8, b: Vec8, t: number): Vec8 => {
+    const pt: Vec8 = {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      z: a.z + (b.z - a.z) * t,
+    };
+    if (a.a !== undefined || b.a !== undefined) pt.a = (a.a ?? 0) + ((b.a ?? a.a ?? 0) - (a.a ?? 0)) * t;
+    if (a.b !== undefined || b.b !== undefined) pt.b = (a.b ?? 0) + ((b.b ?? a.b ?? 0) - (a.b ?? 0)) * t;
+    if (a.c !== undefined || b.c !== undefined) pt.c = (a.c ?? 0) + ((b.c ?? a.c ?? 0) - (a.c ?? 0)) * t;
+    return pt;
+  };
+
   for (let i = 0; i < limit; i++) {
     const seg = rawCuts[i]!;
     const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
     const tool = mappedTool ?? fallbackTool;
     const usedFallbackTool = mappedTool === undefined;
-    if (seg.type === 'line') pushPair(seg.start, seg.end, tool, usedFallbackTool);
-    else if (seg.type === 'arc') {
+    const segFrac = i === fullCount && partial > 1e-6 && partial < 1 ? partial : 1;
+    if (seg.type === 'line') {
+      const endPt = segFrac < 1 ? lerpVec8(seg.start, seg.end, segFrac) : seg.end;
+      pushPair(seg.start, endPt, tool, usedFallbackTool);
+    } else if (seg.type === 'arc') {
       const pts = tessellateArc3D(seg, tol);
-      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
+      const maxK = segFrac < 1 ? Math.max(1, Math.ceil((pts.length - 1) * segFrac)) : pts.length - 1;
+      for (let k = 0; k < maxK; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
     } else if (seg.type === 'bezier' || seg.type === 'spline') {
       const pts = seg.type === 'bezier' ? sampleBezier(seg, 20) : sampleSpline(seg, 28);
-      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
+      const maxK = segFrac < 1 ? Math.max(1, Math.ceil((pts.length - 1) * segFrac)) : pts.length - 1;
+      for (let k = 0; k < maxK; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
     }
   }
 
@@ -350,6 +370,38 @@ function sampleAxialRadiusCpu(profileRadii: Float32Array, kind: number, axial: n
   const i1 = Math.min(i0 + 1, AXIAL_PROFILE_BINS - 1);
   const frac = uPos - i0;
   return profileRadii[pBase + i0]! * (1 - frac) + profileRadii[pBase + i1]! * frac;
+}
+
+function sampleMaxAxialRadiusCpu(
+  profileRadii: Float32Array,
+  kind: number,
+  aLo: number,
+  aHi: number,
+  r: number,
+  h: number,
+): number {
+  if (kind === 0) return r;
+  if (kind === 1) {
+    const hi = Math.max(0, Math.min(h, aHi));
+    if (hi >= r) return r;
+    const d = r - hi;
+    return Math.sqrt(Math.max(0, r * r - d * d));
+  }
+  const lo = Math.max(0, Math.min(h, aLo));
+  const hi = Math.max(lo, Math.min(h, aHi));
+  let maxR = Math.max(
+    sampleAxialRadiusCpu(profileRadii, kind, lo, h),
+    sampleAxialRadiusCpu(profileRadii, kind, hi, h),
+  );
+  const pBase = (kind - 2) * AXIAL_PROFILE_BINS;
+  const invH = (AXIAL_PROFILE_BINS - 1) / Math.max(h, 1e-4);
+  const iStart = Math.min(Math.ceil(lo * invH), AXIAL_PROFILE_BINS - 1);
+  const iEnd = Math.min(Math.floor(hi * invH), AXIAL_PROFILE_BINS - 1);
+  for (let bi = iStart; bi <= iEnd; bi++) {
+    const rb = profileRadii[pBase + bi]!;
+    if (rb > maxR) maxR = rb;
+  }
+  return maxR;
 }
 
 function sdToolCpu(
@@ -514,7 +566,27 @@ function evaluateTriDexelCpuAxis(
         let cutLo = 0;
         let cutHi = 0;
         const dotAx = rdX * s.axis.x + rdY * s.axis.y + rdZ * s.axis.z;
-        if (Math.abs(dotAx) > 0.9995 && rayAxis === 0) {
+        if (
+          Math.abs(s.axis.z) > 0.9995 &&
+          rayAxis !== 0 &&
+          (s.p1.x - s.p0.x) * (s.p1.x - s.p0.x) + (s.p1.y - s.p0.y) * (s.p1.y - s.p0.y) <= 1e-6
+        ) {
+          // Exact swept circle intersection for pure vertical plunge on X/Y rays
+          const zBot = Math.min(s.p0.z, s.p1.z);
+          const zTop = Math.max(s.p0.z, s.p1.z);
+          if (roZ >= zBot && roZ <= zTop + h) {
+            const aLo = Math.max(0, roZ - zTop);
+            const aHi = Math.min(h, roZ - zBot);
+            const rSwept = sampleMaxAxialRadiusCpu(profileRadii, s.toolKind, aLo, aHi, r, h);
+            const fixedOffset = rayAxis === 1 ? roY - s.p0.y : roX - s.p0.x;
+            if (rSwept > 1e-4 && Math.abs(fixedOffset) <= rSwept) {
+              const du = Math.sqrt(Math.max(0, rSwept * rSwept - fixedOffset * fixedOffset));
+              const centerU = rayAxis === 1 ? s.p0.x : s.p0.y;
+              cutLo = centerU - du;
+              cutHi = centerU + du;
+            }
+          }
+        } else if (Math.abs(dotAx) > 0.9995 && rayAxis === 0) {
           const vx = s.p1.x - s.p0.x;
           const vy = s.p1.y - s.p0.y;
           const vLenSq = vx * vx + vy * vy;
@@ -523,7 +595,9 @@ function evaluateTriDexelCpuAxis(
           const qy = s.p0.y + vy * t;
           const dSq = (roX - qx) * (roX - qx) + (roY - qy) * (roY - qy);
           if (dSq <= r * r) {
-            const tipZ = s.p0.z + (s.p1.z - s.p0.z) * t;
+            const isVerticalPlunge = vLenSq <= 1e-8;
+            const tipZ = isVerticalPlunge ? Math.min(s.p0.z, s.p1.z) : s.p0.z + (s.p1.z - s.p0.z) * t;
+            const topTipZ = isVerticalPlunge ? Math.max(s.p0.z, s.p1.z) : tipZ;
             if (s.toolKind >= 2) {
               const dist = Math.sqrt(dSq);
               const pBase = (s.toolKind - 2) * AXIAL_PROFILE_BINS;
@@ -540,11 +614,11 @@ function evaluateTriDexelCpuAxis(
                       zEnter = tipZ + (bi - 1 + (dist - rPrev) / (rb - rPrev)) * dz;
                     }
                   }
-                  let zExit = tipZ + bi * dz;
+                  let zExit = topTipZ + bi * dz;
                   if (bi < AXIAL_PROFILE_BINS - 1) {
                     const rNext = profileRadii[pBase + bi + 1]!;
                     if (rNext < dist && rb > rNext + 1e-6) {
-                      zExit = tipZ + (bi + (rb - dist) / (rb - rNext)) * dz;
+                      zExit = topTipZ + (bi + (rb - dist) / (rb - rNext)) * dz;
                     }
                   }
                   if (zEnter < zLo) zLo = zEnter;
@@ -557,7 +631,7 @@ function evaluateTriDexelCpuAxis(
               }
             } else {
               cutLo = s.toolKind === 1 ? tipZ + (r - Math.sqrt(Math.max(0, r * r - dSq))) : tipZ;
-              cutHi = tipZ + h;
+              cutHi = topTipZ + h;
             }
           }
         } else {

@@ -219,8 +219,9 @@ const ViewerDockPanel: React.FC<{
     ],
   );
 
-  // Auto-load 3D tool mesh from data/ToolImages/<shapeFile> for the active tool
-  const activeShapeFile = activeTool?.shapeFile?.trim() ?? '';
+  // Auto-load 3D tool mesh from data/ToolImages/<shapeFile> only when the active tool is `custom`
+  const activeShapeFile =
+    activeTool?.type === 'custom' ? (activeTool.shapeFile?.trim() ?? '') : '';
   useEffect(() => {
     if (!activeShapeFile) {
       setActiveToolMesh(null);
