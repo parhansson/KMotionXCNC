@@ -1,4 +1,4 @@
-import type { IgmTool, MeshGeometryData } from './types';
+import type { IgmTool, MeshGeometryData, RadialToolProfile } from './types';
 
 export type ToolPartRole = 'tip' | 'shank' | 'laser' | 'imported';
 
@@ -48,6 +48,27 @@ function buildRevolvedMesh(
     normals: new Float32Array(norm),
     indices: new Uint32Array(idx),
   };
+}
+
+/**
+ * Builds a smooth Z-up revolved 3D "spinning envelope" mesh from an extracted
+ * `RadialToolProfile` (using `axialRadiusSamples`, supporting undercuts like T-slots
+ * and dovetails). Useful for rendering the exact cutting volume in 3D views.
+ */
+export function buildRevolvedProfileMesh(
+  profile: RadialToolProfile,
+  segments = 32,
+): MeshGeometryData | null {
+  const arr = profile.axialRadiusSamples;
+  const h = profile.height ?? 0;
+  if (!arr || arr.length < 2 || h <= 1e-6) return null;
+  const pts: Array<[number, number]> = [[0.01, 0]];
+  for (let i = 0; i < arr.length; i++) {
+    const z = (i / (arr.length - 1)) * h;
+    pts.push([Math.max(0.01, arr[i]!), z]);
+  }
+  pts.push([0.01, h]);
+  return buildRevolvedMesh(pts, segments);
 }
 
 /**

@@ -6,7 +6,7 @@ import {
   type IgmStock,
   type IgmTool,
 } from '@kmxcnc/igm';
-import type { MeshGeometryData, StockSimOptions, Vec3 } from '@kmxcnc/viewer-3d';
+import type { MeshGeometryData, RadialToolProfile, StockSimOptions, Vec3 } from '@kmxcnc/viewer-3d';
 import { HEIGHTMAP_CARVE_WGSL } from './compute-shader.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -24,6 +24,7 @@ const GPU_BUFFER_USAGE = {
 
 const GPU_MAP_MODE_READ = 0x0001;
 const Z_QUANT_SCALE = 10000; // 0.1 µm fixed-point precision
+const RADIAL_PROFILE_BINS = 96;
 const DEFAULT_TOOL: IgmTool = { number: 1, type: 'flat', diameter: 6, length: 40 };
 
 interface StockBox {
@@ -187,7 +188,28 @@ function tessellateArc(arc: ArcSegment, tolMm: number): Vec3[] {
   return pts;
 }
 
-function collectCutSegments(doc: IgmDocument, options?: StockSimOptions): EncodedCutSeg[] {
+interface CollectedHeightmapCuts {
+  segs: EncodedCutSeg[];
+  profileZ: Float32Array;
+}
+
+function packRadialProfileZ(profile: RadialToolProfile, effectiveRadius: number): Float32Array | null {
+  const src = profile.samples;
+  if (!src || src.length === 0) return null;
+  const scale = profile.radius > 1e-6 ? effectiveRadius / profile.radius : 1;
+  const bins = new Float32Array(RADIAL_PROFILE_BINS);
+  const srcMax = src.length - 1;
+  for (let i = 0; i < RADIAL_PROFILE_BINS; i++) {
+    const u = (i / (RADIAL_PROFILE_BINS - 1)) * srcMax;
+    const i0 = Math.min(Math.floor(u), srcMax);
+    const i1 = Math.min(i0 + 1, srcMax);
+    const frac = u - i0;
+    bins[i] = (src[i0]! * (1 - frac) + src[i1]! * frac) * scale;
+  }
+  return bins;
+}
+
+function collectCutSegments(doc: IgmDocument, options?: StockSimOptions): CollectedHeightmapCuts {
   const toolMap = new Map<number, IgmTool>();
   for (const t of options?.tools ?? doc.tools ?? []) toolMap.set(t.number, t);
   const fallbackTool = options?.defaultTool ?? DEFAULT_TOOL;
@@ -199,12 +221,35 @@ function collectCutSegments(doc: IgmDocument, options?: StockSimOptions): Encode
     .flatMap((l) => l.segments.filter((s) => s.kind === 'cut'));
   const limit = Math.ceil(rawCutSegs.length * progress);
 
+  const packedProfiles: Float32Array[] = [];
+  const profileCache = new Map<string, number>();
+
+  const resolveTool = (
+    tool: IgmTool,
+    usedFallbackTool: boolean,
+  ): { radius: number; toolKind: number; toolParam: number } => {
+    const enc = encodeTool(tool);
+    const profile =
+      options?.toolProfiles?.[tool.number] ?? (usedFallbackTool ? options?.defaultToolProfile : undefined);
+    if (!profile) return enc;
+    const key = `${tool.number}:${usedFallbackTool ? 1 : 0}:${enc.radius.toFixed(4)}`;
+    let kind = profileCache.get(key);
+    if (kind === undefined) {
+      const bins = packRadialProfileZ(profile, enc.radius);
+      if (!bins) return enc;
+      kind = 4 + packedProfiles.length;
+      packedProfiles.push(bins);
+      profileCache.set(key, kind);
+    }
+    return { radius: enc.radius, toolKind: kind, toolParam: 0 };
+  };
+
   const out: EncodedCutSeg[] = [];
   for (let i = 0; i < limit; i++) {
     const seg = rawCutSegs[i]!;
-    const tool =
-      (seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined) ?? fallbackTool;
-    const enc = encodeTool(tool);
+    const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
+    const tool = mappedTool ?? fallbackTool;
+    const enc = resolveTool(tool, mappedTool === undefined);
 
     if (seg.type === 'line') {
       out.push({
@@ -245,7 +290,11 @@ function collectCutSegments(doc: IgmDocument, options?: StockSimOptions): Encode
       }
     }
   }
-  return out;
+  const profileZ = new Float32Array(Math.max(1, packedProfiles.length) * RADIAL_PROFILE_BINS);
+  for (let i = 0; i < packedProfiles.length; i++) {
+    profileZ.set(packedProfiles[i]!, i * RADIAL_PROFILE_BINS);
+  }
+  return { segs: out, profileZ };
 }
 
 function carveHeightmapCpuFallback(
@@ -256,6 +305,7 @@ function carveHeightmapCpuFallback(
   dx: number,
   dy: number,
   segs: readonly EncodedCutSeg[],
+  profileZ: Float32Array,
 ): void {
   for (const s of segs) {
     const r = Math.max(s.radius, 0.05);
@@ -281,7 +331,14 @@ function carveHeightmapCpuFallback(
         if (distSq <= rSq) {
           const dist = Math.sqrt(distSq);
           let profZ = 0;
-          if (s.toolKind === 1) profZ = r - Math.sqrt(Math.max(0, r * r - dist * dist));
+          if (s.toolKind >= 4) {
+            const pBase = (s.toolKind - 4) * RADIAL_PROFILE_BINS;
+            const u = (Math.min(dist, r) / Math.max(r, 1e-4)) * (RADIAL_PROFILE_BINS - 1);
+            const i0 = Math.min(Math.floor(u), RADIAL_PROFILE_BINS - 1);
+            const i1 = Math.min(i0 + 1, RADIAL_PROFILE_BINS - 1);
+            const frac = u - i0;
+            profZ = profileZ[pBase + i0]! * (1 - frac) + profileZ[pBase + i1]! * frac;
+          } else if (s.toolKind === 1) profZ = r - Math.sqrt(Math.max(0, r * r - dist * dist));
           else if (s.toolKind === 2) {
             const cr = Math.min(Math.max(s.toolParam, 0), r);
             const flatR = Math.max(0, r - cr);
@@ -310,6 +367,7 @@ async function carveHeightmapWebGpu(
   dx: number,
   dy: number,
   segs: readonly EncodedCutSeg[],
+  profileZ: Float32Array,
 ): Promise<Float32Array> {
   const cellCount = nx * ny;
   const maxQuant = Math.round((box.maxZ - box.minZ) * Z_QUANT_SCALE);
@@ -357,6 +415,10 @@ async function carveHeightmapWebGpu(
     size: segBuf.byteLength,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
   });
+  const gpuProfiles = device.createBuffer({
+    size: profileZ.byteLength,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+  });
   const gpuGrid = device.createBuffer({
     size: initGrid.byteLength,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
@@ -368,6 +430,7 @@ async function carveHeightmapWebGpu(
 
   device.queue.writeBuffer(gpuUniform, 0, uBuf);
   device.queue.writeBuffer(gpuSegs, 0, segBuf);
+  device.queue.writeBuffer(gpuProfiles, 0, profileZ);
   device.queue.writeBuffer(gpuGrid, 0, initGrid);
 
   const bindGroup = device.createBindGroup({
@@ -376,6 +439,7 @@ async function carveHeightmapWebGpu(
       { binding: 0, resource: { buffer: gpuUniform } },
       { binding: 1, resource: { buffer: gpuSegs } },
       { binding: 2, resource: { buffer: gpuGrid } },
+      { binding: 3, resource: { buffer: gpuProfiles } },
     ],
   });
 
@@ -396,6 +460,7 @@ async function carveHeightmapWebGpu(
 
   gpuUniform.destroy();
   gpuSegs.destroy();
+  gpuProfiles.destroy();
   gpuGrid.destroy();
   gpuReadback.destroy();
 
@@ -553,18 +618,18 @@ export async function simulateWebGpuHeightmapStockRemoval(
 
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.1);
-  const segs = collectCutSegments(doc, options);
+  const { segs, profileZ } = collectCutSegments(doc, options);
   const gpu = await getOrCreateComputePipeline();
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.25);
 
   let heights: Float32Array;
   if (gpu) {
-    heights = await carveHeightmapWebGpu(gpu.device, gpu.pipeline, box, nx, ny, dx, dy, segs);
+    heights = await carveHeightmapWebGpu(gpu.device, gpu.pipeline, box, nx, ny, dx, dy, segs, profileZ);
   } else {
     heights = new Float32Array(nx * ny);
     heights.fill(box.maxZ);
-    carveHeightmapCpuFallback(heights, box, nx, ny, dx, dy, segs);
+    carveHeightmapCpuFallback(heights, box, nx, ny, dx, dy, segs, profileZ);
   }
 
   if (options?.signal?.aborted) throw new Error('Simulation aborted');

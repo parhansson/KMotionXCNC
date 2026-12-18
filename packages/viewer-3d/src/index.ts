@@ -42,10 +42,18 @@ export {
 } from './tessellate.worker';
 
 export {
+  buildParametricAxialProfile,
+  evaluateAxialProfileRadius,
   evaluateRadialProfileZ,
   evaluateToolProfileZ,
   extractRadialToolProfile,
+  type ExtractRadialToolProfileOptions,
 } from './stock-sim-tool-profile';
+
+export {
+  normalizeToolMesh,
+  type NormalizedToolMeshResult,
+} from './tool-mesh-normalize';
 
 export {
   HEIGHTMAP_25D_ENGINE,
@@ -104,6 +112,7 @@ export {
   VIEWER_LIGHTING,
   VIEWER_LINE_STYLE,
   VIEWER_THEME_PALETTES,
+  buildRevolvedProfileMesh,
   buildToolRenderParts,
   computeViewerGridSpec,
   getDefaultViewerAppearance,

@@ -10,6 +10,7 @@
  *   1 = ball nose
  *   2 = bullnose (`toolParam` = cornerRadius mm)
  *   3 = vbit / drill (`toolParam` = tan(tipAngle / 2))
+ *   >= 4 = custom radial z(r) profile index (`toolKind - 4`, 96 floats per profile)
  */
 export const HEIGHTMAP_CARVE_WGSL = /* wgsl */ `
 struct GridUniforms {
@@ -45,9 +46,18 @@ struct CutSeg {
 @group(0) @binding(0) var<uniform> g : GridUniforms;
 @group(0) @binding(1) var<storage, read> segs : array<CutSeg>;
 @group(0) @binding(2) var<storage, read_write> heightGrid : array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read> profileZ : array<f32>;
 
 fn evalToolProfileZ(kind : u32, r : f32, param : f32, dist : f32) -> f32 {
   let d = clamp(dist, 0.0, r);
+  if (kind >= 4u) {
+    let pBase = (kind - 4u) * 96u;
+    let u = (d / max(r, 1e-4)) * 95.0;
+    let i0 = min(u32(floor(u)), 95u);
+    let i1 = min(i0 + 1u, 95u);
+    let frac = u - f32(i0);
+    return mix(profileZ[pBase + i0], profileZ[pBase + i1], frac);
+  }
   if (kind == 1u) {
     // Ball nose
     return r - sqrt(max(0.0, r * r - d * d));

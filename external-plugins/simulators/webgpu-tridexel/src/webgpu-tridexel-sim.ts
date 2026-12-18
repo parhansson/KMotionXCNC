@@ -7,7 +7,13 @@ import {
   type IgmTool,
   type Vec8,
 } from '@kmxcnc/igm';
-import type { MeshGeometryData, StockSimOptions, Vec3 } from '@kmxcnc/viewer-3d';
+import type {
+  MeshGeometryData,
+  RadialToolProfile,
+  StockSimOptions,
+  Vec3,
+} from '@kmxcnc/viewer-3d';
+import { buildParametricAxialProfile } from '@kmxcnc/viewer-3d/theme';
 import { TRIDEXEL_CARVE_WGSL } from './compute-shader.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -25,6 +31,7 @@ const GPU_BUFFER_USAGE = {
 
 const GPU_MAP_MODE_READ = 0x0001;
 const MAX_SPANS = 16;
+const AXIAL_PROFILE_BINS = 64;
 const DEG_TO_RAD = Math.PI / 180;
 const DEFAULT_TOOL: IgmTool = { number: 1, type: 'flat', diameter: 6, length: 40 };
 
@@ -205,7 +212,29 @@ function tessellateArc3D(arc: ArcSegment, tolMm: number): Vec8[] {
   return pts;
 }
 
-function collectDexelSegments(doc: IgmDocument, options?: StockSimOptions): EncodedDexelSeg[] {
+interface CollectedDexelCuts {
+  segs: EncodedDexelSeg[];
+  profileRadii: Float32Array;
+}
+
+function packAxialProfile(profile: RadialToolProfile, effectiveRadius: number): { bins: Float32Array; height: number } | null {
+  const src = profile.axialRadiusSamples;
+  const srcH = profile.height ?? 0;
+  if (!src || src.length === 0 || srcH <= 0) return null;
+  const scale = profile.radius > 1e-6 ? effectiveRadius / profile.radius : 1;
+  const bins = new Float32Array(AXIAL_PROFILE_BINS);
+  const srcMax = src.length - 1;
+  for (let i = 0; i < AXIAL_PROFILE_BINS; i++) {
+    const u = (i / (AXIAL_PROFILE_BINS - 1)) * srcMax;
+    const i0 = Math.min(Math.floor(u), srcMax);
+    const i1 = Math.min(i0 + 1, srcMax);
+    const frac = u - i0;
+    bins[i] = (src[i0]! * (1 - frac) + src[i1]! * frac) * scale;
+  }
+  return { bins, height: Math.max(0.1, srcH * scale) };
+}
+
+function collectDexelSegments(doc: IgmDocument, options?: StockSimOptions): CollectedDexelCuts {
   const toolMap = new Map<number, IgmTool>();
   for (const t of options?.tools ?? doc.tools ?? []) toolMap.set(t.number, t);
   const fallbackTool = options?.defaultTool ?? DEFAULT_TOOL;
@@ -217,11 +246,50 @@ function collectDexelSegments(doc: IgmDocument, options?: StockSimOptions): Enco
     .flatMap((l) => l.segments.filter((s) => s.kind === 'cut'));
   const limit = Math.ceil(rawCuts.length * progress);
 
+  const packedProfiles: Float32Array[] = [];
+  const profileCache = new Map<string, { kind: number; height: number }>();
+
+  const resolveProfile = (
+    tool: IgmTool,
+    usedFallbackTool: boolean,
+    effectiveRadius: number,
+    defaultFluteLen: number,
+  ): { kind: number; height: number } | null => {
+    const profile =
+      options?.toolProfiles?.[tool.number] ?? (usedFallbackTool ? options?.defaultToolProfile : undefined);
+    const key = profile
+      ? `custom:${tool.number}:${usedFallbackTool ? 1 : 0}:${effectiveRadius.toFixed(4)}`
+      : `param:${tool.type}:${effectiveRadius.toFixed(4)}:${defaultFluteLen.toFixed(2)}:${tool.cornerRadius ?? ''}:${tool.tipAngleDeg ?? ''}`;
+    const cached = profileCache.get(key);
+    if (cached) return cached;
+
+    if (profile) {
+      const packed = packAxialProfile(profile, effectiveRadius);
+      if (packed) {
+        const kind = 2 + packedProfiles.length;
+        packedProfiles.push(packed.bins);
+        const entry = { kind, height: packed.height };
+        profileCache.set(key, entry);
+        return entry;
+      }
+    }
+
+    const paramBins = buildParametricAxialProfile(tool, effectiveRadius, defaultFluteLen, AXIAL_PROFILE_BINS);
+    if (!paramBins) return null;
+    const kind = 2 + packedProfiles.length;
+    packedProfiles.push(paramBins);
+    const entry = { kind, height: defaultFluteLen };
+    profileCache.set(key, entry);
+    return entry;
+  };
+
   const out: EncodedDexelSeg[] = [];
-  const pushPair = (a: Vec8, b: Vec8, tool: IgmTool) => {
+  const pushPair = (a: Vec8, b: Vec8, tool: IgmTool, usedFallbackTool: boolean) => {
     const radius = Math.max(0.05, (tool.diameter || 6) / 2);
-    const fluteLen = Math.max(radius * 2, tool.length || 40);
-    const toolKind = tool.type === 'ball' ? 1 : 0;
+    const defaultFluteLen = Math.max(radius * 2, tool.length || 40);
+    const custom = resolveProfile(tool, usedFallbackTool, radius, defaultFluteLen);
+    const fluteLen = custom ? custom.height : defaultFluteLen;
+    const toolKind = custom ? custom.kind : tool.type === 'ball' ? 1 : 0;
     const ax0 = computeToolAxisFromAngles(a);
     const ax1 = computeToolAxisFromAngles(b);
     const axMid = { x: ax0.x + ax1.x, y: ax0.y + ax1.y, z: ax0.z + ax1.z };
@@ -252,21 +320,37 @@ function collectDexelSegments(doc: IgmDocument, options?: StockSimOptions): Enco
 
   for (let i = 0; i < limit; i++) {
     const seg = rawCuts[i]!;
-    const tool =
-      (seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined) ?? fallbackTool;
-    if (seg.type === 'line') pushPair(seg.start, seg.end, tool);
+    const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
+    const tool = mappedTool ?? fallbackTool;
+    const usedFallbackTool = mappedTool === undefined;
+    if (seg.type === 'line') pushPair(seg.start, seg.end, tool, usedFallbackTool);
     else if (seg.type === 'arc') {
       const pts = tessellateArc3D(seg, tol);
-      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool);
+      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
     } else if (seg.type === 'bezier' || seg.type === 'spline') {
       const pts = seg.type === 'bezier' ? sampleBezier(seg, 20) : sampleSpline(seg, 28);
-      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool);
+      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
     }
   }
-  return out;
+
+  const profileRadii = new Float32Array(Math.max(1, packedProfiles.length) * AXIAL_PROFILE_BINS);
+  for (let i = 0; i < packedProfiles.length; i++) {
+    profileRadii.set(packedProfiles[i]!, i * AXIAL_PROFILE_BINS);
+  }
+  return { segs: out, profileRadii };
 }
 
 // --- CPU fallback matching the exact WGSL ray-subtraction kernel ---
+
+function sampleAxialRadiusCpu(profileRadii: Float32Array, kind: number, axial: number, h: number): number {
+  const pBase = (kind - 2) * AXIAL_PROFILE_BINS;
+  const clampedAx = Math.max(0, Math.min(h, axial));
+  const uPos = (clampedAx / Math.max(h, 1e-4)) * (AXIAL_PROFILE_BINS - 1);
+  const i0 = Math.min(Math.floor(uPos), AXIAL_PROFILE_BINS - 1);
+  const i1 = Math.min(i0 + 1, AXIAL_PROFILE_BINS - 1);
+  const frac = uPos - i0;
+  return profileRadii[pBase + i0]! * (1 - frac) + profileRadii[pBase + i1]! * frac;
+}
 
 function sdToolCpu(
   px: number,
@@ -279,11 +363,19 @@ function sdToolCpu(
   r: number,
   h: number,
   kind: number,
+  profileRadii: Float32Array,
 ): number {
   const rx = px - tx;
   const ry = py - ty;
   const rz = pz - tz;
   const axial = rx * ax.x + ry * ax.y + rz * ax.z;
+  if (kind >= 2) {
+    const rad = Math.hypot(rx - ax.x * axial, ry - ax.y * axial, rz - ax.z * axial);
+    const rAtZ = sampleAxialRadiusCpu(profileRadii, kind, axial, h);
+    const dRad = rad - rAtZ;
+    const dAx = Math.max(-axial, axial - h);
+    return Math.hypot(Math.max(dRad, 0), Math.max(dAx, 0)) + Math.min(Math.max(dRad, dAx), 0);
+  }
   if (kind === 1) {
     const ch = Math.max(r, Math.min(Math.max(r, h), axial));
     return Math.hypot(rx - ax.x * ch, ry - ax.y * ch, rz - ax.z * ch) - r;
@@ -303,6 +395,7 @@ function evaluateTriDexelCpuAxis(
   nz: number,
   stock: StockDomain,
   segs: readonly EncodedDexelSeg[],
+  profileRadii: Float32Array,
 ): Float32Array {
   const uDim = rayAxis === 1 ? ny : nx;
   const vDim = rayAxis === 0 ? ny : nz;
@@ -330,19 +423,79 @@ function evaluateTriDexelCpuAxis(
         rdY = 1;
       }
 
-      // Initial box stock span
+      // Initial stock span (box or cylinder along X / Y / Z — mirrors TRIDEXEL_CARVE_WGSL)
       const spans: Array<[number, number]> = [];
-      if (rayAxis === 0) {
-        if (roX >= stock.minX && roX <= stock.maxX && roY >= stock.minY && roY <= stock.maxY) {
-          spans.push([stock.minZ, stock.maxZ]);
-        }
-      } else if (rayAxis === 1) {
-        if (roY >= stock.minY && roY <= stock.maxY && roZ >= stock.minZ && roZ <= stock.maxZ) {
-          spans.push([stock.minX, stock.maxX]);
+      if (stock.stockKind === 0) {
+        if (rayAxis === 0) {
+          if (roX >= stock.minX && roX <= stock.maxX && roY >= stock.minY && roY <= stock.maxY) {
+            spans.push([stock.minZ, stock.maxZ]);
+          }
+        } else if (rayAxis === 1) {
+          if (roY >= stock.minY && roY <= stock.maxY && roZ >= stock.minZ && roZ <= stock.maxZ) {
+            spans.push([stock.minX, stock.maxX]);
+          }
+        } else {
+          if (roX >= stock.minX && roX <= stock.maxX && roZ >= stock.minZ && roZ <= stock.maxZ) {
+            spans.push([stock.minY, stock.maxY]);
+          }
         }
       } else {
-        if (roX >= stock.minX && roX <= stock.maxX && roZ >= stock.minZ && roZ <= stock.maxZ) {
-          spans.push([stock.minY, stock.maxY]);
+        const cx = (stock.minX + stock.maxX) * 0.5;
+        const cy = (stock.minY + stock.maxY) * 0.5;
+        const cz = (stock.minZ + stock.maxZ) * 0.5;
+        const hx = (stock.maxX - stock.minX) * 0.5;
+        const hy = (stock.maxY - stock.minY) * 0.5;
+        const hz = (stock.maxZ - stock.minZ) * 0.5;
+        const cAxX = stock.stockKind === 1 ? 1 : 0;
+        const cAxY = stock.stockKind === 2 ? 1 : 0;
+        const cAxZ = stock.stockKind === 3 ? 1 : 0;
+        const halfH = stock.stockKind === 1 ? hx : stock.stockKind === 2 ? hy : hz;
+        const cylR = stock.stockKind === 1 ? Math.max(hy, hz) : stock.stockKind === 2 ? Math.max(hx, hz) : Math.max(hx, hy);
+
+        const ox = roX - cx;
+        const oy = roY - cy;
+        const oz = roZ - cz;
+        const rdA = rdX * cAxX + rdY * cAxY + rdZ * cAxZ;
+        const roA = ox * cAxX + oy * cAxY + oz * cAxZ;
+        const rdPx = rdX - cAxX * rdA;
+        const rdPy = rdY - cAxY * rdA;
+        const rdPz = rdZ - cAxZ * rdA;
+        const roPx = ox - cAxX * roA;
+        const roPy = oy - cAxY * roA;
+        const roPz = oz - cAxZ * roA;
+
+        let tMin = -1e9;
+        let tMax = 1e9;
+        let valid = true;
+
+        if (Math.abs(rdA) < 1e-6) {
+          if (Math.abs(roA) > halfH) valid = false;
+        } else {
+          const t0 = (-halfH - roA) / rdA;
+          const t1 = (halfH - roA) / rdA;
+          tMin = Math.max(tMin, Math.min(t0, t1));
+          tMax = Math.min(tMax, Math.max(t0, t1));
+        }
+
+        if (valid) {
+          const qa = rdPx * rdPx + rdPy * rdPy + rdPz * rdPz;
+          const qb = 2 * (roPx * rdPx + roPy * rdPy + roPz * rdPz);
+          const qc = roPx * roPx + roPy * roPy + roPz * roPz - cylR * cylR;
+          if (qa < 1e-6) {
+            if (qc > 0) valid = false;
+          } else {
+            const disc = qb * qb - 4 * qa * qc;
+            if (disc <= 0) {
+              valid = false;
+            } else {
+              const sq = Math.sqrt(disc);
+              tMin = Math.max(tMin, (-qb - sq) / (2 * qa));
+              tMax = Math.min(tMax, (-qb + sq) / (2 * qa));
+            }
+          }
+        }
+        if (valid && tMin < tMax - 1e-4) {
+          spans.push([tMin, tMax]);
         }
       }
 
@@ -371,8 +524,41 @@ function evaluateTriDexelCpuAxis(
           const dSq = (roX - qx) * (roX - qx) + (roY - qy) * (roY - qy);
           if (dSq <= r * r) {
             const tipZ = s.p0.z + (s.p1.z - s.p0.z) * t;
-            cutLo = s.toolKind === 1 ? tipZ + (r - Math.sqrt(Math.max(0, r * r - dSq))) : tipZ;
-            cutHi = tipZ + h;
+            if (s.toolKind >= 2) {
+              const dist = Math.sqrt(dSq);
+              const pBase = (s.toolKind - 2) * AXIAL_PROFILE_BINS;
+              const dz = h / (AXIAL_PROFILE_BINS - 1);
+              let zLo = Infinity;
+              let zHi = -Infinity;
+              for (let bi = 0; bi < AXIAL_PROFILE_BINS; bi++) {
+                const rb = profileRadii[pBase + bi]!;
+                if (rb >= dist) {
+                  let zEnter = tipZ + bi * dz;
+                  if (bi > 0) {
+                    const rPrev = profileRadii[pBase + bi - 1]!;
+                    if (rPrev < dist && rb > rPrev + 1e-6) {
+                      zEnter = tipZ + (bi - 1 + (dist - rPrev) / (rb - rPrev)) * dz;
+                    }
+                  }
+                  let zExit = tipZ + bi * dz;
+                  if (bi < AXIAL_PROFILE_BINS - 1) {
+                    const rNext = profileRadii[pBase + bi + 1]!;
+                    if (rNext < dist && rb > rNext + 1e-6) {
+                      zExit = tipZ + (bi + (rb - dist) / (rb - rNext)) * dz;
+                    }
+                  }
+                  if (zEnter < zLo) zLo = zEnter;
+                  if (zExit > zHi) zHi = zExit;
+                }
+              }
+              if (zLo < zHi) {
+                cutLo = zLo;
+                cutHi = zHi;
+              }
+            } else {
+              cutLo = s.toolKind === 1 ? tipZ + (r - Math.sqrt(Math.max(0, r * r - dSq))) : tipZ;
+              cutHi = tipZ + h;
+            }
           }
         } else {
           const tStart = Math.max(
@@ -396,7 +582,19 @@ function evaluateTriDexelCpuAxis(
                 sLenSq > 1e-8
                   ? Math.max(0, Math.min(1, ((wx - s.p0.x) * svx + (wy - s.p0.y) * svy + (wz - s.p0.z) * svz) / sLenSq))
                   : 0;
-              return sdToolCpu(wx, wy, wz, s.p0.x + svx * st, s.p0.y + svy * st, s.p0.z + svz * st, s.axis, r, h, s.toolKind);
+              return sdToolCpu(
+                wx,
+                wy,
+                wz,
+                s.p0.x + svx * st,
+                s.p0.y + svy * st,
+                s.p0.z + svz * st,
+                s.axis,
+                r,
+                h,
+                s.toolKind,
+                profileRadii,
+              );
             };
             const samples = Math.max(24, Math.min(256, Math.ceil((tEnd - tStart) / Math.max(r * 0.45, 0.25))));
             const dt = (tEnd - tStart) / samples;
@@ -467,6 +665,7 @@ async function evaluateTriDexelWebGpu(
   nz: number,
   stock: StockDomain,
   segs: readonly EncodedDexelSeg[],
+  profileRadii: Float32Array,
 ): Promise<{ dexZ: Float32Array; dexX: Float32Array; dexY: Float32Array }> {
   // Pack segments: 20 floats (80 bytes) per DexelCutSeg
   const segBuf = new ArrayBuffer(Math.max(80, segs.length * 80));
@@ -501,6 +700,12 @@ async function evaluateTriDexelWebGpu(
   });
   device.queue.writeBuffer(gpuSegs, 0, segBuf);
 
+  const gpuProfiles = device.createBuffer({
+    size: profileRadii.byteLength,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+  });
+  device.queue.writeBuffer(gpuProfiles, 0, profileRadii);
+
   const axisSpecs: Array<{ axis: 0 | 1 | 2; uDim: number; vDim: number }> = [
     { axis: 0, uDim: nx, vDim: ny },
     { axis: 1, uDim: ny, vDim: nz },
@@ -508,7 +713,7 @@ async function evaluateTriDexelWebGpu(
   ];
 
   const encoder = device.createCommandEncoder();
-  const cleanup: Array<{ destroy: () => void }> = [gpuSegs];
+  const cleanup: Array<{ destroy: () => void }> = [gpuSegs, gpuProfiles];
   const readbacks: Array<{ buf: GpuDeviceLike; count: number }> = [];
 
   for (const spec of axisSpecs) {
@@ -557,6 +762,7 @@ async function evaluateTriDexelWebGpu(
         { binding: 0, resource: { buffer: gpuUni } },
         { binding: 1, resource: { buffer: gpuSegs } },
         { binding: 2, resource: { buffer: gpuOut } },
+        { binding: 3, resource: { buffer: gpuProfiles } },
       ],
     });
     const pass = encoder.beginComputePass();
@@ -883,7 +1089,7 @@ export async function simulateWebGpuTriDexelStockRemoval(
 
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.1);
-  const segs = collectDexelSegments(doc, options);
+  const { segs, profileRadii } = collectDexelSegments(doc, options);
   const gpu = await getOrCreateTriDexelPipeline();
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.25);
@@ -903,18 +1109,19 @@ export async function simulateWebGpuTriDexelStockRemoval(
       nz,
       stock,
       segs,
+      profileRadii,
     );
     dexZ = resGpu.dexZ;
     dexX = resGpu.dexX;
     dexY = resGpu.dexY;
   } else {
-    dexZ = evaluateTriDexelCpuAxis(0, origin, step, nx, ny, nz, stock, segs);
+    dexZ = evaluateTriDexelCpuAxis(0, origin, step, nx, ny, nz, stock, segs, profileRadii);
     if (options?.signal?.aborted) throw new Error('Simulation aborted');
     options?.onProgress?.(0.45);
-    dexX = evaluateTriDexelCpuAxis(1, origin, step, nx, ny, nz, stock, segs);
+    dexX = evaluateTriDexelCpuAxis(1, origin, step, nx, ny, nz, stock, segs, profileRadii);
     if (options?.signal?.aborted) throw new Error('Simulation aborted');
     options?.onProgress?.(0.6);
-    dexY = evaluateTriDexelCpuAxis(2, origin, step, nx, ny, nz, stock, segs);
+    dexY = evaluateTriDexelCpuAxis(2, origin, step, nx, ny, nz, stock, segs, profileRadii);
   }
 
   if (options?.signal?.aborted) throw new Error('Simulation aborted');

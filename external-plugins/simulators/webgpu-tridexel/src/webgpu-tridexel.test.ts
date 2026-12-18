@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { IgmDocument } from '@kmxcnc/igm';
+import type { RadialToolProfile } from '@kmxcnc/viewer-3d';
 import { TRIDEXEL_CARVE_WGSL } from './compute-shader.js';
 import createWebGpuTriDexelPlugin, { simulateWebGpuTriDexelStockRemoval } from './index.js';
 
@@ -151,5 +152,81 @@ describe('external-plugins/simulators/webgpu-tridexel', () => {
       }
     }
     expect(hasRightWallNearTop).toBe(true);
+  });
+
+  it('carves a dovetail (laxstjärt) undercut from a revolved R(z) profile while preserving the overhanging roof', async () => {
+    // Dovetail cutter: wide R = 8 mm bottom at z = 0, tapering to R = 3 mm at z = 8, shank R = 3 mm up to z = 25
+    const bins = 64;
+    const height = 25;
+    const axialRadiusSamples = new Float32Array(bins);
+    for (let i = 0; i < bins; i++) {
+      const z = (i / (bins - 1)) * height;
+      axialRadiusSamples[i] = z <= 8 ? 8 - (z / 8) * 5 : 3;
+    }
+    const dovetailProfile: RadialToolProfile = {
+      radius: 8,
+      height,
+      samples: new Float32Array(96),
+      axialRadiusSamples,
+    };
+
+    const doc: IgmDocument = {
+      version: 1,
+      units: 'mm',
+      executable: true,
+      stock: {
+        type: 'box',
+        min: { x: -15, y: -15, z: -20 },
+        max: { x: 15, y: 15, z: 0 },
+      },
+      tools: [{ number: 7, type: 'custom', diameter: 16, length: 25 }],
+      layers: [
+        {
+          id: 'dovetail',
+          name: 'Dovetail',
+          visible: true,
+          segments: [
+            {
+              id: 'd1',
+              type: 'line',
+              kind: 'cut',
+              start: { x: -18, y: 0, z: -10 },
+              end: { x: 18, y: 0, z: -10 },
+              layer: 'dovetail',
+              toolNumber: 7,
+            },
+          ],
+        },
+      ],
+      bounds: { empty: false, min: { x: -18, y: -15, z: -20 }, max: { x: 18, y: 15, z: 0 } },
+    };
+
+    const mesh = await simulateWebGpuTriDexelStockRemoval(doc, {
+      resolution: 48,
+      toolProfiles: { 7: dovetailProfile },
+    });
+
+    let hasOverhangRoof = false;
+    let hasDovetailWall = false;
+    let hasCenterRoof = false;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const x = mesh.positions[i]!;
+      const y = mesh.positions[i + 1]!;
+      const z = mesh.positions[i + 2]!;
+      if (Math.abs(x) < 5) {
+        if (Math.abs(y) >= 4.5 && Math.abs(y) <= 7.2 && z > -0.5) {
+          hasOverhangRoof = true;
+        }
+        if (Math.abs(y) >= 4.5 && Math.abs(y) <= 7.8 && z >= -10.5 && z <= -3.5) {
+          hasDovetailWall = true;
+        }
+        if (Math.abs(y) < 1.5 && z > -0.5) {
+          hasCenterRoof = true;
+        }
+      }
+    }
+    expect(hasOverhangRoof).toBe(true);
+    expect(hasDovetailWall).toBe(true);
+    expect(hasCenterRoof).toBe(false);
   });
 });

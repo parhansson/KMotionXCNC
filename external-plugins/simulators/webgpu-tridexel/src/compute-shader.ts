@@ -26,7 +26,7 @@ struct DexelCutSeg {
   p1 : vec3<f32>,
   fluteLen : f32,
   axis : vec3<f32>,
-  toolKind : u32,         // 0 = flat, 1 = ball
+  toolKind : u32,         // 0 = flat, 1 = ball, >= 2 = revolved R(z) profile index (kind - 2)
   bMin : vec3<f32>,
   _pad0 : f32,
   bMax : vec3<f32>,
@@ -36,6 +36,7 @@ struct DexelCutSeg {
 @group(0) @binding(0) var<uniform> u : TriDexelUniforms;
 @group(0) @binding(1) var<storage, read> segs : array<DexelCutSeg>;
 @group(0) @binding(2) var<storage, read_write> dexels : array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read> profileRadii : array<f32>;
 
 // Evaluates initial stock solid interval [sMin, sMax] along ray (rayOrigin + t * rayDir).
 fn initStockSpan(rayOrigin : vec3<f32>, rayDir : vec3<f32>) -> vec2<f32> {
@@ -119,10 +120,27 @@ fn initStockSpan(rayOrigin : vec3<f32>, rayDir : vec3<f32>) -> vec2<f32> {
   return vec2<f32>(tMin, tMax);
 }
 
+fn sampleAxialRadius(kind : u32, axial : f32, h : f32) -> f32 {
+  let pBase = (kind - 2u) * 64u;
+  let clampedAx = clamp(axial, 0.0, h);
+  let uPos = (clampedAx / max(h, 1e-4)) * 63.0;
+  let i0 = min(u32(floor(uPos)), 63u);
+  let i1 = min(i0 + 1u, 63u);
+  let frac = uPos - f32(i0);
+  return mix(profileRadii[pBase + i0], profileRadii[pBase + i1], frac);
+}
+
 // Signed distance from 3D point p to a tool positioned at tip along unit axis.
 fn sdTool(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, h : f32, kind : u32) -> f32 {
   let rel = p - tip;
   let axial = dot(rel, axis);
+  if (kind >= 2u) {
+    let rad = length(rel - axis * axial);
+    let rAtZ = sampleAxialRadius(kind, axial, h);
+    let dRad = rad - rAtZ;
+    let dAx = max(-axial, axial - h);
+    return length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
+  }
   if (kind == 1u) {
     let ch = clamp(axial, r, max(r, h));
     return length(rel - axis * ch) - r;
@@ -214,32 +232,23 @@ fn intersectRaySweptTool(
   let h = max(s.fluteLen, r * 2.0);
   let axis = normalize(s.axis);
 
-  // Fast exact analytical path for 3-axis vertical tools (Z-rays, X-rays, and Y-rays!)
-  if (abs(axis.z) > 0.9995 && abs(s.p1.z - s.p0.z) < 1e-3 && s.toolKind == 0u) {
-    if (u.rayAxis == 0u) {
-      let vx = s.p1.x - s.p0.x;
-      let vy = s.p1.y - s.p0.y;
-      let vLenSq = vx * vx + vy * vy;
-      var segT : f32 = 0.0;
-      if (vLenSq > 1e-8) {
-        segT = clamp(((rayOrigin.x - s.p0.x) * vx + (rayOrigin.y - s.p0.y) * vy) / vLenSq, 0.0, 1.0);
-      }
-      let qx = s.p0.x + vx * segT;
-      let qy = s.p0.y + vy * segT;
-      let distSq = (rayOrigin.x - qx) * (rayOrigin.x - qx) + (rayOrigin.y - qy) * (rayOrigin.y - qy);
-      if (distSq > r * r) { return vec2<f32>(0.0, 0.0); }
-      return vec2<f32>(s.p0.z, s.p0.z + h);
-    } else {
+  // Fast exact analytical path for 3-axis horizontal cuts (flat OR revolved R(z) custom profiles!)
+  if (abs(axis.z) > 0.9995 && abs(s.p1.z - s.p0.z) < 1e-3 && (s.toolKind == 0u || s.toolKind >= 2u)) {
+    if (u.rayAxis != 0u) {
       // X-ray (rayAxis == 1) or Y-ray (rayAxis == 2) at height rayOrigin.z
       if (rayOrigin.z < s.p0.z || rayOrigin.z > s.p0.z + h) {
         return vec2<f32>(0.0, 0.0);
       }
+      let rAtZ = select(r, sampleAxialRadius(s.toolKind, rayOrigin.z - s.p0.z, h), s.toolKind >= 2u);
+      if (rAtZ <= 1e-4) {
+        return vec2<f32>(0.0, 0.0);
+      }
       let fixedC = select(rayOrigin.x, rayOrigin.y, u.rayAxis == 1u);
-      return intersectLine2DCapsule(u.rayAxis == 1u, fixedC, s.p0.xy, s.p1.xy, r);
+      return intersectLine2DCapsule(u.rayAxis == 1u, fixedC, s.p0.xy, s.p1.xy, rAtZ);
     }
   }
 
-  // Fast analytical Z-ray for sloped 3-axis / ball-nose moves
+  // Fast analytical Z-ray for 3-axis vertical tools (flat, ball, and revolved R(z) undercut profiles)
   if (abs(dot(rayDir, axis)) > 0.9995 && u.rayAxis == 0u) {
     let vx = s.p1.x - s.p0.x;
     let vy = s.p1.y - s.p0.y;
@@ -255,6 +264,40 @@ fn intersectRaySweptTool(
       return vec2<f32>(0.0, 0.0);
     }
     let tipZ = s.p0.z + (s.p1.z - s.p0.z) * segT;
+    if (s.toolKind >= 2u) {
+      let dist = sqrt(distSq);
+      let pBase = (s.toolKind - 2u) * 64u;
+      let dz = h / 63.0;
+      var zLo : f32 = 1e9;
+      var zHi : f32 = -1e9;
+      for (var bi : u32 = 0u; bi < 64u; bi = bi + 1u) {
+        let rb = profileRadii[pBase + bi];
+        if (rb >= dist) {
+          var zEnter = tipZ + f32(bi) * dz;
+          if (bi > 0u) {
+            let rPrev = profileRadii[pBase + bi - 1u];
+            if (rPrev < dist && rb > rPrev + 1e-6) {
+              let f = (dist - rPrev) / (rb - rPrev);
+              zEnter = tipZ + (f32(bi - 1u) + f) * dz;
+            }
+          }
+          var zExit = tipZ + f32(bi) * dz;
+          if (bi < 63u) {
+            let rNext = profileRadii[pBase + bi + 1u];
+            if (rNext < dist && rb > rNext + 1e-6) {
+              let f = (rb - dist) / (rb - rNext);
+              zExit = tipZ + (f32(bi) + f) * dz;
+            }
+          }
+          zLo = min(zLo, zEnter);
+          zHi = max(zHi, zExit);
+        }
+      }
+      if (zLo >= zHi) {
+        return vec2<f32>(0.0, 0.0);
+      }
+      return vec2<f32>(zLo, zHi);
+    }
     var cutBot = tipZ;
     if (s.toolKind == 1u) {
       cutBot = tipZ + (r - sqrt(max(0.0, r * r - distSq)));

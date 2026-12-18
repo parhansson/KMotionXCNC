@@ -16,7 +16,14 @@ import {
 import type { IgmTool, IgmToolType } from '@kmxcnc/igm';
 import type { CuttingPreset } from '@kmxcnc/cam-engine';
 import type { FileStorage } from '@kmxcnc/kmx-protocol';
-import { ToolPreviewRenderer, type MeshGeometryData } from '@kmxcnc/viewer-3d';
+import {
+  ToolPreviewRenderer,
+  buildRevolvedProfileMesh,
+  extractRadialToolProfile,
+  normalizeToolMesh,
+  type MeshGeometryData,
+} from '@kmxcnc/viewer-3d';
+import { ToolMeshSetupControls } from '../cnc/ToolMeshSetupControls';
 import { loadViewer3dPrefs } from '../../lib/ui-preferences';
 import { CuttingPresetsTab } from './CuttingPresetsTab';
 import {
@@ -106,6 +113,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   const [loadingMesh, setLoadingMesh] = useState(false);
   const [meshStatus, setMeshStatus] = useState<string | null>(null);
   const [loadedMesh, setLoadedMesh] = useState<MeshGeometryData | null>(null);
+  const [showRevolvedProfile, setShowRevolvedProfile] = useState(false);
 
   const previewHostRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<ToolPreviewRenderer | null>(null);
@@ -175,10 +183,25 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
     };
   }, [open, theme, scope]);
 
+  const normalizedMesh = useMemo(
+    () => (loadedMesh ? normalizeToolMesh(loadedMesh, selectedTool) : null),
+    [loadedMesh, selectedTool],
+  );
+
+  const previewMesh = useMemo(() => {
+    if (!normalizedMesh) return null;
+    if (!showRevolvedProfile) return normalizedMesh.mesh;
+    const profile = extractRadialToolProfile(normalizedMesh.mesh, 96, {
+      assumeCentered: true,
+      maxHeightMm: selectedTool?.shapeTransform?.fluteLengthMm,
+    });
+    return (profile ? buildRevolvedProfileMesh(profile) : null) ?? normalizedMesh.mesh;
+  }, [normalizedMesh, showRevolvedProfile, selectedTool?.shapeTransform?.fluteLengthMm]);
+
   useEffect(() => {
     if (!open || scope === 'presets') return;
-    rendererRef.current?.setTool(selectedTool, loadedMesh);
-  }, [open, scope, selectedTool, loadedMesh]);
+    rendererRef.current?.setTool(selectedTool, previewMesh);
+  }, [open, scope, selectedTool, previewMesh]);
 
   const selectedShapeFile = selectedTool?.shapeFile?.trim() ?? '';
   useEffect(() => {
@@ -797,6 +820,20 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                   {meshStatus}
                 </div>
               )}
+              {loadedMesh && (
+                <button
+                  type="button"
+                  onClick={() => setShowRevolvedProfile((v) => !v)}
+                  title="Toggle between imported 3D model and revolved R(z) cutting envelope"
+                  className={`absolute right-2 top-2 rounded border px-2 py-0.5 text-[10px] font-medium backdrop-blur-sm transition ${
+                    showRevolvedProfile
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-panel)]/85 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {showRevolvedProfile ? 'Revolved Profile' : '3D Model'}
+                </button>
+              )}
             </div>
 
             <datalist id="kmx-library-tool-meshes">
@@ -804,6 +841,14 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                 <option key={name} value={name} />
               ))}
             </datalist>
+
+            {selectedTool && normalizedMesh && safeIdx >= 0 && (
+              <ToolMeshSetupControls
+                tool={selectedTool}
+                normalized={normalizedMesh}
+                onUpdateTool={(patch) => updateToolAt(safeIdx, patch)}
+              />
+            )}
 
             {/* Type-specific parameters */}
             {selectedTool && safeIdx >= 0 && (

@@ -10,11 +10,13 @@ import {
 } from '@kmxcnc/igm';
 import type {
   MeshGeometryData,
+  RadialToolProfile,
   RotaryAxisAOptions,
   StockSimKinematicsOptions,
   StockSimOptions,
   Vec3,
 } from '@kmxcnc/viewer-3d';
+import { evaluateAxialProfileRadius } from '@kmxcnc/viewer-3d/theme';
 
 const DEFAULT_TOOL: IgmTool = {
   number: 1,
@@ -422,6 +424,7 @@ function evaluateToolSdf3D(
   tool: IgmTool,
   radius: number,
   length: number,
+  profile?: RadialToolProfile,
 ): number {
   const vx = px - tipX;
   const vy = py - tipY;
@@ -430,6 +433,17 @@ function evaluateToolSdf3D(
   const vLenSq = vx * vx + vy * vy + vz * vz;
   const rSq = vLenSq - h * h;
   const r = rSq > 0 ? Math.sqrt(rSq) : 0;
+
+  if (profile?.axialRadiusSamples && profile.axialRadiusSamples.length > 0 && (profile.height ?? 0) > 0) {
+    const clampedH = h < 0 ? 0 : h > length ? length : h;
+    const rAtH = evaluateAxialProfileRadius(profile, clampedH, radius);
+    const dR = r - rAtH;
+    const dH = -h > h - length ? -h : h - length;
+    const oR = dR > 0 ? dR : 0;
+    const oH = dH > 0 ? dH : 0;
+    const maxRH = dR > dH ? dR : dH;
+    return Math.sqrt(oR * oR + oH * oH) + (maxRH < 0 ? maxRH : 0);
+  }
 
   if (tool.type === 'ball') {
     if (h < radius) {
@@ -643,6 +657,7 @@ class SparseSdfGrid {
     tool: IgmTool,
     radius: number,
     length: number,
+    profile?: RadialToolProfile,
   ): void {
     const h = this.voxelSize;
     const pad = radius + h * 1.5;
@@ -698,7 +713,10 @@ class SparseSdfGrid {
     const ax = axisMid.x;
     const ay = axisMid.y;
     const az = axisMid.z;
-    const isFlat = tool.type === 'flat' || tool.type === 'laser' || tool.type === 'custom';
+    const hasCustomProfile = Boolean(
+      profile?.axialRadiusSamples && profile.axialRadiusSamples.length > 0 && (profile.height ?? 0) > 0,
+    );
+    const isFlat = !hasCustomProfile && (tool.type === 'flat' || tool.type === 'laser' || tool.type === 'custom');
     const skipThreshold = h * 2;
 
     const cx0 = ix0 >> CHUNK_SHIFT;
@@ -787,6 +805,7 @@ class SparseSdfGrid {
                     tool,
                     radius,
                     length,
+                    profile,
                   );
                 }
 
@@ -1195,7 +1214,14 @@ export function simulateVoxelStockRemoval(
   const progress = Math.max(0, Math.min(1, options?.progress ?? 1));
   const arcToleranceMm = options?.arcToleranceMm ?? DEFAULT_ARC_TOLERANCE_MM;
 
-  const carveLineVec8 = (p0: Vec8, p1: Vec8, tool: IgmTool, radius: number, length: number) => {
+  const carveLineVec8 = (
+    p0: Vec8,
+    p1: Vec8,
+    tool: IgmTool,
+    radius: number,
+    length: number,
+    profile?: RadialToolProfile,
+  ) => {
     const a0 = p0.a ?? 0;
     const a1 = p1.a ?? a0;
     const b0 = p0.b ?? 0;
@@ -1221,7 +1247,7 @@ export function simulateVoxelStockRemoval(
               c: c0 + (c1 - c0) * t,
             };
       const nextPose = evaluateToolPose3D(pt, options?.kinematics, options?.rotaryAxisA);
-      grid.carveSweptPose(prevPose, nextPose, tool, radius, length);
+      grid.carveSweptPose(prevPose, nextPose, tool, radius, length, profile);
       prevPose = nextPose;
     }
   };
@@ -1234,10 +1260,18 @@ export function simulateVoxelStockRemoval(
 
     for (let sIdx = 0; sIdx < segLimit; sIdx++) {
       const seg = cutSegments[sIdx]!;
-      const tool =
-        seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) ?? fallbackTool : fallbackTool;
+      const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
+      const tool = mappedTool ?? fallbackTool;
+      const usedFallbackTool = mappedTool === undefined;
+      const profile =
+        options?.toolProfiles?.[tool.number] ??
+        (usedFallbackTool ? options?.defaultToolProfile : undefined);
       const radius = Math.max(tool.diameter > 0 ? tool.diameter * 0.5 : 3, 0.1);
-      const length = Math.max(tool.length > 0 ? tool.length : 40, radius * 2);
+      const profileScale = profile && profile.radius > 1e-6 ? radius / profile.radius : 1;
+      const length =
+        profile?.axialRadiusSamples && (profile.height ?? 0) > 0
+          ? Math.max(0.1, profile.height! * profileScale)
+          : Math.max(tool.length > 0 ? tool.length : 40, radius * 2);
       const segFraction = sIdx === fullCount && partial > 1e-6 && partial < 1 ? partial : 1;
 
       if (seg.type === 'line') {
@@ -1261,11 +1295,11 @@ export function simulateVoxelStockRemoval(
                     : undefined,
               }
             : seg.end;
-        carveLineVec8(seg.start, p1, tool, radius, length);
+        carveLineVec8(seg.start, p1, tool, radius, length, profile);
       } else if (seg.type === 'arc') {
         const pts = sampleArcVec8(seg, segFraction, arcToleranceMm);
         for (let i = 1; i < pts.length; i++) {
-          carveLineVec8(pts[i - 1]!, pts[i]!, tool, radius, length);
+          carveLineVec8(pts[i - 1]!, pts[i]!, tool, radius, length, profile);
         }
       } else if (seg.type === 'point') {
         continue;
@@ -1279,7 +1313,7 @@ export function simulateVoxelStockRemoval(
             ? Math.max(2, Math.ceil(rawPts.length * segFraction))
             : rawPts.length;
         for (let i = 1; i < Math.min(count, rawPts.length); i++) {
-          carveLineVec8(rawPts[i - 1]!, rawPts[i]!, tool, radius, length);
+          carveLineVec8(rawPts[i - 1]!, rawPts[i]!, tool, radius, length, profile);
         }
       }
     }

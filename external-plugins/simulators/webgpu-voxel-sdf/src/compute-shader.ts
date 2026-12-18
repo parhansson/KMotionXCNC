@@ -93,18 +93,33 @@ struct VoxelCutSeg {
   p1 : vec3<f32>,
   fluteLen : f32,
   axis : vec3<f32>,
-  toolKind : u32,   // 0 = flat, 1 = ball, 2 = vbit/drill
+  toolKind : u32,   // 0 = flat, 1 = ball, >= 2 = revolved R(z) profile index (kind - 2)
 };
 
 @group(0) @binding(0) var<uniform> g : GridUniforms;
 @group(0) @binding(1) var<storage, read> segs : array<VoxelCutSeg>;
 @group(0) @binding(2) var<storage, read_write> sdfGrid : array<atomic<i32>>;
+@group(0) @binding(3) var<storage, read> profileRadii : array<f32>;
 
 fn sdToolAtPoint(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, h : f32, kind : u32) -> f32 {
   let rel = p - tip;
   let axial = dot(rel, axis);
   let radialVec = rel - axis * axial;
   let radial = length(radialVec);
+
+  if (kind >= 2u) {
+    // Revolved custom tool profile R(z) over axial in [0, h] (supports T-slot / dovetail undercuts)
+    let pBase = (kind - 2u) * 64u;
+    let clampedAx = clamp(axial, 0.0, h);
+    let u = (clampedAx / max(h, 1e-4)) * 63.0;
+    let i0 = min(u32(floor(u)), 63u);
+    let i1 = min(i0 + 1u, 63u);
+    let frac = u - f32(i0);
+    let rAtZ = mix(profileRadii[pBase + i0], profileRadii[pBase + i1], frac);
+    let dRad = radial - rAtZ;
+    let dAx = max(-axial, axial - h);
+    return length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
+  }
 
   if (kind == 1u) {
     // Ball-nose endmill: hemisphere at tip + cylinder above

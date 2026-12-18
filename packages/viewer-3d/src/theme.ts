@@ -126,10 +126,21 @@ export function hexToRgba(hex: number, alpha = 1): [number, number, number, numb
 }
 
 export {
+  buildRevolvedProfileMesh,
   buildToolRenderParts,
   type ToolMeshPart,
   type ToolPartRole,
 } from './tool-geometry';
+
+export {
+  normalizeToolMesh,
+  type NormalizedToolMeshResult,
+} from './tool-mesh-normalize';
+
+export {
+  buildParametricAxialProfile,
+  evaluateAxialProfileRadius,
+} from './stock-sim-tool-profile';
 
 /** Shared metric grid specification (all units in mm) for consistent grids across renderers. */
 export interface ViewerGridSpec {

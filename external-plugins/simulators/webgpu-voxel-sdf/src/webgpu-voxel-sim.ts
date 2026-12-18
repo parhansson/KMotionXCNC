@@ -7,7 +7,13 @@ import {
   type IgmTool,
   type Vec8,
 } from '@kmxcnc/igm';
-import type { MeshGeometryData, StockSimOptions, Vec3 } from '@kmxcnc/viewer-3d';
+import type {
+  MeshGeometryData,
+  RadialToolProfile,
+  StockSimOptions,
+  Vec3,
+} from '@kmxcnc/viewer-3d';
+import { buildParametricAxialProfile } from '@kmxcnc/viewer-3d/theme';
 import { CARVE_VOXEL_SDF_WGSL, INIT_VOXEL_STOCK_WGSL } from './compute-shader.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -26,6 +32,7 @@ const GPU_BUFFER_USAGE = {
 const GPU_MAP_MODE_READ = 0x0001;
 const SDF_SCALE = 10000;
 const DEG_TO_RAD = Math.PI / 180;
+const AXIAL_PROFILE_BINS = 64;
 const DEFAULT_TOOL: IgmTool = { number: 1, type: 'flat', diameter: 6, length: 40 };
 
 interface StockDomain {
@@ -218,7 +225,30 @@ function tessellateArc3D(arc: ArcSegment, tolMm: number): Vec8[] {
   return pts;
 }
 
-function collectVoxelCutSegments(doc: IgmDocument, options?: StockSimOptions): EncodedVoxelSeg[] {
+interface CollectedVoxelCuts {
+  segs: EncodedVoxelSeg[];
+  /** Packed 64-float axial R(z) profile tables (always at least 64 floats for valid GPU bind group) */
+  profileRadii: Float32Array;
+}
+
+function packAxialProfile(profile: RadialToolProfile, effectiveRadius: number): { bins: Float32Array; height: number } | null {
+  const src = profile.axialRadiusSamples;
+  const srcH = profile.height ?? 0;
+  if (!src || src.length === 0 || srcH <= 0) return null;
+  const scale = profile.radius > 1e-6 ? effectiveRadius / profile.radius : 1;
+  const bins = new Float32Array(AXIAL_PROFILE_BINS);
+  const srcMax = src.length - 1;
+  for (let i = 0; i < AXIAL_PROFILE_BINS; i++) {
+    const u = (i / (AXIAL_PROFILE_BINS - 1)) * srcMax;
+    const i0 = Math.min(Math.floor(u), srcMax);
+    const i1 = Math.min(i0 + 1, srcMax);
+    const frac = u - i0;
+    bins[i] = (src[i0]! * (1 - frac) + src[i1]! * frac) * scale;
+  }
+  return { bins, height: Math.max(0.1, srcH * scale) };
+}
+
+function collectVoxelCutSegments(doc: IgmDocument, options?: StockSimOptions): CollectedVoxelCuts {
   const toolMap = new Map<number, IgmTool>();
   for (const t of options?.tools ?? doc.tools ?? []) toolMap.set(t.number, t);
   const fallbackTool = options?.defaultTool ?? DEFAULT_TOOL;
@@ -230,11 +260,50 @@ function collectVoxelCutSegments(doc: IgmDocument, options?: StockSimOptions): E
     .flatMap((l) => l.segments.filter((s) => s.kind === 'cut'));
   const limit = Math.ceil(rawCuts.length * progress);
 
+  const packedProfiles: Float32Array[] = [];
+  const profileCache = new Map<string, { kind: number; height: number }>();
+
+  const resolveProfile = (
+    tool: IgmTool,
+    usedFallbackTool: boolean,
+    effectiveRadius: number,
+    defaultFluteLen: number,
+  ): { kind: number; height: number } | null => {
+    const profile =
+      options?.toolProfiles?.[tool.number] ?? (usedFallbackTool ? options?.defaultToolProfile : undefined);
+    const key = profile
+      ? `custom:${tool.number}:${usedFallbackTool ? 1 : 0}:${effectiveRadius.toFixed(4)}`
+      : `param:${tool.type}:${effectiveRadius.toFixed(4)}:${defaultFluteLen.toFixed(2)}:${tool.cornerRadius ?? ''}:${tool.tipAngleDeg ?? ''}`;
+    const cached = profileCache.get(key);
+    if (cached) return cached;
+
+    if (profile) {
+      const packed = packAxialProfile(profile, effectiveRadius);
+      if (packed) {
+        const kind = 2 + packedProfiles.length;
+        packedProfiles.push(packed.bins);
+        const entry = { kind, height: packed.height };
+        profileCache.set(key, entry);
+        return entry;
+      }
+    }
+
+    const paramBins = buildParametricAxialProfile(tool, effectiveRadius, defaultFluteLen, AXIAL_PROFILE_BINS);
+    if (!paramBins) return null;
+    const kind = 2 + packedProfiles.length;
+    packedProfiles.push(paramBins);
+    const entry = { kind, height: defaultFluteLen };
+    profileCache.set(key, entry);
+    return entry;
+  };
+
   const out: EncodedVoxelSeg[] = [];
-  const pushPair = (a: Vec8, b: Vec8, tool: IgmTool) => {
+  const pushPair = (a: Vec8, b: Vec8, tool: IgmTool, usedFallbackTool: boolean) => {
     const radius = Math.max(0.05, (tool.diameter || 6) / 2);
-    const fluteLen = Math.max(radius * 2, tool.length || 40);
-    const toolKind = tool.type === 'ball' ? 1 : 0;
+    const defaultFluteLen = Math.max(radius * 2, tool.length || 40);
+    const custom = resolveProfile(tool, usedFallbackTool, radius, defaultFluteLen);
+    const fluteLen = custom ? custom.height : defaultFluteLen;
+    const toolKind = custom ? custom.kind : tool.type === 'ball' ? 1 : 0;
     const ax0 = computeToolAxisFromAngles(a);
     const ax1 = computeToolAxisFromAngles(b);
     const axMid = { x: ax0.x + ax1.x, y: ax0.y + ax1.y, z: ax0.z + ax1.z };
@@ -251,19 +320,25 @@ function collectVoxelCutSegments(doc: IgmDocument, options?: StockSimOptions): E
 
   for (let i = 0; i < limit; i++) {
     const seg = rawCuts[i]!;
-    const tool =
-      (seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined) ?? fallbackTool;
+    const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
+    const tool = mappedTool ?? fallbackTool;
+    const usedFallbackTool = mappedTool === undefined;
     if (seg.type === 'line') {
-      pushPair(seg.start, seg.end, tool);
+      pushPair(seg.start, seg.end, tool, usedFallbackTool);
     } else if (seg.type === 'arc') {
       const pts = tessellateArc3D(seg, tol);
-      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool);
+      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
     } else if (seg.type === 'bezier' || seg.type === 'spline') {
       const pts = seg.type === 'bezier' ? sampleBezier(seg, 20) : sampleSpline(seg, 28);
-      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool);
+      for (let k = 0; k < pts.length - 1; k++) pushPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool);
     }
   }
-  return out;
+
+  const profileRadii = new Float32Array(Math.max(1, packedProfiles.length) * AXIAL_PROFILE_BINS);
+  for (let i = 0; i < packedProfiles.length; i++) {
+    profileRadii.set(packedProfiles[i]!, i * AXIAL_PROFILE_BINS);
+  }
+  return { segs: out, profileRadii };
 }
 
 function evaluateCpuSdfFallback(
@@ -274,6 +349,7 @@ function evaluateCpuSdfFallback(
   nz: number,
   stock: StockDomain,
   segs: readonly EncodedVoxelSeg[],
+  profileRadii: Float32Array,
 ): Float32Array {
   const nxy = nx * ny;
   const sdf = new Float32Array(nxy * nz);
@@ -284,7 +360,10 @@ function evaluateCpuSdfFallback(
   const hy = (stock.maxY - stock.minY) * 0.5;
   const hz = (stock.maxZ - stock.minZ) * 0.5;
 
-  // Init stock SDF
+  // Init stock SDF (box or cylinder along X / Y / Z — mirrors INIT_VOXEL_STOCK_WGSL)
+  const stockKind = stock.stockKind;
+  const cylHalfH = stockKind === 1 ? hx : stockKind === 2 ? hy : hz;
+  const cylR = stockKind === 1 ? Math.max(hy, hz) : stockKind === 2 ? Math.max(hx, hz) : Math.max(hx, hy);
   for (let iz = 0; iz < nz; iz++) {
     const wz = origin.z + iz * voxelSize;
     const zOff = iz * nxy;
@@ -293,12 +372,33 @@ function evaluateCpuSdfFallback(
       const yzOff = zOff + iy * nx;
       for (let ix = 0; ix < nx; ix++) {
         const wx = origin.x + ix * voxelSize;
-        const dx = Math.abs(wx - cx) - hx;
-        const dy = Math.abs(wy - cy) - hy;
-        const dz = Math.abs(wz - cz) - hz;
-        sdf[yzOff + ix] =
-          Math.hypot(Math.max(dx, 0), Math.max(dy, 0), Math.max(dz, 0)) +
-          Math.min(Math.max(dx, dy, dz), 0);
+        if (stockKind === 0) {
+          const dx = Math.abs(wx - cx) - hx;
+          const dy = Math.abs(wy - cy) - hy;
+          const dz = Math.abs(wz - cz) - hz;
+          sdf[yzOff + ix] =
+            Math.hypot(Math.max(dx, 0), Math.max(dy, 0), Math.max(dz, 0)) +
+            Math.min(Math.max(dx, dy, dz), 0);
+        } else {
+          const ox = wx - cx;
+          const oy = wy - cy;
+          const oz = wz - cz;
+          let axial: number;
+          let radial: number;
+          if (stockKind === 1) {
+            axial = Math.abs(ox);
+            radial = Math.hypot(oy, oz);
+          } else if (stockKind === 2) {
+            axial = Math.abs(oy);
+            radial = Math.hypot(ox, oz);
+          } else {
+            axial = Math.abs(oz);
+            radial = Math.hypot(ox, oy);
+          }
+          const qx = radial - cylR;
+          const qy = axial - cylHalfH;
+          sdf[yzOff + ix] = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0);
+        }
       }
     }
   }
@@ -350,7 +450,18 @@ function evaluateCpuSdfFallback(
           const radial = Math.hypot(radX, radY, radZ);
 
           let dTool: number;
-          if (s.toolKind === 1) {
+          if (s.toolKind >= 2) {
+            const pBase = (s.toolKind - 2) * AXIAL_PROFILE_BINS;
+            const clampedAx = Math.max(0, Math.min(h, axial));
+            const u = (clampedAx / Math.max(h, 1e-4)) * (AXIAL_PROFILE_BINS - 1);
+            const i0 = Math.min(Math.floor(u), AXIAL_PROFILE_BINS - 1);
+            const i1 = Math.min(i0 + 1, AXIAL_PROFILE_BINS - 1);
+            const frac = u - i0;
+            const rAtZ = profileRadii[pBase + i0]! * (1 - frac) + profileRadii[pBase + i1]! * frac;
+            const dRad = radial - rAtZ;
+            const dAx = Math.max(-axial, axial - h);
+            dTool = Math.hypot(Math.max(dRad, 0), Math.max(dAx, 0)) + Math.min(Math.max(dRad, dAx), 0);
+          } else if (s.toolKind === 1) {
             const ch = Math.max(r, Math.min(Math.max(r, h), axial));
             dTool = Math.hypot(relX - ax.x * ch, relY - ax.y * ch, relZ - ax.z * ch) - r;
           } else {
@@ -382,6 +493,7 @@ async function evaluateWebGpuSdf(
   nz: number,
   stock: StockDomain,
   segs: readonly EncodedVoxelSeg[],
+  profileRadii: Float32Array,
 ): Promise<Float32Array> {
   const totalVoxels = nx * ny * nz;
   const gridBytes = totalVoxels * 4;
@@ -436,6 +548,10 @@ async function evaluateWebGpuSdf(
     size: segBuf.byteLength,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
   });
+  const gpuProfiles = device.createBuffer({
+    size: profileRadii.byteLength,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+  });
   const gpuSdf = device.createBuffer({
     size: gridBytes,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
@@ -447,6 +563,7 @@ async function evaluateWebGpuSdf(
 
   device.queue.writeBuffer(gpuUniform, 0, uBuf);
   device.queue.writeBuffer(gpuSegs, 0, segBuf);
+  device.queue.writeBuffer(gpuProfiles, 0, profileRadii);
 
   const initBG = device.createBindGroup({
     layout: initPipeline.getBindGroupLayout(0),
@@ -461,6 +578,7 @@ async function evaluateWebGpuSdf(
       { binding: 0, resource: { buffer: gpuUniform } },
       { binding: 1, resource: { buffer: gpuSegs } },
       { binding: 2, resource: { buffer: gpuSdf } },
+      { binding: 3, resource: { buffer: gpuProfiles } },
     ],
   });
 
@@ -488,6 +606,7 @@ async function evaluateWebGpuSdf(
 
   gpuUniform.destroy();
   gpuSegs.destroy();
+  gpuProfiles.destroy();
   gpuSdf.destroy();
   gpuReadback.destroy();
 
@@ -806,7 +925,7 @@ export async function simulateWebGpuVoxelStockRemoval(
 
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.1);
-  const segs = collectVoxelCutSegments(doc, options);
+  const { segs, profileRadii } = collectVoxelCutSegments(doc, options);
   const gpu = await getOrCreateVoxelPipelines();
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.25);
@@ -823,8 +942,9 @@ export async function simulateWebGpuVoxelStockRemoval(
         nz,
         stock,
         segs,
+        profileRadii,
       )
-    : evaluateCpuSdfFallback(origin, voxelSize, nx, ny, nz, stock, segs);
+    : evaluateCpuSdfFallback(origin, voxelSize, nx, ny, nz, stock, segs, profileRadii);
 
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.7);

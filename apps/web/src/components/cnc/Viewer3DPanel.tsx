@@ -16,6 +16,7 @@ import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
+import { loadToolShapeFromStorage } from '../../lib/tool-mesh-loader';
 import {
   loadViewer3dPrefs,
   saveViewer3dCamera,
@@ -26,6 +27,7 @@ import {
 import { ViewerScreenLabelsOverlay } from './ViewerScreenLabelsOverlay';
 import {
   VIEWER_THEME_PALETTES,
+  buildRevolvedProfileMesh,
   createStockSimWorkerClient,
   createToolpathRenderer,
   extractRadialToolProfile,
@@ -33,6 +35,7 @@ import {
   isWebGpuSupported,
   listStockSimEngines,
   load3dMeshFile,
+  normalizeToolMesh,
   registerToolpathRenderer,
   resolveAutoStockSimEngineId,
   sourceRefEquals,
@@ -41,6 +44,7 @@ import {
   type CameraViewState,
   type MachineBounds,
   type MeshGeometryData,
+  type RadialToolProfile,
   type RendererBackendId,
   type StockSimCapability,
   type StockSimEngineId,
@@ -365,7 +369,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const effectiveProgress =
     isRunning && liveProgressInfo ? liveProgressInfo.fraction : simProgress;
 
-  const { pluginRegistry } = useCncRuntime();
+  const { controller, pluginRegistry } = useCncRuntime();
   const [pluginRev, setPluginRev] = useState(0);
   useEffect(() => pluginRegistry.subscribe(() => setPluginRev((n) => n + 1)), [pluginRegistry]);
 
@@ -631,9 +635,124 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [displayIgm, rotary4thAxis, rotaryRadiusMm, rendererEpoch]);
 
   // Live tool geometry & position from DRO
+  // Auto-load & cache raw 3D meshes by shapeFile, then normalize per tool's diameter/shapeTransform
+  const rawToolMeshCacheRef = useRef<Map<string, MeshGeometryData | null>>(new Map());
+  const [rawToolMeshesByFile, setRawToolMeshesByFile] = useState<Record<string, MeshGeometryData>>({});
+
+  const toolShapeFilesKey = useMemo(() => {
+    const files = new Set<string>();
+    for (const t of igm?.tools ?? []) {
+      const sf = t.shapeFile?.trim();
+      if (sf) files.add(sf);
+    }
+    if (activeTool?.shapeFile?.trim()) {
+      files.add(activeTool.shapeFile.trim());
+    }
+    return Array.from(files).sort().join('|');
+  }, [igm?.tools, activeTool?.shapeFile]);
+
   useEffect(() => {
-    rendererRef.current?.setTool?.(activeTool, activeToolMesh);
-  }, [activeTool, activeToolMesh, rendererEpoch]);
+    if (!toolShapeFilesKey) {
+      setRawToolMeshesByFile({});
+      return;
+    }
+    let cancelled = false;
+    const files = toolShapeFilesKey.split('|');
+    const storage = controller.getStorage();
+    void Promise.all(
+      files.map(async (shapeFile) => {
+        const cache = rawToolMeshCacheRef.current;
+        if (!cache.has(shapeFile)) {
+          try {
+            const mesh = await loadToolShapeFromStorage(storage, shapeFile);
+            cache.set(shapeFile, mesh);
+          } catch {
+            cache.set(shapeFile, null);
+          }
+        }
+        return { shapeFile, mesh: cache.get(shapeFile) ?? null };
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const next: Record<string, MeshGeometryData> = {};
+      for (const { shapeFile, mesh } of results) {
+        if (mesh) next[shapeFile] = mesh;
+      }
+      setRawToolMeshesByFile(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [controller, toolShapeFilesKey]);
+
+  const loadedToolShapes = useMemo(() => {
+    const next: Record<
+      number,
+      { mesh: MeshGeometryData; profile: RadialToolProfile; revolved: MeshGeometryData }
+    > = {};
+    const allTools: IgmTool[] = [...(igm?.tools ?? [])];
+    if (activeTool && !allTools.some((t) => t.number === activeTool.number)) {
+      allTools.push(activeTool);
+    }
+    for (const tool of allTools) {
+      const sf = tool.shapeFile?.trim();
+      const raw = sf ? rawToolMeshesByFile[sf] : undefined;
+      if (!raw) continue;
+      const norm = normalizeToolMesh(raw, tool);
+      const profile = extractRadialToolProfile(norm.mesh, 96, {
+        assumeCentered: true,
+        maxHeightMm: tool.shapeTransform?.fluteLengthMm,
+      });
+      if (!profile) continue;
+      const revolved = buildRevolvedProfileMesh(profile) ?? norm.mesh;
+      next[tool.number] = { mesh: norm.mesh, profile, revolved };
+    }
+    return next;
+  }, [igm?.tools, activeTool, rawToolMeshesByFile]);
+
+  const normalizedPassedActiveMesh = useMemo(
+    () => (activeToolMesh ? normalizeToolMesh(activeToolMesh, activeTool).mesh : null),
+    [activeToolMesh, activeTool],
+  );
+
+  // Extract rotationally symmetric cutting profile from loaded 3D tool mesh (if any)
+  const activeToolProfile = useMemo(() => {
+    if (activeTool && loadedToolShapes[activeTool.number]) {
+      return loadedToolShapes[activeTool.number]!.profile;
+    }
+    return normalizedPassedActiveMesh
+      ? extractRadialToolProfile(normalizedPassedActiveMesh, 96, {
+          assumeCentered: true,
+          maxHeightMm: activeTool?.shapeTransform?.fluteLengthMm,
+        })
+      : null;
+  }, [activeTool, normalizedPassedActiveMesh, loadedToolShapes]);
+
+  const effectiveActiveToolMesh = useMemo(() => {
+    const loaded = activeTool ? loadedToolShapes[activeTool.number] : undefined;
+    if (cutSimEnabled) {
+      if (loaded) return loaded.revolved;
+      if (activeToolProfile) {
+        return buildRevolvedProfileMesh(activeToolProfile) ?? normalizedPassedActiveMesh;
+      }
+    }
+    return loaded?.mesh ?? normalizedPassedActiveMesh ?? null;
+  }, [activeTool, normalizedPassedActiveMesh, activeToolProfile, cutSimEnabled, loadedToolShapes]);
+
+  const allToolProfiles = useMemo(() => {
+    const map: Record<number, RadialToolProfile> = {};
+    for (const [k, v] of Object.entries(loadedToolShapes)) {
+      map[Number(k)] = v.profile;
+    }
+    if (activeTool && activeToolProfile && !map[activeTool.number]) {
+      map[activeTool.number] = activeToolProfile;
+    }
+    return Object.keys(map).length > 0 ? map : undefined;
+  }, [loadedToolShapes, activeTool, activeToolProfile]);
+
+  useEffect(() => {
+    rendererRef.current?.setTool?.(activeTool, effectiveActiveToolMesh);
+  }, [activeTool, effectiveActiveToolMesh, rendererEpoch]);
 
   useEffect(() => {
     rendererRef.current?.setStockOpacity?.(cutSimEnabled ? stockOpacity : 0.18);
@@ -655,12 +774,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   useEffect(() => {
     rendererRef.current?.setHighlight(highlight);
   }, [highlight, rendererEpoch]);
-
-  // Extract rotationally symmetric cutting profile from loaded 3D tool mesh (if any)
-  const activeToolProfile = useMemo(
-    () => (activeToolMesh ? extractRadialToolProfile(activeToolMesh) : null),
-    [activeToolMesh],
-  );
 
   // Run Web Worker stock cut simulation using the selected pluggable engine (with Progressive LOD)
   useEffect(() => {
@@ -685,10 +798,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       tools: igm.tools,
       defaultTool: activeTool ?? undefined,
       defaultToolProfile: activeToolProfile ?? undefined,
-      toolProfiles:
-        activeTool && activeToolProfile
-          ? { [activeTool.number]: activeToolProfile }
-          : undefined,
+      toolProfiles: allToolProfiles,
       progress: effectiveProgress,
       rotaryAxisA: rotary4thAxis
         ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
@@ -773,6 +883,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     hasCutSegments,
     activeTool,
     activeToolProfile,
+    allToolProfiles,
     effectiveProgress,
     effectiveStock,
     simEngineId,

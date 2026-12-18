@@ -86,6 +86,30 @@ export type IgmStock =
 
 export type IgmToolType = 'flat' | 'ball' | 'bullnose' | 'vbit' | 'drill' | 'laser' | 'custom';
 
+export type IgmToolShapeAxis = 'auto' | 'Z' | 'Y' | 'X';
+export type IgmToolShapeCenterMode = 'shank' | 'origin' | 'bbox';
+export type IgmToolShapeScaleMode = 'match-diameter' | 'raw-mm' | 'raw-inch';
+
+/**
+ * Optional normalization & alignment settings for an imported 3D tool mesh (`shapeFile`).
+ * Applied consistently across 3D previews, live 3D views, revolved profiles, and stock simulators.
+ */
+export interface IgmToolShapeTransform {
+  /** Which model axis corresponds to the spindle axis (+Z after normalization). Default: `'auto'`. */
+  axis?: IgmToolShapeAxis;
+  /** Flip tool 180° (swaps tip and shank along spindle axis). Default: `false`. */
+  flip?: boolean;
+  /** How to determine the XY spindle centerline. Default: `'shank'` (top 20% shank cylinder). */
+  centerMode?: IgmToolShapeCenterMode;
+  /** How to scale the imported mesh into canonical mm. Default: `'match-diameter'`. */
+  scaleMode?: IgmToolShapeScaleMode;
+  /**
+   * Optional cutting-flute Z cutoff in mm above the tool tip.
+   * When set, diameter calibration & cutting envelope ignore wider holders/collets above this height.
+   */
+  fluteLengthMm?: number;
+}
+
 export interface IgmTool {
   number: number;
   /** Optional controller tool ID (KMotionX `Default.tbl` `ID` column). */
@@ -111,6 +135,8 @@ export interface IgmTool {
   laserPowerPct?: number;
   name?: string;
   shapeFile?: string;
+  /** Optional orientation, centering, and scale settings for `shapeFile`. */
+  shapeTransform?: IgmToolShapeTransform;
   /** True when diameter/length came from an explicit program declaration (e.g. Heidenhain `TOOL DEF`). */
   definedInProgram?: boolean;
 }
