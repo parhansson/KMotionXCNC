@@ -638,12 +638,12 @@ export function simulateStockRemoval(
 
     for (let sIdx = 0; sIdx < segLimit; sIdx++) {
       const seg = cutSegments[sIdx]!;
-      const tool =
-        seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) ?? fallbackTool : fallbackTool;
+      const usedFallbackTool = seg.toolNumber === undefined || !toolMap.has(seg.toolNumber);
+      const tool = usedFallbackTool ? fallbackTool : toolMap.get(seg.toolNumber!)!;
       const radialProfile =
         (seg.toolNumber !== undefined ? options?.toolProfiles?.[seg.toolNumber] : undefined) ??
         options?.toolProfiles?.[tool.number] ??
-        options?.defaultToolProfile ??
+        (usedFallbackTool ? options?.defaultToolProfile : undefined) ??
         null;
       const radius =
         tool.diameter > 0
