@@ -35,7 +35,6 @@ import {
 } from '@kmxcnc/plugin-sdk';
 import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
-import { ThreeToolpathRenderer, type ThreeToolpathRendererOptions } from '@kmxcnc/viewer-3d';
 import { registerBuiltinLazyPlugins } from '../lib/builtin-lazy-plugins';
 import type { ConnectionSettings } from '../components/modals/ConnectionModal';
 
@@ -211,11 +210,6 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     { tag: tags.meta, color: '#94a3b8' },
                   ]);
             return [lang, syntaxHighlighting(style)];
-          },
-        },
-        viewer3d: {
-          createThreeToolpathRenderer(options) {
-            return new ThreeToolpathRenderer(options as ThreeToolpathRendererOptions | undefined);
           },
         },
       }),

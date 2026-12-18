@@ -1,0 +1,222 @@
+import type { IgmTool, MeshGeometryData } from './types';
+
+export type ToolPartRole = 'tip' | 'shank' | 'laser' | 'imported';
+
+export interface ToolMeshPart {
+  mesh: MeshGeometryData;
+  role: ToolPartRole;
+}
+
+/**
+ * Builds a Z-up revolved mesh from `[radius, z]` profile pairs (tip at Z = 0).
+ * Each segment gets exact outward normals so flat caps and conical tips shade crisply.
+ */
+function buildRevolvedMesh(
+  profile: ReadonlyArray<readonly [number, number]>,
+  segments = 28,
+): MeshGeometryData {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const idx: number[] = [];
+
+  for (let p = 0; p < profile.length - 1; p++) {
+    const [r0, z0] = profile[p]!;
+    const [r1, z1] = profile[p + 1]!;
+    const dr = r1 - r0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dr, dz);
+    if (len < 1e-6) continue;
+    // Outward normal in (r, z) plane is (dz, -dr)
+    const nr = dz / len;
+    const nz = -dr / len;
+    const base = pos.length / 3;
+    for (let i = 0; i <= segments; i++) {
+      const a = (i / segments) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      pos.push(ca * r0, sa * r0, z0, ca * r1, sa * r1, z1);
+      norm.push(ca * nr, sa * nr, nz, ca * nr, sa * nr, nz);
+      if (i < segments) {
+        const b = base + i * 2;
+        idx.push(b, b + 2, b + 3, b, b + 3, b + 1);
+      }
+    }
+  }
+
+  return {
+    positions: new Float32Array(pos),
+    normals: new Float32Array(norm),
+    indices: new Uint32Array(idx),
+  };
+}
+
+/**
+ * Shared, renderer-agnostic 3D CNC tool geometry generator (zero Three.js dependencies).
+ * Produces identical multi-material parts (cutting tip + steel shank, translucent laser cone,
+ * compact default cone, or imported 3D mesh) for BOTH WebGPU and WebGL renderers.
+ */
+export function buildToolRenderParts(
+  tool: IgmTool | null,
+  importedMesh?: MeshGeometryData | null,
+): ToolMeshPart[] {
+  if (importedMesh && importedMesh.positions.length >= 9) {
+    return [{ mesh: importedMesh, role: 'imported' }];
+  }
+
+  if (!tool) {
+    // Compact default inverted cone: tip at (0,0,0), base at Z = +14 mm
+    const cone = buildRevolvedMesh(
+      [
+        [0.02, 0],
+        [3.5, 14],
+        [0.02, 14],
+      ],
+      20,
+    );
+    return [{ mesh: cone, role: 'tip' }];
+  }
+
+  const radius = Math.max((tool.diameter || 6) / 2, 0.5);
+  const totalLen = Math.max(tool.length || 0, Math.max((tool.diameter || 6) * 2, 16));
+
+  switch (tool.type) {
+    case 'laser': {
+      const beamRadius = Math.max(radius, 1.5);
+      const beam = buildRevolvedMesh(
+        [
+          [0.02, 0],
+          [beamRadius, totalLen],
+          [0.02, totalLen],
+        ],
+        24,
+      );
+      return [{ mesh: beam, role: 'laser' }];
+    }
+
+    case 'ball': {
+      const tipProfile: Array<[number, number]> = [];
+      const steps = 10;
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * (Math.PI / 2);
+        tipProfile.push([Math.max(0.01, Math.sin(a) * radius), radius - Math.cos(a) * radius]);
+      }
+      const parts: ToolMeshPart[] = [{ mesh: buildRevolvedMesh(tipProfile), role: 'tip' }];
+      const shaftLen = Math.max(totalLen - radius, 1);
+      if (shaftLen > 0.5) {
+        parts.push({
+          mesh: buildRevolvedMesh([
+            [radius, radius],
+            [radius, radius + shaftLen],
+            [0.02, radius + shaftLen],
+          ]),
+          role: 'shank',
+        });
+      }
+      return parts;
+    }
+
+    case 'drill':
+    case 'vbit': {
+      const defaultAngle = tool.type === 'drill' ? 118 : 90;
+      const angleDeg = Math.max(10, Math.min(170, tool.tipAngleDeg ?? defaultAngle));
+      const halfRad = (angleDeg * Math.PI) / 360;
+      const tipHeight = Math.min(totalLen, Math.max(0.5, radius / Math.tan(halfRad)));
+      const parts: ToolMeshPart[] = [
+        {
+          mesh: buildRevolvedMesh([
+            [0.02, 0],
+            [radius, tipHeight],
+          ]),
+          role: 'tip',
+        },
+      ];
+      const shaftLen = totalLen - tipHeight;
+      if (shaftLen > 0.5) {
+        parts.push({
+          mesh: buildRevolvedMesh([
+            [radius, tipHeight],
+            [radius, totalLen],
+            [0.02, totalLen],
+          ]),
+          role: 'shank',
+        });
+      } else {
+        // Cap the top of the cone if there is no shank
+        parts[0] = {
+          mesh: buildRevolvedMesh([
+            [0.02, 0],
+            [radius, tipHeight],
+            [0.02, tipHeight],
+          ]),
+          role: 'tip',
+        };
+      }
+      return parts;
+    }
+
+    case 'bullnose': {
+      const cr = Math.min(Math.max(tool.cornerRadius ?? radius * 0.25, 0.2), radius * 0.9);
+      const bottomR = Math.max(radius - cr, 0.1);
+      const parts: ToolMeshPart[] = [
+        {
+          mesh: buildRevolvedMesh([
+            [0.02, 0],
+            [bottomR, 0],
+            [radius, cr],
+          ]),
+          role: 'tip',
+        },
+      ];
+      const shaftLen = Math.max(totalLen - cr, 1);
+      if (shaftLen > 0.5) {
+        parts.push({
+          mesh: buildRevolvedMesh([
+            [radius, cr],
+            [radius, cr + shaftLen],
+            [0.02, cr + shaftLen],
+          ]),
+          role: 'shank',
+        });
+      }
+      return parts;
+    }
+
+    case 'flat':
+    case 'custom':
+    default: {
+      const fluteLen = Math.min(totalLen * 0.55, Math.max(radius * 4, 8));
+      const shaftLen = totalLen - fluteLen;
+      if (shaftLen > 0.5) {
+        return [
+          {
+            mesh: buildRevolvedMesh([
+              [0.02, 0],
+              [radius, 0],
+              [radius, fluteLen],
+            ]),
+            role: 'tip',
+          },
+          {
+            mesh: buildRevolvedMesh([
+              [radius, fluteLen],
+              [radius, totalLen],
+              [0.02, totalLen],
+            ]),
+            role: 'shank',
+          },
+        ];
+      }
+      return [
+        {
+          mesh: buildRevolvedMesh([
+            [0.02, 0],
+            [radius, 0],
+            [radius, totalLen],
+            [0.02, totalLen],
+          ]),
+          role: 'tip',
+        },
+      ];
+    }
+  }
+}

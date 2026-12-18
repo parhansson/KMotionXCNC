@@ -1,0 +1,19 @@
+{
+  "name": "@kmxcnc/plugin-renderer-three-webgl",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build && cp plugin.json dist/plugin.json"
+  },
+  "dependencies": {
+    "@kmxcnc/igm": "*",
+    "@kmxcnc/plugin-sdk": "*",
+    "@kmxcnc/viewer-3d": "*",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "vite": "^6.4.6"
+  }
+}

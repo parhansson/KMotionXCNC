@@ -125,6 +125,12 @@ export function hexToRgba(hex: number, alpha = 1): [number, number, number, numb
   ];
 }
 
+export {
+  buildToolRenderParts,
+  type ToolMeshPart,
+  type ToolPartRole,
+} from './tool-geometry';
+
 /** Shared metric grid specification (all units in mm) for consistent grids across renderers. */
 export interface ViewerGridSpec {
   plane: 'XY' | 'XZ';

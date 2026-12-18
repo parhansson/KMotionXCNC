@@ -117,6 +117,18 @@ export function loadViewer3dPrefs(): Viewer3dPreferences {
   }
 }
 
+const viewer3dListeners = new Set<(prefs: Viewer3dPreferences) => void>();
+
+/** Subscribes to live `Viewer3dPreferences` updates (e.g. changing 3D renderer in App Settings). */
+export function subscribeViewer3dPrefs(
+  listener: (prefs: Viewer3dPreferences) => void,
+): () => void {
+  viewer3dListeners.add(listener);
+  return () => {
+    viewer3dListeners.delete(listener);
+  };
+}
+
 export function saveViewer3dPrefs(patch: Partial<Viewer3dPreferences>): void {
   const storage = getStorage();
   if (!storage) return;
@@ -130,6 +142,9 @@ export function saveViewer3dPrefs(patch: Partial<Viewer3dPreferences>): void {
         : {}),
     };
     storage.setItem(VIEWER3D_PREFS_STORAGE_KEY, JSON.stringify(next));
+    for (const listener of viewer3dListeners) {
+      listener(next);
+    }
   } catch {
     // Ignore quota/storage errors
   }

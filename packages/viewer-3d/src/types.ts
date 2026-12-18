@@ -6,7 +6,12 @@ import type {
   MoveKind,
   SourceRef,
 } from '@kmxcnc/igm';
-import type { ViewerAppearanceConfig, ViewerThemePalette } from './theme';
+import type {
+  ViewerAppearanceConfig,
+  ViewerLightingConfig,
+  ViewerLineStyle,
+  ViewerThemePalette,
+} from './theme';
 
 export type { IgmStock, IgmTool, IgmToolType, MoveKind, SourceRef };
 export { sourceRefEquals } from '@kmxcnc/igm';
@@ -96,6 +101,19 @@ export interface TessellateOptions {
   arcToleranceMm?: number;
   /** Optional 4th-axis cylindrical projection around the X axis */
   rotaryAxisA?: RotaryAxisAOptions;
+}
+
+export interface ToolpathRendererOptions {
+  theme?: ViewerTheme;
+  /** Host-injected color palette (defaults to `VIEWER_THEME_PALETTES[theme]`). */
+  palette?: ViewerThemePalette;
+  /** Host-injected workshop lighting & PBR material parameters. */
+  lighting?: ViewerLightingConfig;
+  /** Host-injected toolpath line style. */
+  lineStyle?: ViewerLineStyle;
+  antialias?: boolean;
+  /** Optional callback invoked if async GPU/backend initialization fails. */
+  onBackendError?: (err: Error) => void;
 }
 
 export interface ToolpathRenderer {

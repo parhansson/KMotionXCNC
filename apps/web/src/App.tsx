@@ -9,7 +9,7 @@ import { TopBar, type AppViewId } from './components/layout/TopBar';
 import { PwaUpdateBanner } from './components/pwa/PwaUpdateBanner';
 import { CallbackModal, type PendingCallbackItem } from './components/modals/CallbackModal';
 import { ConnectionModal } from './components/modals/ConnectionModal';
-import { ExternalPluginsModal } from './components/modals/ExternalPluginsModal';
+import { AppSettingsModal, type AppSettingsTab } from './components/modals/AppSettingsModal';
 import { FileDialogModal } from './components/modals/FileDialogModal';
 import { CncWorkspaceView } from './views/CncWorkspaceView';
 import { UI_PROFILES, type UiProfileId } from './profiles/ui-profiles';
@@ -58,7 +58,8 @@ const AppShell: React.FC = () => {
   });
   const [resetLayoutNonce, setResetLayoutNonce] = useState(0);
   const [connModalOpen, setConnModalOpen] = useState(false);
-  const [pluginsModalOpen, setPluginsModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<AppSettingsTab>('graphics');
   const [fileDialog, setFileDialog] = useState<{ open: boolean; mode: 'open' | 'save-as' }>({
     open: false,
     mode: 'open',
@@ -290,7 +291,10 @@ const AppShell: React.FC = () => {
         onToggleSimulate={() => void controller.toggleSimulate()}
         canToggleSimulate={canExecute(machineState, 'toggleSimulate')}
         onOpenConnection={() => setConnModalOpen(true)}
-        onOpenPlugins={() => setPluginsModalOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialTab('graphics');
+          setSettingsModalOpen(true);
+        }}
         externalPluginCount={discoveredExternalPlugins.length + externalPlugins.length}
         profileId={profileId}
         onProfileChange={setProfileId}
@@ -333,7 +337,10 @@ const AppShell: React.FC = () => {
                 onSendGcodeToController={handleLoadGeneratedGcode}
                 canSendMdi={canExecute(machineState, 'mdi')}
                 onSendMdi={(cmd) => void controller.sendMdi(cmd)}
-                onOpenExternalPlugins={() => setPluginsModalOpen(true)}
+                onOpenExternalPlugins={() => {
+                  setSettingsInitialTab('plugins');
+                  setSettingsModalOpen(true);
+                }}
               />
             </Suspense>
           </div>
@@ -433,10 +440,14 @@ const AppShell: React.FC = () => {
         onApply={(s) => void applyConnection(s)}
       />
 
-      {/* External Plugins Modal */}
-      <ExternalPluginsModal
-        open={pluginsModalOpen}
-        onClose={() => setPluginsModalOpen(false)}
+      {/* Application Settings Modal (3D Renderer, Appearance & Plugins) */}
+      <AppSettingsModal
+        open={settingsModalOpen}
+        initialTab={settingsInitialTab}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onResetLayout={() => setResetLayoutNonce((n) => n + 1)}
+        onClose={() => setSettingsModalOpen(false)}
       />
 
       {/* Open / Save As File Browser Modal */}

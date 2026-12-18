@@ -6,9 +6,12 @@ import type {
   Vec3,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
-  ViewerThemePalette,
-} from '@kmxcnc/viewer-3d';
-import { computeViewerGridSpec, hexToRgba } from '@kmxcnc/viewer-3d/theme';
+} from '../../types';
+import {
+  computeViewerGridSpec,
+  hexToRgba,
+  type ViewerThemePalette,
+} from '../../theme';
 
 /** Builds an interleaved [x, y, z, nx, ny, nz] vertex array from MeshGeometryData. */
 export function packMeshVertices(mesh: MeshGeometryData): {
@@ -175,67 +178,19 @@ export function buildStockPreviewMesh(stock: IgmStock): MeshGeometryData | null 
   return null;
 }
 
-/** Builds a clean Z-up revolved 3D mesh for a parametric CNC tool (tip at Z = 0). */
-export function buildParametricToolMesh(tool: IgmTool | null): MeshGeometryData {
-  const diameter = tool?.diameter && tool.diameter > 0 ? tool.diameter : 6;
-  const r = Math.max(0.25, diameter / 2);
-  const length = tool?.length && tool.length > 0 ? Math.min(Math.max(tool.length, 10), 120) : 35;
-  const type = tool?.type ?? 'flat';
-
-  // Profile as [radius, z] pairs from tip (z=0) up to collet (z=length)
-  const profile: Array<[number, number]> = [];
-  if (type === 'ball') {
-    const steps = 8;
-    for (let i = 0; i <= steps; i++) {
-      const a = (i / steps) * (Math.PI / 2);
-      profile.push([Math.sin(a) * r, r - Math.cos(a) * r]);
-    }
-    profile.push([r, length]);
-  } else if (type === 'vbit' || type === 'drill') {
-    const angleDeg = tool?.tipAngleDeg ?? (type === 'drill' ? 118 : 90);
-    const halfRad = (Math.max(10, Math.min(170, angleDeg)) * Math.PI) / 360;
-    const tipH = Math.min(length * 0.7, r / Math.tan(halfRad));
-    profile.push([0.02, 0], [r, tipH], [r, length]);
-  } else if (type === 'laser') {
-    profile.push([0.05, 0], [Math.max(r * 4, 2.5), length * 0.45], [Math.max(r * 4, 2.5), length]);
-  } else {
-    profile.push([0.02, 0], [r, 0], [r, length]);
-  }
-  profile.push([0.02, length]);
-
-  const segs = 24;
-  const pos: number[] = [];
-  const norm: number[] = [];
-  const idx: number[] = [];
-
-  for (let p = 0; p < profile.length - 1; p++) {
-    const [r0, z0] = profile[p]!;
-    const [r1, z1] = profile[p + 1]!;
-    const dr = r1 - r0;
-    const dz = z1 - z0;
-    const len = Math.hypot(dr, dz) || 1;
-    // Outward normal in (r, z) plane is (dz, -dr)
-    const nr = dz / len;
-    const nz = -dr / len;
-    const base = pos.length / 3;
-    for (let i = 0; i <= segs; i++) {
-      const a = (i / segs) * Math.PI * 2;
-      const ca = Math.cos(a);
-      const sa = Math.sin(a);
-      pos.push(ca * r0, sa * r0, z0, ca * r1, sa * r1, z1);
-      norm.push(ca * nr, sa * nr, nz, ca * nr, sa * nr, nz);
-      if (i < segs) {
-        const b = base + i * 2;
-        idx.push(b, b + 2, b + 3, b, b + 3, b + 1);
-      }
-    }
-  }
-
-  return {
-    positions: new Float32Array(pos),
-    normals: new Float32Array(norm),
-    indices: new Uint32Array(idx),
-  };
+/** Builds a 6 mm crosshair at the tool tip `(0, 0, 0)` in `palette.toolCrosshair`. */
+export function buildToolCrosshairLines(
+  palette: ViewerThemePalette,
+): { vertices: Float32Array; vertexCount: number } {
+  const c = hexToRgba(palette.toolCrosshair, 1);
+  const r = 6;
+  const vertices = new Float32Array([
+    -r, 0, 0, c[0], c[1], c[2], c[3],
+     r, 0, 0, c[0], c[1], c[2], c[3],
+     0, -r, 0, c[0], c[1], c[2], c[3],
+     0,  r, 0, c[0], c[1], c[2], c[3],
+  ]);
+  return { vertices, vertexCount: 4 };
 }
 
 /** Builds interleaved [x, y, z, r, g, b, a] line vertices for grid + bounds + Z-up axes. */
@@ -243,7 +198,7 @@ export function buildHelperLines(
   bounds: MachineBounds | null,
   showAxes: boolean,
   palette: ViewerThemePalette,
-  datum?: Pick<ViewerDatumInfo, 'machineZeroInWork'> | null,
+  datum?: Pick<ViewerDatumInfo, 'machineZeroInWork' | 'visible'> | null,
   coordSys?: Pick<ViewerCoordinateSystem, 'primaryPlane'> | null,
 ): { vertices: Float32Array; vertexCount: number } {
   const out: number[] = [];
@@ -326,6 +281,31 @@ export function buildHelperLines(
     pushLine(0, 0, 0, L, 0, 0, 0.94, 0.27, 0.27, 1); // +X Red
     pushLine(0, 0, 0, 0, L, 0, 0.13, 0.77, 0.37, 1); // +Y Green
     pushLine(0, 0, 0, 0, 0, L, 0.23, 0.51, 0.96, 1); // +Z Blue
+
+    // Dashed offset vector line connecting Machine Zero (G53) -> Work Zero (G54) when separated
+    if (datum && datum.visible !== false) {
+      const m0 = datum.machineZeroInWork;
+      const dist = Math.hypot(m0.x, m0.y, m0.z);
+      if (dist >= 0.5) {
+        const dashCount = Math.max(4, Math.min(24, Math.round(dist / 6)));
+        for (let i = 0; i < dashCount; i += 2) {
+          const t0 = i / dashCount;
+          const t1 = Math.min(1, (i + 1) / dashCount);
+          pushLine(
+            m0.x * t0,
+            m0.y * t0,
+            m0.z * t0,
+            m0.x * t1,
+            m0.y * t1,
+            m0.z * t1,
+            0.96,
+            0.62,
+            0.04,
+            0.7,
+          );
+        }
+      }
+    }
   }
 
   return { vertices: new Float32Array(out), vertexCount: out.length / 7 };

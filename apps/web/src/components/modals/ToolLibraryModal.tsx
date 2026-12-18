@@ -17,6 +17,7 @@ import type { IgmTool, IgmToolType } from '@kmxcnc/igm';
 import type { CuttingPreset } from '@kmxcnc/cam-engine';
 import type { FileStorage } from '@kmxcnc/kmx-protocol';
 import { ToolPreviewRenderer, type MeshGeometryData } from '@kmxcnc/viewer-3d';
+import { loadViewer3dPrefs } from '../../lib/ui-preferences';
 import { CuttingPresetsTab } from './CuttingPresetsTab';
 import {
   deleteLibraryToolMesh,
@@ -149,19 +150,27 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
     if (!open || scope === 'presets') return;
     const host = previewHostRef.current;
     if (!host) return;
-    const renderer = new ToolPreviewRenderer({ theme });
-    renderer.mount(host);
-    rendererRef.current = renderer;
+    let renderer: ToolPreviewRenderer | null = null;
+    try {
+      renderer = new ToolPreviewRenderer({
+        theme,
+        rendererBackend: loadViewer3dPrefs().rendererId,
+      });
+      renderer.mount(host);
+      rendererRef.current = renderer;
+    } catch {
+      return;
+    }
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (rect && rect.width > 0 && rect.height > 0) {
-        renderer.resize(rect.width, rect.height);
+        renderer?.resize(rect.width, rect.height);
       }
     });
     ro.observe(host);
     return () => {
       ro.disconnect();
-      renderer.unmount();
+      renderer?.unmount();
       rendererRef.current = null;
     };
   }, [open, theme, scope]);

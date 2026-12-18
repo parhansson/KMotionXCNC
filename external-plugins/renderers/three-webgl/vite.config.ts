@@ -12,7 +12,7 @@ export default defineConfig({
     lib: {
       entry: path.resolve(__dirname, 'src/index.ts'),
       formats: ['es'],
-      fileName: () => 'native-webgpu.mjs',
+      fileName: () => 'three-webgl.mjs',
     },
   },
 });

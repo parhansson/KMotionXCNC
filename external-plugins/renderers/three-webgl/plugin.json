@@ -1,0 +1,17 @@
+{
+  "id": "renderer-three-webgl",
+  "name": "Three.js WebGL 3D Renderer",
+  "version": "1.0.0",
+  "description": "Hardware-accelerated Three.js WebGL2/WebGL renderer with Z-up CNC coordinates (automatic fallback when WebGPU is unavailable).",
+  "entry": "./three-webgl.mjs",
+  "renderers": [
+    {
+      "id": "three-webgl",
+      "label": "Three.js (WebGL)",
+      "shortLabel": "WebGL",
+      "description": "Hardware-accelerated Three.js WebGL2/WebGL renderer with Z-up CNC coordinates.",
+      "backend": "webgl",
+      "status": "ready"
+    }
+  ]
+}

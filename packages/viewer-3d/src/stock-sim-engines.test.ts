@@ -11,9 +11,9 @@ import {
   simulateVoxelStockRemoval,
 } from '../../../external-plugins/simulators/voxel-sdf-3d/src/index';
 import {
+  NATIVE_WEBGPU_RENDERER_PROVIDER,
   StockSimEngineRegistry,
   ToolpathRendererRegistry,
-  THREE_WEBGL_RENDERER_PROVIDER,
   createStockSimWorkerClient,
   listStockSimEngines,
   resolveAutoStockSimEngineId,
@@ -357,12 +357,16 @@ describe('Pluggable ToolpathRendererRegistry (WebGL / future WebGPU)', () => {
     };
 
     const registry = new ToolpathRendererRegistry();
-    registry.register({ ...THREE_WEBGL_RENDERER_PROVIDER, create: () => stubRenderer });
+    registry.register({
+      ...NATIVE_WEBGPU_RENDERER_PROVIDER,
+      isSupported: () => true,
+      create: () => stubRenderer,
+    });
     registry.register(plannedWebGpu);
 
-    // Requesting planned WebGPU falls back to WebGL with diagnostic notice
+    // Requesting planned renderer falls back to built-in WebGPU with diagnostic notice
     const resFallback = registry.create('three-webgpu');
-    expect(resFallback.activeId).toBe('three-webgl');
+    expect(resFallback.activeId).toBe('native-webgpu');
     expect(resFallback.fallbackReason).toContain('WebGPU');
 
     // Registering a ready WebGPU provider makes 'three-webgpu' selectable immediately

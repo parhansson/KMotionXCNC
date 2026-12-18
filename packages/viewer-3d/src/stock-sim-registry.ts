@@ -1,5 +1,5 @@
 import type { IgmDocument } from '@kmxcnc/igm';
-import { HEIGHTMAP_25D_ENGINE } from './stock-sim-heightmap';
+import { HEIGHTMAP_25D_ENGINE } from './builtin/heightmap-25d/stock-sim-heightmap';
 import type {
   BuiltinStockSimEngineId,
   MeshGeometryData,

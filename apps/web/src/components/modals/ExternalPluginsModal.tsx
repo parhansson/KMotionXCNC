@@ -105,7 +105,7 @@ const PluginRow: React.FC<{
   </div>
 );
 
-export const ExternalPluginsModal: React.FC<ExternalPluginsModalProps> = ({ open, onClose }) => {
+export const ExternalPluginsPanel: React.FC = () => {
   const {
     pluginRegistry,
     discoveredExternalPlugins,
@@ -119,9 +119,8 @@ export const ExternalPluginsModal: React.FC<ExternalPluginsModalProps> = ({ open
   const [, setRev] = useState(0);
 
   useEffect(() => {
-    if (!open) return;
     return pluginRegistry.subscribe(() => setRev((n) => n + 1));
-  }, [open, pluginRegistry]);
+  }, [pluginRegistry]);
 
   const groupedSections = useMemo(() => {
     const allEntries: ExternalPluginEntry[] = [
@@ -166,8 +165,6 @@ export const ExternalPluginsModal: React.FC<ExternalPluginsModalProps> = ({ open
     }).filter((s) => s.total > 0);
   }, [discoveredExternalPlugins, externalPlugins]);
 
-  if (!open) return null;
-
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = urlInput.trim();
@@ -185,27 +182,7 @@ export const ExternalPluginsModal: React.FC<ExternalPluginsModalProps> = ({ open
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
-      onClick={onClose}
-    >
-      <div
-        className="flex max-h-[85vh] w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
-            <Plug className="h-4 w-4 text-[var(--accent-primary)]" />
-            External Plugins
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded px-2 py-0.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-          >
-            ✕
-          </button>
-        </div>
+    <div className="flex flex-col gap-4">
 
         <form onSubmit={(e) => void handleAdd(e)} className="space-y-2">
           <label className="flex flex-col gap-1 text-xs">
@@ -292,6 +269,35 @@ export const ExternalPluginsModal: React.FC<ExternalPluginsModalProps> = ({ open
             ))}
           </div>
         )}
+    </div>
+  );
+};
+
+export const ExternalPluginsModal: React.FC<ExternalPluginsModalProps> = ({ open, onClose }) => {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
+            <Plug className="h-4 w-4 text-[var(--accent-primary)]" />
+            External Plugins
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded px-2 py-0.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          >
+            ✕
+          </button>
+        </div>
+        <ExternalPluginsPanel />
       </div>
     </div>
   );

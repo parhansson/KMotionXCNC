@@ -13,8 +13,8 @@ import type {
   StockSimEngine,
   StockSimOptions,
   Vec3,
-} from './types';
-import { evaluateToolProfileZ } from './stock-sim-tool-profile';
+} from '../../types';
+import { evaluateToolProfileZ } from '../../stock-sim-tool-profile';
 
 interface StockBox {
   minX: number;

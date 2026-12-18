@@ -1,25 +1,31 @@
-import { ThreeToolpathRenderer, type ThreeToolpathRendererOptions } from './three-renderer';
+import { NATIVE_WEBGPU_RENDERER_PROVIDER } from './builtin/native-webgpu';
 import { VIEWER_LIGHTING, VIEWER_LINE_STYLE, VIEWER_THEME_PALETTES } from './theme';
 import type {
   RendererBackendId,
   RendererBackendKind,
   ToolpathRenderer,
+  ToolpathRendererOptions,
   ToolpathRendererProvider as BaseToolpathRendererProvider,
 } from './types';
 
-export type { RendererBackendId, RendererBackendKind };
-export type ToolpathRendererProvider = BaseToolpathRendererProvider<ThreeToolpathRendererOptions>;
+export { NATIVE_WEBGPU_RENDERER_PROVIDER };
+export type { RendererBackendId, RendererBackendKind, ToolpathRendererOptions };
+export type ToolpathRendererProvider = BaseToolpathRendererProvider<ToolpathRendererOptions>;
 
 /**
  * Checks whether the current browser/runtime exposes the WebGPU API (`navigator.gpu`).
  */
 export function isWebGpuSupported(): boolean {
-  return typeof navigator !== 'undefined' && 'gpu' in navigator && Boolean((navigator as Navigator & { gpu?: unknown }).gpu);
+  return (
+    typeof navigator !== 'undefined' &&
+    'gpu' in navigator &&
+    Boolean((navigator as Navigator & { gpu?: unknown }).gpu)
+  );
 }
 
 /**
- * Registry of pluggable 3D toolpath renderer backends (e.g. Three.js WebGL,
- * future Three.js WebGPU, or custom plugin renderers).
+ * Registry of pluggable 3D toolpath renderer backends (built-in Native WebGPU
+ * default + lazy external Three.js WebGL fallback or custom renderer plugins).
  */
 export class ToolpathRendererRegistry {
   private readonly providers = new Map<string, ToolpathRendererProvider>();
@@ -41,15 +47,15 @@ export class ToolpathRendererRegistry {
   }
 
   /**
-   * Creates a renderer for `preferredId`, falling back to `'three-webgl'` if
-   * the requested backend is unavailable or unsupported at runtime.
+   * Creates a renderer for `preferredId`, falling back to another supported registered
+   * backend (e.g. `'three-webgl'` or `'native-webgpu'`) when unavailable.
    */
   create(
-    preferredId: RendererBackendId = 'three-webgl',
-    options?: ThreeToolpathRendererOptions,
+    preferredId: RendererBackendId = 'native-webgpu',
+    options?: ToolpathRendererOptions,
   ): { renderer: ToolpathRenderer; activeId: RendererBackendId; fallbackReason?: string } {
     const theme = options?.theme ?? 'dark';
-    const hostOptions: ThreeToolpathRendererOptions = {
+    const hostOptions: ToolpathRendererOptions = {
       ...options,
       theme,
       palette: options?.palette ?? VIEWER_THEME_PALETTES[theme],
@@ -62,9 +68,18 @@ export class ToolpathRendererRegistry {
       return { renderer: requested.create(hostOptions), activeId: requested.id };
     }
 
-    const fallback = this.providers.get('three-webgl');
+    // Try any other supported registered provider (prefer WebGL fallback when WebGPU unavailable)
+    const fallback =
+      this.findSupported('three-webgl') ??
+      this.findSupported('native-webgpu') ??
+      Array.from(this.providers.values()).find(
+        (p) => p.status !== 'planned' && p.isSupported(),
+      );
+
     if (!fallback) {
-      throw new Error(`No ToolpathRenderer provider registered for "${preferredId}" and no WebGL fallback available.`);
+      throw new Error(
+        `No supported ToolpathRenderer provider registered for "${preferredId}".`,
+      );
     }
 
     const reason = !requested
@@ -79,27 +94,23 @@ export class ToolpathRendererRegistry {
       fallbackReason: preferredId === fallback.id ? undefined : reason,
     };
   }
+
+  private findSupported(id: RendererBackendId): ToolpathRendererProvider | undefined {
+    const p = this.providers.get(id);
+    return p && p.status !== 'planned' && p.isSupported() ? p : undefined;
+  }
 }
 
-export const THREE_WEBGL_RENDERER_PROVIDER: ToolpathRendererProvider = {
-  id: 'three-webgl',
-  label: 'Three.js (WebGL)',
-  shortLabel: 'WebGL',
-  description: 'Hardware-accelerated Three.js WebGL2/WebGL renderer with Z-up CNC coordinates.',
-  backend: 'webgl',
-  status: 'ready',
-  isSupported: () => true,
-  create: (options) => new ThreeToolpathRenderer(options),
-};
-
 export const defaultRendererRegistry = new ToolpathRendererRegistry();
-defaultRendererRegistry.register(THREE_WEBGL_RENDERER_PROVIDER);
+defaultRendererRegistry.register(NATIVE_WEBGPU_RENDERER_PROVIDER);
 
 export function registerToolpathRenderer(provider: ToolpathRendererProvider): void {
   defaultRendererRegistry.register(provider);
 }
 
-export function getToolpathRendererProvider(id: RendererBackendId): ToolpathRendererProvider | undefined {
+export function getToolpathRendererProvider(
+  id: RendererBackendId,
+): ToolpathRendererProvider | undefined {
   return defaultRendererRegistry.get(id);
 }
 
@@ -108,8 +119,8 @@ export function listToolpathRenderers(): ToolpathRendererProvider[] {
 }
 
 export function createToolpathRenderer(
-  preferredId: RendererBackendId = 'three-webgl',
-  options?: ThreeToolpathRendererOptions,
+  preferredId: RendererBackendId = 'native-webgpu',
+  options?: ToolpathRendererOptions,
 ): { renderer: ToolpathRenderer; activeId: RendererBackendId; fallbackReason?: string } {
   return defaultRendererRegistry.create(preferredId, options);
 }

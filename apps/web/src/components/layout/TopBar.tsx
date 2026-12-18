@@ -7,7 +7,6 @@ import {
   Moon,
   OctagonX,
   PenTool,
-  Plug,
   RotateCcw,
   Settings,
   Sliders,
@@ -29,7 +28,7 @@ export interface TopBarProps {
   onToggleSimulate: () => void;
   canToggleSimulate: boolean;
   onOpenConnection: () => void;
-  onOpenPlugins: () => void;
+  onOpenSettings: () => void;
   externalPluginCount?: number;
   profileId: UiProfileId;
   onProfileChange: (id: UiProfileId) => void;
@@ -68,7 +67,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleSimulate,
   canToggleSimulate,
   onOpenConnection,
-  onOpenPlugins,
+  onOpenSettings,
   externalPluginCount = 0,
   profileId,
   onProfileChange,
@@ -141,16 +140,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="hidden max-w-[130px] truncate lg:inline">{connectionLabel}</span>
         </button>
 
-        {/* External Plugins Pill */}
+        {/* App Settings (Graphics, 3D Renderer & Plugins) */}
         <button
           type="button"
-          onClick={onOpenPlugins}
-          aria-label="Manage external plugins"
-          title="Manage external plugins (generators, dialects, importers)"
+          onClick={onOpenSettings}
+          aria-label="Open application settings"
+          title="Application settings (3D renderer, appearance, external plugins)"
           className="flex min-h-10 min-w-10 items-center justify-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-primary)] lg:min-h-0 lg:min-w-0"
         >
-          <Plug className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-          <span className="hidden lg:inline">Plugins</span>
+          <Settings className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+          <span className="hidden lg:inline">Settings</span>
           {externalPluginCount > 0 && (
             <span className="rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--text-secondary)]">
               {externalPluginCount}

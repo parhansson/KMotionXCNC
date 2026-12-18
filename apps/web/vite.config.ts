@@ -63,6 +63,7 @@ export default defineConfig({
       '@kmxcnc/cad-editor': path.resolve(rootDir, 'packages/cad-editor/src/index.ts'),
       '@kmxcnc/cam-engine': path.resolve(rootDir, 'packages/cam-engine/src/index.ts'),
       '@kmxcnc/cad-importers': path.resolve(rootDir, 'packages/cad-importers/src/index.ts'),
+      '@kmxcnc/viewer-3d/theme': path.resolve(rootDir, 'packages/viewer-3d/src/theme.ts'),
       '@kmxcnc/viewer-3d': path.resolve(rootDir, 'packages/viewer-3d/src/index.ts'),
       '@kmxcnc/plugin-sdk': path.resolve(rootDir, 'packages/plugin-sdk/src/index.ts'),
       '@kmxcnc/dialect-rs274': path.resolve(rootDir, 'dialects/rs274/src/index.ts'),
@@ -80,8 +81,24 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             {
+              name: 'mesh-loaders',
+              test: /packages\/viewer-3d\/src\/mesh-loaders\.ts|\/node_modules\/(?:chevrotain|fflate|three\/examples\/jsm\/loaders)\//,
+            },
+            {
               name: 'vendor-three',
               test: /\/node_modules\/three\//,
+            },
+            {
+              name: 'kmx-viewer-3d',
+              test: /packages\/viewer-3d\/src\/(?!mesh-loaders\.ts)/,
+            },
+            {
+              name: 'kmx-cam-engine',
+              test: /packages\/cam-engine\/src\//,
+            },
+            {
+              name: 'kmx-cad-importers',
+              test: /packages\/cad-importers\/src\//,
             },
             {
               name: 'vendor-react',

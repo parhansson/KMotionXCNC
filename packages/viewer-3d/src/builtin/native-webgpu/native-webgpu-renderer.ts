@@ -11,36 +11,41 @@ import type {
   ScreenPoint,
   SourceRef,
   ToolpathRenderer,
+  ToolpathRendererOptions,
   Vec3,
-  ViewerAppearanceConfig,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
-  ViewerLightingConfig,
-  ViewerLineStyle,
   ViewerTheme,
-  ViewerThemePalette,
-} from '@kmxcnc/viewer-3d';
-import { getDefaultViewerAppearance, hexToRgba } from '@kmxcnc/viewer-3d/theme';
+} from '../../types';
+import {
+  buildToolRenderParts,
+  getDefaultViewerAppearance,
+  hexToRgba,
+  type ToolPartRole,
+  type ViewerAppearanceConfig,
+  type ViewerLightingConfig,
+  type ViewerLineStyle,
+  type ViewerThemePalette,
+} from '../../theme';
 import {
   buildHelperLines,
-  buildParametricToolMesh,
   buildStockPreviewMesh,
   buildStockWireframeLines,
+  buildToolCrosshairLines,
   packMeshVertices,
-} from './geometry.js';
+} from './geometry';
 import {
   computeOrbitViewProj,
   distSqPointToSegment2D,
   getOrbitCameraEye,
   mat4FromPositionAndZAxis,
-  mat4Identity,
   mat4Multiply,
   mat4Scale,
   projectWorldToScreen,
   type Mat4,
   type OrbitCameraState,
-} from './math.js';
-import { SHADED_MESH_WGSL, SIMPLE_LINE_WGSL, THICK_LINE_WGSL } from './shaders.js';
+} from './math';
+import { SHADED_MESH_WGSL, SIMPLE_LINE_WGSL, THICK_LINE_WGSL } from './shaders';
 
 // Minimal structural WebGPU types so plugins compile cleanly without requiring @webgpu/types
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -88,16 +93,7 @@ interface MeshGpu {
   bindGroup: GpuBindGroupLike;
 }
 
-export interface NativeWebGpuRendererOptions {
-  theme?: ViewerTheme;
-  /** Host-injected color palette (no hardcoded plugin colors needed). */
-  palette?: ViewerThemePalette;
-  /** Host-injected workshop lighting & PBR material parameters. */
-  lighting?: ViewerLightingConfig;
-  /** Host-injected toolpath line style. */
-  lineStyle?: ViewerLineStyle;
-  onBackendError?: (err: Error) => void;
-}
+export type NativeWebGpuRendererOptions = ToolpathRendererOptions;
 
 function sourceRefMatches(a: SourceRef | null, b: SourceRef | null): boolean {
   return sourceRefEquals(a, b);
@@ -131,7 +127,11 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private stockWireBuf: GpuBufferLike | null = null;
   private stockWireCount = 0;
   private stockIsTranslucent = false;
-  private toolMeshGpu: MeshGpu | null = null;
+  private toolPartsGpu: Array<{ gpu: MeshGpu; role: ToolPartRole }> = [];
+  private toolCrosshairBuf: GpuBufferLike | null = null;
+  private toolCrosshairCount = 0;
+  private toolCrosshairUniformBuf: GpuBufferLike | null = null;
+  private toolCrosshairBindGroup: GpuBindGroupLike | null = null;
   private helperLinesBuf: GpuBufferLike | null = null;
   private helperLinesCount = 0;
   private helperUniformBuf: GpuBufferLike | null = null;
@@ -322,6 +322,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     if (this.ready) {
       this.uploadHelperLines();
       this.uploadStockMesh();
+      this.uploadToolMesh();
       this.uploadKinematicsLinks();
       this.requestRender();
     }
@@ -334,6 +335,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     if (this.ready) {
       this.uploadHelperLines();
       this.uploadStockMesh();
+      this.uploadToolMesh();
       this.uploadKinematicsLinks();
       this.requestRender();
     }
@@ -610,6 +612,15 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       layout: this.simpleLinePipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: this.helperUniformBuf } }],
     });
+
+    this.toolCrosshairUniformBuf = device.createBuffer({
+      size: 64,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.toolCrosshairBindGroup = device.createBindGroup({
+      layout: this.simpleLinePipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.toolCrosshairUniformBuf } }],
+    });
   }
 
   private rebuildRenderTargets(width: number, height: number): void {
@@ -794,15 +805,33 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   }
 
   private uploadToolMesh(): void {
-    if (this.toolMeshGpu) {
-      this.toolMeshGpu.vertexBuffer.destroy?.();
-      this.toolMeshGpu.indexBuffer?.destroy?.();
-      this.toolMeshGpu.uniformBuffer.destroy?.();
-      this.toolMeshGpu = null;
+    for (const part of this.toolPartsGpu) {
+      part.gpu.vertexBuffer.destroy?.();
+      part.gpu.indexBuffer?.destroy?.();
+      part.gpu.uniformBuffer.destroy?.();
     }
-    if (!this.meshBindGroupLayout) return;
-    const mesh = this.currentToolMesh ?? buildParametricToolMesh(this.currentTool);
-    this.toolMeshGpu = this.uploadMesh(mesh);
+    this.toolPartsGpu = [];
+    this.toolCrosshairBuf?.destroy?.();
+    this.toolCrosshairBuf = null;
+    this.toolCrosshairCount = 0;
+
+    if (!this.meshBindGroupLayout || !this.device) return;
+    const parts = buildToolRenderParts(this.currentTool, this.currentToolMesh);
+    for (const part of parts) {
+      const gpu = this.uploadMesh(part.mesh);
+      if (gpu) {
+        this.toolPartsGpu.push({ gpu, role: part.role });
+      }
+    }
+
+    const cross = buildToolCrosshairLines(this.palette);
+    const buf = this.device.createBuffer({
+      size: Math.max(28, cross.vertices.byteLength),
+      usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.device.queue.writeBuffer(buf, 0, cross.vertices);
+    this.toolCrosshairBuf = buf;
+    this.toolCrosshairCount = cross.vertexCount;
   }
 
   private uploadHelperLines(): void {
@@ -878,10 +907,18 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.stockWireBuf?.destroy?.();
     this.stockWireBuf = null;
     this.stockWireCount = 0;
-    this.toolMeshGpu?.vertexBuffer.destroy?.();
-    this.toolMeshGpu?.indexBuffer?.destroy?.();
-    this.toolMeshGpu?.uniformBuffer.destroy?.();
-    this.toolMeshGpu = null;
+    for (const part of this.toolPartsGpu) {
+      part.gpu.vertexBuffer.destroy?.();
+      part.gpu.indexBuffer?.destroy?.();
+      part.gpu.uniformBuffer.destroy?.();
+    }
+    this.toolPartsGpu = [];
+    this.toolCrosshairBuf?.destroy?.();
+    this.toolCrosshairBuf = null;
+    this.toolCrosshairCount = 0;
+    this.toolCrosshairUniformBuf?.destroy?.();
+    this.toolCrosshairUniformBuf = null;
+    this.toolCrosshairBindGroup = null;
     this.helperLinesBuf?.destroy?.();
     this.helperLinesBuf = null;
     this.helperUniformBuf?.destroy?.();
@@ -959,6 +996,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.lighting.stockPreviewMaterial.opacity,
     );
     const toolCol = hexToRgba(themePal.tool, 1);
+    const toolShankCol = hexToRgba(themePal.toolShank, 1);
+    const toolLaserCol: [number, number, number, number] = [0.937, 0.267, 0.267, 0.6];
 
     const aspect = this.texWidth / Math.max(1, this.texHeight);
     const { viewProj, eye } = computeOrbitViewProj(this.camera, aspect);
@@ -1037,32 +1076,46 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       }
     }
 
-    // 3. 3D Tool Marker
-    if (this.toolMeshGpu && this.meshPipelineOpaque) {
-      const toolOrigin: Vec3 = {
-        x: this.currentToolPos.x * this.currentCoordSys.xDir,
-        y: this.currentToolPos.y * this.currentCoordSys.yDir,
-        z: this.currentToolPos.z * this.currentCoordSys.zDir,
-      };
-      const toolModel = mat4FromPositionAndZAxis(toolOrigin, this.currentToolAxis);
-      this.writeMeshUniforms(
-        this.toolMeshGpu,
-        viewProj,
-        toolModel,
-        toolCol,
-        eye,
-        this.lighting.toolMaterial.metalness,
-        this.lighting.toolMaterial.roughness,
-      );
-      pass.setPipeline(this.meshPipelineOpaque);
-      pass.setBindGroup(0, this.toolMeshGpu.bindGroup);
-      pass.setVertexBuffer(0, this.toolMeshGpu.vertexBuffer);
-      if (this.toolMeshGpu.indexBuffer) {
-        pass.setIndexBuffer(this.toolMeshGpu.indexBuffer, 'uint32');
-        pass.drawIndexed(this.toolMeshGpu.indexCount);
-      } else {
-        pass.draw(this.toolMeshGpu.vertexCount);
+    // 3. 3D Tool Marker (shared multi-part geometry: cutting tip + steel shank + crosshair)
+    const toolOrigin: Vec3 = {
+      x: this.currentToolPos.x * this.currentCoordSys.xDir,
+      y: this.currentToolPos.y * this.currentCoordSys.yDir,
+      z: this.currentToolPos.z * this.currentCoordSys.zDir,
+    };
+    const toolModel = mat4FromPositionAndZAxis(toolOrigin, this.currentToolAxis);
+
+    if (this.toolPartsGpu.length > 0 && this.meshPipelineOpaque) {
+      for (const { gpu, role } of this.toolPartsGpu) {
+        if (role === 'laser') continue; // Drawn in translucent pass 5
+        const partCol = role === 'shank' ? toolShankCol : toolCol;
+        const partMetal = role === 'shank' ? 0.65 : this.lighting.toolMaterial.metalness;
+        const partRough = role === 'shank' ? 0.35 : this.lighting.toolMaterial.roughness;
+        this.writeMeshUniforms(gpu, viewProj, toolModel, partCol, eye, partMetal, partRough);
+        pass.setPipeline(this.meshPipelineOpaque);
+        pass.setBindGroup(0, gpu.bindGroup);
+        pass.setVertexBuffer(0, gpu.vertexBuffer);
+        if (gpu.indexBuffer) {
+          pass.setIndexBuffer(gpu.indexBuffer, 'uint32');
+          pass.drawIndexed(gpu.indexCount);
+        } else {
+          pass.draw(gpu.vertexCount);
+        }
       }
+    }
+
+    if (
+      this.simpleLinePipeline &&
+      this.toolCrosshairBuf &&
+      this.toolCrosshairCount > 0 &&
+      this.toolCrosshairUniformBuf &&
+      this.toolCrosshairBindGroup
+    ) {
+      const toolVP = mat4Multiply(viewProj, toolModel);
+      this.device.queue.writeBuffer(this.toolCrosshairUniformBuf, 0, toolVP);
+      pass.setPipeline(this.simpleLinePipeline);
+      pass.setBindGroup(0, this.toolCrosshairBindGroup);
+      pass.setVertexBuffer(0, this.toolCrosshairBuf);
+      pass.draw(this.toolCrosshairCount);
     }
 
     // 4. Crisp Anti-Aliased Toolpath Lines (matching shared VIEWER_THEME_PALETTES & VIEWER_LINE_STYLE)
@@ -1131,7 +1184,22 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       }
     }
 
-    // 5. Translucent Stock Mesh (preview or semi-transparent Cut Sim, drawn last for clean alpha blending)
+    // 5. Translucent Meshes (preview/semi-transparent Stock & Laser beam cone)
+    if (this.meshPipelineAlpha) {
+      for (const { gpu, role } of this.toolPartsGpu) {
+        if (role !== 'laser') continue;
+        this.writeMeshUniforms(gpu, viewProj, toolModel, toolLaserCol, eye, 0.1, 0.2);
+        pass.setPipeline(this.meshPipelineAlpha);
+        pass.setBindGroup(0, gpu.bindGroup);
+        pass.setVertexBuffer(0, gpu.vertexBuffer);
+        if (gpu.indexBuffer) {
+          pass.setIndexBuffer(gpu.indexBuffer, 'uint32');
+          pass.drawIndexed(gpu.indexCount);
+        } else {
+          pass.draw(gpu.vertexCount);
+        }
+      }
+    }
     if (this.stockMeshGpu && !stockDrawOpaque && this.meshPipelineAlpha) {
       this.writeMeshUniforms(
         this.stockMeshGpu,

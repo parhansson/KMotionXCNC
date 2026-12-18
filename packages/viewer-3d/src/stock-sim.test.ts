@@ -8,7 +8,7 @@ import {
   evaluateToolProfileZ,
   extractRadialToolProfile,
 } from './stock-sim-tool-profile';
-import { simulateStockRemoval } from './stock-sim-heightmap';
+import { simulateStockRemoval } from './builtin/heightmap-25d/stock-sim-heightmap';
 import { createStockSimWorkerClient } from './stock-sim.worker';
 import type { MeshGeometryData } from './types';
 

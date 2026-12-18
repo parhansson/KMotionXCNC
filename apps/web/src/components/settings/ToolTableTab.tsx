@@ -24,6 +24,7 @@ import {
   loadToolShapeFromStorage,
   uploadToolImageFile,
 } from '../../lib/tool-mesh-loader';
+import { loadViewer3dPrefs } from '../../lib/ui-preferences';
 
 const TOOL_TYPES: ReadonlyArray<{ value: IgmToolType; label: string }> = [
   { value: 'flat', label: 'Flat Endmill' },
@@ -150,7 +151,10 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
     if (!host) return;
     let renderer: ToolPreviewRenderer | null = null;
     try {
-      renderer = new ToolPreviewRenderer({ theme });
+      renderer = new ToolPreviewRenderer({
+        theme,
+        rendererBackend: loadViewer3dPrefs().rendererId,
+      });
       renderer.mount(host);
       previewRendererRef.current = renderer;
     } catch {

@@ -25,6 +25,7 @@ export {
   type StockSimQualityPresets,
   type TessellateOptions,
   type ToolpathRenderer,
+  type ToolpathRendererOptions,
   type Vec3,
   type ViewerCoordinateSystem,
   type ViewerDatumInfo,
@@ -46,7 +47,10 @@ export {
   extractRadialToolProfile,
 } from './stock-sim-tool-profile';
 
-export { HEIGHTMAP_25D_ENGINE, simulateStockRemoval } from './stock-sim-heightmap';
+export {
+  HEIGHTMAP_25D_ENGINE,
+  simulateStockRemoval,
+} from './builtin/heightmap-25d/stock-sim-heightmap';
 
 export {
   StockSimEngineRegistry,
@@ -66,16 +70,26 @@ export {
   type StockSimWorkerResponse,
 } from './stock-sim.worker';
 
-export { load3dMeshFile } from './mesh-loaders';
+/**
+ * Lazily loads a 3D mesh file (`.stl`, `.3mf`, `.wrl`, `.obj`) into `MeshGeometryData`.
+ * Dynamically imports the Three.js mesh parsers on first call so Three.js is never loaded
+ * during initial app startup.
+ */
+export async function load3dMeshFile(
+  buffer: ArrayBuffer,
+  filename: string,
+): Promise<import('./types').MeshGeometryData> {
+  const { load3dMeshFile: load } = await import('./mesh-loaders');
+  return load(buffer, filename);
+}
 
 export {
-  ThreeToolpathRenderer,
-  type ThreeRendererBackend,
-  type ThreeToolpathRendererOptions,
-} from './three-renderer';
+  NATIVE_WEBGPU_RENDERER_PROVIDER,
+  NativeWebGpuRenderer,
+  type NativeWebGpuRendererOptions,
+} from './builtin/native-webgpu';
 
 export {
-  THREE_WEBGL_RENDERER_PROVIDER,
   ToolpathRendererRegistry,
   createToolpathRenderer,
   defaultRendererRegistry,
@@ -90,9 +104,12 @@ export {
   VIEWER_LIGHTING,
   VIEWER_LINE_STYLE,
   VIEWER_THEME_PALETTES,
+  buildToolRenderParts,
   computeViewerGridSpec,
   getDefaultViewerAppearance,
   hexToRgba,
+  type ToolMeshPart,
+  type ToolPartRole,
   type ViewerAppearanceConfig,
   type ViewerGridSpec,
   type ViewerLightingConfig,

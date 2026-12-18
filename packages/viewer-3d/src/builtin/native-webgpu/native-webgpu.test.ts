@@ -1,21 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { VIEWER_THEME_PALETTES } from '@kmxcnc/viewer-3d/theme';
+import { VIEWER_THEME_PALETTES, buildToolRenderParts } from '../../theme';
 import {
   computeOrbitViewProj,
   distSqPointToSegment2D,
   projectWorldToScreen,
-} from './math.js';
+} from './math';
 import {
   buildBoxMesh,
   buildCylinderMesh,
   buildHelperLines,
-  buildParametricToolMesh,
   packMeshVertices,
-} from './geometry.js';
-import { SHADED_MESH_WGSL, SIMPLE_LINE_WGSL, THICK_LINE_WGSL } from './shaders.js';
-import createNativeWebGpuRendererPlugin from './index.js';
+} from './geometry';
+import { SHADED_MESH_WGSL, SIMPLE_LINE_WGSL, THICK_LINE_WGSL } from './shaders';
+import { NATIVE_WEBGPU_RENDERER_PROVIDER } from './index';
 
-describe('external-plugins/renderers/native-webgpu', () => {
+describe('viewer-3d/builtin/native-webgpu', () => {
   it('projects world points into WebGPU [0, 1] depth and computes 2D segment picking distance', () => {
     const { viewProj } = computeOrbitViewProj(
       {
@@ -49,15 +48,18 @@ describe('external-plugins/renderers/native-webgpu', () => {
     expect(cyl.positions.length).toBeGreaterThan(100);
     expect(cyl.indices!.length % 3).toBe(0);
 
-    const vbit = buildParametricToolMesh({
+    const vbitParts = buildToolRenderParts({
       number: 2,
       type: 'vbit',
       diameter: 12,
       length: 40,
       tipAngleDeg: 60,
     });
-    expect(vbit.positions.length).toBeGreaterThan(100);
-    expect(vbit.normals.length).toBe(vbit.positions.length);
+    expect(vbitParts).toHaveLength(2);
+    expect(vbitParts[0]!.role).toBe('tip');
+    expect(vbitParts[1]!.role).toBe('shank');
+    expect(vbitParts[0]!.mesh.positions.length).toBeGreaterThan(100);
+    expect(vbitParts[0]!.mesh.normals.length).toBe(vbitParts[0]!.mesh.positions.length);
 
     const helpers = buildHelperLines(
       { minX: -100, maxX: 100, minY: -100, maxY: 100, minZ: -50, maxZ: 50 },
@@ -67,15 +69,14 @@ describe('external-plugins/renderers/native-webgpu', () => {
     expect(helpers.vertexCount).toBeGreaterThan(60);
   });
 
-  it('exposes valid WGSL entry points and KmxPlugin renderer manifest', () => {
+  it('exposes valid WGSL entry points and built-in ToolpathRendererProvider', () => {
     for (const wgsl of [THICK_LINE_WGSL, SHADED_MESH_WGSL, SIMPLE_LINE_WGSL]) {
       expect(wgsl).toContain('fn vs_main');
       expect(wgsl).toContain('fn fs_main');
     }
 
-    const plugin = createNativeWebGpuRendererPlugin();
-    expect(plugin.id).toBe('renderer-native-webgpu');
-    expect(plugin.renderers?.[0]?.id).toBe('native-webgpu');
-    expect(plugin.renderers?.[0]?.backend).toBe('webgpu');
+    expect(NATIVE_WEBGPU_RENDERER_PROVIDER.id).toBe('native-webgpu');
+    expect(NATIVE_WEBGPU_RENDERER_PROVIDER.backend).toBe('webgpu');
+    expect(NATIVE_WEBGPU_RENDERER_PROVIDER.status).toBe('ready');
   });
 });

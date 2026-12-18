@@ -20,6 +20,7 @@ import {
   loadViewer3dPrefs,
   saveViewer3dCamera,
   saveViewer3dPrefs,
+  subscribeViewer3dPrefs,
   type Viewer3dViewId,
 } from '../../lib/ui-preferences';
 import { ViewerScreenLabelsOverlay } from './ViewerScreenLabelsOverlay';
@@ -29,8 +30,8 @@ import {
   createToolpathRenderer,
   extractRadialToolProfile,
   getToolpathRendererProvider,
+  isWebGpuSupported,
   listStockSimEngines,
-  listToolpathRenderers,
   load3dMeshFile,
   registerToolpathRenderer,
   resolveAutoStockSimEngineId,
@@ -126,7 +127,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   kinematics = null,
   kinematicsLinks = null,
   kinematicsLabel = null,
-  rendererBackend = 'three-webgl',
+  rendererBackend = isWebGpuSupported() ? 'native-webgpu' : 'three-webgl',
   highlight,
   theme,
   rotary4thAxis,
@@ -172,6 +173,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     initialPrefs.simEngineId ?? 'auto',
   );
   const [simQuality, setSimQuality] = useState<SimQuality>(initialPrefs.simQuality ?? 'high');
+
+  useEffect(() => {
+    return subscribeViewer3dPrefs((prefs) => {
+      if (prefs.rendererId) {
+        setSelectedRendererId((prev) => (prev === prefs.rendererId ? prev : prefs.rendererId!));
+      }
+    });
+  }, []);
 
   useEffect(() => {
     saveViewer3dPrefs({
@@ -390,34 +399,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [pluginRegistry, pluginRev]);
   const [rendererRegistryRev, setRendererRegistryRev] = useState(0);
 
-  const rendererProviders = useMemo(() => {
-    const byId = new Map<
-      string,
-      { id: RendererBackendId; label: string; shortLabel: string; description: string; status: 'ready' | 'experimental' | 'planned' }
-    >();
-    for (const p of listToolpathRenderers()) {
-      byId.set(p.id, {
-        id: p.id,
-        label: p.label,
-        shortLabel: p.shortLabel,
-        description: p.description,
-        status: p.status,
-      });
-    }
-    for (const m of pluginRegistry.getRendererManifests()) {
-      if (byId.has(m.id)) continue;
-      byId.set(m.id, {
-        id: m.id,
-        label: m.label,
-        shortLabel: m.shortLabel,
-        description: m.description,
-        status: m.status,
-      });
-    }
-    return Array.from(byId.values());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pluginRegistry, pluginRev, rendererRegistryRev]);
-
   // Lazy-load external renderer plugin when selected by the user
   useEffect(() => {
     if (getToolpathRendererProvider(selectedRendererId)) return;
@@ -463,10 +444,20 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     return simEngines.find((e) => e.id === resolvedId) ?? simEngines[0]!;
   }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, kinematics, simEngines]);
 
-  // Mount pluggable ToolpathRenderer (WebGL / lazy external WebGPU) & stock-sim worker client
+  // Mount pluggable ToolpathRenderer (built-in WebGPU default / lazy external WebGL fallback)
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
+
+    // If the selected external renderer (e.g. lazy Three.js WebGL fallback) is still loading, wait cleanly
+    if (
+      !getToolpathRendererProvider(selectedRendererId) &&
+      (!isWebGpuSupported() || selectedRendererId === 'three-webgl')
+    ) {
+      setWebglError(null);
+      setRendererNotice(`Loading ${selectedRendererId === 'three-webgl' ? 'WebGL' : selectedRendererId} renderer…`);
+      return;
+    }
 
     let renderer: ToolpathRenderer | null = null;
     try {
@@ -1032,22 +1023,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   </label>
                 </>
               )}
-
-              {/* 3D Renderer Backend Selector (WebGL / future WebGPU) */}
-              <select
-                aria-label="3D renderer backend"
-                value={selectedRendererId}
-                onChange={(e) => setSelectedRendererId(e.target.value as RendererBackendId)}
-                title={rendererNotice ?? 'Select 3D rendering backend (WebGL active; WebGPU ready for future backend)'}
-                className="rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-1.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm"
-              >
-                {rendererProviders.map((prov) => (
-                  <option key={prov.id} value={prov.id}>
-                    {prov.shortLabel}
-                    {prov.status === 'planned' ? ' (Planned)' : ''}
-                  </option>
-                ))}
-              </select>
 
               {/* Load 3D Reference Model (.stl / .3mf / .wrl / .obj) */}
               {loadedModel ? (

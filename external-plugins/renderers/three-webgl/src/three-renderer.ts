@@ -31,32 +31,33 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { IgmStock, IgmTool, MoveKind, SourceRef } from '@kmxcnc/igm';
-import {
-  sourceRefEquals,
-  type CameraPreset,
-  type CameraViewState,
-  type MachineBounds,
-  type MeshGeometryData,
-  type RenderLayerBuffer,
-  type RenderSceneData,
-  type ScreenPoint,
-  type ToolpathRenderer,
-  type Vec3,
-  type ViewerCoordinateSystem,
-  type ViewerDatumInfo,
-  type ViewerTheme,
-} from './types';
+import { sourceRefEquals } from '@kmxcnc/igm';
+import type {
+  CameraPreset,
+  CameraViewState,
+  MachineBounds,
+  MeshGeometryData,
+  RenderLayerBuffer,
+  RenderSceneData,
+  ScreenPoint,
+  ToolpathRenderer,
+  Vec3,
+  ViewerCoordinateSystem,
+  ViewerDatumInfo,
+  ViewerTheme,
+} from '@kmxcnc/viewer-3d';
 
 import {
   VIEWER_LIGHTING,
   VIEWER_LINE_STYLE,
   VIEWER_THEME_PALETTES,
+  buildToolRenderParts,
   computeViewerGridSpec,
   type ViewerAppearanceConfig,
   type ViewerLightingConfig,
   type ViewerLineStyle,
   type ViewerThemePalette,
-} from './theme';
+} from '@kmxcnc/viewer-3d/theme';
 
 const THEME_PALETTES = VIEWER_THEME_PALETTES;
 type ThemePalette = ViewerThemePalette;
@@ -1182,148 +1183,45 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     const group = new Group();
     group.name = 'tool-marker';
 
-    if (this.currentToolMesh && this.currentToolMesh.positions.length > 0) {
+    const parts = buildToolRenderParts(this.currentTool, this.currentToolMesh);
+    for (const part of parts) {
       const geom = new BufferGeometry();
-      geom.setAttribute('position', new Float32BufferAttribute(this.currentToolMesh.positions, 3));
-      if (this.currentToolMesh.normals.length === this.currentToolMesh.positions.length) {
-        geom.setAttribute('normal', new Float32BufferAttribute(this.currentToolMesh.normals, 3));
+      geom.setAttribute('position', new Float32BufferAttribute(part.mesh.positions, 3));
+      if (part.mesh.normals.length === part.mesh.positions.length) {
+        geom.setAttribute('normal', new Float32BufferAttribute(part.mesh.normals, 3));
       } else {
         geom.computeVertexNormals();
       }
-      const mat = new MeshStandardMaterial({
-        color: palette.tool,
-        roughness: 0.3,
-        metalness: 0.5,
-        side: meshSide,
-      });
-      group.add(new Mesh(geom, mat));
-    } else if (this.currentTool) {
-      const tool = this.currentTool;
-      const radius = Math.max(tool.diameter / 2, 0.5);
-      const totalLen = Math.max(tool.length, Math.max(tool.diameter * 2, 16));
-
-      const tipMat = new MeshStandardMaterial({
-        color: palette.tool,
-        roughness: 0.3,
-        metalness: 0.45,
-        side: meshSide,
-      });
-      const shankMat = new MeshStandardMaterial({
-        color: palette.toolShank,
-        roughness: 0.35,
-        metalness: 0.65,
-        side: meshSide,
-      });
-
-      switch (tool.type) {
-        case 'ball': {
-          // Bottom hemisphere: tip at z=0, equator at z=radius
-          const hemiGeom = new SphereGeometry(radius, 24, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-          hemiGeom.rotateX(Math.PI / 2);
-          hemiGeom.translate(0, 0, radius);
-          group.add(new Mesh(hemiGeom, tipMat));
-
-          const shaftLen = Math.max(totalLen - radius, 1);
-          const shaftGeom = new CylinderGeometry(radius, radius, shaftLen, 24);
-          shaftGeom.rotateX(Math.PI / 2);
-          shaftGeom.translate(0, 0, radius + shaftLen / 2);
-          group.add(new Mesh(shaftGeom, shankMat));
-          break;
-        }
-
-        case 'drill':
-        case 'vbit': {
-          const defaultAngle = tool.type === 'drill' ? 118 : 90;
-          const angleDeg = Math.max(10, Math.min(170, tool.tipAngleDeg ?? defaultAngle));
-          const halfRad = (angleDeg * Math.PI) / 360;
-          const tipHeight = Math.min(totalLen, Math.max(0.5, radius / Math.tan(halfRad)));
-
-          const coneGeom = new ConeGeometry(radius, tipHeight, 24);
-          coneGeom.rotateX(-Math.PI / 2);
-          coneGeom.translate(0, 0, tipHeight / 2);
-          group.add(new Mesh(coneGeom, tipMat));
-
-          const shaftLen = totalLen - tipHeight;
-          if (shaftLen > 0.5) {
-            const shaftGeom = new CylinderGeometry(radius, radius, shaftLen, 24);
-            shaftGeom.rotateX(Math.PI / 2);
-            shaftGeom.translate(0, 0, tipHeight + shaftLen / 2);
-            group.add(new Mesh(shaftGeom, shankMat));
-          } else {
-            shankMat.dispose();
-          }
-          break;
-        }
-
-        case 'laser': {
-          tipMat.dispose();
-          shankMat.dispose();
-          const beamRadius = Math.max(radius, 1.5);
-          const beamGeom = new ConeGeometry(beamRadius, totalLen, 20);
-          beamGeom.rotateX(-Math.PI / 2);
-          beamGeom.translate(0, 0, totalLen / 2);
-          const beamMat = new MeshStandardMaterial({
-            color: 0xef4444,
-            emissive: 0xdc2626,
-            emissiveIntensity: 0.6,
-            transparent: true,
-            opacity: 0.6,
-            roughness: 0.2,
-          });
-          group.add(new Mesh(beamGeom, beamMat));
-          break;
-        }
-
-        case 'bullnose': {
-          const cr = Math.min(Math.max(tool.cornerRadius ?? radius * 0.25, 0.2), radius * 0.9);
-          const bevelGeom = new CylinderGeometry(radius, Math.max(radius - cr, 0.1), cr, 24);
-          bevelGeom.rotateX(Math.PI / 2);
-          bevelGeom.translate(0, 0, cr / 2);
-          group.add(new Mesh(bevelGeom, tipMat));
-
-          const shaftLen = Math.max(totalLen - cr, 1);
-          const shaftGeom = new CylinderGeometry(radius, radius, shaftLen, 24);
-          shaftGeom.rotateX(Math.PI / 2);
-          shaftGeom.translate(0, 0, cr + shaftLen / 2);
-          group.add(new Mesh(shaftGeom, shankMat));
-          break;
-        }
-
-        case 'flat':
-        case 'custom':
-        default: {
-          const fluteLen = Math.min(totalLen * 0.55, Math.max(radius * 4, 8));
-          const fluteGeom = new CylinderGeometry(radius, radius, fluteLen, 24);
-          fluteGeom.rotateX(Math.PI / 2);
-          fluteGeom.translate(0, 0, fluteLen / 2);
-          group.add(new Mesh(fluteGeom, tipMat));
-
-          const shaftLen = totalLen - fluteLen;
-          if (shaftLen > 0.5) {
-            const shaftGeom = new CylinderGeometry(radius, radius, shaftLen, 24);
-            shaftGeom.rotateX(Math.PI / 2);
-            shaftGeom.translate(0, 0, fluteLen + shaftLen / 2);
-            group.add(new Mesh(shaftGeom, shankMat));
-          } else {
-            shankMat.dispose();
-          }
-          break;
-        }
+      if (part.mesh.indices && part.mesh.indices.length > 0) {
+        geom.setIndex(new Uint32BufferAttribute(part.mesh.indices, 1));
       }
-    } else {
-      // Default inverted cone: tip at (0,0,0), base at z = +coneHeight
-      const coneHeight = 14;
-      const coneRadius = 3.5;
-      const coneGeom = new ConeGeometry(coneRadius, coneHeight, 16);
-      coneGeom.rotateX(-Math.PI / 2);
-      coneGeom.translate(0, 0, coneHeight / 2);
-      const coneMat = new MeshStandardMaterial({
-        color: palette.tool,
-        roughness: 0.35,
-        metalness: 0.3,
-        side: meshSide,
-      });
-      group.add(new Mesh(coneGeom, coneMat));
+
+      const mat =
+        part.role === 'laser'
+          ? new MeshStandardMaterial({
+              color: 0xef4444,
+              emissive: 0xdc2626,
+              emissiveIntensity: 0.6,
+              transparent: true,
+              opacity: 0.6,
+              roughness: 0.2,
+              side: meshSide,
+            })
+          : part.role === 'shank'
+            ? new MeshStandardMaterial({
+                color: palette.toolShank,
+                roughness: 0.35,
+                metalness: 0.65,
+                side: meshSide,
+              })
+            : new MeshStandardMaterial({
+                color: palette.tool,
+                roughness: this.lightingConfig.toolMaterial.roughness,
+                metalness: this.lightingConfig.toolMaterial.metalness,
+                side: meshSide,
+              });
+
+      group.add(new Mesh(geom, mat));
     }
 
     // Crosshair at tool tip
