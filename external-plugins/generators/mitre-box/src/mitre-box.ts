@@ -1,10 +1,38 @@
-import {
-  computeBounds,
-  type IgmDocument,
-  type IgmLayer,
-  type LineSegment,
-} from '@kmxcnc/igm';
-import type { GeneratorResult, ParamField, PluginGenerator } from '@kmxcnc/plugin-sdk';
+import type {
+  GeneratorResult,
+  IgmDocument,
+  IgmLayer,
+  KmxExternalPluginSdk,
+  LineSegment,
+  ParamField,
+  PluginGenerator,
+} from '@kmxcnc/plugin-sdk';
+
+type ComputeBoundsFn = (layers: readonly IgmLayer[]) => IgmDocument['bounds'];
+
+function fallbackComputeBounds(layers: readonly IgmLayer[]): IgmDocument['bounds'] {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const layer of layers) {
+    for (const seg of layer.segments) {
+      for (const p of [seg.start, seg.end]) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.z < minZ) minZ = p.z;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+    }
+  }
+  return Number.isFinite(minX)
+    ? { min: { x: minX, y: minY, z: minZ }, max: { x: maxX, y: maxY, z: maxZ }, empty: false }
+    : { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 }, empty: true };
+}
 
 export interface MitreBoxParams extends Record<string, unknown> {
   width: number;
@@ -221,7 +249,10 @@ function buildPanelLayer(
   };
 }
 
-export function generateMitreBox(rawParams: Partial<MitreBoxParams> = {}): GeneratorResult {
+export function generateMitreBox(
+  rawParams: Partial<MitreBoxParams> = {},
+  computeBoundsFn: ComputeBoundsFn = fallbackComputeBounds,
+): GeneratorResult {
   const width = Math.max(10, Number(rawParams.width ?? 70));
   const depth = Math.max(10, Number(rawParams.depth ?? 50));
   const height = Math.max(10, Number(rawParams.height ?? 60));
@@ -329,7 +360,7 @@ export function generateMitreBox(rawParams: Partial<MitreBoxParams> = {}): Gener
     units: 'mm',
     executable: false,
     layers,
-    bounds: computeBounds(layers),
+    bounds: computeBoundsFn(layers),
     metadata: {
       generator: 'mitre-box',
       width,
@@ -346,11 +377,17 @@ export function generateMitreBox(rawParams: Partial<MitreBoxParams> = {}): Gener
   };
 }
 
-export const mitreBoxGenerator: PluginGenerator<MitreBoxParams> = {
-  id: 'mitre-box',
-  name: 'Mitre / Finger-Joint Box',
-  description: 'Parametric finger-joint box panels with kerf compensation and optional lid.',
-  category: 'Enclosures',
-  params: MITRE_BOX_PARAMS,
-  generate: (params): GeneratorResult => generateMitreBox(params),
-};
+export function createMitreBoxGenerator(
+  computeBoundsFn: ComputeBoundsFn = fallbackComputeBounds,
+): PluginGenerator<MitreBoxParams> {
+  return {
+    id: 'mitre-box',
+    name: 'Mitre / Finger-Joint Box',
+    description: 'Parametric finger-joint box panels with kerf compensation and optional lid.',
+    category: 'Enclosures',
+    params: MITRE_BOX_PARAMS,
+    generate: (params): GeneratorResult => generateMitreBox(params, computeBoundsFn),
+  };
+}
+
+export const mitreBoxGenerator: PluginGenerator<MitreBoxParams> = createMitreBoxGenerator();

@@ -1,23 +1,19 @@
-import {
-  type AxisName,
-  type ContourElement2D,
-  type IgmAxisExpr,
-  type IgmCompareOp,
-  type IgmCycleSpec,
-  type IgmDrillCycleSpec,
-  type IgmExpr,
-  type IgmOp,
-  type IgmProgram,
-  type IgmStock,
-  type IgmSubroutine,
-  type RadiusCompMode,
-  type SourceRef,
-  getMCodeTiming,
-  numExpr,
-  solveCornerFillet,
-} from '@kmxcnc/igm';
-
-import { evalIgmExpr } from '@kmxcnc/cam-engine';
+import type {
+  AxisName,
+  ContourElement2D,
+  IgmAxisExpr,
+  IgmCompareOp,
+  IgmCycleSpec,
+  IgmDrillCycleSpec,
+  IgmExpr,
+  IgmOp,
+  IgmProgram,
+  IgmStock,
+  IgmSubroutine,
+  KmxExternalPluginSdk,
+  RadiusCompMode,
+  SourceRef,
+} from '@kmxcnc/plugin-sdk';
 import type {
   CyclDefNode,
   HeidenhainExpr,
@@ -25,6 +21,10 @@ import type {
   HeidenhainStatement,
   RadiusComp,
 } from './ast.js';
+
+function numExpr(value: number): IgmExpr {
+  return { type: 'number', value };
+}
 
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -83,7 +83,15 @@ function hasSubroutineEnd(statements: HeidenhainStatement[], labelIp: number): b
  * Q-parameters (`FN 0..8`), cycles (`CYCL DEF 1/4/5/200/220/251/252`), transforms (`CYCL DEF 7/8/10`),
  * polar moves (`CC`/`LP`/`CP`), tool calls, radius compensation (`RL`/`RR`/`R0`), and `L`/`CC`/`C`/`CR` moves.
  */
-export function heidenhainAstToProgram(ast: HeidenhainProgram): IgmProgram {
+export function heidenhainAstToProgram(
+  ast: HeidenhainProgram,
+  sdk?: KmxExternalPluginSdk,
+): IgmProgram {
+  if (!sdk) {
+    throw new Error('heidenhainAstToProgram requires KmxExternalPluginSdk');
+  }
+  const { getMCodeTiming, solveCornerFillet } = sdk.igm;
+  const { evalIgmExpr } = sdk.cam;
   const main: IgmOp[] = [];
   const subroutines: IgmSubroutine[] = [];
   const inlineLabels = new Set<string>();
@@ -1792,7 +1800,54 @@ function isConstExpr(expr: IgmExpr | undefined): boolean {
   return false;
 }
 
-export function lowerStaticPolarOps(program: IgmProgram): IgmProgram {
+function evalConstIgmExpr(expr: IgmExpr, params: Record<number, number> = {}): number {
+  switch (expr.type) {
+    case 'number':
+      return expr.value;
+    case 'param':
+      return params[Number(expr.id)] ?? 0;
+    case 'unary': {
+      const v = evalConstIgmExpr(expr.operand, params);
+      return expr.op === '-' ? -v : v;
+    }
+    case 'binary': {
+      const l = evalConstIgmExpr(expr.left, params);
+      const r = evalConstIgmExpr(expr.right, params);
+      switch (expr.op) {
+        case '+': return l + r;
+        case '-': return l - r;
+        case '*': return l * r;
+        case '/': return Math.abs(r) < 1e-12 ? 0 : l / r;
+        case 'mod': return Math.abs(r) < 1e-12 ? 0 : l % r;
+        case 'pow': return Math.pow(l, r);
+      }
+    }
+    case 'call': {
+      const args = expr.args.map((a) => evalConstIgmExpr(a, params));
+      const a0 = args[0] ?? 0;
+      const a1 = args[1] ?? 0;
+      switch (expr.fn) {
+        case 'sin': return Math.sin(a0 * DEG_TO_RAD);
+        case 'cos': return Math.cos(a0 * DEG_TO_RAD);
+        case 'tan': return Math.tan(a0 * DEG_TO_RAD);
+        case 'asin': return (Math.asin(Math.max(-1, Math.min(1, a0))) * 180) / Math.PI;
+        case 'acos': return (Math.acos(Math.max(-1, Math.min(1, a0))) * 180) / Math.PI;
+        case 'atan': return args.length >= 2 ? (Math.atan2(a0, a1) * 180) / Math.PI : (Math.atan(a0) * 180) / Math.PI;
+        case 'sqrt': return Math.sqrt(Math.max(0, a0));
+        case 'abs': return Math.abs(a0);
+        case 'round': return Math.round(a0);
+        case 'floor': return Math.floor(a0);
+        case 'ceil': return Math.ceil(a0);
+        default: return 0;
+      }
+    }
+  }
+}
+
+export function lowerStaticPolarOps(
+  program: IgmProgram,
+  evalIgmExpr: (expr: IgmExpr, params: Record<number, number>) => number = evalConstIgmExpr,
+): IgmProgram {
   const hasPolarInMain = program.main.some(
     (op) => op.type === 'polar_arc' || op.type === 'polar_linear',
   );

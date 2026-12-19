@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build && cp plugin.json dist/plugin.json"
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "@kmxcnc/plugin-sdk": "*"
   }
 }

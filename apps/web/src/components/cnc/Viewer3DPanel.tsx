@@ -14,11 +14,13 @@ import {
   X,
 } from 'lucide-react';
 import { formatSourceRefLabel, type IgmDocument, type IgmStock, type IgmTool, type SourceRef } from '@kmxcnc/igm';
-import type { CadKernelService, PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
+import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
-import { loadToolShapeFromStorage } from '../../lib/tool-mesh-loader';
+import { use3dModelLoader } from '../../hooks/use3dModelLoader';
+import { useStockSimulation, type SimQuality } from '../../hooks/useStockSimulation';
+import { useToolProfiles } from '../../hooks/useToolProfiles';
 import {
   loadViewer3dPrefs,
   saveViewer3dCamera,
@@ -30,16 +32,11 @@ import { ViewerScreenLabelsOverlay } from './ViewerScreenLabelsOverlay';
 import {
   VIEWER_THEME_PALETTES,
   VIEWER_TOOL_SLOT_HEX,
-  buildRevolvedProfileMesh,
   createStockSimWorkerClient,
   createToolpathRenderer,
-  extractRadialToolProfile,
   getToolpathRendererProvider,
   isWebGpuSupported,
   listStockSimEngines,
-  load3dMeshFile,
-  meshToBinaryStl,
-  normalizeToolMesh,
   registerToolpathRenderer,
   resolveAutoStockSimEngineId,
   sourceRefEquals,
@@ -48,11 +45,8 @@ import {
   type CameraViewState,
   type MachineBounds,
   type MeshGeometryData,
-  type RadialToolProfile,
   type RendererBackendId,
-  type SdfVolumeDescriptor,
   type StockSimCapability,
-  type StockSimCollision,
   type StockSimEngineId,
   type StockSimKinematicsOptions,
   type StockSimQualityPresets,
@@ -75,8 +69,6 @@ interface AvailableStockSimEngine {
   entryUrl?: string;
   pluginId?: string;
 }
-
-type SimQuality = 'fast' | 'high' | 'ultra';
 type CompViewMode = 'both' | 'compensated' | 'original';
 
 export interface Viewer3DPanelProps {
@@ -161,7 +153,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const rendererRef = useRef<ToolpathRenderer | null>(null);
   const savedCameraRef = useRef<CameraViewState | null>(initialPrefs.cameras?.[viewId] ?? null);
   const simClientRef = useRef<StockSimWorkerClient | null>(null);
-  const simSeqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [hoveredRef, setHoveredRef] = useState<SourceRef | null>(null);
@@ -189,11 +180,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [clipAxis, setClipAxis] = useState<'off' | 'X' | 'Y' | 'Z'>(initialPrefs.clipAxis ?? 'off');
   const [clipFraction, setClipFraction] = useState(initialPrefs.clipFraction ?? 0.5);
   const [clipFlip, setClipFlip] = useState(initialPrefs.clipFlip ?? false);
-  const [simulating, setSimulating] = useState(false);
-  const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
-  const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
-  const [exportingStl, setExportingStl] = useState(false);
-  const [isDragOverModel, setIsDragOverModel] = useState(false);
   const [stockColorByTool, setStockColorByTool] = useState(initialPrefs.stockColorByTool ?? false);
 
   useEffect(() => {
@@ -231,14 +217,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     showAxes,
     compViewMode,
   ]);
-  const [simCollisions, setSimCollisions] = useState<StockSimCollision[]>([]);
-  const [simCollisionIdx, setSimCollisionIdx] = useState(0);
-  const [simToolLegend, setSimToolLegend] = useState<Array<{ slot: number; toolNumber: number }>>([]);
-  const [loadedModel, setLoadedModel] = useState<{
-    filename: string;
-    geometry: MeshGeometryData;
-  } | null>(null);
-  const [modelError, setModelError] = useState<string | null>(null);
   const [compWarningsDismissed, setCompWarningsDismissed] = useState(false);
 
   const compWarningsKey = compWarnings.join('\n');
@@ -682,105 +660,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     setSegmentCount(sceneData.totalSegments);
   }, [displayIgm, rotary4thAxis, rotaryRadiusMm, rendererEpoch]);
 
-  // Live tool geometry & position from DRO
-  // Auto-load & cache raw 3D meshes by shapeFile, then normalize per tool's diameter/shapeTransform
-  const rawToolMeshCacheRef = useRef<Map<string, MeshGeometryData | null>>(new Map());
-  const [rawToolMeshesByFile, setRawToolMeshesByFile] = useState<Record<string, MeshGeometryData>>({});
-
-  const toolShapeFilesKey = useMemo(() => {
-    const files = new Set<string>();
-    for (const t of igm?.tools ?? []) {
-      if (t.type !== 'custom') continue;
-      const sf = t.shapeFile?.trim();
-      if (sf) files.add(sf);
-    }
-    if (activeTool?.type === 'custom' && activeTool.shapeFile?.trim()) {
-      files.add(activeTool.shapeFile.trim());
-    }
-    return Array.from(files).sort().join('|');
-  }, [igm?.tools, activeTool?.type, activeTool?.shapeFile]);
-
-  useEffect(() => {
-    if (!toolShapeFilesKey) {
-      setRawToolMeshesByFile({});
-      return;
-    }
-    let cancelled = false;
-    const files = toolShapeFilesKey.split('|');
-    const storage = controller.getStorage();
-    void Promise.all(
-      files.map(async (shapeFile) => {
-        const cache = rawToolMeshCacheRef.current;
-        if (!cache.has(shapeFile)) {
-          try {
-            const mesh = await loadToolShapeFromStorage(storage, shapeFile);
-            cache.set(shapeFile, mesh);
-          } catch {
-            cache.set(shapeFile, null);
-          }
-        }
-        return { shapeFile, mesh: cache.get(shapeFile) ?? null };
-      }),
-    ).then((results) => {
-      if (cancelled) return;
-      const next: Record<string, MeshGeometryData> = {};
-      for (const { shapeFile, mesh } of results) {
-        if (mesh) next[shapeFile] = mesh;
-      }
-      setRawToolMeshesByFile(next);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [controller, toolShapeFilesKey]);
-
-  const loadedToolShapes = useMemo(() => {
-    const next: Record<
-      number,
-      { mesh: MeshGeometryData; profile: RadialToolProfile; revolved: MeshGeometryData }
-    > = {};
-    const allTools: IgmTool[] = [...(igm?.tools ?? [])];
-    if (activeTool && !allTools.some((t) => t.number === activeTool.number)) {
-      allTools.push(activeTool);
-    }
-    for (const tool of allTools) {
-      if (tool.type !== 'custom') continue;
-      const sf = tool.shapeFile?.trim();
-      const raw = sf ? rawToolMeshesByFile[sf] : undefined;
-      if (!raw) continue;
-      const norm = normalizeToolMesh(raw, tool);
-      const profile = extractRadialToolProfile(norm.mesh, 96, {
-        assumeCentered: true,
-        maxHeightMm: tool.shapeTransform?.fluteLengthMm,
-      });
-      if (!profile) continue;
-      const revolved = buildRevolvedProfileMesh(profile) ?? norm.mesh;
-      next[tool.number] = { mesh: norm.mesh, profile, revolved };
-    }
-    return next;
-  }, [igm?.tools, activeTool, rawToolMeshesByFile]);
-
-  const normalizedPassedActiveMesh = useMemo(
-    () =>
-      activeTool?.type === 'custom' && activeToolMesh
-        ? normalizeToolMesh(activeToolMesh, activeTool).mesh
-        : null,
-    [activeToolMesh, activeTool],
-  );
-
-  // Extract rotationally symmetric cutting profile from loaded 3D tool mesh (if any)
-  const activeToolProfile = useMemo(() => {
-    if (activeTool && loadedToolShapes[activeTool.number]) {
-      return loadedToolShapes[activeTool.number]!.profile;
-    }
-    return normalizedPassedActiveMesh
-      ? extractRadialToolProfile(normalizedPassedActiveMesh, 96, {
-          assumeCentered: true,
-          maxHeightMm: activeTool?.shapeTransform?.fluteLengthMm,
-        })
-      : null;
-  }, [activeTool, normalizedPassedActiveMesh, loadedToolShapes]);
-
   // Resolve active tool & interpolated 3D position while scrubbing cut simulation,
   // and fall back to the first visible cut tool when activeTool is null (e.g. op 1 disabled)
   const visibleCutSegments = useMemo(() => {
@@ -895,37 +774,29 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const displayedTool = scrubToolState.tool;
   const displayedToolPosition = scrubToolState.position ?? toolPosition;
 
-  const displayedToolMesh = useMemo(() => {
-    const loaded = displayedTool ? loadedToolShapes[displayedTool.number] : undefined;
-    const isSameAsActiveProp =
-      displayedTool !== null && activeTool !== null && displayedTool.number === activeTool.number;
-    if (cutSimEnabled) {
-      if (loaded) return loaded.revolved;
-      if (isSameAsActiveProp && activeToolProfile) {
-        return buildRevolvedProfileMesh(activeToolProfile) ?? normalizedPassedActiveMesh;
-      }
-      return null;
-    }
-    return loaded?.mesh ?? (isSameAsActiveProp ? normalizedPassedActiveMesh : null);
-  }, [
-    displayedTool,
+  const { activeToolProfile, displayedToolMesh, allToolProfiles } = useToolProfiles({
+    storage: controller.getStorage(),
+    igm,
     activeTool,
-    normalizedPassedActiveMesh,
-    activeToolProfile,
+    activeToolMesh,
+    displayedTool,
     cutSimEnabled,
-    loadedToolShapes,
-  ]);
+  });
 
-  const allToolProfiles = useMemo(() => {
-    const map: Record<number, RadialToolProfile> = {};
-    for (const [k, v] of Object.entries(loadedToolShapes)) {
-      map[Number(k)] = v.profile;
-    }
-    if (activeTool && activeToolProfile && !map[activeTool.number]) {
-      map[activeTool.number] = activeToolProfile;
-    }
-    return Object.keys(map).length > 0 ? map : undefined;
-  }, [loadedToolShapes, activeTool, activeToolProfile]);
+  const {
+    loadedModel,
+    modelError,
+    isDragOverModel,
+    handleFileInputChange: handleLoad3dFile,
+    handleDragOver: handleViewportDragOver,
+    handleDragLeave: handleViewportDragLeave,
+    handleDrop: handleViewportDrop,
+    clearLoadedModel,
+    clearModelError,
+  } = use3dModelLoader({
+    enabled: mode === 'cam',
+    pluginRegistry,
+  });
 
   useEffect(() => {
     rendererRef.current?.setTool?.(displayedTool, displayedToolMesh);
@@ -994,250 +865,38 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setHighlight(highlight);
   }, [highlight, rendererEpoch]);
 
-  // Run stock cut simulation: zero-readback GPU-direct raymarching when supported by both
-  // the selected engine and active renderer, otherwise Web Worker mesh simulation.
-  useEffect(() => {
-    if (!cutSimEnabled || !igm || !hasCutSegments) {
-      setSimMesh(null);
-      setSimCollisions([]);
-      setSimToolLegend([]);
-      rendererRef.current?.setSdfVolume?.(null);
-      setSimulating(false);
-      return;
-    }
-
-    const client = simClientRef.current;
-    if (!client) return;
-
-    const seq = ++simSeqRef.current;
-    const targetEngineId = resolvedSimEngine.id;
-    const targetEntryUrl = resolvedSimEngine.entryUrl;
-    const targetPluginId = resolvedSimEngine.pluginId;
-    const hasGpuDirectRenderer =
-      resolvedSimEngine.capabilities.includes('gpu-volume') &&
-      typeof rendererRef.current?.getGpuDevice === 'function' &&
-      typeof rendererRef.current?.setSdfVolume === 'function';
-
-    setSimulating(true);
-
-    const presets = resolvedSimEngine.qualityResolutions;
-    const targetResolution = isScrubbing ? presets.scrub : presets[simQuality];
-    const debounceMs = hasGpuDirectRenderer ? (isScrubbing ? 0 : 16) : isScrubbing ? 25 : 60;
-
-    const baseOpts = {
-      stock: effectiveStock ?? undefined,
-      tools: igm.tools,
-      defaultTool: activeTool ?? undefined,
-      defaultToolProfile: activeToolProfile ?? undefined,
-      toolProfiles: allToolProfiles,
-      progress: effectiveProgress,
-      rotaryAxisA: rotary4thAxis
-        ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
-        : { enabled: false, radiusMm: rotaryRadiusMm },
-      kinematics: kinematics ?? undefined,
-    };
-
-    // For high-res 3D voxel passes, render an instant preview first, then refine in background
-    const useProgressiveRefine =
-      !hasGpuDirectRenderer &&
-      !isScrubbing &&
-      resolvedSimEngine.id === 'voxel-sdf-3d' &&
-      targetResolution > 112;
-
-    const abortController = new AbortController();
-    const onProgress = (fraction: number) => {
-      if (simSeqRef.current === seq) {
-        setSimProgressPct(Math.round(fraction * 100));
-      }
-    };
-    const runOpts = { ...baseOpts, signal: abortController.signal, onProgress };
-
-    const timer = window.setTimeout(() => {
-      setSimProgressPct(null);
-      if (hasGpuDirectRenderer) {
-        const useGpuProgressive = !isScrubbing && targetResolution >= 300;
-        void Promise.all([
-          Promise.resolve(rendererRef.current?.getGpuDevice?.() ?? null),
-          pluginRegistry.loadStockSimEngine(targetEngineId),
-        ])
-          .then(async ([gpuDevice, loaded]): Promise<SdfVolumeDescriptor | null> => {
-            if (!gpuDevice || !loaded?.simulateGpuVolume) return null;
-            if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
-
-            // Instant low-res preview (~5 ms) before refining to 384³ / 512³ so UI feels zero-latency
-            if (useGpuProgressive) {
-              const previewVol = (await loaded.simulateGpuVolume(gpuDevice, igm, {
-                ...runOpts,
-                resolution: presets.scrub,
-                detectCollisions: false,
-              })) as SdfVolumeDescriptor | null;
-              if (simSeqRef.current !== seq || abortController.signal.aborted) return null;
-              if (previewVol) {
-                setSimMesh(null);
-                rendererRef.current?.setSdfVolume?.(previewVol);
-                setSimToolLegend(previewVol.toolLegend ?? []);
-              }
-            }
-
-            const result = await loaded.simulateGpuVolume(gpuDevice, igm, {
-              ...runOpts,
-              resolution: targetResolution,
-              detectCollisions: !isScrubbing,
-            });
-            return (result as SdfVolumeDescriptor | null) ?? null;
-          })
-          .then((vol) => {
-            if (simSeqRef.current !== seq) return;
-            setSimMesh(null);
-            rendererRef.current?.setSdfVolume?.(vol);
-            setSimToolLegend(vol?.toolLegend ?? []);
-            if (!isScrubbing) {
-              setSimCollisions(vol?.collisions ?? []);
-              setSimCollisionIdx(0);
-            }
-            setSimulating(false);
-            setSimProgressPct(null);
-          })
-          .catch((err) => {
-            if (!abortController.signal.aborted) {
-              console.error('[webgpu-raymarch] Direct GPU volume simulation failed:', err);
-            }
-            if (simSeqRef.current === seq) {
-              setSimulating(false);
-              setSimProgressPct(null);
-            }
-          });
-        return;
-      }
-
-      rendererRef.current?.setSdfVolume?.(null);
-      setSimCollisions([]);
-      setSimToolLegend([]);
-      if (useProgressiveRefine) {
-        const previewRes = Math.min(80, presets.scrub + 16);
-        void client
-          .simulate(igm, { ...runOpts, resolution: previewRes }, targetEngineId, targetEntryUrl)
-          .then((previewMesh) => {
-            if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
-            if (simSeqRef.current !== seq) return;
-            setSimMesh(previewMesh);
-            return client.simulate(
-              igm,
-              { ...runOpts, resolution: targetResolution },
-              targetEngineId,
-              targetEntryUrl,
-            );
-          })
-          .then((fullMesh) => {
-            if (fullMesh && simSeqRef.current === seq) {
-              setSimMesh(fullMesh);
-              setSimulating(false);
-              setSimProgressPct(null);
-            }
-          })
-          .catch((err) => {
-            if (!abortController.signal.aborted) {
-              console.error('[stock-sim] Progressive stock simulation failed:', err);
-            }
-            if (simSeqRef.current === seq) {
-              setSimulating(false);
-              setSimProgressPct(null);
-            }
-          });
-      } else {
-        void client
-          .simulate(igm, { ...runOpts, resolution: targetResolution }, targetEngineId, targetEntryUrl)
-          .then((mesh) => {
-            if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
-            if (simSeqRef.current === seq) {
-              setSimMesh(mesh);
-              setSimulating(false);
-              setSimProgressPct(null);
-            }
-          })
-          .catch((err) => {
-            if (!abortController.signal.aborted) {
-              console.error('[stock-sim] Stock simulation failed:', err);
-            }
-            if (simSeqRef.current === seq) {
-              setSimulating(false);
-              setSimProgressPct(null);
-            }
-          });
-      }
-    }, debounceMs);
-
-    return () => {
-      window.clearTimeout(timer);
-      abortController.abort();
-    };
-  }, [
+  // Stock material-removal simulation (direct WebGPU raymarching or Web Worker mesh sim) + STL export
+  const {
+    simulating,
+    simProgressPct,
+    simMesh,
+    simCollisions,
+    simCollisionIdx,
+    setSimCollisionIdx,
+    simToolLegend,
+    exportingStl,
+    handleExportCutSimStl,
+  } = useStockSimulation({
     cutSimEnabled,
     igm,
     hasCutSegments,
+    rendererRef,
+    simClientRef,
+    pluginRegistry,
+    resolvedSimEngine,
+    simEngineId,
+    simQuality,
+    isScrubbing,
+    effectiveProgress,
+    effectiveStock,
     activeTool,
     activeToolProfile,
     allToolProfiles,
-    effectiveProgress,
-    effectiveStock,
-    simEngineId,
-    resolvedSimEngine.id,
-    resolvedSimEngine.entryUrl,
-    simQuality,
-    isScrubbing,
     rotary4thAxis,
     rotaryRadiusMm,
     kinematics,
     rendererEpoch,
-  ]);
-
-  const handleExportCutSimStl = async () => {
-    if (!igm || exportingStl) return;
-    setExportingStl(true);
-    try {
-      let mesh: MeshGeometryData | null = simMesh;
-      if (!mesh && resolvedSimEngine.capabilities.includes('gpu-volume')) {
-        const [gpuDevice, loaded] = await Promise.all([
-          Promise.resolve(rendererRef.current?.getGpuDevice?.() ?? null),
-          pluginRegistry.loadStockSimEngine(resolvedSimEngine.id),
-        ]);
-        if (gpuDevice && loaded?.extractMesh) {
-          const extracted = await loaded.extractMesh(gpuDevice, igm, {
-            stock: effectiveStock ?? undefined,
-            tools: igm.tools,
-            defaultTool: activeTool ?? undefined,
-            defaultToolProfile: activeToolProfile ?? undefined,
-            toolProfiles: allToolProfiles,
-            progress: effectiveProgress,
-            resolution: Math.min(resolvedSimEngine.qualityResolutions[simQuality], 256),
-            rotaryAxisA: rotary4thAxis
-              ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
-              : { enabled: false, radiusMm: rotaryRadiusMm },
-            kinematics: kinematics ?? undefined,
-          });
-          mesh = extracted;
-        }
-      }
-      if (!mesh || mesh.positions.length === 0) return;
-
-      const stlBytes = meshToBinaryStl(mesh, 'KMotionXCNC Cut Sim Stock');
-      const copy = new Uint8Array(stlBytes.byteLength);
-      copy.set(stlBytes);
-      const blob = new Blob([copy.buffer], { type: 'application/octet-stream' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'cut-sim-stock.stl';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error('[stock-sim] STL export failed:', err);
-    } finally {
-      setExportingStl(false);
-    }
-  };
+  });
 
   // Sync stock / carved billet to ToolpathRenderer (reference model uses dedicated channel when supported)
   useEffect(() => {
@@ -1287,66 +946,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   const applyPreset = (preset: CameraPreset) => {
     rendererRef.current?.setCameraPreset(preset);
-  };
-
-  const load3dModelFromFile = async (file: File) => {
-    try {
-      setModelError(null);
-      const buffer = await file.arrayBuffer();
-      if (/\.(step|stp)$/i.test(file.name)) {
-        const kernel = await pluginRegistry.loadService<CadKernelService>('cad-kernel');
-        if (!kernel) {
-          throw new Error(
-            'STEP support requires the OpenCASCADE B-Rep Kernel plugin ("cad-kernel" service).',
-          );
-        }
-        const imported = await kernel.importStep(buffer, {
-          linearDeflectionMm: 0.1,
-        });
-        kernel.disposeSolid(imported.solidId);
-        setLoadedModel({ filename: file.name, geometry: imported.mesh });
-      } else {
-        const geometry = await load3dMeshFile(buffer, file.name);
-        setLoadedModel({ filename: file.name, geometry });
-      }
-    } catch (err) {
-      setModelError(err instanceof Error ? err.message : 'Failed to load 3D model');
-    }
-  };
-
-  const handleLoad3dFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    await load3dModelFromFile(file);
-  };
-
-  const isSupported3dDropFile = (name: string): boolean =>
-    /\.(step|stp|stl|3mf|wrl|vrml|obj)$/i.test(name);
-
-  const handleViewportDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (mode !== 'cam') return;
-    if (e.dataTransfer.types.includes('Files')) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'copy';
-      if (!isDragOverModel) setIsDragOverModel(true);
-    }
-  };
-
-  const handleViewportDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-      setIsDragOverModel(false);
-    }
-  };
-
-  const handleViewportDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    setIsDragOverModel(false);
-    if (mode !== 'cam') return;
-    const files = Array.from(e.dataTransfer.files ?? []);
-    const meshFile = files.find((f) => isSupported3dDropFile(f.name));
-    if (!meshFile) return;
-    e.preventDefault();
-    void load3dModelFromFile(meshFile);
   };
 
   return (
@@ -1551,7 +1150,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setLoadedModel(null)}
+                    onClick={clearLoadedModel}
                     title="Remove 3D model"
                     className="rounded p-0.5 hover:bg-cyan-500/25"
                   >
@@ -1596,7 +1195,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             <span>{modelError}</span>
             <button
               type="button"
-              onClick={() => setModelError(null)}
+              onClick={clearModelError}
               title="Dismiss error"
               className="shrink-0 rounded p-0.5 hover:bg-red-500/20 hover:text-white"
             >
@@ -1859,7 +1458,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               type="button"
               onClick={() => {
                 setStockOverride(buildDraftStock());
-                setLoadedModel(null);
+                clearLoadedModel();
               }}
               className="btn-workshop !min-h-7 !px-2 !text-[11px] !bg-[var(--accent-primary)] !text-slate-950 !border-transparent"
             >
@@ -1876,7 +1475,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     const st = buildDraftStock();
                     onApplyStockToProgram(st);
                     setStockOverride(null);
-                    setLoadedModel(null);
+                    clearLoadedModel();
                     setStockPopoverOpen(false);
                   }}
                   className="btn-workshop !min-h-7 !px-2 !text-[11px] !bg-emerald-600 !text-white !border-transparent"

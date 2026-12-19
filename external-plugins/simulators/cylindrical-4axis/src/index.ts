@@ -1,26 +1,33 @@
-import type { KmxPlugin, PluginStockSimEngine } from '@kmxcnc/plugin-sdk';
+import type { KmxExternalPluginSdk, KmxPlugin, PluginStockSimEngine } from '@kmxcnc/plugin-sdk';
 import type { StockSimOptions } from '@kmxcnc/viewer-3d';
-import { simulateCylindricalStockRemoval } from './stock-sim-cylindrical.js';
+import {
+  simulateCylindricalStockRemoval,
+  type CylindricalSimDeps,
+} from './stock-sim-cylindrical.js';
 
 export { simulateCylindricalStockRemoval };
 
-export const CYLINDRICAL_4AXIS_ENGINE: PluginStockSimEngine = {
-  id: 'cylindrical-4axis',
-  label: '4-Axis Cylindrical (A)',
-  shortLabel: '4-Axis Cyl',
-  description: 'Cylindrical radial heightmap wrapped around the X/A rotary axis.',
-  capabilities: ['4axis'],
-  qualityResolutions: { scrub: 128, fast: 160, high: 256, ultra: 384 },
-  simulate: (doc, options) =>
-    simulateCylindricalStockRemoval(doc, options as StockSimOptions | undefined),
-};
+export function createCylindrical4AxisEngine(deps?: CylindricalSimDeps): PluginStockSimEngine {
+  return {
+    id: 'cylindrical-4axis',
+    label: '4-Axis Cylindrical (A)',
+    shortLabel: '4-Axis Cyl',
+    description: 'Cylindrical radial heightmap wrapped around the X/A rotary axis.',
+    capabilities: ['4axis'],
+    qualityResolutions: { scrub: 128, fast: 160, high: 256, ultra: 384 },
+    simulate: (doc, options) =>
+      simulateCylindricalStockRemoval(doc, options as StockSimOptions | undefined, deps),
+  };
+}
 
-export default function createCylindricalStockSimPlugin(): KmxPlugin {
+export const CYLINDRICAL_4AXIS_ENGINE: PluginStockSimEngine = createCylindrical4AxisEngine();
+
+export default function createCylindricalStockSimPlugin(sdk?: KmxExternalPluginSdk): KmxPlugin {
   return {
     id: 'sim-cylindrical-4axis',
     name: '4-Axis Cylindrical Stock Simulator',
     version: '1.0.0',
     description: 'Cylindrical radial heightmap stock removal simulator wrapped around the X/A rotary axis.',
-    stockSimEngines: [CYLINDRICAL_4AXIS_ENGINE],
+    stockSimEngines: [createCylindrical4AxisEngine(sdk?.igm)],
   };
 }

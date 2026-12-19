@@ -1,7 +1,7 @@
 import type { KmxExternalPluginSdk, KmxPlugin, PluginGenerator } from '@kmxcnc/plugin-sdk';
-import { setExternalSdk } from './sdk-bridge.js';
 import {
   PATTERN_PARAMS,
+  createPatternGenerator,
   generatePattern,
   patternGenerator,
   type PatternParams,
@@ -10,6 +10,7 @@ import {
 
 export {
   PATTERN_PARAMS,
+  createPatternGenerator,
   generatePattern,
   patternGenerator,
   type PatternParams,
@@ -17,13 +18,12 @@ export {
 };
 
 export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
-  setExternalSdk(sdk);
   return {
     id: 'pattern',
     name: 'Geometric Pattern',
     version: '1.0.0',
     description:
       'Parametric geometric & lattice pattern generator (grid, hex, concentric, spirograph).',
-    generators: [patternGenerator as unknown as PluginGenerator],
+    generators: [createPatternGenerator(sdk.igm.computeBounds) as unknown as PluginGenerator],
   };
 }

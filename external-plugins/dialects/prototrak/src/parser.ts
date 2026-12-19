@@ -1,4 +1,4 @@
-import type { RadiusCompMode } from '@kmxcnc/igm';
+import type { RadiusCompMode } from '@kmxcnc/plugin-sdk';
 import type {
   PrototrakProgram,
   PrototrakStatement,

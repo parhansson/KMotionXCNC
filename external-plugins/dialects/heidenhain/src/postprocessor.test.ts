@@ -14,13 +14,25 @@ import {
   igmToGcode,
   runPostProcessor,
 } from '@kmxcnc/cam-engine';
+import { createExternalPluginSdk } from '@kmxcnc/plugin-sdk';
 import { parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import {
   HEIDENHAIN_POSTPROCESSOR_FIELDS,
-  HeidenhainPostProcessor,
-  evaluateHeidenhainToIgm,
+  HeidenhainPostProcessor as RawHeidenhainPostProcessor,
+  evaluateHeidenhainToIgm as rawEvaluateHeidenhainToIgm,
   parseHeidenhainToAst,
 } from './index';
+
+const testSdk = createExternalPluginSdk();
+class HeidenhainPostProcessor extends RawHeidenhainPostProcessor {
+  constructor() {
+    super(testSdk);
+  }
+}
+const evaluateHeidenhainToIgm = (
+  ast: Parameters<typeof rawEvaluateHeidenhainToIgm>[0],
+  opts?: Parameters<typeof rawEvaluateHeidenhainToIgm>[1],
+) => rawEvaluateHeidenhainToIgm(ast, opts, testSdk);
 
 function makeCadGeometryDoc(): IgmDocument {
   const doc = createEmptyDocument(false, { sourceFile: 'bracket.svg' });

@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const bridge = path.resolve(__dirname, 'src/sdk-bridge.ts');
 const outDir = path.resolve(__dirname, 'dist');
 
 function copyPdfAssets(): Plugin {
@@ -33,11 +32,6 @@ function copyPdfAssets(): Plugin {
 
 export default defineConfig({
   plugins: [copyPdfAssets()],
-  resolve: {
-    alias: {
-      '@kmxcnc/igm': bridge,
-    },
-  },
   build: {
     outDir,
     emptyOutDir: true,

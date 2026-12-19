@@ -1,5 +1,11 @@
-import type { IgmDocument, IgmOp, IgmProgram, IgmTool, StockBounds } from '@kmxcnc/igm';
-import { evalIgmExpr, evaluateIgmProgram } from '@kmxcnc/cam-engine';
+import type {
+  IgmDocument,
+  IgmOp,
+  IgmProgram,
+  IgmTool,
+  KmxExternalPluginSdk,
+  StockBounds,
+} from '@kmxcnc/plugin-sdk';
 import type { HeidenhainExpr, HeidenhainProgram } from './ast.js';
 import { parseHeidenhainToAst } from './parser.js';
 import { heidenhainAstToProgram } from './to-program.js';
@@ -148,6 +154,7 @@ function traceQParams(
   initialQParams: Record<number, number> | undefined,
   maxIterations: number,
   maxCallDepth: number,
+  evalIgmExpr: KmxExternalPluginSdk['cam']['evalIgmExpr'],
 ): { qParams: Record<number, number>; iterations: number; truncated: boolean } {
   const params: Record<string, number> = {};
   if (initialQParams) {
@@ -345,13 +352,17 @@ function validateHeidenhainAst(ast: HeidenhainProgram): string[] {
 export function evaluateHeidenhainToIgm(
   ast: HeidenhainProgram,
   options: HeidenhainEvalOptions = {},
+  sdk?: KmxExternalPluginSdk,
 ): HeidenhainEvalResult {
+  if (!sdk) {
+    throw new Error('evaluateHeidenhainToIgm requires KmxExternalPluginSdk');
+  }
   const maxIterations = options.maxIterations ?? 10_000;
   const maxCallDepth = options.maxCallDepth ?? 32;
   const toolDiameterMm = options.toolDiameter ?? 6;
   const layerId = options.layerId ?? 'heidenhain';
 
-  const program = heidenhainAstToProgram(ast);
+  const program = heidenhainAstToProgram(ast, sdk);
   const tools = collectProgramTools(ast, toolDiameterMm);
   if (tools.length > 0) {
     program.tools = tools;
@@ -373,7 +384,7 @@ export function evaluateHeidenhainToIgm(
     ...(stockBounds ? { stockBounds } : {}),
   };
 
-  const evalRes = evaluateIgmProgram(program, {
+  const evalRes = sdk.cam.evaluateIgmProgram(program, {
     layerId,
     maxIterations,
     maxCallDepth,
@@ -381,7 +392,13 @@ export function evaluateHeidenhainToIgm(
     ...(options.initialQParams ? { initialParams: options.initialQParams } : {}),
   });
 
-  const trace = traceQParams(program, options.initialQParams, maxIterations, maxCallDepth);
+  const trace = traceQParams(
+    program,
+    options.initialQParams,
+    maxIterations,
+    maxCallDepth,
+    sdk.cam.evalIgmExpr,
+  );
   const hitLimitWarning = evalRes.warnings.some((w) => /max iteration limit|call depth/i.test(w));
   const truncated = trace.truncated || hitLimitWarning;
 
@@ -412,7 +429,8 @@ export function evaluateHeidenhainToIgm(
 export function parseHeidenhainToIgm(
   source: string,
   options?: HeidenhainEvalOptions,
+  sdk?: KmxExternalPluginSdk,
 ): HeidenhainEvalResult {
   const ast = parseHeidenhainToAst(source);
-  return evaluateHeidenhainToIgm(ast, options);
+  return evaluateHeidenhainToIgm(ast, options, sdk);
 }

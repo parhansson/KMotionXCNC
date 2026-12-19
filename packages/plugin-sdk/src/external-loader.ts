@@ -13,6 +13,8 @@ import {
   getMCodeTiming,
   numExpr,
   partitionMCodesByTiming,
+  sampleBezier,
+  sampleSpline,
   solveCornerFillet,
   sourceRefEquals,
 } from '@kmxcnc/igm';
@@ -64,7 +66,32 @@ export interface KmxExternalEditorSdk {
 
 export interface KmxExternalViewer3dSdk {
   /** Instantiates a host ThreeToolpathRenderer, optionally using a custom backend (e.g. WebGPURenderer). */
-  createThreeToolpathRenderer(options?: Record<string, unknown>): unknown;
+  createThreeToolpathRenderer?(options?: Record<string, unknown>): unknown;
+  /** Evaluates a tool's revolved axial radius profile R(z) in mm for 3D stock simulators. */
+  evaluateAxialProfileRadius?: (
+    profile: { radius: number; height?: number; axialRadiusSamples?: Float32Array },
+    zAboveTip: number,
+    effectiveRadius?: number,
+  ) => number;
+  /** Builds a parametric axial radius envelope R(z) for built-in tool types. */
+  buildParametricAxialProfile?: (
+    tool: unknown,
+    radius: number,
+    fluteLen: number,
+    numBins?: number,
+  ) => Float32Array | null;
+  /** Built-in 2.5D heightmap fallback engine for GPU simulators running in CPU-only environments. */
+  heightmap25dEngine?: unknown;
+  /** Shared dark/light theme palettes from `@kmxcnc/viewer-3d/theme`. */
+  themePalettes?: Record<'dark' | 'light', unknown>;
+  /** Shared 3-point CNC workshop lighting config from `@kmxcnc/viewer-3d/theme`. */
+  lighting?: unknown;
+  /** Shared toolpath line style config from `@kmxcnc/viewer-3d/theme`. */
+  lineStyle?: unknown;
+  /** Shared multi-part 3D tool mesh builder from `@kmxcnc/viewer-3d/theme`. */
+  buildToolRenderParts?: (tool: unknown, customMesh?: unknown) => Array<{ mesh: unknown; role: string }>;
+  /** Shared metric grid spec helper from `@kmxcnc/viewer-3d/theme`. */
+  computeViewerGridSpec?: (bounds: unknown, datum?: unknown, coordSys?: unknown) => unknown;
 }
 
 export interface KmxExternalPluginSdk {
@@ -87,6 +114,8 @@ export interface KmxExternalPluginSdk {
     IgmModalTracker: typeof IgmModalTracker;
     getMCodeTiming: typeof getMCodeTiming;
     partitionMCodesByTiming: typeof partitionMCodesByTiming;
+    sampleBezier: typeof sampleBezier;
+    sampleSpline: typeof sampleSpline;
     solveCornerFillet: typeof solveCornerFillet;
   };
   readonly cam: {
@@ -161,6 +190,8 @@ export function createExternalPluginSdk(
       IgmModalTracker,
       getMCodeTiming,
       partitionMCodesByTiming,
+      sampleBezier,
+      sampleSpline,
       solveCornerFillet,
     },
     cam: {

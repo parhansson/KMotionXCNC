@@ -4,15 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build && cp plugin.json dist/plugin.json"
+    "build": "vite build"
   },
   "dependencies": {
-    "@kmxcnc/igm": "*",
-    "@kmxcnc/plugin-sdk": "*",
-    "@kmxcnc/viewer-3d": "*",
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@kmxcnc/plugin-sdk": "*",
+    "@kmxcnc/viewer-3d": "*",
     "@types/three": "^0.187.0",
     "vite": "^6.4.6"
   }

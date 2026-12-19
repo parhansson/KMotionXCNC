@@ -1,24 +1,15 @@
-import {
-  type AxisName,
-  type IgmDrillCycleSpec,
-  type IgmExpr,
-  IgmModalTracker,
-  type IgmOp,
-  type IgmProgram,
-  type PostCapabilities,
-  type RadiusCompMode,
-  partitionMCodesByTiming,
-} from '@kmxcnc/igm';
-
-import {
-  PostWriter,
-  type PostProcessorParams,
-  type PostProcessorResult,
-  createFormat,
-  evalIgmExpr,
-  getSourceLine,
-  lowerIgmProgram,
-} from '@kmxcnc/cam-engine';
+import type {
+  AxisName,
+  IgmDrillCycleSpec,
+  IgmExpr,
+  IgmOp,
+  IgmProgram,
+  KmxExternalPluginSdk,
+  PostCapabilities,
+  PostProcessorParams,
+  PostProcessorResult,
+  RadiusCompMode,
+} from '@kmxcnc/plugin-sdk';
 import type { RadiusComp } from './ast.js';
 
 
@@ -73,23 +64,6 @@ function sanitizeProgramName(raw: string | undefined): string {
   return cleaned || 'PROGRAM';
 }
 
-function formatHhAtom(expr: IgmExpr, signedFmt: (v: number) => string): string {
-  if (expr.type === 'number') return signedFmt(expr.value);
-  if (expr.type === 'param') return `Q${expr.id}`;
-  if (expr.type === 'unary') {
-    if (expr.op === '+') return formatHhAtom(expr.operand, signedFmt);
-    if (expr.operand.type === 'number') return signedFmt(-expr.operand.value);
-    if (expr.operand.type === 'param') return `-Q${expr.operand.id}`;
-  }
-  return signedFmt(evalIgmExpr(expr, {}));
-}
-
-function formatHhUnsigned(expr: IgmExpr, fmt: (v: number) => string): string {
-  if (expr.type === 'number') return fmt(Math.abs(expr.value));
-  if (expr.type === 'param') return `Q${expr.id}`;
-  return fmt(Math.abs(evalIgmExpr(expr, {})));
-}
-
 function isAtomicExpr(expr: IgmExpr): boolean {
   if (expr.type === 'number' || expr.type === 'param') return true;
   if (expr.type === 'unary') {
@@ -130,7 +104,31 @@ const AXIS_ORDER: readonly AxisName[] = ['x', 'y', 'z', 'a', 'b', 'c'];
 export function emitHeidenhainFromProgram(
   inputProgram: IgmProgram,
   params: PostProcessorParams = {},
+  sdk?: KmxExternalPluginSdk,
 ): PostProcessorResult {
+  if (!sdk) {
+    throw new Error('emitHeidenhainFromProgram requires KmxExternalPluginSdk');
+  }
+  const { IgmModalTracker, partitionMCodesByTiming } = sdk.igm;
+  const { PostWriter, createFormat, evalIgmExpr, getSourceLine, lowerIgmProgram } = sdk.cam;
+
+  const formatHhAtom = (expr: IgmExpr, signedFmt: (v: number) => string): string => {
+    if (expr.type === 'number') return signedFmt(expr.value);
+    if (expr.type === 'param') return `Q${expr.id}`;
+    if (expr.type === 'unary') {
+      if (expr.op === '+') return formatHhAtom(expr.operand, signedFmt);
+      if (expr.operand.type === 'number') return signedFmt(-expr.operand.value);
+      if (expr.operand.type === 'param') return `-Q${expr.operand.id}`;
+    }
+    return signedFmt(evalIgmExpr(expr, {}));
+  };
+
+  const formatHhUnsigned = (expr: IgmExpr, fmt: (v: number) => string): string => {
+    if (expr.type === 'number') return fmt(Math.abs(expr.value));
+    if (expr.type === 'param') return `Q${expr.id}`;
+    return fmt(Math.abs(evalIgmExpr(expr, {})));
+  };
+
   const digits = params.fractionalDigits ?? 3;
   const flavour = resolveHeidenhainFlavour(params);
   const isLegacyTnc = flavour === 'tnc145' || flavour === 'tnc155';

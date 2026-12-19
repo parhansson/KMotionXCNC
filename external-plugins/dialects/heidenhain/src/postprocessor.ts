@@ -1,17 +1,12 @@
 import type {
   IgmDocument,
   IgmProgram,
-} from '@kmxcnc/igm';
-import {
-  compiledDocumentToProgram,
-  resolvePostJobDefaults,
-  resolvePostProgramName,
-  resolvePostToolNumber,
-  type PostParamField,
-  type PostProcessorParams,
-  type PostProcessorResult,
-} from '@kmxcnc/cam-engine';
-import type { PluginPostProcessor } from '@kmxcnc/plugin-sdk';
+  KmxExternalPluginSdk,
+  PluginPostProcessor,
+  PostParamField,
+  PostProcessorParams,
+  PostProcessorResult,
+} from '@kmxcnc/plugin-sdk';
 import {
   emitHeidenhainFromProgram,
   getHeidenhainCapabilities,
@@ -103,14 +98,16 @@ export class HeidenhainPostProcessor implements PluginPostProcessor {
   readonly fileExtension = '.h';
   readonly paramsSchema: readonly PostParamField[] = HEIDENHAIN_POSTPROCESSOR_FIELDS;
 
+  constructor(private readonly sdk: KmxExternalPluginSdk) {}
+
   generateResult(
     doc: IgmDocument,
     params: PostProcessorParams = {},
   ): PostProcessorResult {
     const flavour = resolveHeidenhainFlavour(params);
     const caps = getHeidenhainCapabilities(flavour);
-    const programName = resolvePostProgramName(doc, params, 'PART', 16);
-    const defaultToolNum = resolvePostToolNumber(params);
+    const programName = this.sdk.cam.resolvePostProgramName(doc, params, 'PART', 16);
+    const defaultToolNum = this.sdk.cam.resolvePostToolNumber(params);
 
     const nativeMirroringParam =
       params.custom?.nativeMirroring ?? (params as Record<string, unknown>).nativeMirroring;
@@ -132,9 +129,9 @@ export class HeidenhainPostProcessor implements PluginPostProcessor {
     const arcFormat: 'auto' | 'cartesian' | 'polar' =
       rawArcFormat === 'polar' || rawArcFormat === 'cartesian' ? rawArcFormat : 'auto';
 
-    const program = compiledDocumentToProgram(
+    const program = this.sdk.cam.compiledDocumentToProgram(
       doc,
-      resolvePostJobDefaults(params),
+      this.sdk.cam.resolvePostJobDefaults(params),
       {
         programName,
         preserveExecutableZ: params.preserveExecutableZ ?? true,
@@ -147,7 +144,7 @@ export class HeidenhainPostProcessor implements PluginPostProcessor {
       },
     );
 
-    return emitHeidenhainFromProgram(program, params);
+    return emitHeidenhainFromProgram(program, params, this.sdk);
   }
 
   generate(doc: IgmDocument, params: PostProcessorParams = {}): string {
@@ -162,8 +159,6 @@ export class HeidenhainPostProcessor implements PluginPostProcessor {
     program: IgmProgram,
     params: PostProcessorParams = {},
   ): PostProcessorResult {
-    return emitHeidenhainFromProgram(program, params);
+    return emitHeidenhainFromProgram(program, params, this.sdk);
   }
 }
-
-export const heidenhainPostProcessor = new HeidenhainPostProcessor();

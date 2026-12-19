@@ -1,4 +1,9 @@
-import type { IgmDocument } from '@kmxcnc/igm';
+import { sampleBezier, sampleSpline, type IgmDocument } from '@kmxcnc/igm';
+import { HEIGHTMAP_25D_ENGINE } from './builtin/heightmap-25d/stock-sim-heightmap';
+import {
+  buildParametricAxialProfile,
+  evaluateAxialProfileRadius,
+} from './stock-sim-tool-profile';
 import {
   getStockSimEngine,
   listStockSimEngines,
@@ -60,8 +65,20 @@ async function ensureExternalEngineLoaded(
               | Promise<{ stockSimEngines?: readonly StockSimEngine[] }>);
       };
       const exported = mod?.default;
+      const workerSdk = {
+        sdkVersion: 1 as const,
+        igm: {
+          sampleBezier,
+          sampleSpline,
+        },
+        viewer3d: {
+          buildParametricAxialProfile,
+          evaluateAxialProfileRadius,
+          heightmap25dEngine: HEIGHTMAP_25D_ENGINE,
+        },
+      };
       const plugin =
-        typeof exported === 'function' ? await exported({ sdkVersion: 1 }) : exported;
+        typeof exported === 'function' ? await exported(workerSdk) : exported;
       for (const engine of plugin?.stockSimEngines ?? []) {
         registerStockSimEngine(engine);
       }

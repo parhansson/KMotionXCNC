@@ -1,23 +1,28 @@
-import {
-  sampleBezier,
-  sampleSpline,
-  type ArcSegment,
-  type IgmDocument,
-  type IgmStock,
-  type IgmTool,
-  type Vec8,
-} from '@kmxcnc/igm';
+import type {
+  ArcSegment,
+  IgmDocument,
+  IgmStock,
+  IgmTool,
+  KmxExternalPluginSdk,
+  SourceRef,
+  Vec3,
+  Vec8,
+} from '@kmxcnc/plugin-sdk';
 import type {
   MeshGeometryData,
   RadialToolProfile,
   SdfVolumeDescriptor,
-  SourceRef,
   StockSimCollision,
+  StockSimEngine,
   StockSimOptions,
-  Vec3,
 } from '@kmxcnc/viewer-3d';
-import { HEIGHTMAP_25D_ENGINE } from '@kmxcnc/viewer-3d/heightmap';
-import { buildParametricAxialProfile } from '@kmxcnc/viewer-3d/theme';
+
+export interface WebGpuRaymarchDeps {
+  sampleBezier?: KmxExternalPluginSdk['igm']['sampleBezier'];
+  sampleSpline?: KmxExternalPluginSdk['igm']['sampleSpline'];
+  buildParametricAxialProfile?: NonNullable<KmxExternalPluginSdk['viewer3d']>['buildParametricAxialProfile'];
+  heightmap25dEngine?: Pick<StockSimEngine, 'simulate'>;
+}
 import {
   ALLOC_BRICKS_WGSL,
   CARVE_SPARSE_SDF_WGSL,
@@ -479,6 +484,7 @@ function collectSimulationWork(
   stock: StockDomain,
   voxelSize: number,
   options?: StockSimOptions,
+  deps?: WebGpuRaymarchDeps,
 ): {
   segs: EncodedSeg[];
   checks: CollisionCandidate[];
@@ -547,7 +553,9 @@ function collectSimulationWork(
       }
     }
 
-    const paramBins = buildParametricAxialProfile(tool, effectiveRadius, defaultFluteLen, AXIAL_PROFILE_BINS);
+    const paramBins = deps?.buildParametricAxialProfile
+      ? deps.buildParametricAxialProfile(tool, effectiveRadius, defaultFluteLen, AXIAL_PROFILE_BINS)
+      : null;
     if (!paramBins) return null;
     const kind = 2 + packedProfiles.length;
     packedProfiles.push(paramBins);
@@ -731,7 +739,14 @@ function collectSimulationWork(
         pushCutPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool, move.sourceRef);
       }
     } else if (move.type === 'bezier' || move.type === 'spline') {
-      const pts = move.type === 'bezier' ? sampleBezier(move, 20) : sampleSpline(move, 28);
+      const pts =
+        move.type === 'bezier'
+          ? deps?.sampleBezier
+            ? deps.sampleBezier(move, 20)
+            : [move.start, move.end]
+          : deps?.sampleSpline
+            ? deps.sampleSpline(move, 28)
+            : [move.start, move.end];
       const maxK = segFrac < 1 ? Math.max(1, Math.ceil((pts.length - 1) * segFrac)) : pts.length - 1;
       for (let k = 0; k < maxK; k++) {
         pushCutPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool, move.sourceRef);
@@ -765,6 +780,7 @@ export async function simulateWebGpuRaymarchVolume(
   device: GpuDeviceLike,
   doc: IgmDocument,
   options?: StockSimOptions,
+  deps?: WebGpuRaymarchDeps,
 ): Promise<SdfVolumeDescriptor | null> {
   if (!device) return null;
   const stock = resolveStockDomain(doc, options?.stock);
@@ -800,6 +816,7 @@ export async function simulateWebGpuRaymarchVolume(
     stock,
     voxelSize,
     options,
+    deps,
   );
   const pipes = getOrCreatePipelines(device);
   const volBufs = getOrCreateSparseBuffers(device, totalBricks, maxBricks);
@@ -1203,15 +1220,21 @@ export async function extractWebGpuRaymarchMesh(
   device: GpuDeviceLike,
   doc: IgmDocument,
   options?: StockSimOptions,
+  deps?: WebGpuRaymarchDeps,
 ): Promise<MeshGeometryData | null> {
   if (!device) return null;
   // Cap export resolution at 256³ for crisp yet practical STL file sizes (~2-20 MB)
   const exportRes = Math.max(48, Math.min(256, Math.round(options?.resolution ?? 224)));
-  const vol = await simulateWebGpuRaymarchVolume(device, doc, {
-    ...options,
-    resolution: exportRes,
-    detectCollisions: false,
-  });
+  const vol = await simulateWebGpuRaymarchVolume(
+    device,
+    doc,
+    {
+      ...options,
+      resolution: exportRes,
+      detectCollisions: false,
+    },
+    deps,
+  );
   if (!vol?.sparse) return null;
 
   const pipes = getOrCreatePipelines(device);
@@ -1471,6 +1494,13 @@ export async function extractWebGpuRaymarchMesh(
 export async function simulateWebGpuRaymarchFallbackMesh(
   doc: IgmDocument,
   options?: StockSimOptions,
+  deps?: WebGpuRaymarchDeps,
 ): Promise<MeshGeometryData> {
-  return HEIGHTMAP_25D_ENGINE.simulate(doc, options);
+  if (deps?.heightmap25dEngine) {
+    return deps.heightmap25dEngine.simulate(doc, options);
+  }
+  return {
+    positions: new Float32Array(0),
+    normals: new Float32Array(0),
+  };
 }

@@ -1,18 +1,22 @@
-import {
-  sampleBezier,
-  sampleSpline,
-  type ArcSegment,
-  type IgmDocument,
-  type IgmSegment,
-  type IgmStock,
-  type IgmTool,
-  type Vec8,
-} from '@kmxcnc/igm';
+import type {
+  ArcSegment,
+  IgmDocument,
+  IgmSegment,
+  IgmStock,
+  IgmTool,
+  KmxExternalPluginSdk,
+  Vec8,
+} from '@kmxcnc/plugin-sdk';
 import type {
   MeshGeometryData,
   RadialToolProfile,
   StockSimOptions,
 } from '@kmxcnc/viewer-3d';
+
+export interface CylindricalSimDeps {
+  sampleBezier?: KmxExternalPluginSdk['igm']['sampleBezier'];
+  sampleSpline?: KmxExternalPluginSdk['igm']['sampleSpline'];
+}
 
 function evaluateRadialProfileZ(
   profile: RadialToolProfile,
@@ -327,6 +331,7 @@ function writeTriangle(
 export function simulateCylindricalStockRemoval(
   doc: IgmDocument,
   options?: StockSimOptions,
+  deps?: CylindricalSimDeps,
 ): MeshGeometryData {
   const domain = resolveCylinderDomain(doc, options);
   const lengthX = Math.max(domain.maxX - domain.minX, 1);
@@ -515,8 +520,12 @@ export function simulateCylindricalStockRemoval(
       } else {
         const rawPts =
           seg.type === 'bezier'
-            ? sampleBezier(seg, arcToleranceMm)
-            : sampleSpline(seg, arcToleranceMm);
+            ? deps?.sampleBezier
+              ? deps.sampleBezier(seg, arcToleranceMm)
+              : [seg.start, seg.end]
+            : deps?.sampleSpline
+              ? deps.sampleSpline(seg, arcToleranceMm)
+              : [seg.start, seg.end];
         const count =
           segFraction < 1
             ? Math.max(2, Math.ceil(rawPts.length * segFraction))

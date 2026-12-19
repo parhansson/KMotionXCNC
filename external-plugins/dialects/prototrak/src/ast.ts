@@ -1,4 +1,4 @@
-import type { RadiusCompMode } from '@kmxcnc/igm';
+import type { RadiusCompMode } from '@kmxcnc/plugin-sdk';
 
 export type PrototrakUnits = 'mm' | 'in';
 

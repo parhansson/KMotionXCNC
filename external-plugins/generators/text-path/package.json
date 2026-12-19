@@ -4,12 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build && cp plugin.json dist/plugin.json"
+    "build": "vite build"
   },
   "dependencies": {
     "opentype.js": "^2.0.0"
   },
   "devDependencies": {
+    "@kmxcnc/plugin-sdk": "*",
     "@types/opentype.js": "^1.3.0"
   }
 }

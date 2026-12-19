@@ -16,13 +16,12 @@ import createPrototrakPlugin, {
   prototrakAstToProgram,
 } from './index.js';
 
-const prototrakPlugin = createPrototrakPlugin(
-  createExternalPluginSdk({
-    editor: {
-      createStreamLanguage: (tokenizer, theme) => ({ tokenizer, theme }),
-    },
-  }),
-);
+const testSdk = createExternalPluginSdk({
+  editor: {
+    createStreamLanguage: (tokenizer, theme) => ({ tokenizer, theme }),
+  },
+});
+const prototrakPlugin = createPrototrakPlugin(testSdk);
 const prototrakDialect = prototrakPlugin.dialects![0]!;
 
 function compilePrototrakToRs274(source: string, mode: 'structured' | 'flattened' = 'structured') {
@@ -137,7 +136,7 @@ describe('ProtoTRAK MX3 evaluator & IgmProgram bridge', () => {
     ].join('\n');
 
     const ast = parsePrototrakToAst(src);
-    const { document, warnings } = evaluatePrototrakToIgm(ast);
+    const { document, warnings } = evaluatePrototrakToIgm(ast, testSdk);
     expect(warnings).toEqual([]);
     const segs = document.layers.flatMap((l) => l.segments);
     expect(segs.length).toBeGreaterThan(4);
@@ -173,7 +172,7 @@ describe('ProtoTRAK MX3 evaluator & IgmProgram bridge', () => {
       '%',
     ].join('\n');
 
-    const { document } = evaluatePrototrakToIgm(parsePrototrakToAst(src));
+    const { document } = evaluatePrototrakToIgm(parsePrototrakToAst(src), testSdk);
     const cutSeg = document.layers
       .flatMap((l) => l.segments)
       .find((s) => s.type === 'line' && s.kind === 'cut' && Math.abs(s.end.x - 25.4) < 0.01);
@@ -213,7 +212,7 @@ describe('ProtoTRAK MX3 evaluator & IgmProgram bridge', () => {
       expect(mirroredArc.clockwise).toBe(false);
     }
 
-    const { document, warnings } = evaluatePrototrakToIgm(ast);
+    const { document, warnings } = evaluatePrototrakToIgm(ast, testSdk);
     expect(warnings).toEqual([]);
     expect(document.layers.flatMap((l) => l.segments).length).toBeGreaterThan(20);
   });
@@ -299,7 +298,7 @@ describe('ProtoTRAK MX3 evaluator & IgmProgram bridge', () => {
     ].join('\n');
 
     const prog = prototrakAstToProgram(parsePrototrakToAst(src));
-    const emitted = emitPrototrakFromProgram(prog);
+    const emitted = emitPrototrakFromProgram(prog, {}, testSdk);
     expect(emitted.warnings).toEqual([]);
     expect(emitted.code).toContain(
       'G104 XC10.000 YC20.000 R15.000 A45 H6 ZR2.000 ZE-10.000 ZC3.000 FZ120 T1;',
@@ -384,7 +383,7 @@ describe('ProtoTRAK MX3 <-> RS274 transpilation & round-trip', () => {
     ].join('\n');
 
     const prog = parseGcodeToProgram(gcode, { programName: 'DEMO' });
-    const mx3 = emitPrototrakFromProgram(prog);
+    const mx3 = emitPrototrakFromProgram(prog, {}, testSdk);
     expect(mx3.code).toContain('PNDEMO G21;');
     expect(mx3.code).toContain('G100 XA10.000 YA20.000 ZR2.000 ZE-12.000 ZC4.000 FZ120 T1;');
     expect(mx3.code).toContain('G101 XB0.000 YB0.000 ZB-2.000 XE40.000 YE0.000 ZE-2.000');
@@ -415,7 +414,7 @@ describe('ProtoTRAK MX3 <-> RS274 transpilation & round-trip', () => {
     ].join('\n');
 
     const prog = parseGcodeToProgram(gcode, { programName: 'SUBDEMO' });
-    const mx3 = emitPrototrakFromProgram(prog);
+    const mx3 = emitPrototrakFromProgram(prog, {}, testSdk);
     expect(mx3.code).toContain('PNSUBDEMO G21;');
     expect(mx3.code).toContain('G101 XB0.000 YB0.000 ZB-2.000 XE20.000 YE0.000 ZE-2.000');
     expect(mx3.code).toContain('G101 XB20.000 YB0.000 ZB-2.000 XE40.000 YE0.000 ZE-2.000');
@@ -432,7 +431,7 @@ describe('ProtoTRAK MX3 <-> RS274 transpilation & round-trip', () => {
     ].join('\n');
 
     const prog = parseGcodeToProgram(gcode, { programName: 'INCHPART' });
-    const mx3 = emitPrototrakFromProgram(prog);
+    const mx3 = emitPrototrakFromProgram(prog, {}, testSdk);
     expect(mx3.code).toContain('PNINCHPART G20;');
     expect(mx3.code).toContain('XE1.5000');
   });
@@ -456,7 +455,7 @@ describe('ProtoTRAK MX3 plugin & postprocessor integration', () => {
     const { document } = prototrakDialect.parseToIgm(
       'PNBOX G21;\nN1 G101 XB0 YB0 ZB-1 XE10 YE0 ZE-1 ZR5 F500 T1;\nN2 M02;\n%',
     );
-    const post = new PrototrakPostProcessor();
+    const post = new PrototrakPostProcessor(testSdk);
     const out = post.generate(document, { unit: 'mm', feedRate: 500 });
     expect(out).toContain('G21;');
     expect(out).toContain('G101');
@@ -519,7 +518,7 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
     }
 
     // Emit back to .mx3 and verify native G107 events
-    const emitted = emitPrototrakFromProgram(prog);
+    const emitted = emitPrototrakFromProgram(prog, {}, testSdk);
     expect(emitted.warnings).toEqual([]);
     expect(emitted.code).toContain(
       'G107 XB0.000 YB0.000 XE40.000 YE20.000 ZR2.000 ZE-6.000 ZC2.000 CR3.000 D1 TC1 F350 FZ100 T2;',
@@ -571,7 +570,7 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
       expect(cycles[2].finishAllowance).toEqual(numExpr(0.4));
     }
 
-    const emitted = emitPrototrakFromProgram(prog);
+    const emitted = emitPrototrakFromProgram(prog, {}, testSdk);
     expect(emitted.warnings).toEqual([]);
     expect(emitted.code).toContain('FC0.500');
     expect(emitted.code).toContain('FC0.250');
@@ -652,7 +651,7 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
     }
 
     // Verify IGM evaluation succeeds cleanly with 2 arc segments
-    const { document, warnings } = evaluatePrototrakToIgm(ast);
+    const { document, warnings } = evaluatePrototrakToIgm(ast, testSdk);
     expect(warnings).toEqual([]);
     const arcs = document.layers.flatMap((l) => l.segments).filter((s) => s.type === 'arc');
     expect(arcs).toHaveLength(2);
@@ -681,7 +680,7 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
     expect(prog.main.some((op) => op.type === 'coolant' && op.mode === 'off')).toBe(true);
     expect(prog.main.some((op) => op.type === 'dwell')).toBe(true);
 
-    const emitted = emitPrototrakFromProgram(prog);
+    const emitted = emitPrototrakFromProgram(prog, {}, testSdk);
     expect(emitted.warnings).toEqual([]);
     expect(emitted.code).toContain('M03 S1800;');
     expect(emitted.code).toContain('M08;');
@@ -730,7 +729,7 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
       subroutines: [],
     };
 
-    const emitted = emitPrototrakFromProgram(prog);
+    const emitted = emitPrototrakFromProgram(prog, {}, testSdk);
     expect(emitted.warnings).toEqual([]);
     const g100Lines = emitted.code.split('\n').filter((l) => l.includes('G100'));
     expect(g100Lines).toHaveLength(6);
@@ -784,7 +783,7 @@ describe('ProtoTRAK MX3 Wave 2 semantic cycles, CR blending, spindle/coolant/dwe
       layers: [...rectDoc.layers, ...circDoc.layers],
     };
 
-    const pp = new PrototrakPostProcessor();
+    const pp = new PrototrakPostProcessor(testSdk);
     const res = pp.generateResult(combined, { custom: { toolNumber: 2 } });
     expect(res.code).toContain('G105 XB25.000 YB20.000 XE55.000 YE40.000 ZR5.000 ZE-6.000 ZC2.000 CR4.000 D2 F400 FZ120 T2;');
     expect(res.code).toContain('G106 XC80.000 YC30.000 R12.000 ZR5.000 ZE-4.000 ZC2.000 D2 F400 FZ120 T2;');

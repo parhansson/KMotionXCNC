@@ -1,11 +1,13 @@
-import type { IgmDocument, IgmSegment, Vec3 } from '@kmxcnc/igm';
 import type {
   BRepFaceInfo,
   BRepImportResult,
   BRepSurfaceType,
   BRepToolVolumeSpec,
   CadKernelService,
+  IgmDocument,
+  IgmSegment,
   PluginStockSimMeshData,
+  Vec3,
 } from '@kmxcnc/plugin-sdk';
 import initOpenCascade from 'replicad-opencascadejs/src/replicad_single.js';
 

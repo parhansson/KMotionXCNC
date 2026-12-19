@@ -39,8 +39,13 @@ import {
   ZeroStencilOp,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { IgmStock, IgmTool, MoveKind, SourceRef } from '@kmxcnc/igm';
-import { sourceRefEquals } from '@kmxcnc/igm';
+import type {
+  IgmStock,
+  IgmTool,
+  KmxExternalPluginSdk,
+  MoveKind,
+  SourceRef,
+} from '@kmxcnc/plugin-sdk';
 import type {
   CameraPreset,
   CameraViewState,
@@ -57,20 +62,15 @@ import type {
   ViewerReferenceModelOptions,
   ViewerTheme,
 } from '@kmxcnc/viewer-3d';
-
-import {
-  VIEWER_LIGHTING,
-  VIEWER_LINE_STYLE,
-  VIEWER_THEME_PALETTES,
-  buildToolRenderParts,
-  computeViewerGridSpec,
-  type ViewerAppearanceConfig,
-  type ViewerLightingConfig,
-  type ViewerLineStyle,
-  type ViewerThemePalette,
+import type {
+  ToolMeshPart,
+  ViewerAppearanceConfig,
+  ViewerGridSpec,
+  ViewerLightingConfig,
+  ViewerLineStyle,
+  ViewerThemePalette,
 } from '@kmxcnc/viewer-3d/theme';
 
-const THEME_PALETTES = VIEWER_THEME_PALETTES;
 type ThemePalette = ViewerThemePalette;
 
 const CLICK_DRAG_THRESHOLD_PX = 5;
@@ -99,6 +99,8 @@ export interface ThreeToolpathRendererOptions {
   createBackend?: (opts: { antialias: boolean }) => ThreeRendererBackend;
   /** Optional callback invoked if async backend initialization fails. */
   onBackendError?: (err: Error) => void;
+  /** Host-injected external plugin SDK providing theme/grid/tool helpers without bundling core. */
+  sdk?: KmxExternalPluginSdk;
 }
 
 function disposeGroupResources(group: Group): void {
@@ -155,6 +157,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private kinematicsLinksLine: LineSegments | null = null;
 
   private theme: ViewerTheme;
+  private readonly sdk?: KmxExternalPluginSdk;
   private paletteOverride: ViewerThemePalette | null;
   private lightingConfig: ViewerLightingConfig;
   private lineStyleConfig: ViewerLineStyle;
@@ -204,17 +207,68 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private mounted = false;
 
   constructor(options?: ThreeToolpathRendererOptions) {
+    this.sdk = options?.sdk;
     this.theme = options?.theme ?? 'dark';
     this.paletteOverride = options?.palette ?? null;
-    this.lightingConfig = options?.lighting ?? VIEWER_LIGHTING;
-    this.lineStyleConfig = options?.lineStyle ?? VIEWER_LINE_STYLE;
+    this.lightingConfig =
+      options?.lighting ??
+      (this.sdk?.viewer3d?.lighting as ViewerLightingConfig | undefined) ?? {
+        ambient: { color: 0xffffff, intensity: 0.65 },
+        keyLight: { color: 0xffffff, intensity: 0.95, position: [180, -180, 320] as const },
+        fillLight: { color: 0xdbeafe, intensity: 0.45, position: [-160, 200, 120] as const },
+        stockSolidMaterial: { metalness: 0.45, roughness: 0.42 },
+        stockPreviewMaterial: { metalness: 0.2, roughness: 0.5, opacity: 0.18 },
+        toolMaterial: { metalness: 0.5, roughness: 0.3 },
+      };
+    this.lineStyleConfig =
+      options?.lineStyle ??
+      (this.sdk?.viewer3d?.lineStyle as ViewerLineStyle | undefined) ?? {
+        rapidOpacity: 0.75,
+        rapidWidthPx: 0.6,
+        cutWidthPx: 0.75,
+        geometryWidthPx: 0.75,
+        highlightWidthPx: 1.6,
+        rapidDashPx: 6,
+      };
     this.antialias = options?.antialias ?? true;
     this.createBackend = options?.createBackend;
     this.onBackendError = options?.onBackendError;
   }
 
+  private isSameSourceRef(a: SourceRef | null | undefined, b: SourceRef | null | undefined): boolean {
+    if (this.sdk?.igm?.sourceRefEquals) {
+      return this.sdk.igm.sourceRefEquals(a, b);
+    }
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.line === b.line && a.key === b.key && a.source === b.source;
+  }
+
   private getActivePalette(): ThemePalette {
-    return this.paletteOverride ?? THEME_PALETTES[this.theme];
+    if (this.paletteOverride) return this.paletteOverride;
+    const palettes = this.sdk?.viewer3d?.themePalettes as
+      | Record<ViewerTheme, ViewerThemePalette>
+      | undefined;
+    if (palettes?.[this.theme]) return palettes[this.theme];
+    return {
+      background: 0x0f172a,
+      gridPrimary: 0x334155,
+      gridSecondary: 0x1e293b,
+      bounds: 0x475569,
+      rapid: 0xf59e0b,
+      cut: 0x22d3ee,
+      geometry: 0xa78bfa,
+      highlight: 0xf43f5e,
+      executed: 0x10b981,
+      tool: 0x10b981,
+      toolShank: 0xcbd5e1,
+      toolCrosshair: 0x34d399,
+      stockSolid: 0x94a3b8,
+      stockTranslucent: 0x38bdf8,
+      stockWire: 0x64748b,
+      stockCollision: 0xfa292e,
+      referenceModel: 0x22c55e,
+    };
   }
 
   mount(container: HTMLElement): void {
@@ -498,7 +552,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   setHighlight(source: SourceRef | null): void {
-    if (sourceRefEquals(this.currentHighlight, source)) return;
+    if (this.isSameSourceRef(this.currentHighlight, source)) return;
     this.currentHighlight = source;
     if (this.mounted) {
       this.rebuildHighlight();
@@ -967,7 +1021,21 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       this.boundsLine = boundsLine;
     }
 
-    const spec = computeViewerGridSpec(bounds, this.currentDatumInfo, this.currentCoordinateSystem);
+    const spec: ViewerGridSpec = this.sdk?.viewer3d?.computeViewerGridSpec
+      ? (this.sdk.viewer3d.computeViewerGridSpec(
+          bounds,
+          this.currentDatumInfo,
+          this.currentCoordinateSystem,
+        ) as ViewerGridSpec)
+      : {
+          plane: this.currentCoordinateSystem.primaryPlane === 'XZ' ? 'XZ' : 'XY',
+          centerX: 0,
+          centerY: 0,
+          centerZ: 0,
+          halfExtent: 200,
+          step: 10,
+          majorStep: 50,
+        };
     const majorCoords: number[] = [];
     const minorCoords: number[] = [];
     const c1 = spec.centerX;
@@ -1434,7 +1502,12 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     const group = new Group();
     group.name = 'tool-marker';
 
-    const parts = buildToolRenderParts(this.currentTool, this.currentToolMesh);
+    const parts: ToolMeshPart[] = this.sdk?.viewer3d?.buildToolRenderParts
+      ? (this.sdk.viewer3d.buildToolRenderParts(
+          this.currentTool,
+          this.currentToolMesh,
+        ) as ToolMeshPart[])
+      : [];
     for (const part of parts) {
       const geom = new BufferGeometry();
       geom.setAttribute('position', new Float32BufferAttribute(part.mesh.positions, 3));
@@ -1659,7 +1732,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       const refs = layer.sourceRefs;
       const pos = layer.positions;
       for (let i = 0; i < refs.length; i++) {
-        if (sourceRefEquals(refs[i], target)) {
+        if (this.isSameSourceRef(refs[i], target)) {
           const base = i * 6;
           coords.push(
             pos[base]!,
@@ -1742,7 +1815,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (event.buttons !== 0) return;
 
     const picked = this.pickSourceAt(event.clientX, event.clientY);
-    if (!sourceRefEquals(picked, this.lastHovered)) {
+    if (!this.isSameSourceRef(picked, this.lastHovered)) {
       this.lastHovered = picked;
       for (const handler of this.hoverHandlers) {
         handler(picked);

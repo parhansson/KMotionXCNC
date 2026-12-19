@@ -3,7 +3,8 @@ import type { IgmDocument } from '@kmxcnc/igm';
 import { createExternalPluginSdk } from '@kmxcnc/plugin-sdk';
 import createLaserPlugin, { calculateLaserPpi, generateLaserPpiResult } from './index.js';
 
-const laserPlugin = createLaserPlugin(createExternalPluginSdk());
+const sdk = createExternalPluginSdk();
+const laserPlugin = createLaserPlugin(sdk);
 
 describe('external-plugins/dialects/laser-ppi (tool-driven)', () => {
   it('emits per-tool M100 P<ppi> Q<power%> when switching between Cut and Etch laser tools', () => {
@@ -85,7 +86,7 @@ describe('external-plugins/dialects/laser-ppi (tool-driven)', () => {
       bounds: { empty: false, min: { x: 0, y: 0, z: 0 }, max: { x: 60, y: 20, z: 5 } },
     };
 
-    const res = generateLaserPpiResult(doc);
+    const res = generateLaserPpiResult(doc, {}, undefined, sdk);
     expect(res.code).toContain('M100 P300 Q45');
     expect(res.code).toContain('M100 P1000 Q100');
     expect(res.code).toContain('G1 X40 Y10 F1500');
@@ -181,7 +182,7 @@ describe('external-plugins/dialects/laser-ppi (tool-driven)', () => {
       bounds: { empty: false, min: { x: 0, y: 0, z: 0 }, max: { x: 20, y: 0, z: 0 } },
     };
 
-    const res = generateLaserPpiResult(doc, {}, new Map([['cut', 'mist']]));
+    const res = generateLaserPpiResult(doc, {}, new Map([['cut', 'mist']]), sdk);
     expect(res.code).toContain('M7');
     expect(res.code).toContain('M9');
     expect(res.code.indexOf('M7')).toBeLessThan(res.code.indexOf('M9'));

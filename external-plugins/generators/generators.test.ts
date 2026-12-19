@@ -87,12 +87,16 @@ describe('Parametric IGM Generator external plugins', () => {
 
   it('Text Path generates built-in vector stroke IGM without a font buffer', () => {
     const svg = igmToSvg(
-      generateTextPath({
-        text: 'KMXCNC\n123 ÅÄÖ',
-        fontSize: 24,
-        letterSpacing: 2,
-        lineHeight: 1.3,
-      }).igm,
+      generateTextPath(
+        {
+          text: 'KMXCNC\n123 ÅÄÖ',
+          fontSize: 24,
+          letterSpacing: 2,
+          lineHeight: 1.3,
+        },
+        undefined,
+        sdk.igm,
+      ).igm,
     );
     assertValidSvg(svg);
     expect(svg).toContain('<path');

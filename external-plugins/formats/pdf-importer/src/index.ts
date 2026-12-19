@@ -3,7 +3,6 @@ import type {
   KmxExternalPluginSdk,
   KmxPlugin,
 } from '@kmxcnc/plugin-sdk';
-import { setExternalSdk } from './sdk-bridge.js';
 import { parsePdfToIgm } from './pdf-to-igm.js';
 
 const PDF_IMPORT_OPTIONS_SCHEMA: readonly FormFieldSchema[] = [
@@ -39,8 +38,6 @@ const PDF_IMPORT_OPTIONS_SCHEMA: readonly FormFieldSchema[] = [
 ];
 
 export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
-  setExternalSdk(sdk);
-
   const baseUrl =
     sdk.pluginBaseUrl ??
     (typeof document !== 'undefined' ? new URL('plugins/pdf-importer/', document.baseURI).href : undefined);
@@ -88,6 +85,7 @@ export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
             includeText,
             textLayerVisible: true,
             fallbackFontBuffer,
+            computeBounds: sdk.igm.computeBounds,
             loadFont:
               fallbackFontBuffer || !ctx?.loadFont
                 ? undefined

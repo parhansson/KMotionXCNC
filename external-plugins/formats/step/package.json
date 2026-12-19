@@ -5,5 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "vite build"
+  },
+  "devDependencies": {
+    "@kmxcnc/plugin-sdk": "*"
   }
 }

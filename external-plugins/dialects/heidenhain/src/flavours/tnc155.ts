@@ -1,4 +1,4 @@
-import type { PostCapabilities } from '@kmxcnc/igm';
+import type { PostCapabilities } from '@kmxcnc/plugin-sdk';
 import {
   HEIDENHAIN_TNC640_CAPABILITIES,
   type HeidenhainFlavourSpec,

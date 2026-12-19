@@ -298,3 +298,22 @@ sequenceDiagram
     Ctrl-->>Core: Realtidsstatus (DRO, aktiv rad, enables, trådar)
     Core-->>View: Uppdaterar verktygsposition & aktiv rad
 ```
+
+---
+
+## 12. Implementationskontrakt för GUI & Externa Plugins
+
+För att applikationen ska förbli lätt att underhålla och för att externa plugins ska kunna flyttas till egna fristående repos utan omskrivning gäller två strikta implementationsregler:
+
+### 12.1 Tunn GUI-princip (`.tsx` utan domän- eller orkestreringslogik)
+Presentationslagret följer en strikt trelagers-uppdelning:
+1. **Domän & beräkning (`packages/*` och `apps/web/src/lib/*`):** Ren, ramverksoberoende TypeScript (IGM, CAM, simulering, codecs, lagring, verktygsprofiler).
+2. **React-orkestrering (`apps/web/src/hooks/*`):** Headless hooks som kopplar domänlogik, bakgrundstrådar/WebGPU, `AbortController`, filinläsning och prenumerationslivscykler till React-state (t.ex. `useStockSimulation`, `use3dModelLoader`, `useToolProfiles`).
+3. **Presentationsvyer (`apps/web/src/components/**/*.tsx`):** Tunna `.tsx`-komponenter som enbart hanterar layout, styling, tillgänglighet och delegat-anrop till hooks/domänfunktioner. Affärslogik, filparsning, simuleringsskript och geometrimatematik ska aldrig läggas direkt i `.tsx`-filer.
+
+### 12.2 Fristående externa plugins (`external-plugins/<kategori>/<namn>/`)
+Varje extern plugin ska kunna lyftas ur monorepot till ett eget fristående repo utan att något går sönder:
+- **En enda kontraktsberoende-yta:** Externa plugins konsumerar kärnans typer och runtime-hjälpare via `KmxExternalPluginSdk` från `@kmxcnc/plugin-sdk` (deklarerat i pluginens egen `package.json` under `devDependencies`).
+- **Enhetlig fabrik (`createPlugin(sdk)`):** Alla plugin-kategorier (dialekter, format, generatorer, kärnor, simulatorer och renderare) tar emot `sdk` explicit — **inga globala `sdk-bridge.ts`-mellanlager eller Vite-alias-hack**.
+- **Delade tjänster istället för tvär-plugin-importer:** En extern plugin får aldrig importera kod från en annan extern plugin (`external-plugins/A` → `external-plugins/B`). Samarbete sker uteslutande via `sdk.loadService('<service-id>')` (t.ex. `'cad-kernel'`).
+- **Deklarerade beroenden & automatisk arkitekturvakt:** Alla runtime-importer i en extern plugin måste antingen komma via `sdk` eller vara explicit deklarerade i pluginens egen `package.json`. Detta verifieras automatiskt vid varje körning av `npm run build:plugins` (`scripts/build-external-plugins.mjs`).

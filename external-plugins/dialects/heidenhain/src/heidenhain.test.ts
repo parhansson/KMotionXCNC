@@ -5,12 +5,21 @@ import { parseGcodeToIgm, rs274Plugin } from '@kmxcnc/dialect-rs274';
 import { applyRadiusCompensation } from '@kmxcnc/cam-engine';
 import createHeidenhainPlugin, {
   HEIDENHAIN_COMP_STRATEGY,
-  evaluateHeidenhainToIgm,
+  evaluateHeidenhainToIgm as rawEvaluateHeidenhainToIgm,
   parseHeidenhainToAst,
-  parseHeidenhainToIgm,
+  parseHeidenhainToIgm as rawParseHeidenhainToIgm,
 } from './index';
 
-const heidenhainPlugin = createHeidenhainPlugin(createExternalPluginSdk());
+const testSdk = createExternalPluginSdk();
+const heidenhainPlugin = createHeidenhainPlugin(testSdk);
+const evaluateHeidenhainToIgm = (
+  ast: Parameters<typeof rawEvaluateHeidenhainToIgm>[0],
+  opts?: Parameters<typeof rawEvaluateHeidenhainToIgm>[1],
+) => rawEvaluateHeidenhainToIgm(ast, opts, testSdk);
+const parseHeidenhainToIgm = (
+  src: string,
+  opts?: Parameters<typeof rawParseHeidenhainToIgm>[1],
+) => rawParseHeidenhainToIgm(src, opts, testSdk);
 
 function compileHeidenhainToRs274(source: string, mode: 'structured' | 'flattened' = 'structured') {
   const registry = new PluginRegistry();

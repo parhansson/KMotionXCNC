@@ -27,8 +27,19 @@ import {
 import { StreamLanguage, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import {
+  VIEWER_LIGHTING,
+  VIEWER_LINE_STYLE,
+  VIEWER_THEME_PALETTES,
+  buildParametricAxialProfile,
+  buildToolRenderParts,
+  computeViewerGridSpec,
+  evaluateAxialProfileRadius,
+} from '@kmxcnc/viewer-3d/theme';
+import { HEIGHTMAP_25D_ENGINE } from '@kmxcnc/viewer-3d/heightmap';
+import {
   PluginRegistry,
   createExternalPluginSdk,
+  type KmxExternalPluginSdk,
   evaluateNcProgram,
   registerExternalPluginFromManifestUrl,
   type ExternalStreamStringReader,
@@ -211,6 +222,20 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   ]);
             return [lang, syntaxHighlighting(style)];
           },
+        },
+        viewer3d: {
+          buildParametricAxialProfile,
+          evaluateAxialProfileRadius,
+          heightmap25dEngine: HEIGHTMAP_25D_ENGINE,
+          themePalettes: VIEWER_THEME_PALETTES,
+          lighting: VIEWER_LIGHTING,
+          lineStyle: VIEWER_LINE_STYLE,
+          buildToolRenderParts: buildToolRenderParts as NonNullable<
+            KmxExternalPluginSdk['viewer3d']
+          >['buildToolRenderParts'],
+          computeViewerGridSpec: computeViewerGridSpec as NonNullable<
+            KmxExternalPluginSdk['viewer3d']
+          >['computeViewerGridSpec'],
         },
       }),
     [],

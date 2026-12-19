@@ -1,14 +1,12 @@
-import type { IgmDocument, IgmProgram } from '@kmxcnc/igm';
-import {
-  compiledDocumentToProgram,
-  resolvePostJobDefaults,
-  resolvePostProgramName,
-  resolvePostToolNumber,
-  type PostParamField,
-  type PostProcessorParams,
-  type PostProcessorResult,
-} from '@kmxcnc/cam-engine';
-import type { PluginPostProcessor } from '@kmxcnc/plugin-sdk';
+import type {
+  IgmDocument,
+  IgmProgram,
+  KmxExternalPluginSdk,
+  PluginPostProcessor,
+  PostParamField,
+  PostProcessorParams,
+  PostProcessorResult,
+} from '@kmxcnc/plugin-sdk';
 import { emitPrototrakFromProgram } from './emitter.js';
 
 export const PROTOTRAK_POSTPROCESSOR_FIELDS: readonly PostParamField[] = [
@@ -49,16 +47,18 @@ export class PrototrakPostProcessor implements PluginPostProcessor {
   readonly fileExtension = '.mx3';
   readonly paramsSchema: readonly PostParamField[] = PROTOTRAK_POSTPROCESSOR_FIELDS;
 
+  constructor(private readonly sdk: KmxExternalPluginSdk) {}
+
   generateResult(
     doc: IgmDocument,
     params: PostProcessorParams = {},
   ): PostProcessorResult {
-    const programName = resolvePostProgramName(doc, params, '100', 12);
-    const defaultToolNum = resolvePostToolNumber(params) ?? 1;
+    const programName = this.sdk.cam.resolvePostProgramName(doc, params, '100', 12);
+    const defaultToolNum = this.sdk.cam.resolvePostToolNumber(params) ?? 1;
 
-    const program = compiledDocumentToProgram(
+    const program = this.sdk.cam.compiledDocumentToProgram(
       doc,
-      resolvePostJobDefaults(params),
+      this.sdk.cam.resolvePostJobDefaults(params),
       {
         programName,
         preserveExecutableZ: params.preserveExecutableZ ?? true,
@@ -68,7 +68,7 @@ export class PrototrakPostProcessor implements PluginPostProcessor {
       },
     );
 
-    return emitPrototrakFromProgram(program, params);
+    return emitPrototrakFromProgram(program, params, this.sdk);
   }
 
   generate(doc: IgmDocument, params?: PostProcessorParams): string {
@@ -83,8 +83,6 @@ export class PrototrakPostProcessor implements PluginPostProcessor {
     program: IgmProgram,
     params: PostProcessorParams = {},
   ): PostProcessorResult {
-    return emitPrototrakFromProgram(program, params);
+    return emitPrototrakFromProgram(program, params, this.sdk);
   }
 }
-
-export const prototrakPostProcessor = new PrototrakPostProcessor();

@@ -1,13 +1,12 @@
-import {
-  sampleBezier,
-  sampleSpline,
-  type ArcSegment,
-  type IgmDocument,
-  type IgmSegment,
-  type IgmStock,
-  type IgmTool,
-  type Vec8,
-} from '@kmxcnc/igm';
+import type {
+  ArcSegment,
+  IgmDocument,
+  IgmSegment,
+  IgmStock,
+  IgmTool,
+  KmxExternalPluginSdk,
+  Vec8,
+} from '@kmxcnc/plugin-sdk';
 import type {
   MeshGeometryData,
   RadialToolProfile,
@@ -16,7 +15,44 @@ import type {
   StockSimOptions,
   Vec3,
 } from '@kmxcnc/viewer-3d';
-import { evaluateAxialProfileRadius } from '@kmxcnc/viewer-3d/theme';
+
+export interface VoxelSimDeps {
+  sampleBezier?: KmxExternalPluginSdk['igm']['sampleBezier'];
+  sampleSpline?: KmxExternalPluginSdk['igm']['sampleSpline'];
+  evaluateAxialProfileRadius?: NonNullable<KmxExternalPluginSdk['viewer3d']>['evaluateAxialProfileRadius'];
+}
+
+function fallbackEvaluateAxialProfileRadius(
+  profile: RadialToolProfile,
+  zAboveTip: number,
+  effectiveRadius?: number,
+): number {
+  const arr = profile.axialRadiusSamples;
+  const h = profile.height ?? 0;
+  const targetR = effectiveRadius ?? profile.radius;
+  if (!arr || arr.length === 0 || h <= 1e-6) return targetR;
+  const scale = profile.radius > 1e-6 ? targetR / profile.radius : 1;
+  const u = Math.min(Math.max(zAboveTip / h, 0), 1);
+  const pos = u * (arr.length - 1);
+  const i0 = Math.floor(pos);
+  const i1 = Math.min(arr.length - 1, i0 + 1);
+  const t = pos - i0;
+  return (arr[i0]! * (1 - t) + arr[i1]! * t) * scale;
+}
+
+let activeEvalAxialRadius: (
+  profile: RadialToolProfile,
+  zAboveTip: number,
+  effectiveRadius?: number,
+) => number = fallbackEvaluateAxialProfileRadius;
+
+function evaluateAxialProfileRadius(
+  profile: RadialToolProfile,
+  zAboveTip: number,
+  effectiveRadius?: number,
+): number {
+  return activeEvalAxialRadius(profile, zAboveTip, effectiveRadius);
+}
 
 const DEFAULT_TOOL: IgmTool = {
   number: 1,
@@ -1239,7 +1275,9 @@ function sampleArcVec8(arc: ArcSegment, fraction: number, toleranceMm: number): 
 export function simulateVoxelStockRemoval(
   doc: IgmDocument,
   options?: StockSimOptions,
+  deps?: VoxelSimDeps,
 ): MeshGeometryData {
+  activeEvalAxialRadius = deps?.evaluateAxialProfileRadius ?? fallbackEvaluateAxialProfileRadius;
   const shape = resolveStockShape(doc, options);
   const resolution = Math.max(
     MIN_RESOLUTION,
@@ -1363,8 +1401,12 @@ export function simulateVoxelStockRemoval(
       } else {
         const rawPts =
           seg.type === 'bezier'
-            ? sampleBezier(seg, arcToleranceMm)
-            : sampleSpline(seg, arcToleranceMm);
+            ? deps?.sampleBezier
+              ? deps.sampleBezier(seg, arcToleranceMm)
+              : [seg.start, seg.end]
+            : deps?.sampleSpline
+              ? deps.sampleSpline(seg, arcToleranceMm)
+              : [seg.start, seg.end];
         const count =
           segFraction < 1
             ? Math.max(2, Math.ceil(rawPts.length * segFraction))

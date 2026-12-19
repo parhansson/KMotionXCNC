@@ -1,21 +1,16 @@
-import {
-  flattenCurves,
-  type ArcSegment,
-  type IgmDocument,
-  type IgmProgram,
-  type IgmSegment,
-  type IgmTool,
-} from '@kmxcnc/igm';
-import {
-  PostWriter,
-  createFormat,
-  evaluateIgmProgram,
-  getSourceLine,
-  type PostParamField,
-  type PostProcessorParams,
-  type PostProcessorResult,
-} from '@kmxcnc/cam-engine';
-import type { PluginCuttingPreset, PluginPostProcessor } from '@kmxcnc/plugin-sdk';
+import type {
+  ArcSegment,
+  IgmDocument,
+  IgmProgram,
+  IgmSegment,
+  IgmTool,
+  KmxExternalPluginSdk,
+  PluginCuttingPreset,
+  PluginPostProcessor,
+  PostParamField,
+  PostProcessorParams,
+  PostProcessorResult,
+} from '@kmxcnc/plugin-sdk';
 import { mountLaserPpiAssistant } from './assistant.js';
 
 const CONTIGUOUS_EPSILON_MM = 0.01;
@@ -106,7 +101,13 @@ export function generateLaserPpiResult(
   doc: IgmDocument,
   params: PostProcessorParams = {},
   coolantByLayerId?: ReadonlyMap<string, 'off' | 'mist' | 'flood'>,
+  sdk?: KmxExternalPluginSdk,
 ): PostProcessorResult {
+  if (!sdk) {
+    throw new Error('generateLaserPpiResult requires KmxExternalPluginSdk');
+  }
+  const { PostWriter, createFormat, getSourceLine } = sdk.cam;
+  const { flattenCurves } = sdk.igm;
   const custom = params as Record<string, unknown>;
   const ppiMcode = String(custom.ppiMcode ?? 'M100').trim() || 'M100';
   const defaultPpi = Math.max(1, Number(custom.defaultPpi ?? 1000) || 1000);
@@ -482,44 +483,47 @@ export const LASER_DEFAULT_PRESETS: readonly PluginCuttingPreset[] = [
   },
 ];
 
-export const laserPostProcessor: PluginPostProcessor = {
-  id: 'laser-ppi',
-  name: 'KMotion Laser PPI (.ngc)',
-  description:
-    'Tool-driven RS274 G-code for KFLOP/KMotionX PPI laser cutters (M100 P<ppi> Q<power%>, M3/M5).',
-  dialect: 'rs274',
-  processType: 'laser',
-  fileExtension: '.ngc',
-  paramsSchema: LASER_POSTPROCESSOR_FIELDS,
-  defaultTools: LASER_DEFAULT_TOOLS,
-  defaultPresets: LASER_DEFAULT_PRESETS,
-  process(doc: IgmDocument, params?: Record<string, unknown>): string {
-    return generateLaserPpiResult(doc, params as PostProcessorParams).code;
-  },
-  generate(doc: IgmDocument, params?: Record<string, unknown>): string {
-    return generateLaserPpiResult(doc, params as PostProcessorParams).code;
-  },
-  generateFromProgram(program: IgmProgram, params?: Record<string, unknown>) {
-    const evalRes = evaluateIgmProgram(program);
-    const coolantByLayerId = new Map<string, 'off' | 'mist' | 'flood'>();
-    let currentOpLayerId: string | null = null;
-    for (const op of program.main) {
-      if (op.type === 'operation_marker') {
-        currentOpLayerId = op.operationId;
-      } else if (op.type === 'coolant' && currentOpLayerId) {
-        coolantByLayerId.set(currentOpLayerId, op.mode);
+export function createLaserPostProcessor(sdk: KmxExternalPluginSdk): PluginPostProcessor {
+  return {
+    id: 'laser-ppi',
+    name: 'KMotion Laser PPI (.ngc)',
+    description:
+      'Tool-driven RS274 G-code for KFLOP/KMotionX PPI laser cutters (M100 P<ppi> Q<power%>, M3/M5).',
+    dialect: 'rs274',
+    processType: 'laser',
+    fileExtension: '.ngc',
+    paramsSchema: LASER_POSTPROCESSOR_FIELDS,
+    defaultTools: LASER_DEFAULT_TOOLS,
+    defaultPresets: LASER_DEFAULT_PRESETS,
+    process(doc: IgmDocument, params?: Record<string, unknown>): string {
+      return generateLaserPpiResult(doc, params as PostProcessorParams, undefined, sdk).code;
+    },
+    generate(doc: IgmDocument, params?: Record<string, unknown>): string {
+      return generateLaserPpiResult(doc, params as PostProcessorParams, undefined, sdk).code;
+    },
+    generateFromProgram(program: IgmProgram, params?: Record<string, unknown>) {
+      const evalRes = sdk.cam.evaluateIgmProgram(program);
+      const coolantByLayerId = new Map<string, 'off' | 'mist' | 'flood'>();
+      let currentOpLayerId: string | null = null;
+      for (const op of program.main) {
+        if (op.type === 'operation_marker') {
+          currentOpLayerId = op.operationId;
+        } else if (op.type === 'coolant' && currentOpLayerId) {
+          coolantByLayerId.set(currentOpLayerId, op.mode);
+        }
       }
-    }
-    const res = generateLaserPpiResult(
-      evalRes.document,
-      params as PostProcessorParams,
-      coolantByLayerId,
-    );
-    return {
-      code: res.code,
-      lineMap: res.lineMap,
-      warnings: [...evalRes.warnings, ...res.warnings],
-    };
-  },
-  mountAssistant: mountLaserPpiAssistant,
-};
+      const res = generateLaserPpiResult(
+        evalRes.document,
+        params as PostProcessorParams,
+        coolantByLayerId,
+        sdk,
+      );
+      return {
+        code: res.code,
+        lineMap: res.lineMap,
+        warnings: [...evalRes.warnings, ...res.warnings],
+      };
+    },
+    mountAssistant: mountLaserPpiAssistant,
+  };
+}

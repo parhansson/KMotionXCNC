@@ -1,23 +1,42 @@
 import * as opentype from 'opentype.js';
-import {
-  STROKE_GLYPHS,
-  buildCenteredStrokeTextSegments,
-  computeBounds,
-  type BezierSegment,
-  type GlyphStrokes,
-  type IgmDocument,
-  type IgmLayer,
-  type IgmSegment,
-  type LineSegment,
-} from '@kmxcnc/igm';
-
-export { STROKE_GLYPHS, buildCenteredStrokeTextSegments, type GlyphStrokes };
 import type {
+  BezierSegment,
   GeneratorOptions,
   GeneratorResult,
+  IgmDocument,
+  IgmLayer,
+  IgmSegment,
+  KmxExternalPluginSdk,
+  LineSegment,
   ParamField,
   PluginGenerator,
 } from '@kmxcnc/plugin-sdk';
+
+export type TextPathIgmDeps = Pick<KmxExternalPluginSdk['igm'], 'STROKE_GLYPHS' | 'computeBounds'>;
+
+function fallbackComputeBounds(layers: IgmLayer[]): IgmDocument['bounds'] {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const layer of layers) {
+    for (const seg of layer.segments) {
+      for (const p of [seg.start, seg.end]) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.z < minZ) minZ = p.z;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+    }
+  }
+  return Number.isFinite(minX)
+    ? { min: { x: minX, y: minY, z: minZ }, max: { x: maxX, y: maxY, z: maxZ }, empty: false }
+    : { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 }, empty: true };
+}
 
 export interface TextPathParams extends Record<string, unknown> {
   text: string;
@@ -90,6 +109,7 @@ function buildStrokeIgm(
   fontSize: number,
   letterSpacing: number,
   lineHeight: number,
+  deps?: TextPathIgmDeps,
 ): IgmDocument {
   const lines = text.split(/\r?\n/);
   const scale = fontSize / 10;
@@ -104,7 +124,8 @@ function buildStrokeIgm(
     const baseY = (lines.length - 1 - lineIdx) * stepY;
     Array.from(line).forEach((rawChar, charIdx) => {
       const upper = rawChar.toUpperCase();
-      const strokes = STROKE_GLYPHS[upper] ?? STROKE_GLYPHS['?'] ?? [];
+      const glyphs = deps?.STROKE_GLYPHS ?? {};
+      const strokes = glyphs[upper] ?? glyphs['?'] ?? [];
       const baseX = charIdx * stepX;
       for (const poly of strokes) {
         if (poly.length < 2) continue;
@@ -139,7 +160,7 @@ function buildStrokeIgm(
     units: 'mm',
     executable: false,
     layers,
-    bounds: computeBounds(layers),
+    bounds: (deps?.computeBounds ?? fallbackComputeBounds)(layers),
     metadata: { generator: 'text-path', mode: 'stroke' },
   };
 }
@@ -150,6 +171,7 @@ function buildOpenTypeIgm(
   letterSpacing: number,
   lineHeight: number,
   fontBuffer: ArrayBuffer,
+  deps?: TextPathIgmDeps,
 ): IgmDocument {
   const font = opentype.parse(fontBuffer);
   const lines = text.split(/\r?\n/);
@@ -255,7 +277,7 @@ function buildOpenTypeIgm(
     units: 'mm',
     executable: false,
     layers,
-    bounds: computeBounds(layers),
+    bounds: (deps?.computeBounds ?? fallbackComputeBounds)(layers),
     metadata: { generator: 'text-path', mode: 'opentype' },
   };
 }
@@ -263,6 +285,7 @@ function buildOpenTypeIgm(
 export function generateTextPath(
   rawParams: Partial<TextPathParams> = {},
   options?: GeneratorOptions,
+  deps?: TextPathIgmDeps,
 ): GeneratorResult {
   const text = String(rawParams.text ?? 'KMXCNC');
   const fontSize = Math.max(2, Number(rawParams.fontSize ?? 20));
@@ -271,8 +294,8 @@ export function generateTextPath(
 
   const igm =
     options?.fontBuffer && options.fontBuffer.byteLength > 0
-      ? buildOpenTypeIgm(text, fontSize, letterSpacing, lineHeight, options.fontBuffer)
-      : buildStrokeIgm(text, fontSize, letterSpacing, lineHeight);
+      ? buildOpenTypeIgm(text, fontSize, letterSpacing, lineHeight, options.fontBuffer, deps)
+      : buildStrokeIgm(text, fontSize, letterSpacing, lineHeight, deps);
 
   return {
     igm,
@@ -280,12 +303,16 @@ export function generateTextPath(
   };
 }
 
-export const textPathGenerator: PluginGenerator<TextPathParams> = {
-  id: 'text-path',
-  name: 'Text Path',
-  description:
-    'Vector text generator with built-in single-line stroke font and OpenType (.ttf/.otf) cubic Bezier path extraction.',
-  category: 'Typography',
-  params: TEXT_PATH_PARAMS,
-  generate: (params, options): GeneratorResult => generateTextPath(params, options),
-};
+export function createTextPathGenerator(deps?: TextPathIgmDeps): PluginGenerator<TextPathParams> {
+  return {
+    id: 'text-path',
+    name: 'Text Path',
+    description:
+      'Vector text generator with built-in single-line stroke font and OpenType (.ttf/.otf) cubic Bezier path extraction.',
+    category: 'Typography',
+    params: TEXT_PATH_PARAMS,
+    generate: (params, options): GeneratorResult => generateTextPath(params, options, deps),
+  };
+}
+
+export const textPathGenerator: PluginGenerator<TextPathParams> = createTextPathGenerator();

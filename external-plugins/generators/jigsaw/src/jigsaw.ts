@@ -1,11 +1,39 @@
-import {
-  computeBounds,
-  type BezierSegment,
-  type IgmDocument,
-  type IgmLayer,
-  type LineSegment,
-} from '@kmxcnc/igm';
-import type { GeneratorResult, ParamField, PluginGenerator } from '@kmxcnc/plugin-sdk';
+import type {
+  BezierSegment,
+  GeneratorResult,
+  IgmDocument,
+  IgmLayer,
+  KmxExternalPluginSdk,
+  LineSegment,
+  ParamField,
+  PluginGenerator,
+} from '@kmxcnc/plugin-sdk';
+
+type ComputeBoundsFn = (layers: readonly IgmLayer[]) => IgmDocument['bounds'];
+
+function fallbackComputeBounds(layers: readonly IgmLayer[]): IgmDocument['bounds'] {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const layer of layers) {
+    for (const seg of layer.segments) {
+      for (const p of [seg.start, seg.end]) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.z < minZ) minZ = p.z;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+    }
+  }
+  return Number.isFinite(minX)
+    ? { min: { x: minX, y: minY, z: minZ }, max: { x: maxX, y: maxY, z: maxZ }, empty: false }
+    : { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 }, empty: true };
+}
 
 export interface JigsawParams extends Record<string, unknown> {
   width: number;
@@ -154,7 +182,10 @@ function buildJigsawEdgeBeziers(
   ];
 }
 
-export function generateJigsaw(rawParams: Partial<JigsawParams> = {}): GeneratorResult {
+export function generateJigsaw(
+  rawParams: Partial<JigsawParams> = {},
+  computeBoundsFn: ComputeBoundsFn = fallbackComputeBounds,
+): GeneratorResult {
   const width = Math.max(20, Number(rawParams.width ?? 200));
   const height = Math.max(20, Number(rawParams.height ?? 150));
   const rows = Math.max(1, Math.floor(Number(rawParams.rows ?? 4)));
@@ -225,7 +256,7 @@ export function generateJigsaw(rawParams: Partial<JigsawParams> = {}): Generator
     units: 'mm',
     executable: false,
     layers,
-    bounds: computeBounds(layers),
+    bounds: computeBoundsFn(layers),
     metadata: {
       generator: 'jigsaw',
       rows,
@@ -240,12 +271,18 @@ export function generateJigsaw(rawParams: Partial<JigsawParams> = {}): Generator
   };
 }
 
-export const jigsawGenerator: PluginGenerator<JigsawParams> = {
-  id: 'jigsaw',
-  name: 'Jigsaw Puzzle',
-  description:
-    'Parametric interlocking jigsaw puzzle generator with first-class cubic Bezier tabs and deterministic seed.',
-  category: 'Puzzles',
-  params: JIGSAW_PARAMS,
-  generate: (params): GeneratorResult => generateJigsaw(params),
-};
+export function createJigsawGenerator(
+  computeBoundsFn: ComputeBoundsFn = fallbackComputeBounds,
+): PluginGenerator<JigsawParams> {
+  return {
+    id: 'jigsaw',
+    name: 'Jigsaw Puzzle',
+    description:
+      'Parametric interlocking jigsaw puzzle generator with first-class cubic Bezier tabs and deterministic seed.',
+    category: 'Puzzles',
+    params: JIGSAW_PARAMS,
+    generate: (params): GeneratorResult => generateJigsaw(params, computeBoundsFn),
+  };
+}
+
+export const jigsawGenerator: PluginGenerator<JigsawParams> = createJigsawGenerator();

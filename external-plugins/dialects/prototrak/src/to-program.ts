@@ -1,13 +1,12 @@
-import {
-  type IgmCycleSpec,
-  type IgmDrillCycleSpec,
-  type IgmOp,
-  type IgmProgram,
-  type RadiusCompMode,
-  type SourceRef,
-  numExpr,
-} from '@kmxcnc/igm';
-import { getSourceLine } from '@kmxcnc/cam-engine';
+import type {
+  IgmCycleSpec,
+  IgmDrillCycleSpec,
+  IgmExpr,
+  IgmOp,
+  IgmProgram,
+  RadiusCompMode,
+  SourceRef,
+} from '@kmxcnc/plugin-sdk';
 import type {
   PrototrakArcNode,
   PrototrakBoltHoleNode,
@@ -19,6 +18,14 @@ import type {
   PrototrakRectPocketNode,
   PrototrakStatement,
 } from './ast.js';
+
+function numExpr(value: number): IgmExpr {
+  return { type: 'number', value };
+}
+
+function getSourceLine(ref?: SourceRef): number | undefined {
+  return ref?.line;
+}
 
 
 const EPS = 1e-4;

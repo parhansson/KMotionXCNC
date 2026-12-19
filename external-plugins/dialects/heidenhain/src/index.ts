@@ -1,15 +1,14 @@
-import type { IgmStock } from '@kmxcnc/igm';
-import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
 import type {
   ExternalStreamStringReader,
+  IgmStock,
   KmxExternalPluginSdk,
   KmxPlugin,
   PluginDialect,
+  RadiusCompStrategy,
 } from '@kmxcnc/plugin-sdk';
-import { setExternalSdk } from './sdk-bridge.js';
 import { evaluateHeidenhainToIgm, parseHeidenhainToIgm } from './evaluator.js';
 import { parseHeidenhainToAst } from './parser.js';
-import { heidenhainPostProcessor } from './postprocessor.js';
+import { HeidenhainPostProcessor } from './postprocessor.js';
 import { heidenhainAstToProgram } from './to-program.js';
 import {
   HEIDENHAIN_KLARTEXT_CAPABILITIES,
@@ -135,7 +134,7 @@ function tokenizeHeidenhain(stream: ExternalStreamStringReader): string | null {
 }
 
 export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
-  setExternalSdk(sdk);
+  const heidenhainPostProcessor = new HeidenhainPostProcessor(sdk);
 
   const dialect: PluginDialect = {
     id: 'heidenhain',
@@ -158,7 +157,7 @@ export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
     ],
     parseToIgm(source: string) {
       const ast = parseHeidenhainToAst(source);
-      const evalRes = evaluateHeidenhainToIgm(ast);
+      const evalRes = evaluateHeidenhainToIgm(ast, {}, sdk);
       return {
         document: evalRes.document,
         warnings: evalRes.warnings,
@@ -167,14 +166,18 @@ export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
     },
     capabilities: HEIDENHAIN_KLARTEXT_CAPABILITIES,
     parseToProgram(source: string) {
-      return heidenhainAstToProgram(parseHeidenhainToAst(source));
+      return heidenhainAstToProgram(parseHeidenhainToAst(source), sdk);
     },
     emitFromProgram(program, options) {
-      return emitHeidenhainFromProgram(program, {
-        ...(options?.fractionalDigits !== undefined
-          ? { fractionalDigits: options.fractionalDigits }
-          : {}),
-      });
+      return emitHeidenhainFromProgram(
+        program,
+        {
+          ...(options?.fractionalDigits !== undefined
+            ? { fractionalDigits: options.fractionalDigits }
+            : {}),
+        },
+        sdk,
+      );
     },
     applyStockToSource: applyBlkFormStock,
     stockSupport: {

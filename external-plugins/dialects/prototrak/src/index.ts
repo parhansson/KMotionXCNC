@@ -4,7 +4,6 @@ import type {
   KmxPlugin,
   PluginDialect,
 } from '@kmxcnc/plugin-sdk';
-import { setExternalSdk } from './sdk-bridge.js';
 import { parsePrototrakToAst } from './parser.js';
 import { evaluatePrototrakToIgm } from './evaluator.js';
 import { prototrakAstToProgram } from './to-program.js';
@@ -12,7 +11,7 @@ import {
   PROTOTRAK_MX3_CAPABILITIES,
   emitPrototrakFromProgram,
 } from './emitter.js';
-import { PrototrakPostProcessor, prototrakPostProcessor } from './postprocessor.js';
+import { PrototrakPostProcessor } from './postprocessor.js';
 
 export {
   PROTOTRAK_MX3_CAPABILITIES,
@@ -21,7 +20,6 @@ export {
   evaluatePrototrakToIgm,
   parsePrototrakToAst,
   prototrakAstToProgram,
-  prototrakPostProcessor,
 };
 
 function tokenizePrototrak(stream: ExternalStreamStringReader): string | null {
@@ -61,7 +59,7 @@ function tokenizePrototrak(stream: ExternalStreamStringReader): string | null {
 }
 
 export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
-  setExternalSdk(sdk);
+  const prototrakPostProcessor = new PrototrakPostProcessor(sdk);
 
   const dialect: PluginDialect = {
     id: 'prototrak',
@@ -104,7 +102,7 @@ export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
     ],
     parseToIgm(source: string) {
       const ast = parsePrototrakToAst(source);
-      const evalRes = evaluatePrototrakToIgm(ast);
+      const evalRes = evaluatePrototrakToIgm(ast, sdk);
       return {
         document: evalRes.document,
         warnings: evalRes.warnings,
@@ -115,11 +113,15 @@ export default function createPlugin(sdk: KmxExternalPluginSdk): KmxPlugin {
       return prototrakAstToProgram(parsePrototrakToAst(source));
     },
     emitFromProgram(program, options) {
-      return emitPrototrakFromProgram(program, {
-        ...(options?.fractionalDigits !== undefined
-          ? { fractionalDigits: options.fractionalDigits }
-          : {}),
-      });
+      return emitPrototrakFromProgram(
+        program,
+        {
+          ...(options?.fractionalDigits !== undefined
+            ? { fractionalDigits: options.fractionalDigits }
+            : {}),
+        },
+        sdk,
+      );
     },
     ...(sdk.editor
       ? {

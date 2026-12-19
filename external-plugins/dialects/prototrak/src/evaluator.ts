@@ -1,5 +1,4 @@
-import type { IgmDocument } from '@kmxcnc/igm';
-import { evaluateIgmProgram } from '@kmxcnc/cam-engine';
+import type { IgmDocument, KmxExternalPluginSdk } from '@kmxcnc/plugin-sdk';
 import type { PrototrakProgram } from './ast.js';
 import { prototrakAstToProgram } from './to-program.js';
 
@@ -56,9 +55,15 @@ function validatePrototrakAst(ast: PrototrakProgram): string[] {
  * Evaluates a parsed ProtoTRAK MX3 AST into a canonical flat 3D `IgmDocument` (in mm)
  * via the shared `IgmProgram` evaluator, preserving bidirectional `sourceRef` line numbers.
  */
-export function evaluatePrototrakToIgm(ast: PrototrakProgram): PrototrakEvaluateResult {
+export function evaluatePrototrakToIgm(
+  ast: PrototrakProgram,
+  sdk?: KmxExternalPluginSdk,
+): PrototrakEvaluateResult {
+  if (!sdk) {
+    throw new Error('evaluatePrototrakToIgm requires KmxExternalPluginSdk');
+  }
   const program = prototrakAstToProgram(ast);
-  const evalRes = evaluateIgmProgram(program, { layerId: 'prototrak' });
+  const evalRes = sdk.cam.evaluateIgmProgram(program, { layerId: 'prototrak' });
   const astWarnings = validatePrototrakAst(ast);
   const warnings = Array.from(
     new Set([...(program.warnings ?? []), ...astWarnings, ...evalRes.warnings]),

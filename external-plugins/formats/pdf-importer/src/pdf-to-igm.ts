@@ -1,10 +1,36 @@
-import {
-  computeBounds,
-  type IgmDocument,
-  type IgmLayer,
-  type LineSegment,
-} from '@kmxcnc/igm';
+import type {
+  IgmDocument,
+  IgmLayer,
+  KmxExternalPluginSdk,
+  LineSegment,
+} from '@kmxcnc/plugin-sdk';
 import type * as OpenType from 'opentype.js';
+
+type ComputeBoundsFn = KmxExternalPluginSdk['igm']['computeBounds'];
+
+function fallbackComputeBounds(layers: IgmLayer[]): IgmDocument['bounds'] {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const layer of layers) {
+    for (const seg of layer.segments) {
+      for (const p of [seg.start, seg.end]) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.z < minZ) minZ = p.z;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+    }
+  }
+  return Number.isFinite(minX)
+    ? { min: { x: minX, y: minY, z: minZ }, max: { x: maxX, y: maxY, z: maxZ }, empty: false }
+    : { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 }, empty: true };
+}
 
 /** PDF user-space points (1/72 in) to canonical mm. */
 const PT_TO_MM = 25.4 / 72;
@@ -39,6 +65,8 @@ export interface PdfParseOptions {
   standardFontDataUrl?: string;
   /** Optional explicit URL for the PDF.js Web Worker script (used by external plugins via `sdk.pluginBaseUrl`). */
   workerUrl?: string;
+  /** Optional host-injected `computeBounds` from `KmxExternalPluginSdk`. */
+  computeBounds?: ComputeBoundsFn;
   /** Optional async font loader (e.g. fetching from machine root `settings/fonts/` via FileStorage). */
   loadFont?: (fontName: string) => Promise<ArrayBuffer | Uint8Array | null>;
 }
@@ -388,6 +416,7 @@ export interface OperatorListToIgmInput {
     | 'includeText'
     | 'textLayerVisible'
     | 'useOptionalContentLayers'
+    | 'computeBounds'
   >;
 }
 
@@ -995,7 +1024,7 @@ export function operatorListToIgm(input: OperatorListToIgmInput): OperatorListTo
   }
 
   const layers = Array.from(layerMap.values()).filter((l) => l.segments.length > 0);
-  const bounds = computeBounds(layers);
+  const bounds = (options.computeBounds ?? fallbackComputeBounds)(layers);
 
   const doc: IgmDocument = {
     version: 1,

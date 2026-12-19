@@ -1,17 +1,11 @@
-import {
-  type IgmOp,
-  type IgmProgram,
-  type PostCapabilities,
-  type RadiusCompMode,
-} from '@kmxcnc/igm';
-import {
-  PostWriter,
-  type PostProcessorResult,
-  createFormat,
-  evalIgmExpr,
-  getSourceLine,
-  lowerIgmProgram,
-} from '@kmxcnc/cam-engine';
+import type {
+  IgmOp,
+  IgmProgram,
+  KmxExternalPluginSdk,
+  PostCapabilities,
+  PostProcessorResult,
+  RadiusCompMode,
+} from '@kmxcnc/plugin-sdk';
 
 export const PROTOTRAK_MX3_CAPABILITIES: PostCapabilities = {
   subroutines: false,
@@ -90,7 +84,12 @@ function computeArcCenterFromRadius(
 export function emitPrototrakFromProgram(
   program: IgmProgram,
   options: { fractionalDigits?: number; unit?: 'mm' | 'in' } = {},
+  sdk?: KmxExternalPluginSdk,
 ): PostProcessorResult {
+  if (!sdk) {
+    throw new Error('emitPrototrakFromProgram requires KmxExternalPluginSdk');
+  }
+  const { PostWriter, createFormat, evalIgmExpr, getSourceLine, lowerIgmProgram } = sdk.cam;
   const lowered = lowerIgmProgram(program, PROTOTRAK_MX3_CAPABILITIES);
   const prog = lowered.program;
   const warnings = [...lowered.warnings];

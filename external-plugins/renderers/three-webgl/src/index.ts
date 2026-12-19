@@ -1,4 +1,8 @@
-import type { KmxPlugin, PluginRendererProvider } from '@kmxcnc/plugin-sdk';
+import type {
+  KmxExternalPluginSdk,
+  KmxPlugin,
+  PluginRendererProvider,
+} from '@kmxcnc/plugin-sdk';
 import {
   ThreeToolpathRenderer,
   type ThreeToolpathRendererOptions,
@@ -6,7 +10,7 @@ import {
 
 export { ThreeToolpathRenderer, type ThreeToolpathRendererOptions };
 
-export default function createThreeWebGlRendererPlugin(): KmxPlugin {
+export default function createThreeWebGlRendererPlugin(sdk?: KmxExternalPluginSdk): KmxPlugin {
   const provider: PluginRendererProvider = {
     id: 'three-webgl',
     label: 'Three.js (WebGL)',
@@ -16,7 +20,10 @@ export default function createThreeWebGlRendererPlugin(): KmxPlugin {
     status: 'ready',
     isSupported: () => true,
     create(options?: Record<string, unknown>) {
-      return new ThreeToolpathRenderer(options as ThreeToolpathRendererOptions | undefined);
+      return new ThreeToolpathRenderer({
+        ...(options as ThreeToolpathRendererOptions | undefined),
+        sdk,
+      });
     },
   };
 

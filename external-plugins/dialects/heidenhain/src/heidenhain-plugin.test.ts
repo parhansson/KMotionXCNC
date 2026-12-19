@@ -17,21 +17,31 @@ import {
 } from '@kmxcnc/dialect-rs274';
 import createHeidenhainPlugin, {
   HEIDENHAIN_KLARTEXT_CAPABILITIES,
-  emitHeidenhainFromProgram,
-  heidenhainAstToProgram,
-  heidenhainPostProcessor,
+  HeidenhainPostProcessor,
+  emitHeidenhainFromProgram as rawEmitHeidenhainFromProgram,
+  heidenhainAstToProgram as rawHeidenhainAstToProgram,
   parseHeidenhainToAst,
-  parseHeidenhainToIgm,
+  parseHeidenhainToIgm as rawParseHeidenhainToIgm,
 } from './index.js';
 
-const heidenhainPlugin = createHeidenhainPlugin(
-  createExternalPluginSdk({
-    editor: {
-      createStreamLanguage: (tokenizer, theme) => ({ tokenizer, theme }),
-    },
-  }),
-);
+const testSdk = createExternalPluginSdk({
+  editor: {
+    createStreamLanguage: (tokenizer, theme) => ({ tokenizer, theme }),
+  },
+});
+const heidenhainPlugin = createHeidenhainPlugin(testSdk);
 const heidenhainDialect = heidenhainPlugin.dialects![0]!;
+const heidenhainPostProcessor = new HeidenhainPostProcessor(testSdk);
+const emitHeidenhainFromProgram = (
+  prog: Parameters<typeof rawEmitHeidenhainFromProgram>[0],
+  params?: Parameters<typeof rawEmitHeidenhainFromProgram>[1],
+) => rawEmitHeidenhainFromProgram(prog, params, testSdk);
+const heidenhainAstToProgram = (ast: Parameters<typeof rawHeidenhainAstToProgram>[0]) =>
+  rawHeidenhainAstToProgram(ast, testSdk);
+const parseHeidenhainToIgm = (
+  src: string,
+  opts?: Parameters<typeof rawParseHeidenhainToIgm>[1],
+) => rawParseHeidenhainToIgm(src, opts, testSdk);
 
 function compileHeidenhainToRs274(source: string, mode: 'structured' | 'flattened' = 'structured') {
   const registry = new PluginRegistry();

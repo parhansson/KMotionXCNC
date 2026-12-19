@@ -1,8 +1,11 @@
-import type { ArcSegment, IgmDocument, IgmLayer, LineSegment } from '@kmxcnc/igm';
 import type {
+  ArcSegment,
   GeneratorResult,
+  IgmDocument,
+  IgmLayer,
   KmxExternalPluginSdk,
   KmxPlugin,
+  LineSegment,
   ParamField,
 } from '@kmxcnc/plugin-sdk';
 
