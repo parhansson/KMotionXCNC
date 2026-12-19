@@ -13,3 +13,6 @@ apps/web/public/plugins/
 dist/
 *.tsbuildinfo
 .DS_Store
+.build-cache/
+AGENTS.md
+.agents

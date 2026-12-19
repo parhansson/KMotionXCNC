@@ -4,7 +4,8 @@
 # for local same-origin serving by kmxWeb.
 #
 # Usage: ./build-web.sh [prod|dev|serve|test|install|uninstall] [options]
-#   prod       Production build into apps/web/dist (default)
+#   prod       Incremental production build into apps/web/dist (default)
+#              Options: --force, --dry-run, --only=<plugin>, -j <n>
 #   dev        Same as prod
 #   serve      Start Vite dev server
 #   test       Run TypeScript typecheck, Vitest unit tests, and installer tests
@@ -34,8 +35,8 @@ case "$MODE" in
     ;;
 esac
 
-if [ "$#" -gt 0 ]; then
-  echo "Options are only supported for install/uninstall" >&2
+if [ "$#" -gt 0 ] && [ "$MODE" != "dev" ] && [ "$MODE" != "prod" ]; then
+  echo "Options are only supported for prod/dev/install/uninstall" >&2
   exit 1
 fi
 
@@ -59,7 +60,11 @@ case "$MODE" in
       npm --prefix "$ROOT" ci --no-audit --no-fund
     fi
     step "Building KMXCNC production bundle (apps/web/dist)"
-    npm --prefix "$ROOT" run build
+    if [ "$#" -gt 0 ]; then
+      npm --prefix "$ROOT" run build -- "$@"
+    else
+      npm --prefix "$ROOT" run build
+    fi
     step "Done. Install with: ./build-web.sh install"
     ;;
   serve)
