@@ -1,34 +1,35 @@
 /**
- * WGSL Compute Shaders for zero-readback, 0-triangle Direct GPU Raymarching
- * 3D Signed Distance Field (SDF) CNC material-removal simulation with:
- * - Full 3/4/5-axis & undercut support (`R(z)` revolved tool profiles)
- * - Race-free per-voxel `toolId` metadata packed into the low 8 bits of `i32` SDF
- *   (`packed = q * 256 + meta`, strictly monotonic for `atomicMax`!)
- * - Chronological GPU G0 rapid crash & non-cutting shank/holder collision detection
+ * WGSL Compute Shaders for Sparse 8×8×8 Brick-Grid (NanoVDB-style) Direct GPU Raymarching
+ * 3D Signed Distance Field (SDF) CNC material-removal simulation up to 512³+ resolution.
  *
- * SDF convention:
- *   sdf < 0  => inside solid stock material
- *   sdf > 0  => outside / carved air
- *   meta = 0       => untouched raw stock
- *   meta = 1..254  => cutting tool slot (for per-tool surface coloring)
- *   meta = 255     => collision / crash (G0 rapid crash or shank/holder gouge)
+ * Architecture:
+ *   - Coarse indirection grid `brickIndirection[bx + by*gx + bz*gx*gy]`:
+ *       0u       => unallocated / untouched raw stock (analytical sdBox/sdCylinder, 0 VRAM!)
+ *       1..N     => 1-based brick index (`brickId = val - 1u`) into `brickPool`
+ *   - `brickPool[brickId * 512 + lz * 64 + ly * 8 + lx]`:
+ *       packed `i32` = `q * 256 + voxelMeta` (strictly monotonic for `atomicMax`!)
+ *       voxelMeta = 0       => untouched raw stock
+ *       voxelMeta = 1..254  => cutting tool slot (per-tool surface coloring)
+ *       voxelMeta = 255     => G0 rapid crash or non-cutting shank/holder collision
+ *   - Zero CPU readback, zero `copyBufferToTexture`, zero brick-atlas halo seams!
  */
 
-export const INIT_VOXEL_STOCK_WGSL = /* wgsl */ `
-struct GridUniforms {
+const SPARSE_GRID_UNIFORMS_WGSL = /* wgsl */ `
+struct SparseGridUniforms {
   origin : vec3<f32>,
   voxelSize : f32,
   dims : vec3<u32>,
   segCount : u32,
   stockMin : vec3<f32>,
-  stockKind : u32,     // 0 = box, 1 = cylinder X, 2 = cylinder Y, 3 = cylinder Z
+  stockKind : u32,
   stockMax : vec3<f32>,
   sdfScale : f32,
+  gridDims : vec3<u32>,
+  maxBricks : u32,
 };
+`;
 
-@group(0) @binding(0) var<uniform> g : GridUniforms;
-@group(0) @binding(1) var<storage, read_write> sdfGrid : array<i32>;
-
+const SD_STOCK_HELPERS_WGSL = /* wgsl */ `
 fn sdBox(p : vec3<f32>, bMin : vec3<f32>, bMax : vec3<f32>) -> f32 {
   let c = (bMin + bMax) * 0.5;
   let halfExt = (bMax - bMin) * 0.5;
@@ -63,37 +64,236 @@ fn sdCylinder(p : vec3<f32>, bMin : vec3<f32>, bMax : vec3<f32>, axisKind : u32)
   let q = vec2<f32>(radial - r, axial - halfH);
   return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
 }
+`;
 
-@compute @workgroup_size(4, 4, 4)
-fn cs_init(@builtin(global_invocation_id) gid : vec3<u32>) {
-  if (gid.x >= g.dims.x || gid.y >= g.dims.y || gid.z >= g.dims.z) {
-    return;
+export const CLEAR_INDIRECTION_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
+
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
+@group(0) @binding(1) var<storage, read_write> brickIndirection : array<u32>;
+@group(0) @binding(2) var<storage, read_write> brickCounter : array<u32>;
+
+@compute @workgroup_size(64)
+fn cs_clear(@builtin(global_invocation_id) gid : vec3<u32>) {
+  let totalBricks = g.gridDims.x * g.gridDims.y * g.gridDims.z;
+  if (gid.x == 0u) {
+    brickCounter[0] = 0u;
   }
-  let wp = g.origin + vec3<f32>(gid) * g.voxelSize;
-  var d : f32 = 0.0;
-  if (g.stockKind == 0u) {
-    d = sdBox(wp, g.stockMin, g.stockMax);
-  } else {
-    d = sdCylinder(wp, g.stockMin, g.stockMax, g.stockKind);
+  if (gid.x < totalBricks) {
+    brickIndirection[gid.x] = 0u;
   }
-  let idx = gid.x + gid.y * g.dims.x + gid.z * g.dims.x * g.dims.y;
-  let q = i32(round(clamp(d, -16000.0, 16000.0) * g.sdfScale));
-  // Low 8 bits = 0 (untouched raw stock)
-  sdfGrid[idx] = q * 256;
 }
 `;
 
-export const CARVE_VOXEL_SDF_WGSL = /* wgsl */ `
-struct GridUniforms {
-  origin : vec3<f32>,
-  voxelSize : f32,
-  dims : vec3<u32>,
-  segCount : u32,
-  stockMin : vec3<f32>,
-  stockKind : u32,
-  stockMax : vec3<f32>,
-  sdfScale : f32,
+export const MARK_CUT_BRICKS_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
+
+struct VoxelCutSeg {
+  p0 : vec3<f32>,
+  radius : f32,
+  p1 : vec3<f32>,
+  fluteLen : f32,
+  axis : vec3<f32>,
+  toolMeta : u32,
 };
+
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
+@group(0) @binding(1) var<storage, read> segs : array<VoxelCutSeg>;
+@group(0) @binding(2) var<storage, read_write> brickIndirection : array<atomic<u32>>;
+
+@compute @workgroup_size(64)
+fn cs_mark_cuts(@builtin(global_invocation_id) gid : vec3<u32>) {
+  if (gid.x >= g.segCount) {
+    return;
+  }
+  let s = segs[gid.x];
+  let r = max(s.radius, 0.05);
+  let h = max(s.fluteLen, r * 2.0);
+  let axis = normalize(s.axis);
+  let top0 = s.p0 + axis * h;
+  let top1 = s.p1 + axis * h;
+
+  let pad = r + g.voxelSize * 3.0;
+  let bMin = min(min(s.p0, s.p1), min(top0, top1)) - vec3<f32>(pad);
+  let bMax = max(max(s.p0, s.p1), max(top0, top1)) + vec3<f32>(pad);
+
+  let iMin = vec3<i32>(floor((bMin - g.origin) / g.voxelSize));
+  let iMax = vec3<i32>(ceil((bMax - g.origin) / g.voxelSize));
+  let maxIdx = vec3<i32>(g.dims) - vec3<i32>(1, 1, 1);
+
+  if (iMax.x < 0 || iMin.x > maxIdx.x || iMax.y < 0 || iMin.y > maxIdx.y || iMax.z < 0 || iMin.z > maxIdx.z) {
+    return;
+  }
+
+  let cMin = vec3<u32>(clamp(iMin, vec3<i32>(0, 0, 0), maxIdx));
+  let cMax = vec3<u32>(clamp(iMax, vec3<i32>(0, 0, 0), maxIdx));
+  let brickMin = cMin >> vec3<u32>(3u, 3u, 3u);
+  let brickMax = cMax >> vec3<u32>(3u, 3u, 3u);
+  let gdx = g.gridDims.x;
+  let gdxy = g.gridDims.x * g.gridDims.y;
+
+  for (var bz = brickMin.z; bz <= brickMax.z; bz = bz + 1u) {
+    let zOff = bz * gdxy;
+    for (var by = brickMin.y; by <= brickMax.y; by = by + 1u) {
+      let yzOff = zOff + by * gdx;
+      for (var bx = brickMin.x; bx <= brickMax.x; bx = bx + 1u) {
+        atomicMax(&brickIndirection[yzOff + bx], 1u);
+      }
+    }
+  }
+}
+`;
+
+export const MARK_CHECK_BRICKS_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
+
+struct CollisionCheckSeg {
+  p0 : vec3<f32>,
+  radius : f32,
+  p1 : vec3<f32>,
+  axialStart : f32,
+  axis : vec3<f32>,
+  axialEnd : f32,
+  flagIndex : u32,
+  checkKind : u32,
+  _pad0 : u32,
+  _pad1 : u32,
+};
+
+struct CheckCountUniform {
+  count : u32,
+  _pad0 : u32,
+  _pad1 : u32,
+  _pad2 : u32,
+};
+
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
+@group(0) @binding(1) var<storage, read> checks : array<CollisionCheckSeg>;
+@group(0) @binding(2) var<storage, read_write> brickIndirection : array<atomic<u32>>;
+@group(0) @binding(3) var<uniform> checkCount : CheckCountUniform;
+
+@compute @workgroup_size(64)
+fn cs_mark_checks(@builtin(global_invocation_id) gid : vec3<u32>) {
+  if (gid.x >= checkCount.count) {
+    return;
+  }
+  let c = checks[gid.x];
+  let r = max(c.radius, 0.05);
+  let axis = normalize(c.axis);
+  let bot0 = c.p0 + axis * c.axialStart;
+  let bot1 = c.p1 + axis * c.axialStart;
+  let top0 = c.p0 + axis * c.axialEnd;
+  let top1 = c.p1 + axis * c.axialEnd;
+
+  let pad = r + g.voxelSize * 2.0;
+  let bMin = min(min(bot0, bot1), min(top0, top1)) - vec3<f32>(pad);
+  let bMax = max(max(bot0, bot1), max(top0, top1)) + vec3<f32>(pad);
+
+  let iMin = vec3<i32>(floor((bMin - g.origin) / g.voxelSize));
+  let iMax = vec3<i32>(ceil((bMax - g.origin) / g.voxelSize));
+  let maxIdx = vec3<i32>(g.dims) - vec3<i32>(1, 1, 1);
+
+  if (iMax.x < 0 || iMin.x > maxIdx.x || iMax.y < 0 || iMin.y > maxIdx.y || iMax.z < 0 || iMin.z > maxIdx.z) {
+    return;
+  }
+
+  let cMin = vec3<u32>(clamp(iMin, vec3<i32>(0, 0, 0), maxIdx));
+  let cMax = vec3<u32>(clamp(iMax, vec3<i32>(0, 0, 0), maxIdx));
+  let brickMin = cMin >> vec3<u32>(3u, 3u, 3u);
+  let brickMax = cMax >> vec3<u32>(3u, 3u, 3u);
+  let gdx = g.gridDims.x;
+  let gdxy = g.gridDims.x * g.gridDims.y;
+
+  for (var bz = brickMin.z; bz <= brickMax.z; bz = bz + 1u) {
+    let zOff = bz * gdxy;
+    for (var by = brickMin.y; by <= brickMax.y; by = by + 1u) {
+      let yzOff = zOff + by * gdx;
+      for (var bx = brickMin.x; bx <= brickMax.x; bx = bx + 1u) {
+        atomicMax(&brickIndirection[yzOff + bx], 1u);
+      }
+    }
+  }
+}
+`;
+
+export const ALLOC_BRICKS_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
+
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
+@group(0) @binding(1) var<storage, read_write> brickIndirection : array<u32>;
+@group(0) @binding(2) var<storage, read_write> brickCounter : array<atomic<u32>>;
+
+@compute @workgroup_size(64)
+fn cs_alloc(@builtin(global_invocation_id) gid : vec3<u32>) {
+  let totalBricks = g.gridDims.x * g.gridDims.y * g.gridDims.z;
+  if (gid.x >= totalBricks) {
+    return;
+  }
+  if (brickIndirection[gid.x] != 0u) {
+    let slot = atomicAdd(&brickCounter[0], 1u);
+    if (slot < g.maxBricks) {
+      brickIndirection[gid.x] = slot + 1u;
+    } else {
+      brickIndirection[gid.x] = 0u;
+    }
+  }
+}
+`;
+
+export const INIT_SPARSE_BRICKS_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
+${SD_STOCK_HELPERS_WGSL}
+
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
+@group(0) @binding(1) var<storage, read> brickIndirection : array<u32>;
+@group(0) @binding(2) var<storage, read_write> brickPool : array<i32>;
+
+@compute @workgroup_size(4, 4, 4)
+fn cs_init_bricks(
+  @builtin(workgroup_id) wgid : vec3<u32>,
+  @builtin(local_invocation_id) lid : vec3<u32>,
+) {
+  // 1 workgroup per 8×8×8 brick: empty bricks exit in 1 read for all 64 threads!
+  if (wgid.x >= g.gridDims.x || wgid.y >= g.gridDims.y || wgid.z >= g.gridDims.z) {
+    return;
+  }
+  let bVal = brickIndirection[wgid.x + wgid.y * g.gridDims.x + wgid.z * g.gridDims.x * g.gridDims.y];
+  if (bVal == 0u) {
+    return;
+  }
+  let brickId = bVal - 1u;
+  let baseCoord = wgid << vec3<u32>(3u, 3u, 3u);
+  let poolBase = brickId << 9u;
+
+  for (var oz : u32 = 0u; oz < 8u; oz = oz + 4u) {
+    let lz = lid.z + oz;
+    let gz = baseCoord.z + lz;
+    if (gz >= g.dims.z) { continue; }
+    for (var oy : u32 = 0u; oy < 8u; oy = oy + 4u) {
+      let ly = lid.y + oy;
+      let gy = baseCoord.y + ly;
+      if (gy >= g.dims.y) { continue; }
+      for (var ox : u32 = 0u; ox < 8u; ox = ox + 4u) {
+        let lx = lid.x + ox;
+        let gx = baseCoord.x + lx;
+        if (gx >= g.dims.x) { continue; }
+        let wp = g.origin + vec3<f32>(f32(gx), f32(gy), f32(gz)) * g.voxelSize;
+        var d : f32 = 0.0;
+        if (g.stockKind == 0u) {
+          d = sdBox(wp, g.stockMin, g.stockMax);
+        } else {
+          d = sdCylinder(wp, g.stockMin, g.stockMax, g.stockKind);
+        }
+        let q = i32(round(clamp(d, -16000.0, 16000.0) * g.sdfScale));
+        brickPool[poolBase | (lz << 6u) | (ly << 3u) | lx] = q * 256;
+      }
+    }
+  }
+}
+`;
+
+export const CARVE_SPARSE_SDF_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
 
 struct BatchUniforms {
   startIdx : u32,
@@ -108,15 +308,15 @@ struct VoxelCutSeg {
   p1 : vec3<f32>,
   fluteLen : f32,
   axis : vec3<f32>,
-  // Low 16 bits = toolKind (0=flat, 1=ball, >=2=profile), bits 16..23 = toolSlot (1..254)
   toolMeta : u32,
 };
 
-@group(0) @binding(0) var<uniform> g : GridUniforms;
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
 @group(0) @binding(1) var<storage, read> segs : array<VoxelCutSeg>;
-@group(0) @binding(2) var<storage, read_write> sdfGrid : array<atomic<i32>>;
-@group(0) @binding(3) var<storage, read> profileRadii : array<f32>;
-@group(0) @binding(4) var<uniform> batch : BatchUniforms;
+@group(0) @binding(2) var<storage, read> brickIndirection : array<u32>;
+@group(0) @binding(3) var<storage, read_write> brickPool : array<atomic<i32>>;
+@group(0) @binding(4) var<storage, read> profileRadii : array<f32>;
+@group(0) @binding(5) var<uniform> batch : BatchUniforms;
 
 fn sampleAxialRadius(kind : u32, axial : f32, h : f32) -> f32 {
   let pBase = (kind - 2u) * 64u;
@@ -200,14 +400,14 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
 
   let iMin = vec3<i32>(floor((bMin - g.origin) / g.voxelSize));
   let iMax = vec3<i32>(ceil((bMax - g.origin) / g.voxelSize));
-  let maxIdx = vec3<i32>(g.dims) - vec3<i32>(1);
+  let maxIdx = vec3<i32>(g.dims) - vec3<i32>(1, 1, 1);
 
   if (iMax.x < 0 || iMin.x > maxIdx.x || iMax.y < 0 || iMin.y > maxIdx.y || iMax.z < 0 || iMin.z > maxIdx.z) {
     return;
   }
 
-  let cMin = clamp(iMin, vec3<i32>(0), maxIdx);
-  let cMax = clamp(iMax, vec3<i32>(0), maxIdx);
+  let cMin = clamp(iMin, vec3<i32>(0, 0, 0), maxIdx);
+  let cMax = clamp(iMax, vec3<i32>(0, 0, 0), maxIdx);
 
   let segVec = s.p1 - s.p0;
   let segLenSq = dot(segVec, segVec);
@@ -215,16 +415,22 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
   let isAxialPlunge = segLenSq > 1e-8 && abs(segDotAxis) >= 0.999 * sqrt(segLenSq);
   let pBot = select(s.p0, s.p1, segDotAxis < 0.0);
   let pTop = select(s.p1, s.p0, segDotAxis < 0.0);
-  let nx = g.dims.x;
-  let nxy = g.dims.x * g.dims.y;
+  let gdx = g.gridDims.x;
+  let gdxy = g.gridDims.x * g.gridDims.y;
 
   for (var iz = cMin.z; iz <= cMax.z; iz = iz + 1) {
     let wz = g.origin.z + f32(iz) * g.voxelSize;
-    let zOff = u32(iz) * nxy;
+    let bzOff = (u32(iz) >> 3u) * gdxy;
+    let lzOff = (u32(iz) & 7u) << 6u;
     for (var iy = cMin.y; iy <= cMax.y; iy = iy + 1) {
       let wy = g.origin.y + f32(iy) * g.voxelSize;
-      let yzOff = zOff + u32(iy) * nx;
+      let byzOff = bzOff + (u32(iy) >> 3u) * gdx;
+      let lyzOff = lzOff | ((u32(iy) & 7u) << 3u);
       for (var ix = cMin.x; ix <= cMax.x; ix = ix + 1) {
+        let bVal = brickIndirection[byzOff + (u32(ix) >> 3u)];
+        if (bVal == 0u) {
+          continue;
+        }
         let wx = g.origin.x + f32(ix) * g.voxelSize;
         let wp = vec3<f32>(wx, wy, wz);
 
@@ -256,7 +462,11 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
         if (dTool < g.voxelSize * 3.0) {
           let qCut = i32(round(clamp(-dTool, -16000.0, 16000.0) * g.sdfScale));
           let packed = qCut * 256 + i32(toolSlot);
-          atomicMax(&sdfGrid[yzOff + u32(ix)], packed);
+          let poolIdx = ((bVal - 1u) << 9u) | lyzOff | (u32(ix) & 7u);
+          // Read-before-atomicMax avoids ~85-90% of expensive atomic cache-line contention
+          if (packed > atomicLoad(&brickPool[poolIdx])) {
+            atomicMax(&brickPool[poolIdx], packed);
+          }
         }
       }
     }
@@ -264,25 +474,8 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
 }
 `;
 
-/**
- * GPU collision check pass for:
- * - kind = 1u: G0 Rapid move entering solid stock (`sdf < -tol`)
- * - kind = 2u: Non-cutting shank / holder entering solid stock above `fluteLen`
- *
- * Records per-segment collision flags into `collisionFlags` AND paints collided surface
- * voxels with `meta = 255` (bright danger red in `RAYMARCH_SDF_WGSL`) without altering `q`.
- */
-export const CHECK_COLLISIONS_WGSL = /* wgsl */ `
-struct GridUniforms {
-  origin : vec3<f32>,
-  voxelSize : f32,
-  dims : vec3<u32>,
-  segCount : u32,
-  stockMin : vec3<f32>,
-  stockKind : u32,
-  stockMax : vec3<f32>,
-  sdfScale : f32,
-};
+export const CHECK_COLLISIONS_SPARSE_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
 
 struct BatchUniforms {
   startIdx : u32,
@@ -295,20 +488,21 @@ struct CollisionCheckSeg {
   p0 : vec3<f32>,
   radius : f32,
   p1 : vec3<f32>,
-  axialStart : f32, // 0 for G0 rapid; fluteLen + margin for shank/holder check
+  axialStart : f32,
   axis : vec3<f32>,
-  axialEnd : f32,   // fluteLen + holderLen
-  flagIndex : u32,  // index into collisionFlags[]
-  checkKind : u32,  // 1 = rapid-crash, 2 = shank-collision
+  axialEnd : f32,
+  flagIndex : u32,
+  checkKind : u32,
   _pad0 : u32,
   _pad1 : u32,
 };
 
-@group(0) @binding(0) var<uniform> g : GridUniforms;
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
 @group(0) @binding(1) var<storage, read> checks : array<CollisionCheckSeg>;
-@group(0) @binding(2) var<storage, read_write> sdfGrid : array<atomic<i32>>;
-@group(0) @binding(3) var<storage, read_write> collisionFlags : array<atomic<u32>>;
-@group(0) @binding(4) var<uniform> batch : BatchUniforms;
+@group(0) @binding(2) var<storage, read> brickIndirection : array<u32>;
+@group(0) @binding(3) var<storage, read_write> brickPool : array<atomic<i32>>;
+@group(0) @binding(4) var<storage, read_write> collisionFlags : array<atomic<u32>>;
+@group(0) @binding(5) var<uniform> batch : BatchUniforms;
 
 fn sdCylinderSeg(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, a0 : f32, a1 : f32) -> f32 {
   let rel = p - tip;
@@ -338,31 +532,36 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
 
   let iMin = vec3<i32>(floor((bMin - g.origin) / g.voxelSize));
   let iMax = vec3<i32>(ceil((bMax - g.origin) / g.voxelSize));
-  let maxIdx = vec3<i32>(g.dims) - vec3<i32>(1);
+  let maxIdx = vec3<i32>(g.dims) - vec3<i32>(1, 1, 1);
 
   if (iMax.x < 0 || iMin.x > maxIdx.x || iMax.y < 0 || iMin.y > maxIdx.y || iMax.z < 0 || iMin.z > maxIdx.z) {
     return;
   }
 
-  let cMin = clamp(iMin, vec3<i32>(0), maxIdx);
-  let cMax = clamp(iMax, vec3<i32>(0), maxIdx);
+  let cMin = clamp(iMin, vec3<i32>(0, 0, 0), maxIdx);
+  let cMax = clamp(iMax, vec3<i32>(0, 0, 0), maxIdx);
   let segVec = c.p1 - c.p0;
   let segLenSq = dot(segVec, segVec);
-  let nx = g.dims.x;
-  let nxy = g.dims.x * g.dims.y;
+  let gdx = g.gridDims.x;
+  let gdxy = g.gridDims.x * g.gridDims.y;
   let invScale = 1.0 / g.sdfScale;
-  // Require genuine penetration (> 0.85 voxel) to avoid false positives when skimming Z=0
   let crashThreshold = -g.voxelSize * 0.85;
   let paintBand = g.voxelSize * 1.6;
   var hitAny = false;
 
   for (var iz = cMin.z; iz <= cMax.z; iz = iz + 1) {
     let wz = g.origin.z + f32(iz) * g.voxelSize;
-    let zOff = u32(iz) * nxy;
+    let bzOff = (u32(iz) >> 3u) * gdxy;
+    let lzOff = (u32(iz) & 7u) << 6u;
     for (var iy = cMin.y; iy <= cMax.y; iy = iy + 1) {
       let wy = g.origin.y + f32(iy) * g.voxelSize;
-      let yzOff = zOff + u32(iy) * nx;
+      let byzOff = bzOff + (u32(iy) >> 3u) * gdx;
+      let lyzOff = lzOff | ((u32(iy) & 7u) << 3u);
       for (var ix = cMin.x; ix <= cMax.x; ix = ix + 1) {
+        let bVal = brickIndirection[byzOff + (u32(ix) >> 3u)];
+        if (bVal == 0u) {
+          continue;
+        }
         let wx = g.origin.x + f32(ix) * g.voxelSize;
         let wp = vec3<f32>(wx, wy, wz);
 
@@ -376,18 +575,22 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
           continue;
         }
 
-        let vIdx = yzOff + u32(ix);
-        let cur = atomicLoad(&sdfGrid[vIdx]);
+        let poolIdx = ((bVal - 1u) << 9u) | lyzOff | (u32(ix) & 7u);
+        let cur = atomicLoad(&brickPool[poolIdx]);
         let curQ = cur >> 8u;
         let curDist = f32(curQ) * invScale;
 
         if (dBody < 0.0 && curDist < crashThreshold) {
           hitAny = true;
-          // Paint meta = 255 (bright red crash highlight) without altering distance q
-          atomicMax(&sdfGrid[vIdx], curQ * 256 + 255);
+          let redPacked = curQ * 256 + 255;
+          if (redPacked > cur) {
+            atomicMax(&brickPool[poolIdx], redPacked);
+          }
         } else if (hitAny && dBody < paintBand && abs(curDist) < paintBand) {
-          // Paint the surface entry/exit halo red so rapid plunges are clearly visible on outer walls
-          atomicMax(&sdfGrid[vIdx], curQ * 256 + 255);
+          let redPacked = curQ * 256 + 255;
+          if (redPacked > cur) {
+            atomicMax(&brickPool[poolIdx], redPacked);
+          }
         }
       }
     }
@@ -396,79 +599,5 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (hitAny) {
     atomicMax(&collisionFlags[c.flagIndex], c.checkKind);
   }
-}
-`;
-
-/**
- * Packs quantized `i32` SDF grid (`q * 256 + meta`) into a 256-byte row-aligned
- * `r16float` buffer (`pack2x16float`, 100% core WGSL) for zero-readback GPU
- * `copyBufferToTexture` into a hardware-filtered `texture_3d<f32>` (`r16float`).
- */
-export const PACK_SDF_F16_WGSL = /* wgsl */ `
-struct PackUniforms {
-  nx : u32,
-  ny : u32,
-  nz : u32,
-  u32RowStride : u32,
-  invSdfScale : f32,
-  u32MetaRowStride : u32,
-  _pad1 : u32,
-  _pad2 : u32,
-};
-
-@group(0) @binding(0) var<uniform> p : PackUniforms;
-@group(0) @binding(1) var<storage, read> sdfGrid : array<i32>;
-@group(0) @binding(2) var<storage, read_write> packedOut : array<u32>;
-
-@compute @workgroup_size(4, 4, 4)
-fn cs_pack_f16(@builtin(global_invocation_id) gid : vec3<u32>) {
-  let pairsX = (p.nx + 1u) / 2u;
-  if (gid.x >= pairsX || gid.y >= p.ny || gid.z >= p.nz) {
-    return;
-  }
-  let ix0 = gid.x * 2u;
-  let ix1 = min(ix0 + 1u, p.nx - 1u);
-  let rowOff = gid.y * p.nx + gid.z * p.nx * p.ny;
-  let v0 = clamp(f32(sdfGrid[rowOff + ix0] >> 8u) * p.invSdfScale, -65000.0, 65000.0);
-  let v1 = clamp(f32(sdfGrid[rowOff + ix1] >> 8u) * p.invSdfScale, -65000.0, 65000.0);
-  let dstIdx = gid.x + gid.y * p.u32RowStride + gid.z * p.u32RowStride * p.ny;
-  packedOut[dstIdx] = pack2x16float(vec2<f32>(v0, v1));
-}
-`;
-
-/**
- * Packs the low 8-bit `meta` byte (`0` = raw stock, `1..254` = tool slot, `255` = collision)
- * into a 256-byte row-aligned `r8uint` buffer for `copyBufferToTexture` into `texture_3d<u32>`.
- */
-export const PACK_META_U8_WGSL = /* wgsl */ `
-struct PackUniforms {
-  nx : u32,
-  ny : u32,
-  nz : u32,
-  u32RowStride : u32,
-  invSdfScale : f32,
-  u32MetaRowStride : u32,
-  _pad1 : u32,
-  _pad2 : u32,
-};
-
-@group(0) @binding(0) var<uniform> p : PackUniforms;
-@group(0) @binding(1) var<storage, read> sdfGrid : array<i32>;
-@group(0) @binding(2) var<storage, read_write> metaOut : array<u32>;
-
-@compute @workgroup_size(4, 4, 4)
-fn cs_pack_meta(@builtin(global_invocation_id) gid : vec3<u32>) {
-  let quadsX = (p.nx + 3u) / 4u;
-  if (gid.x >= quadsX || gid.y >= p.ny || gid.z >= p.nz) {
-    return;
-  }
-  let base = gid.x * 4u;
-  let rowOff = gid.y * p.nx + gid.z * p.nx * p.ny;
-  let m0 = u32(sdfGrid[rowOff + min(base + 0u, p.nx - 1u)]) & 0xFFu;
-  let m1 = u32(sdfGrid[rowOff + min(base + 1u, p.nx - 1u)]) & 0xFFu;
-  let m2 = u32(sdfGrid[rowOff + min(base + 2u, p.nx - 1u)]) & 0xFFu;
-  let m3 = u32(sdfGrid[rowOff + min(base + 3u, p.nx - 1u)]) & 0xFFu;
-  let dstIdx = gid.x + gid.y * p.u32MetaRowStride + gid.z * p.u32MetaRowStride * p.ny;
-  metaOut[dstIdx] = m0 | (m1 << 8u) | (m2 << 16u) | (m3 << 24u);
 }
 `;

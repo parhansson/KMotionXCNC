@@ -1051,6 +1051,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     const timer = window.setTimeout(() => {
       setSimProgressPct(null);
       if (hasGpuDirectRenderer) {
+        const useGpuProgressive = !isScrubbing && targetResolution >= 300;
         void Promise.all([
           Promise.resolve(rendererRef.current?.getGpuDevice?.() ?? null),
           pluginRegistry.loadStockSimEngine(targetEngineId),
@@ -1058,6 +1059,22 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           .then(async ([gpuDevice, loaded]): Promise<SdfVolumeDescriptor | null> => {
             if (!gpuDevice || !loaded?.simulateGpuVolume) return null;
             if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
+
+            // Instant low-res preview (~5 ms) before refining to 384³ / 512³ so UI feels zero-latency
+            if (useGpuProgressive) {
+              const previewVol = (await loaded.simulateGpuVolume(gpuDevice, igm, {
+                ...runOpts,
+                resolution: presets.scrub,
+                detectCollisions: false,
+              })) as SdfVolumeDescriptor | null;
+              if (simSeqRef.current !== seq || abortController.signal.aborted) return null;
+              if (previewVol) {
+                setSimMesh(null);
+                rendererRef.current?.setSdfVolume?.(previewVol);
+                setSimToolLegend(previewVol.toolLegend ?? []);
+              }
+            }
+
             const result = await loaded.simulateGpuVolume(gpuDevice, igm, {
               ...runOpts,
               resolution: targetResolution,

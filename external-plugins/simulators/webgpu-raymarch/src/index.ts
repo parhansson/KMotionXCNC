@@ -11,13 +11,13 @@ export const WEBGPU_RAYMARCH_3D_ENGINE: StockSimEngine = {
   label: '3D WebGPU Raymarch (0 Triangles)',
   shortLabel: 'Raymarch 3D',
   description:
-    'Direct GPU Raymarching against a 3D r16float SDF texture on the shared WebGPU device — 0 triangles, 0 CPU readback, razor-sharp outer stock walls, smooth holes & undercuts.',
+    'Sparse 8×8×8 Brick-Grid GPU Raymarching SDF up to 512³ on the shared WebGPU device — 0 triangles, 0 CPU readback, razor-sharp outer stock walls, smooth holes & undercuts.',
   capabilities: ['3axis', '4axis', '5axis', 'undercuts', 'gpu-volume'],
   qualityResolutions: {
-    scrub: 96,
-    fast: 160,
-    high: 224,
-    ultra: 304,
+    scrub: 128,
+    fast: 224,
+    high: 384,
+    ultra: 512,
   },
   simulate: (doc, options) => simulateWebGpuRaymarchFallbackMesh(doc, options),
   simulateGpuVolume: (device, doc, options) => simulateWebGpuRaymarchVolume(device, doc, options),

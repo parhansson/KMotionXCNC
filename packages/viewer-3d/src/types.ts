@@ -256,12 +256,27 @@ export interface StockSimQualityPresets {
  * GPU-resident 3D Signed Distance Field volume descriptor passed directly from a
  * WebGPU compute simulator to `NativeWebGpuRenderer.setSdfVolume()` with zero CPU readback.
  */
+export interface SparseBrickGridVolume {
+  /** `GPUBuffer` (`array<u32>`, length `gridDims.x * gridDims.y * gridDims.z`; 0 = raw stock, >=1 = 1-based brickId). */
+  indirectionBuffer: unknown;
+  /** `GPUBuffer` (`array<i32>`, length `maxBricks * 512`; `packed = q * 256 + voxelMeta`). */
+  brickPoolBuffer: unknown;
+  /** Full voxel grid dimensions `(nx, ny, nz)`. */
+  volDims: Vec3;
+  /** Coarse brick indirection grid dimensions `(gx, gy, gz)` with 8³ voxels per brick. */
+  gridDims: Vec3;
+  /** Quantization scale for fixed-point SDF distances in `brickPoolBuffer` (e.g. `512`). */
+  sdfScale: number;
+}
+
 export interface SdfVolumeDescriptor {
-  /** `GPUTexture` (`dimension: '3d'`, `format: 'r16float' | 'r32float'`) on the shared `GPUDevice`. */
-  texture: unknown;
+  /** Optional dense 3D `GPUTexture` (omitted when `sparse` is provided). */
+  texture?: unknown;
+  /** Sparse 8×8×8 Brick-Grid SDF buffers for high-resolution (`512³+`) zero-copy raymarching. */
+  sparse?: SparseBrickGridVolume;
   /** World-space origin `(minX, minY, minZ)` corresponding to voxel `(0, 0, 0)`. */
   origin: Vec3;
-  /** World-space span `(sizeX, sizeY, sizeZ)` of the 3D texture across UVW `[0, 1]^3`. */
+  /** World-space span `(sizeX, sizeY, sizeZ)` of the 3D volume. */
   extent: Vec3;
   /** Voxel grid spacing in mm. */
   voxelSize: number;

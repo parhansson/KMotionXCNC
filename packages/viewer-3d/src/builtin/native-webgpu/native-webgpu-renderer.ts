@@ -149,14 +149,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private kinematicsLinksBuf: GpuBufferLike | null = null;
   private kinematicsLinksCount = 0;
 
-  // Direct GPU Raymarching (0-triangle 3D SDF volume rendering)
+  // Direct GPU Raymarching (0-triangle Sparse 8×8×8 Brick-Grid 3D SDF volume rendering)
   private raymarchBindGroupLayout: GpuBindGroupLike | null = null;
   private raymarchPipelineOpaque: GpuPipelineLike | null = null;
   private raymarchPipelineAlpha: GpuPipelineLike | null = null;
   private raymarchUniformBuf: GpuBufferLike | null = null;
-  private raymarchSampler: unknown | null = null;
   private raymarchBindGroup: GpuBindGroupLike | null = null;
-  private dummyMetaTex: GpuTextureLike | null = null;
   private currentSdfVolume: SdfVolumeDescriptor | null = null;
   private stockColorByTool = false;
 
@@ -682,13 +680,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       entries: [{ binding: 0, resource: { buffer: this.toolCrosshairUniformBuf } }],
     });
 
-    // Direct GPU Raymarching pipelines (explicit shared bindGroupLayout for both opaque & alpha!)
+    // Direct GPU Raymarching pipelines (Sparse 8×8×8 Brick-Grid storage buffers, shared layout)
     this.raymarchBindGroupLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPU_SHADER_STAGE.VERTEX | GPU_SHADER_STAGE.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
-        { binding: 2, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: 'filtering' } },
-        { binding: 3, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: 'uint', viewDimension: '3d' } },
+        { binding: 1, visibility: GPU_SHADER_STAGE.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPU_SHADER_STAGE.FRAGMENT, buffer: { type: 'read-only-storage' } },
       ],
     });
     const raymarchPipelineLayout = device.createPipelineLayout({
@@ -734,28 +731,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       multisample: { count: MSAA_SAMPLES },
     });
     this.raymarchUniformBuf = device.createBuffer({
-      size: 496,
+      size: 512,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
-    this.raymarchSampler = device.createSampler({
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-      addressModeW: 'clamp-to-edge',
-    });
-    this.dummyMetaTex = device.createTexture({
-      size: { width: 1, height: 1, depthOrArrayLayers: 1 },
-      dimension: '3d',
-      format: 'r8uint',
-      usage: 0x0002 | 0x0004, // COPY_DST | TEXTURE_BINDING
-    });
-    device.queue.writeTexture(
-      { texture: this.dummyMetaTex },
-      new Uint8Array([0]),
-      { bytesPerRow: 1, rowsPerImage: 1 },
-      { width: 1, height: 1, depthOrArrayLayers: 1 },
-    );
     this.rebuildRaymarchBindGroup();
 
     // Stencil solid cross-section cap pipelines for triangle stock meshes (Tri-Dexel, Voxel, Heightmap)
@@ -854,21 +832,14 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   }
 
   private rebuildRaymarchBindGroup(): void {
+    const sparse = this.currentSdfVolume?.sparse;
     if (
       !this.device ||
       !this.raymarchBindGroupLayout ||
       !this.raymarchUniformBuf ||
-      !this.raymarchSampler ||
-      !this.currentSdfVolume?.texture
+      !sparse?.indirectionBuffer ||
+      !sparse?.brickPoolBuffer
     ) {
-      this.raymarchBindGroup = null;
-      return;
-    }
-    const tex = this.currentSdfVolume.texture as { createView: () => unknown };
-    const metaTex = (this.currentSdfVolume.metaTexture ?? this.dummyMetaTex) as {
-      createView: () => unknown;
-    } | null;
-    if (!metaTex) {
       this.raymarchBindGroup = null;
       return;
     }
@@ -876,9 +847,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       layout: this.raymarchBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: this.raymarchUniformBuf } },
-        { binding: 1, resource: tex.createView() },
-        { binding: 2, resource: this.raymarchSampler },
-        { binding: 3, resource: metaTex.createView() },
+        { binding: 1, resource: { buffer: sparse.indirectionBuffer } },
+        { binding: 2, resource: { buffer: sparse.brickPoolBuffer } },
       ],
     });
   }
@@ -913,7 +883,11 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     const keyCol = hexToRgba(key.color, key.intensity);
     const fillCol = hexToRgba(fill.color, fill.intensity);
 
-    const data = new Float32Array(124);
+    const sparse = vol.sparse;
+    if (!sparse) return;
+    const rawBuf = new ArrayBuffer(512);
+    const data = new Float32Array(rawBuf);
+    const u32 = new Uint32Array(rawBuf);
     data.set(workVP, 0);
     data.set(invWorkVP, 16);
     data.set(color, 32);
@@ -939,24 +913,28 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     data[61] = vol.origin.y;
     data[62] = vol.origin.z;
     data[63] = vol.voxelSize;
-    data[64] = 1 / Math.max(vol.extent.x, 1e-4);
-    data[65] = 1 / Math.max(vol.extent.y, 1e-4);
-    data[66] = 1 / Math.max(vol.extent.z, 1e-4);
-    data[67] = vol.stockKind;
-    data[68] = vol.stockMin.x;
-    data[69] = vol.stockMin.y;
-    data[70] = vol.stockMin.z;
-    data[71] = this.stockColorByTool ? 1 : 0;
-    data[72] = vol.stockMax.x;
-    data[73] = vol.stockMax.y;
-    data[74] = vol.stockMax.z;
-    data[75] = 0;
-    data.set(this.encodeClipPlaneVec4(true), 76);
-    data.set(hexToRgba(this.palette.stockCollision ?? 0xfa292e, 1), 80);
+    u32[64] = sparse.volDims.x;
+    u32[65] = sparse.volDims.y;
+    u32[66] = sparse.volDims.z;
+    u32[67] = vol.stockKind;
+    u32[68] = sparse.gridDims.x;
+    u32[69] = sparse.gridDims.y;
+    u32[70] = sparse.gridDims.z;
+    u32[71] = 0;
+    data[72] = vol.stockMin.x;
+    data[73] = vol.stockMin.y;
+    data[74] = vol.stockMin.z;
+    data[75] = this.stockColorByTool ? 1 : 0;
+    data[76] = vol.stockMax.x;
+    data[77] = vol.stockMax.y;
+    data[78] = vol.stockMax.z;
+    data[79] = 1 / Math.max(sparse.sdfScale, 1);
+    data.set(this.encodeClipPlaneVec4(true), 80);
+    data.set(hexToRgba(this.palette.stockCollision ?? 0xfa292e, 1), 84);
     for (let i = 0; i < 10; i++) {
-      data.set(hexToRgba(VIEWER_TOOL_SLOT_PALETTE[i] ?? 0x38bdf8, 1), 84 + i * 4);
+      data.set(hexToRgba(VIEWER_TOOL_SLOT_PALETTE[i] ?? 0x38bdf8, 1), 88 + i * 4);
     }
-    this.device.queue.writeBuffer(this.raymarchUniformBuf, 0, data);
+    this.device.queue.writeBuffer(this.raymarchUniformBuf, 0, rawBuf);
   }
 
   private rebuildRenderTargets(width: number, height: number): void {
@@ -1273,8 +1251,6 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.msaaColorTex = null;
     this.depthTex?.destroy?.();
     this.depthTex = null;
-    this.dummyMetaTex?.destroy?.();
-    this.dummyMetaTex = null;
   }
 
   // --- Render Loop (On-Demand) ---

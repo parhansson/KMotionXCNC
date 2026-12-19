@@ -18,6 +18,7 @@ export {
   type ScreenPoint,
   type SdfVolumeDescriptor,
   type SourceRef,
+  type SparseBrickGridVolume,
   type StockSimCapability,
   type StockSimCollision,
   type StockSimCollisionKind,

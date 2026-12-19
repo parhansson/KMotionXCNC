@@ -22,7 +22,7 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 
 | Motor / Algoritm | Status | Axlar & Undercuts | Max upplösning | Renderarkrav | GPU/CPU |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **3D WebGPU Raymarch SDF** (`webgpu-raymarch-3d`) | ✅ Plugin *(Auto på WebGPU)* | 3/4/5-axel + undercuts | `304³` `r16float` (~56 MB), **0 trianglar** | **Native WebGPU** (+ CPU-fallback) | WebGPU Compute + Fragment Shader |
+| **3D WebGPU Raymarch SDF** (`webgpu-raymarch-3d`) | ✅ Plugin *(Auto på WebGPU)* | 3/4/5-axel + undercuts | `512³` **Sparse 8×8×8 Brick-Grid**, **0 trianglar** | **Native WebGPU** (+ CPU-fallback) | WebGPU Compute + Fragment Shader |
 | **2.5D Heightmap** (`heightmap-25d`) | ✅ Inbyggd *(Auto på WebGL)* | 3-axel | `512 × 512` | Alla (WebGL + WebGPU) | CPU |
 | **4-Axis Cylindrical** (`cylindrical-4axis`) | ✅ Plugin *(Auto för 4-axel A)* | 4-axel (A-axel) | `360 × 256` | Alla (WebGL + WebGPU) | CPU |
 | **3D Voxel SDF** (`voxel-sdf-3d`) | ✅ Plugin *(Auto 5-axel på WebGL)* | 3/4/5-axel + undercuts | `384³` (sparse) | Alla (WebGL + WebGPU) | CPU |
@@ -35,10 +35,10 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 
 ## 3. Aktiva motorer (4 st)
 
-### 3.1. 3D WebGPU Direct Raymarching / Sphere Tracing (0 trianglar — Standard på WebGPU)
+### 3.1. 3D WebGPU Direct Raymarching / Sparse Brick-Grid SDF (0 trianglar — Standard på WebGPU)
 - **Kod:** [`external-plugins/simulators/webgpu-raymarch/`](../external-plugins/simulators/webgpu-raymarch/src/webgpu-raymarch-sim.ts) + fragment-shader i [`packages/viewer-3d/src/builtin/native-webgpu/shaders.ts`](../packages/viewer-3d/src/builtin/native-webgpu/shaders.ts)
-- **Presets:** `scrub: 96`, `fast: 160`, `high: 224`, `ultra: 304`
-- **Hur den fungerar:** Kör `cs_init` + `cs_carve` (fullt stöd för 3/4/5-axliga lutningar, `R(z)`-undercuts, 118° borrplunge och box/cylinder-stock) direkt på `NativeWebGpuRenderer`:s delade `GPUDevice`, packar SDF-fältet till `r16float` (`pack2x16float`) och kopierar på GPU till en `texture_3d<f32>` (0 byte CPU-readback, 0 trianglar). Fragment-shadern klipper strålen analytiskt mot råämnets ytterväggar och valfritt **live-snittplan (X/Y/Z)**, sphere-tracar frästa ytor med kvintisk filtrering + 6-stegs bisektion och skriver `@builtin(frag_depth)`.
+- **Presets:** `scrub: 128`, `fast: 224`, `high: 384`, `ultra: 512`
+- **Hur den fungerar:** Använder ett **Sparse 8×8×8 Brick-Grid (NanoVDB-stil)** direkt på `NativeWebGpuRenderer`:s delade `GPUDevice` — en kompakt indirection-tabell (~1 MB vid `512³`) pekar enbart ut `8 × 8 × 8`-block där fräsbanor faktiskt skär, medan orört råämne utvärderas analytiskt i 1 minnesläsning (0 VRAM). Varje voxel lagrar både kvantiserat SDF-avstånd och 8-bitars `toolId`/kollisions-metadata i ett enda `i32` (`packed = q * 256 + voxelMeta`). Fragment-shadern läser direkt ur storage-buffertarna (noll texturkopiering, noll brick-skarvar, 0 byte CPU-readback, 0 trianglar) med kvintisk filtrering, 6-stegs bisektion, live-snittplan och `@builtin(frag_depth)`.
 - **Styrkor:**
   - **0 trianglar, 0 ms mesh-bygge, 0 byte CPU-readback** → silkeslen 60 fps live-scrubbing.
   - **Perfekt släta hål, borrkäglor och 3D-radier** utan triangel-facettering.
@@ -103,10 +103,9 @@ Nu när vi har en ren **0-triangels WebGPU Raymarching SDF**-pipeline öppnar si
   - **Rött** = överfräst / gouge (verktyget skar in i färdig detalj)
 - **Komplexitet:** Medel (kräver SDF-konvertering av referensmeshen till en andra 3D-textur).
 
-### 4.5. Sparse Brick-Grid / Octree SDF (NanoVDB-stil på GPU, `512³–1024³`)
-- **Idé:** Dela in 3D-volymen i små `8 × 8 × 8`-block ("bricks") som bara allokeras där råämnets yta eller verktygsbanor faktiskt passerar. Insidan av solid metall och tom luft tar nästan noll minne.
-- **Styrkor:** Når **`512³` till `1024³`** effektiv 3D-upplösning inom WebGPU:s 128 MB buffergräns — ger knivskarp mikrogravyr och små borrhål även på stora 400 mm-detaljer, ritat direkt av samma Raymarch-shader.
-- **Svagheter:** Mer komplex WGSL-implementation (indirection grid + brick pool).
+### 4.5. ✅ Sparse Brick-Grid SDF (NanoVDB-stil på GPU, `512³`) — *Implementerad*
+- **Hur det fungerar:** Indirection-grid (`u32`) + `8 × 8 × 8` brick pool (upp till `48 000` aktiva block = 93,75 MiB < 128 MiB WebGPU-gränsen). Orörda block kostar 0 VRAM och utvärderas analytiskt; aktiva block allokeras lock-free på GPU och trilinjär-/kvintisk-interpoleras sömlöst över blockgränser direkt i `RAYMARCH_SDF_WGSL`.
+- **Effekt i verkstaden:** Når **`512³`** effektiv 3D-upplösning (4,8× fler voxlar än tidigare `304³`, men med **lägre** VRAM-topp och snabbare scrubbing).
 
 ### 4.6. Exakt B-Rep / CSG (Manifold / OpenCASCADE i WASM)
 - **Idé:** Matematiskt exakta booleanska subtraktioner i WebAssembly (kopplat till STEP-konceptet i [`doc/step-import-export.md`](./step-import-export.md)).

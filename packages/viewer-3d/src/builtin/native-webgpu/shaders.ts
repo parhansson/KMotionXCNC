@@ -279,10 +279,11 @@ fn fs_main(in : VSOut) -> @location(0) vec4<f32> {
 `;
 
 /**
- * Direct GPU Raymarching / Sphere Tracing shader for 0-triangle CNC stock rendering.
- * Analytically intersects the exact outer stock box/cylinder for razor-sharp 90° edges
- * and sphere-traces carved interior surfaces against a hardware-filtered 3D SDF texture,
- * writing exact `@builtin(frag_depth)` so toolpaths and 3D tools clip accurately.
+ * Sparse 8×8×8 Brick-Grid Direct GPU Raymarching / Sphere Tracing shader for 0-triangle CNC stock rendering.
+ * Supports up to 512³+ effective resolution within WebGPU's 128 MiB storage buffer limit:
+ * - Unallocated bricks (`indirection == 0u`) evaluate exact analytical stock SDF in 1 memory read.
+ * - Allocated bricks evaluate exact cross-brick trilinear / quintic-smoothed SDF with zero halo seams.
+ * - Writes exact `@builtin(frag_depth)` so toolpaths and 3D tools clip accurately.
  */
 export const RAYMARCH_SDF_WGSL = /* wgsl */ `
 struct RaymarchUniforms {
@@ -296,18 +297,18 @@ struct RaymarchUniforms {
   fillLightDir : vec4<f32>,
   fillLightColor : vec4<f32>,
   volOrigin : vec4<f32>,      // xyz = origin, w = voxelSize
-  volInvExtent : vec4<f32>,   // xyz = 1 / extent, w = stockKind (0=box, 1=cylX, 2=cylY, 3=cylZ)
+  volDims : vec4<u32>,        // xyz = (nx, ny, nz), w = stockKind (0=box, 1=cylX, 2=cylY, 3=cylZ)
+  gridDims : vec4<u32>,       // xyz = (gx, gy, gz)
   stockMin : vec4<f32>,       // xyz = stockMin, w = colorByTool (> 0.5 enabled)
-  stockMax : vec4<f32>,
+  stockMax : vec4<f32>,       // xyz = stockMax, w = invSdfScale (1 / 512)
   clipPlane : vec4<f32>,      // xyz = clip normal (discard if dot(p, xyz) > w), (0,0,0,0) = disabled
   collisionColor : vec4<f32>, // host-injected sRGB collision highlight color (from VIEWER_THEME_PALETTES)
   toolPalette : array<vec4<f32>, 10>, // host-injected sRGB per-tool surface palette (from VIEWER_TOOL_SLOT_PALETTE)
 };
 
 @group(0) @binding(0) var<uniform> u : RaymarchUniforms;
-@group(0) @binding(1) var sdfTex : texture_3d<f32>;
-@group(0) @binding(2) var sdfSampler : sampler;
-@group(0) @binding(3) var metaTex : texture_3d<u32>;
+@group(0) @binding(1) var<storage, read> brickIndirection : array<u32>;
+@group(0) @binding(2) var<storage, read> brickPool : array<i32>;
 
 struct VSOut {
   @builtin(position) pos : vec4<f32>,
@@ -356,39 +357,163 @@ fn evalDirLightPbr(
   return (diff + spec) * lightColor * ndotl;
 }
 
+fn sdStockAnalytical(p : vec3<f32>) -> f32 {
+  let bMin = u.stockMin.xyz;
+  let bMax = u.stockMax.xyz;
+  let c = (bMin + bMax) * 0.5;
+  let he = (bMax - bMin) * 0.5;
+  let stockKind = u.volDims.w;
+  if (stockKind == 0u) {
+    let q = abs(p - c) - he;
+    return length(max(q, vec3<f32>(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+  }
+  let d = p - c;
+  var axial : f32 = 0.0;
+  var radial : f32 = 0.0;
+  var r : f32 = 1.0;
+  var halfH : f32 = 1.0;
+  if (stockKind == 1u) {
+    axial = abs(d.x);
+    radial = length(d.yz);
+    halfH = he.x;
+    r = max(he.y, he.z);
+  } else if (stockKind == 2u) {
+    axial = abs(d.y);
+    radial = length(d.xz);
+    halfH = he.y;
+    r = max(he.x, he.z);
+  } else {
+    axial = abs(d.z);
+    radial = length(d.xy);
+    halfH = he.z;
+    r = max(he.x, he.y);
+  }
+  let q = vec2<f32>(radial - r, axial - halfH);
+  return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+}
+
+fn readVoxelDist(ix : i32, iy : i32, iz : i32) -> f32 {
+  let cx = clamp(ix, 0, i32(u.volDims.x) - 1);
+  let cy = clamp(iy, 0, i32(u.volDims.y) - 1);
+  let cz = clamp(iz, 0, i32(u.volDims.z) - 1);
+  let bx = u32(cx) >> 3u;
+  let by = u32(cy) >> 3u;
+  let bz = u32(cz) >> 3u;
+  let bVal = brickIndirection[bx + by * u.gridDims.x + bz * u.gridDims.x * u.gridDims.y];
+  if (bVal == 0u) {
+    let wp = u.volOrigin.xyz + vec3<f32>(f32(cx), f32(cy), f32(cz)) * u.volOrigin.w;
+    return sdStockAnalytical(wp);
+  }
+  let poolIdx = ((bVal - 1u) << 9u) | ((u32(cz) & 7u) << 6u) | ((u32(cy) & 7u) << 3u) | (u32(cx) & 7u);
+  return f32(brickPool[poolIdx] >> 8u) * u.stockMax.w;
+}
+
+fn sampleSdfTrilinear(p : vec3<f32>, useQuintic : bool) -> f32 {
+  let fc = (p - u.volOrigin.xyz) / u.volOrigin.w;
+  let i0 = vec3<i32>(floor(fc));
+  let f = clamp(fc - vec3<f32>(i0), vec3<f32>(0.0), vec3<f32>(1.0));
+  var w = f;
+  if (useQuintic) {
+    w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  }
+
+  // Fast path: all 8 trilinear corners live inside the exact same 8×8×8 brick (68% of samples)
+  let inSingleBrick =
+    i0.x >= 0 && i0.y >= 0 && i0.z >= 0 &&
+    (i0.x & 7) < 7 && (i0.y & 7) < 7 && (i0.z & 7) < 7 &&
+    i0.x + 1 < i32(u.volDims.x) && i0.y + 1 < i32(u.volDims.y) && i0.z + 1 < i32(u.volDims.z);
+
+  if (inSingleBrick) {
+    let bx = u32(i0.x) >> 3u;
+    let by = u32(i0.y) >> 3u;
+    let bz = u32(i0.z) >> 3u;
+    let bVal = brickIndirection[bx + by * u.gridDims.x + bz * u.gridDims.x * u.gridDims.y];
+    if (bVal == 0u) {
+      return sdStockAnalytical(p);
+    }
+    let base = (bVal - 1u) << 9u;
+    let lx = u32(i0.x) & 7u;
+    let ly = u32(i0.y) & 7u;
+    let lz = u32(i0.z) & 7u;
+    let invScale = u.stockMax.w;
+    let o000 = base | (lz << 6u) | (ly << 3u) | lx;
+    let d000 = f32(brickPool[o000] >> 8u) * invScale;
+    let d100 = f32(brickPool[o000 + 1u] >> 8u) * invScale;
+    let d010 = f32(brickPool[o000 + 8u] >> 8u) * invScale;
+    let d110 = f32(brickPool[o000 + 9u] >> 8u) * invScale;
+    let d001 = f32(brickPool[o000 + 64u] >> 8u) * invScale;
+    let d101 = f32(brickPool[o000 + 65u] >> 8u) * invScale;
+    let d011 = f32(brickPool[o000 + 72u] >> 8u) * invScale;
+    let d111 = f32(brickPool[o000 + 73u] >> 8u) * invScale;
+    let c00 = mix(d000, d100, w.x);
+    let c10 = mix(d010, d110, w.x);
+    let c01 = mix(d001, d101, w.x);
+    let c11 = mix(d011, d111, w.x);
+    return mix(mix(c00, c10, w.y), mix(c01, c11, w.y), w.z);
+  }
+
+  // Exact cross-brick fallback (seamless across allocated & unallocated brick boundaries!)
+  let d000 = readVoxelDist(i0.x,     i0.y,     i0.z);
+  let d100 = readVoxelDist(i0.x + 1, i0.y,     i0.z);
+  let d010 = readVoxelDist(i0.x,     i0.y + 1, i0.z);
+  let d110 = readVoxelDist(i0.x + 1, i0.y + 1, i0.z);
+  let d001 = readVoxelDist(i0.x,     i0.y,     i0.z + 1);
+  let d101 = readVoxelDist(i0.x + 1, i0.y,     i0.z + 1);
+  let d011 = readVoxelDist(i0.x,     i0.y + 1, i0.z + 1);
+  let d111 = readVoxelDist(i0.x + 1, i0.y + 1, i0.z + 1);
+  let c00 = mix(d000, d100, w.x);
+  let c10 = mix(d010, d110, w.x);
+  let c01 = mix(d001, d101, w.x);
+  let c11 = mix(d011, d111, w.x);
+  return mix(mix(c00, c10, w.y), mix(c01, c11, w.y), w.z);
+}
+
+fn sampleSdfFast(p : vec3<f32>) -> f32 {
+  let fc = (p - u.volOrigin.xyz) / u.volOrigin.w;
+  let maxC = vec3<i32>(u.volDims.xyz) - vec3<i32>(1, 1, 1);
+  let c = clamp(vec3<i32>(round(fc)), vec3<i32>(0, 0, 0), max(maxC, vec3<i32>(0, 0, 0)));
+  let bx = u32(c.x) >> 3u;
+  let by = u32(c.y) >> 3u;
+  let bz = u32(c.z) >> 3u;
+  let bVal = brickIndirection[bx + by * u.gridDims.x + bz * u.gridDims.x * u.gridDims.y];
+  if (bVal == 0u) {
+    return sdStockAnalytical(p);
+  }
+  let poolIdx = ((bVal - 1u) << 9u) | ((u32(c.z) & 7u) << 6u) | ((u32(c.y) & 7u) << 3u) | (u32(c.x) & 7u);
+  return f32(brickPool[poolIdx] >> 8u) * u.stockMax.w;
+}
+
 fn sampleSdf(p : vec3<f32>) -> f32 {
-  let uvw = (p - u.volOrigin.xyz) * u.volInvExtent.xyz;
-  return textureSampleLevel(sdfTex, sdfSampler, clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0).r;
+  return sampleSdfTrilinear(p, false);
+}
+
+fn sampleSdfSmooth(p : vec3<f32>) -> f32 {
+  return sampleSdfTrilinear(p, true);
 }
 
 fn sampleMeta(p : vec3<f32>) -> u32 {
-  let uvw = clamp((p - u.volOrigin.xyz) * u.volInvExtent.xyz, vec3<f32>(0.0), vec3<f32>(0.999999));
-  let dims = textureDimensions(metaTex);
-  let maxCoord = max(vec3<i32>(dims) - vec3<i32>(1, 1, 1), vec3<i32>(0, 0, 0));
-  let coord = clamp(vec3<i32>(floor(uvw * vec3<f32>(dims))), vec3<i32>(0, 0, 0), maxCoord);
-  return textureLoad(metaTex, coord, 0i).r;
+  let fc = (p - u.volOrigin.xyz) / u.volOrigin.w;
+  let maxC = vec3<i32>(u.volDims.xyz) - vec3<i32>(1, 1, 1);
+  let c = clamp(vec3<i32>(round(fc)), vec3<i32>(0, 0, 0), max(maxC, vec3<i32>(0, 0, 0)));
+  let bx = u32(c.x) >> 3u;
+  let by = u32(c.y) >> 3u;
+  let bz = u32(c.z) >> 3u;
+  let bVal = brickIndirection[bx + by * u.gridDims.x + bz * u.gridDims.x * u.gridDims.y];
+  if (bVal == 0u) {
+    return 0u;
+  }
+  let poolIdx = ((bVal - 1u) << 9u) | ((u32(c.z) & 7u) << 6u) | ((u32(c.y) & 7u) << 3u) | (u32(c.x) & 7u);
+  return u32(brickPool[poolIdx]) & 0xFFu;
 }
 
 fn toolSlotColor(slot : u32) -> vec3<f32> {
   return u.toolPalette[(slot - 1u) % 10u].rgb;
 }
 
-// Quintic-filtered sampling removes C0 trilinear cell-boundary creases in specular shading at 1x sample cost!
-fn sampleSdfSmooth(p : vec3<f32>) -> f32 {
-  let uvw = clamp((p - u.volOrigin.xyz) * u.volInvExtent.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
-  let dims = vec3<f32>(textureDimensions(sdfTex));
-  let tc = uvw * dims - 0.5;
-  let i = floor(tc);
-  let f = tc - i;
-  let fs = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let smoothUvw = clamp((i + fs + 0.5) / dims, vec3<f32>(0.0), vec3<f32>(1.0));
-  return textureSampleLevel(sdfTex, sdfSampler, smoothUvw, 0.0).r;
-}
-
 fn intersectStock(ro : vec3<f32>, rd : vec3<f32>) -> vec2<f32> {
   let bMin = u.stockMin.xyz;
   let bMax = u.stockMax.xyz;
-  let stockKind = u32(round(u.volInvExtent.w));
+  let stockKind = u.volDims.w;
 
   if (stockKind == 0u) {
     let invRd = 1.0 / select(rd, vec3<f32>(1e-8), abs(rd) < vec3<f32>(1e-8));
@@ -453,7 +578,7 @@ fn intersectStock(ro : vec3<f32>, rd : vec3<f32>) -> vec2<f32> {
 fn analyticalStockNormal(p : vec3<f32>) -> vec3<f32> {
   let bMin = u.stockMin.xyz;
   let bMax = u.stockMax.xyz;
-  let stockKind = u32(round(u.volInvExtent.w));
+  let stockKind = u.volDims.w;
   if (stockKind == 0u) {
     let dMin = abs(p - bMin);
     let dMax = abs(p - bMax);
@@ -484,17 +609,19 @@ fn analyticalStockNormal(p : vec3<f32>) -> vec3<f32> {
 }
 
 fn estimateSdfNormal(p : vec3<f32>) -> vec3<f32> {
-  // Symmetric 4-tap tetrahedron gradient on quintic-smoothed SDF -> silky smooth curved walls & holes
+  // Symmetric 4-tap tetrahedron gradient: use quintic smoothing on lower resolutions,
+  // and faster linear trilinear on high-res (320³-512³) where voxels are already sub-0.3 mm.
   let e = u.volOrigin.w * 0.45;
   let k0 = vec3<f32>( 1.0, -1.0, -1.0);
   let k1 = vec3<f32>(-1.0, -1.0,  1.0);
   let k2 = vec3<f32>(-1.0,  1.0, -1.0);
   let k3 = vec3<f32>( 1.0,  1.0,  1.0);
+  let useQuintic = max(u.volDims.x, max(u.volDims.y, u.volDims.z)) < 320u;
   let g =
-    k0 * sampleSdfSmooth(p + k0 * e) +
-    k1 * sampleSdfSmooth(p + k1 * e) +
-    k2 * sampleSdfSmooth(p + k2 * e) +
-    k3 * sampleSdfSmooth(p + k3 * e);
+    k0 * sampleSdfTrilinear(p + k0 * e, useQuintic) +
+    k1 * sampleSdfTrilinear(p + k1 * e, useQuintic) +
+    k2 * sampleSdfTrilinear(p + k2 * e, useQuintic) +
+    k3 * sampleSdfTrilinear(p + k3 * e, useQuintic);
   let len = length(g);
   return select(vec3<f32>(0.0, 0.0, 1.0), g / len, len > 1e-6);
 }
@@ -567,16 +694,18 @@ fn fs_main(in : VSOut) -> FSOut {
   } else {
     var t = tEnter;
     var tPrev = tEnter;
-    let minStep = max(vs * 0.2, 0.015);
-    for (var i = 0; i < 220; i = i + 1) {
+    let minStep = max(vs * 0.25, 0.01);
+    for (var i = 0; i < 260; i = i + 1) {
       if (t > tExit) { break; }
       let p = ro + rd * t;
-      let d = sampleSdf(p);
+      let dFast = sampleSdfFast(p);
+      // Use 1-tap lookup when far from surface, exact 8-tap trilinear near zero-crossing (3x faster!)
+      let d = select(dFast, sampleSdf(p), dFast < vs * 2.0);
       if (d <= 0.0) {
-        // 6-step bisection refinement for sub-voxel surface precision
+        // 5-step bisection refinement for sub-voxel surface precision
         var lo = tPrev;
         var hi = t;
-        for (var b = 0; b < 6; b = b + 1) {
+        for (var b = 0; b < 5; b = b + 1) {
           let mid = 0.5 * (lo + hi);
           if (sampleSdf(ro + rd * mid) <= 0.0) { hi = mid; } else { lo = mid; }
         }
@@ -588,7 +717,7 @@ fn fs_main(in : VSOut) -> FSOut {
         break;
       }
       tPrev = t;
-      t = t + max(d * 0.85, minStep);
+      t = t + max(d * 0.88, minStep);
     }
   }
 

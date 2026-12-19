@@ -19,11 +19,13 @@ import type {
 import { HEIGHTMAP_25D_ENGINE } from '@kmxcnc/viewer-3d/heightmap';
 import { buildParametricAxialProfile } from '@kmxcnc/viewer-3d/theme';
 import {
-  CARVE_VOXEL_SDF_WGSL,
-  CHECK_COLLISIONS_WGSL,
-  INIT_VOXEL_STOCK_WGSL,
-  PACK_META_U8_WGSL,
-  PACK_SDF_F16_WGSL,
+  ALLOC_BRICKS_WGSL,
+  CARVE_SPARSE_SDF_WGSL,
+  CHECK_COLLISIONS_SPARSE_WGSL,
+  CLEAR_INDIRECTION_WGSL,
+  INIT_SPARSE_BRICKS_WGSL,
+  MARK_CHECK_BRICKS_WGSL,
+  MARK_CUT_BRICKS_WGSL,
 } from './compute-shader.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -43,14 +45,11 @@ const GPU_BUFFER_USAGE = {
 
 const GPU_MAP_MODE_READ = 0x0001;
 
-const GPU_TEXTURE_USAGE = {
-  COPY_DST: 0x0002,
-  TEXTURE_BINDING: 0x0004,
-} as const;
-
 // 24-bit signed distance quantization (precision 1/512 mm ≈ 0.002 mm, range ±16,000 mm)
-// paired with 8-bit metadata in the low byte (`packed = q * 256 + meta`).
+// paired with 8-bit metadata in the low byte (`packed = q * 256 + voxelMeta`).
 const SDF_SCALE = 512;
+const BRICK_VOXELS = 512; // 8 × 8 × 8
+const MAX_SPARSE_BRICKS = 48_000; // 48,000 × 2 KB = 93.75 MiB (< 128 MiB default WebGPU limit)
 const AXIAL_PROFILE_BINS = 64;
 const DEG_TO_RAD = Math.PI / 180;
 const BATCH_UNIFORM_STRIDE = 256;
@@ -96,27 +95,24 @@ interface ChronoStep {
 }
 
 interface DevicePipelines {
-  initPipeline: GpuPipelineLike;
+  clearPipeline: GpuPipelineLike;
+  markCutPipeline: GpuPipelineLike;
+  markCheckPipeline: GpuPipelineLike;
+  allocPipeline: GpuPipelineLike;
+  initBricksPipeline: GpuPipelineLike;
   carvePipeline: GpuPipelineLike;
   collisionPipeline: GpuPipelineLike;
-  packPipeline: GpuPipelineLike;
-  packMetaPipeline: GpuPipelineLike;
   uniformBuf: GpuBufferLike;
-  packUniformBuf: GpuBufferLike;
+  checkCountBuf: GpuBufferLike;
+  brickCounterBuf: GpuBufferLike;
 }
 
-interface CachedVolumeBuffers {
+interface CachedSparseBuffers {
   device: GpuDeviceLike;
-  nx: number;
-  ny: number;
-  nz: number;
-  bytesPerRow: number;
-  metaBytesPerRow: number;
-  sdfBuf: GpuBufferLike;
-  packedBuf: GpuBufferLike;
-  metaPackedBuf: GpuBufferLike;
-  tex3d: GpuTextureLike;
-  metaTex3d: GpuTextureLike;
+  indirectionBuf: GpuBufferLike | null;
+  indirectionBytes: number;
+  brickPoolBuf: GpuBufferLike | null;
+  brickPoolCapacity: number; // number of bricks
   segBuf: GpuBufferLike | null;
   segBufBytes: number;
   profileBuf: GpuBufferLike | null;
@@ -130,184 +126,206 @@ interface CachedVolumeBuffers {
 }
 
 const pipelineCache = new WeakMap<object, DevicePipelines>();
-let cachedVolume: CachedVolumeBuffers | null = null;
-const retiredTextures = new Set<GpuTextureLike>();
+let cachedSparse: CachedSparseBuffers | null = null;
+const retiredBuffers = new Set<GpuBufferLike>();
 
-function retireTextureLater(tex: GpuTextureLike | null | undefined): void {
-  if (!tex) return;
-  retiredTextures.add(tex);
-  if (typeof globalThis.setTimeout === 'function') {
-    globalThis.setTimeout(() => {
-      if (retiredTextures.delete(tex)) {
-        tex.destroy?.();
-      }
-    }, 250);
+function retireBufferAfterGpuDone(
+  device: GpuDeviceLike | null | undefined,
+  buf: GpuBufferLike | null | undefined,
+  waitForRendererSwap = false,
+): void {
+  if (!buf) return;
+  retiredBuffers.add(buf);
+  const finalize = () => {
+    if (retiredBuffers.delete(buf)) {
+      buf.destroy?.();
+    }
+  };
+  const scheduleDestroy = () => {
+    if (waitForRendererSwap && typeof globalThis.setTimeout === 'function') {
+      globalThis.setTimeout(finalize, 500);
+    } else {
+      finalize();
+    }
+  };
+  const donePromise = device?.queue?.onSubmittedWorkDone?.();
+  if (donePromise && typeof donePromise.then === 'function') {
+    void donePromise.then(scheduleDestroy, scheduleDestroy);
+  } else if (typeof globalThis.setTimeout === 'function') {
+    globalThis.setTimeout(finalize, 500);
+  } else {
+    finalize();
   }
 }
 
 export function disposeWebGpuRaymarchResources(): void {
-  for (const tex of retiredTextures) {
-    tex?.destroy?.();
+  for (const buf of retiredBuffers) {
+    buf?.destroy?.();
   }
-  retiredTextures.clear();
-  if (cachedVolume) {
-    cachedVolume.sdfBuf?.destroy?.();
-    cachedVolume.packedBuf?.destroy?.();
-    cachedVolume.metaPackedBuf?.destroy?.();
-    cachedVolume.tex3d?.destroy?.();
-    cachedVolume.metaTex3d?.destroy?.();
-    cachedVolume.segBuf?.destroy?.();
-    cachedVolume.profileBuf?.destroy?.();
-    cachedVolume.checkBuf?.destroy?.();
-    cachedVolume.collisionFlagBuf?.destroy?.();
-    cachedVolume.batchUniformBuf?.destroy?.();
-    cachedVolume = null;
+  retiredBuffers.clear();
+  if (cachedSparse) {
+    cachedSparse.indirectionBuf?.destroy?.();
+    cachedSparse.brickPoolBuf?.destroy?.();
+    cachedSparse.segBuf?.destroy?.();
+    cachedSparse.profileBuf?.destroy?.();
+    cachedSparse.checkBuf?.destroy?.();
+    cachedSparse.collisionFlagBuf?.destroy?.();
+    cachedSparse.batchUniformBuf?.destroy?.();
+    cachedSparse = null;
   }
+}
+
+function createLoggedShader(device: GpuDeviceLike, label: string, code: string) {
+  const mod = device.createShaderModule({ label, code });
+  if (typeof mod.getCompilationInfo === 'function') {
+    void mod
+      .getCompilationInfo()
+      .then((info: { messages: Array<{ type: string; lineNum: number; message: string }> }) => {
+        for (const msg of info.messages) {
+          if (msg.type === 'error') {
+            console.error(`[webgpu-raymarch] ${label} line ${msg.lineNum}: ${msg.message}`);
+          }
+        }
+      });
+  }
+  return mod;
 }
 
 function getOrCreatePipelines(device: GpuDeviceLike): DevicePipelines {
   const existing = pipelineCache.get(device);
   if (existing) return existing;
 
-  const initPipeline = device.createComputePipeline({
+  const clearPipeline = device.createComputePipeline({
+    label: 'sparse-clear-indirection',
     layout: 'auto',
     compute: {
-      module: device.createShaderModule({ code: INIT_VOXEL_STOCK_WGSL }),
-      entryPoint: 'cs_init',
+      module: createLoggedShader(device, 'CLEAR_INDIRECTION_WGSL', CLEAR_INDIRECTION_WGSL),
+      entryPoint: 'cs_clear',
+    },
+  });
+  const markCutPipeline = device.createComputePipeline({
+    label: 'sparse-mark-cuts',
+    layout: 'auto',
+    compute: {
+      module: createLoggedShader(device, 'MARK_CUT_BRICKS_WGSL', MARK_CUT_BRICKS_WGSL),
+      entryPoint: 'cs_mark_cuts',
+    },
+  });
+  const markCheckPipeline = device.createComputePipeline({
+    label: 'sparse-mark-checks',
+    layout: 'auto',
+    compute: {
+      module: createLoggedShader(device, 'MARK_CHECK_BRICKS_WGSL', MARK_CHECK_BRICKS_WGSL),
+      entryPoint: 'cs_mark_checks',
+    },
+  });
+  const allocPipeline = device.createComputePipeline({
+    label: 'sparse-alloc-bricks',
+    layout: 'auto',
+    compute: {
+      module: createLoggedShader(device, 'ALLOC_BRICKS_WGSL', ALLOC_BRICKS_WGSL),
+      entryPoint: 'cs_alloc',
+    },
+  });
+  const initBricksPipeline = device.createComputePipeline({
+    label: 'sparse-init-bricks',
+    layout: 'auto',
+    compute: {
+      module: createLoggedShader(device, 'INIT_SPARSE_BRICKS_WGSL', INIT_SPARSE_BRICKS_WGSL),
+      entryPoint: 'cs_init_bricks',
     },
   });
   const carvePipeline = device.createComputePipeline({
+    label: 'sparse-carve-sdf',
     layout: 'auto',
     compute: {
-      module: device.createShaderModule({ code: CARVE_VOXEL_SDF_WGSL }),
+      module: createLoggedShader(device, 'CARVE_SPARSE_SDF_WGSL', CARVE_SPARSE_SDF_WGSL),
       entryPoint: 'cs_carve',
     },
   });
   const collisionPipeline = device.createComputePipeline({
+    label: 'sparse-check-collisions',
     layout: 'auto',
     compute: {
-      module: device.createShaderModule({ code: CHECK_COLLISIONS_WGSL }),
+      module: createLoggedShader(device, 'CHECK_COLLISIONS_SPARSE_WGSL', CHECK_COLLISIONS_SPARSE_WGSL),
       entryPoint: 'cs_check_collisions',
     },
   });
-  const packPipeline = device.createComputePipeline({
-    layout: 'auto',
-    compute: {
-      module: device.createShaderModule({ code: PACK_SDF_F16_WGSL }),
-      entryPoint: 'cs_pack_f16',
-    },
-  });
-  const packMetaPipeline = device.createComputePipeline({
-    layout: 'auto',
-    compute: {
-      module: device.createShaderModule({ code: PACK_META_U8_WGSL }),
-      entryPoint: 'cs_pack_meta',
-    },
-  });
   const uniformBuf = device.createBuffer({
-    size: 64,
+    size: 80,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
   });
-  const packUniformBuf = device.createBuffer({
-    size: 32,
+  const checkCountBuf = device.createBuffer({
+    size: 16,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+  });
+  const brickCounterBuf = device.createBuffer({
+    size: 16,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
   });
 
   const created: DevicePipelines = {
-    initPipeline,
+    clearPipeline,
+    markCutPipeline,
+    markCheckPipeline,
+    allocPipeline,
+    initBricksPipeline,
     carvePipeline,
     collisionPipeline,
-    packPipeline,
-    packMetaPipeline,
     uniformBuf,
-    packUniformBuf,
+    checkCountBuf,
+    brickCounterBuf,
   };
   pipelineCache.set(device, created);
   return created;
 }
 
-function getOrCreateVolumeBuffers(
+function getOrCreateSparseBuffers(
   device: GpuDeviceLike,
-  nx: number,
-  ny: number,
-  nz: number,
-): CachedVolumeBuffers {
-  if (
-    cachedVolume &&
-    cachedVolume.device === device &&
-    cachedVolume.nx === nx &&
-    cachedVolume.ny === ny &&
-    cachedVolume.nz === nz
-  ) {
-    return cachedVolume;
-  }
-  if (cachedVolume) {
-    cachedVolume.sdfBuf?.destroy?.();
-    cachedVolume.packedBuf?.destroy?.();
-    cachedVolume.metaPackedBuf?.destroy?.();
-    cachedVolume.segBuf?.destroy?.();
-    cachedVolume.profileBuf?.destroy?.();
-    cachedVolume.checkBuf?.destroy?.();
-    cachedVolume.collisionFlagBuf?.destroy?.();
-    cachedVolume.batchUniformBuf?.destroy?.();
-    // Defer destroying the previous 3D textures until the renderer has swapped its bind group
-    // and any in-flight rAF frame referencing the old textures has finished.
-    retireTextureLater(cachedVolume.tex3d);
-    retireTextureLater(cachedVolume.metaTex3d);
-    cachedVolume = null;
+  totalBricks: number,
+  targetPoolBricks: number,
+): CachedSparseBuffers {
+  if (!cachedSparse || cachedSparse.device !== device) {
+    disposeWebGpuRaymarchResources();
+    cachedSparse = {
+      device,
+      indirectionBuf: null,
+      indirectionBytes: 0,
+      brickPoolBuf: null,
+      brickPoolCapacity: 0,
+      segBuf: null,
+      segBufBytes: 0,
+      profileBuf: null,
+      profileBufBytes: 0,
+      checkBuf: null,
+      checkBufBytes: 0,
+      collisionFlagBuf: null,
+      collisionBufBytes: 0,
+      batchUniformBuf: null,
+      batchUniformBytes: 0,
+    };
   }
 
-  const bytesPerRow = Math.ceil((nx * 2) / 256) * 256;
-  const metaBytesPerRow = Math.ceil(nx / 256) * 256;
-  const sdfBuf = device.createBuffer({
-    size: nx * ny * nz * 4,
-    usage: GPU_BUFFER_USAGE.STORAGE,
-  });
-  const packedBuf = device.createBuffer({
-    size: bytesPerRow * ny * nz,
-    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
-  });
-  const metaPackedBuf = device.createBuffer({
-    size: metaBytesPerRow * ny * nz,
-    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
-  });
-  const tex3d = device.createTexture({
-    size: { width: nx, height: ny, depthOrArrayLayers: nz },
-    dimension: '3d',
-    format: 'r16float',
-    usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
-  });
-  const metaTex3d = device.createTexture({
-    size: { width: nx, height: ny, depthOrArrayLayers: nz },
-    dimension: '3d',
-    format: 'r8uint',
-    usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
-  });
+  const neededIndirBytes = Math.max(256, totalBricks * 4);
+  if (!cachedSparse.indirectionBuf || cachedSparse.indirectionBytes < neededIndirBytes) {
+    retireBufferAfterGpuDone(device, cachedSparse.indirectionBuf, true);
+    cachedSparse.indirectionBytes = neededIndirBytes;
+    cachedSparse.indirectionBuf = device.createBuffer({
+      size: cachedSparse.indirectionBytes,
+      usage: GPU_BUFFER_USAGE.STORAGE,
+    });
+  }
 
-  cachedVolume = {
-    device,
-    nx,
-    ny,
-    nz,
-    bytesPerRow,
-    metaBytesPerRow,
-    sdfBuf,
-    packedBuf,
-    metaPackedBuf,
-    tex3d,
-    metaTex3d,
-    segBuf: null,
-    segBufBytes: 0,
-    profileBuf: null,
-    profileBufBytes: 0,
-    checkBuf: null,
-    checkBufBytes: 0,
-    collisionFlagBuf: null,
-    collisionBufBytes: 0,
-    batchUniformBuf: null,
-    batchUniformBytes: 0,
-  };
-  return cachedVolume;
+  if (!cachedSparse.brickPoolBuf || cachedSparse.brickPoolCapacity < targetPoolBricks) {
+    retireBufferAfterGpuDone(device, cachedSparse.brickPoolBuf, true);
+    cachedSparse.brickPoolCapacity = targetPoolBricks;
+    cachedSparse.brickPoolBuf = device.createBuffer({
+      size: cachedSparse.brickPoolCapacity * BRICK_VOXELS * 4,
+      usage: GPU_BUFFER_USAGE.STORAGE,
+    });
+  }
+
+  return cachedSparse;
 }
 
 function resolveStockDomain(doc: IgmDocument, stockOpt?: IgmStock): StockDomain {
@@ -459,6 +477,7 @@ function overlapsStockXY(p0: Vec3, p1: Vec3, r: number, stock: StockDomain): boo
 function collectSimulationWork(
   doc: IgmDocument,
   stock: StockDomain,
+  voxelSize: number,
   options?: StockSimOptions,
 ): {
   segs: EncodedSeg[];
@@ -572,7 +591,32 @@ function collectSimulationWork(
     const axis = { x: axMid.x / len, y: axMid.y / len, z: axMid.z / len };
     const p0 = { x: a.x, y: a.y, z: a.z };
     const p1 = { x: b.x, y: b.y, z: b.z };
-    segs.push({ p0, p1, axis, radius, fluteLen, toolKind, toolSlot });
+    const segLen = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+    // Subdivide long cuts so no single GPU thread loops over huge AABBs at 512³
+    // (prevents GPU watchdog timeouts AND maximizes GPU thread parallelism)
+    const maxSubLen = Math.max(radius * 1.5, voxelSize * 14);
+    const subSteps = segLen > maxSubLen ? Math.min(128, Math.ceil(segLen / maxSubLen)) : 1;
+    for (let si = 0; si < subSteps; si++) {
+      const t0 = si / subSteps;
+      const t1 = (si + 1) / subSteps;
+      segs.push({
+        p0: {
+          x: p0.x + (p1.x - p0.x) * t0,
+          y: p0.y + (p1.y - p0.y) * t0,
+          z: p0.z + (p1.z - p0.z) * t0,
+        },
+        p1: {
+          x: p0.x + (p1.x - p0.x) * t1,
+          y: p0.y + (p1.y - p0.y) * t1,
+          z: p0.z + (p1.z - p0.z) * t1,
+        },
+        axis,
+        radius,
+        fluteLen,
+        toolKind,
+        toolSlot,
+      });
+    }
 
     // Check non-cutting shank/holder above fluteLen if it dips into the stock Z range.
     // Inset radius slightly (0.88x) so sliding along an already-milled vertical wall never false-positives.
@@ -712,9 +756,10 @@ function collectSimulationWork(
 }
 
 /**
- * Zero-readback, 0-triangle Direct GPU Raymarching SDF stock simulator with:
- * - Race-free per-voxel `toolId` surface coloring (`r8uint` 3D metadata texture)
- * - Chronological GPU G0 rapid crash & non-cutting shank/holder collision detection
+ * Zero-readback, 0-triangle Sparse 8×8×8 Brick-Grid GPU Raymarching SDF stock simulator:
+ * - Up to 512³ effective 3D resolution within WebGPU's 128 MiB default storage buffer limit
+ * - Only allocates 8×8×8 bricks touched by toolpaths (untouched stock is exact analytical SDF)
+ * - Race-free per-voxel `toolId` surface coloring & chronological G0/shank collision detection
  */
 export async function simulateWebGpuRaymarchVolume(
   device: GpuDeviceLike,
@@ -728,8 +773,8 @@ export async function simulateWebGpuRaymarchVolume(
   const spanZ = Math.max(1, stock.maxZ - stock.minZ);
   const maxSpan = Math.max(spanX, spanY, spanZ);
 
-  // Up to 304³ (r16float = 56 MB, r8uint = 28 MB, i32 sdfBuf = 112 MB < 128 MB default WebGPU limit)
-  const res = Math.max(24, Math.min(304, Math.round(options?.resolution ?? 160)));
+  // Sparse 8×8×8 bricks support up to 512³ within 93.75 MiB brick pool (< 128 MiB WebGPU limit)
+  const res = Math.max(32, Math.min(512, Math.round(options?.resolution ?? 224)));
   const voxelSize = maxSpan / (res - 4);
   const margin = voxelSize * 2;
 
@@ -741,16 +786,26 @@ export async function simulateWebGpuRaymarchVolume(
   const nx = Math.max(8, Math.ceil((spanX + margin * 2) / voxelSize) + 1);
   const ny = Math.max(8, Math.ceil((spanY + margin * 2) / voxelSize) + 1);
   const nz = Math.max(8, Math.ceil((spanZ + margin * 2) / voxelSize) + 1);
+  const gx = Math.ceil(nx / 8);
+  const gy = Math.ceil(ny / 8);
+  const gz = Math.ceil(nz / 8);
+  const totalBricks = gx * gy * gz;
+  const maxBricks = Math.min(totalBricks, MAX_SPARSE_BRICKS);
 
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.15);
 
-  const { segs, checks, steps, profileRadii, toolLegend } = collectSimulationWork(doc, stock, options);
+  const { segs, checks, steps, profileRadii, toolLegend } = collectSimulationWork(
+    doc,
+    stock,
+    voxelSize,
+    options,
+  );
   const pipes = getOrCreatePipelines(device);
-  const volBufs = getOrCreateVolumeBuffers(device, nx, ny, nz);
+  const volBufs = getOrCreateSparseBuffers(device, totalBricks, maxBricks);
 
-  // GridUniforms: 64 bytes
-  const uBuf = new ArrayBuffer(64);
+  // SparseGridUniforms: 80 bytes
+  const uBuf = new ArrayBuffer(80);
   const uf = new Float32Array(uBuf);
   const uu = new Uint32Array(uBuf);
   uf[0] = origin.x;
@@ -769,17 +824,10 @@ export async function simulateWebGpuRaymarchVolume(
   uf[13] = stock.maxY;
   uf[14] = stock.maxZ;
   uf[15] = SDF_SCALE;
-
-  // PackUniforms: 32 bytes
-  const pBuf = new ArrayBuffer(32);
-  const pf = new Float32Array(pBuf);
-  const pu = new Uint32Array(pBuf);
-  pu[0] = nx;
-  pu[1] = ny;
-  pu[2] = nz;
-  pu[3] = volBufs.bytesPerRow / 4;
-  pf[4] = 1 / SDF_SCALE;
-  pu[5] = volBufs.metaBytesPerRow / 4;
+  uu[16] = gx;
+  uu[17] = gy;
+  uu[18] = gz;
+  uu[19] = volBufs.brickPoolCapacity;
 
   // VoxelCutSeg: 48 bytes per segment
   const segBuf = new ArrayBuffer(Math.max(48, segs.length * 48));
@@ -835,9 +883,9 @@ export async function simulateWebGpuRaymarchVolume(
     batchData[o + 1] = st.count;
   }
 
-  // Reuse/grow storage & uniform buffers
+  // Reuse/grow storage & uniform buffers safely (retire old buffers only after GPU finishes)
   if (!volBufs.segBuf || volBufs.segBufBytes < segBuf.byteLength) {
-    volBufs.segBuf?.destroy?.();
+    retireBufferAfterGpuDone(device, volBufs.segBuf);
     volBufs.segBufBytes = Math.max(4096, segBuf.byteLength);
     volBufs.segBuf = device.createBuffer({
       size: volBufs.segBufBytes,
@@ -845,7 +893,7 @@ export async function simulateWebGpuRaymarchVolume(
     });
   }
   if (!volBufs.profileBuf || volBufs.profileBufBytes < profileRadii.byteLength) {
-    volBufs.profileBuf?.destroy?.();
+    retireBufferAfterGpuDone(device, volBufs.profileBuf);
     volBufs.profileBufBytes = Math.max(1024, profileRadii.byteLength);
     volBufs.profileBuf = device.createBuffer({
       size: volBufs.profileBufBytes,
@@ -853,7 +901,7 @@ export async function simulateWebGpuRaymarchVolume(
     });
   }
   if (!volBufs.checkBuf || volBufs.checkBufBytes < checkBufData.byteLength) {
-    volBufs.checkBuf?.destroy?.();
+    retireBufferAfterGpuDone(device, volBufs.checkBuf);
     volBufs.checkBufBytes = Math.max(1024, checkBufData.byteLength);
     volBufs.checkBuf = device.createBuffer({
       size: volBufs.checkBufBytes,
@@ -862,7 +910,7 @@ export async function simulateWebGpuRaymarchVolume(
   }
   const flagBytes = Math.max(16, Math.ceil((Math.max(1, checks.length) * 4) / 4) * 4);
   if (!volBufs.collisionFlagBuf || volBufs.collisionBufBytes < flagBytes) {
-    volBufs.collisionFlagBuf?.destroy?.();
+    retireBufferAfterGpuDone(device, volBufs.collisionFlagBuf);
     volBufs.collisionBufBytes = Math.max(256, flagBytes);
     volBufs.collisionFlagBuf = device.createBuffer({
       size: volBufs.collisionBufBytes,
@@ -870,7 +918,7 @@ export async function simulateWebGpuRaymarchVolume(
     });
   }
   if (!volBufs.batchUniformBuf || volBufs.batchUniformBytes < batchBytes) {
-    volBufs.batchUniformBuf?.destroy?.();
+    retireBufferAfterGpuDone(device, volBufs.batchUniformBuf);
     volBufs.batchUniformBytes = Math.max(BATCH_UNIFORM_STRIDE * 4, batchBytes);
     volBufs.batchUniformBuf = device.createBuffer({
       size: volBufs.batchUniformBytes,
@@ -879,7 +927,7 @@ export async function simulateWebGpuRaymarchVolume(
   }
 
   device.queue.writeBuffer(pipes.uniformBuf, 0, uBuf);
-  device.queue.writeBuffer(pipes.packUniformBuf, 0, pBuf);
+  device.queue.writeBuffer(pipes.checkCountBuf, 0, new Uint32Array([checks.length, 0, 0, 0]));
   device.queue.writeBuffer(volBufs.segBuf, 0, segBuf);
   device.queue.writeBuffer(volBufs.profileBuf, 0, profileRadii);
   if (checks.length > 0) {
@@ -890,40 +938,90 @@ export async function simulateWebGpuRaymarchVolume(
     device.queue.writeBuffer(volBufs.batchUniformBuf, 0, batchData);
   }
 
-  const initBG = device.createBindGroup({
-    layout: pipes.initPipeline.getBindGroupLayout(0),
+  const clearBG = device.createBindGroup({
+    layout: pipes.clearPipeline.getBindGroupLayout(0),
     entries: [
       { binding: 0, resource: { buffer: pipes.uniformBuf } },
-      { binding: 1, resource: { buffer: volBufs.sdfBuf } },
+      { binding: 1, resource: { buffer: volBufs.indirectionBuf } },
+      { binding: 2, resource: { buffer: pipes.brickCounterBuf } },
     ],
   });
-  const packBG = device.createBindGroup({
-    layout: pipes.packPipeline.getBindGroupLayout(0),
+  const allocBG = device.createBindGroup({
+    layout: pipes.allocPipeline.getBindGroupLayout(0),
     entries: [
-      { binding: 0, resource: { buffer: pipes.packUniformBuf } },
-      { binding: 1, resource: { buffer: volBufs.sdfBuf } },
-      { binding: 2, resource: { buffer: volBufs.packedBuf } },
+      { binding: 0, resource: { buffer: pipes.uniformBuf } },
+      { binding: 1, resource: { buffer: volBufs.indirectionBuf } },
+      { binding: 2, resource: { buffer: pipes.brickCounterBuf } },
     ],
   });
-  const packMetaBG = device.createBindGroup({
-    layout: pipes.packMetaPipeline.getBindGroupLayout(0),
+  const initBricksBG = device.createBindGroup({
+    layout: pipes.initBricksPipeline.getBindGroupLayout(0),
     entries: [
-      { binding: 0, resource: { buffer: pipes.packUniformBuf } },
-      { binding: 1, resource: { buffer: volBufs.sdfBuf } },
-      { binding: 2, resource: { buffer: volBufs.metaPackedBuf } },
+      { binding: 0, resource: { buffer: pipes.uniformBuf } },
+      { binding: 1, resource: { buffer: volBufs.indirectionBuf } },
+      { binding: 2, resource: { buffer: volBufs.brickPoolBuf } },
     ],
   });
 
   const encoder = device.createCommandEncoder();
 
-  // 1. Initialize stock SDF (meta = 0)
-  const initPass = encoder.beginComputePass();
-  initPass.setPipeline(pipes.initPipeline);
-  initPass.setBindGroup(0, initBG);
-  initPass.dispatchWorkgroups(Math.ceil(nx / 4), Math.ceil(ny / 4), Math.ceil(nz / 4));
-  initPass.end();
+  // 1. Clear indirection grid & reset brick allocator counter
+  const clearPass = encoder.beginComputePass();
+  clearPass.setPipeline(pipes.clearPipeline);
+  clearPass.setBindGroup(0, clearBG);
+  clearPass.dispatchWorkgroups(Math.ceil(totalBricks / 64));
+  clearPass.end();
 
-  // 2. Execute chronological cut batches & G0 rapid / shank collision checks
+  // 2. Mark active 8×8×8 bricks touched by cuts and collision checks
+  if (segs.length > 0) {
+    const markCutBG = device.createBindGroup({
+      layout: pipes.markCutPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: pipes.uniformBuf } },
+        { binding: 1, resource: { buffer: volBufs.segBuf } },
+        { binding: 2, resource: { buffer: volBufs.indirectionBuf } },
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipes.markCutPipeline);
+    pass.setBindGroup(0, markCutBG);
+    pass.dispatchWorkgroups(Math.ceil(segs.length / 64));
+    pass.end();
+  }
+  if (checks.length > 0) {
+    const markCheckBG = device.createBindGroup({
+      layout: pipes.markCheckPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: pipes.uniformBuf } },
+        { binding: 1, resource: { buffer: volBufs.checkBuf } },
+        { binding: 2, resource: { buffer: volBufs.indirectionBuf } },
+        { binding: 3, resource: { buffer: pipes.checkCountBuf } },
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipes.markCheckPipeline);
+    pass.setBindGroup(0, markCheckBG);
+    pass.dispatchWorkgroups(Math.ceil(checks.length / 64));
+    pass.end();
+  }
+
+  // 3. Allocate contiguous brick pool slots & initialize stock SDF only for active bricks
+  if (segs.length > 0 || checks.length > 0) {
+    const allocPass = encoder.beginComputePass();
+    allocPass.setPipeline(pipes.allocPipeline);
+    allocPass.setBindGroup(0, allocBG);
+    allocPass.dispatchWorkgroups(Math.ceil(totalBricks / 64));
+    allocPass.end();
+
+    const initPass = encoder.beginComputePass();
+    initPass.setPipeline(pipes.initBricksPipeline);
+    initPass.setBindGroup(0, initBricksBG);
+    // 1 workgroup per 8×8×8 brick (empty bricks exit on the 1st read!)
+    initPass.dispatchWorkgroups(gx, gy, gz);
+    initPass.end();
+  }
+
+  // 4. Execute chronological cut batches & G0 rapid / shank collision checks
   const carveLayout = pipes.carvePipeline.getBindGroupLayout(0);
   const collisionLayout = pipes.collisionPipeline.getBindGroupLayout(0);
   for (let i = 0; i < steps.length; i++) {
@@ -935,9 +1033,10 @@ export async function simulateWebGpuRaymarchVolume(
         entries: [
           { binding: 0, resource: { buffer: pipes.uniformBuf } },
           { binding: 1, resource: { buffer: volBufs.segBuf } },
-          { binding: 2, resource: { buffer: volBufs.sdfBuf } },
-          { binding: 3, resource: { buffer: volBufs.profileBuf } },
-          { binding: 4, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
+          { binding: 2, resource: { buffer: volBufs.indirectionBuf } },
+          { binding: 3, resource: { buffer: volBufs.brickPoolBuf } },
+          { binding: 4, resource: { buffer: volBufs.profileBuf } },
+          { binding: 5, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
         ],
       });
       const pass = encoder.beginComputePass();
@@ -951,9 +1050,10 @@ export async function simulateWebGpuRaymarchVolume(
         entries: [
           { binding: 0, resource: { buffer: pipes.uniformBuf } },
           { binding: 1, resource: { buffer: volBufs.checkBuf } },
-          { binding: 2, resource: { buffer: volBufs.sdfBuf } },
-          { binding: 3, resource: { buffer: volBufs.collisionFlagBuf } },
-          { binding: 4, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
+          { binding: 2, resource: { buffer: volBufs.indirectionBuf } },
+          { binding: 3, resource: { buffer: volBufs.brickPoolBuf } },
+          { binding: 4, resource: { buffer: volBufs.collisionFlagBuf } },
+          { binding: 5, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
         ],
       });
       const pass = encoder.beginComputePass();
@@ -964,35 +1064,8 @@ export async function simulateWebGpuRaymarchVolume(
     }
   }
 
-  // 3. Pack SDF -> r16float 3D texture AND meta -> r8uint 3D texture
-  const pairsX = Math.ceil(nx / 2);
-  const packPass = encoder.beginComputePass();
-  packPass.setPipeline(pipes.packPipeline);
-  packPass.setBindGroup(0, packBG);
-  packPass.dispatchWorkgroups(Math.ceil(pairsX / 4), Math.ceil(ny / 4), Math.ceil(nz / 4));
-  packPass.end();
-
-  const quadsX = Math.ceil(nx / 4);
-  const packMetaPass = encoder.beginComputePass();
-  packMetaPass.setPipeline(pipes.packMetaPipeline);
-  packMetaPass.setBindGroup(0, packMetaBG);
-  packMetaPass.dispatchWorkgroups(Math.ceil(quadsX / 4), Math.ceil(ny / 4), Math.ceil(nz / 4));
-  packMetaPass.end();
-
-  encoder.copyBufferToTexture(
-    { buffer: volBufs.packedBuf, bytesPerRow: volBufs.bytesPerRow, rowsPerImage: ny },
-    { texture: volBufs.tex3d },
-    { width: nx, height: ny, depthOrArrayLayers: nz },
-  );
-  encoder.copyBufferToTexture(
-    { buffer: volBufs.metaPackedBuf, bytesPerRow: volBufs.metaBytesPerRow, rowsPerImage: ny },
-    { texture: volBufs.metaTex3d },
-    { width: nx, height: ny, depthOrArrayLayers: nz },
-  );
-
   const shouldReadCollisions = checks.length > 0 && options?.detectCollisions !== false;
-  // Allocate a dedicated per-call tiny staging buffer so concurrent calls never hit
-  // WebGPU's "buffer used in submit while mapped" validation error.
+  // Dedicated per-call tiny staging buffer so concurrent calls never hit "used in submit while mapped"
   const collisionReadBuf = shouldReadCollisions
     ? device.createBuffer({
         size: checks.length * 4,
@@ -1011,7 +1084,6 @@ export async function simulateWebGpuRaymarchVolume(
 
   device.queue.submit([encoder.finish()]);
 
-  // Optional tiny (~16-256 B) collision flag readback (skipped while scrubbing for 0-readback 60 fps)
   const collisions: StockSimCollision[] = [];
   if (collisionReadBuf?.mapAsync) {
     try {
@@ -1050,21 +1122,21 @@ export async function simulateWebGpuRaymarchVolume(
 
   options?.onProgress?.(1);
 
-  // Align voxel centers (i + 0.5) / n so hardware trilinear sampling has zero 0.5-voxel shift
   return {
-    texture: volBufs.tex3d,
-    metaTexture: volBufs.metaTex3d,
+    sparse: {
+      indirectionBuffer: volBufs.indirectionBuf,
+      brickPoolBuffer: volBufs.brickPoolBuf,
+      volDims: { x: nx, y: ny, z: nz },
+      gridDims: { x: gx, y: gy, z: gz },
+      sdfScale: SDF_SCALE,
+    },
     toolLegend,
     collisions,
-    origin: {
-      x: origin.x - 0.5 * voxelSize,
-      y: origin.y - 0.5 * voxelSize,
-      z: origin.z - 0.5 * voxelSize,
-    },
+    origin,
     extent: {
-      x: nx * voxelSize,
-      y: ny * voxelSize,
-      z: nz * voxelSize,
+      x: (nx - 1) * voxelSize,
+      y: (ny - 1) * voxelSize,
+      z: (nz - 1) * voxelSize,
     },
     voxelSize,
     stockMin: { x: stock.minX, y: stock.minY, z: stock.minZ },
