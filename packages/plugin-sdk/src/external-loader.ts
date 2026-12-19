@@ -92,6 +92,14 @@ export interface KmxExternalViewer3dSdk {
   buildToolRenderParts?: (tool: unknown, customMesh?: unknown) => Array<{ mesh: unknown; role: string }>;
   /** Shared metric grid spec helper from `@kmxcnc/viewer-3d/theme`. */
   computeViewerGridSpec?: (bounds: unknown, datum?: unknown, coordSys?: unknown) => unknown;
+  /** Pure ray-triangle B-Rep face picker for reference models carrying `faceIds`. */
+  pickReferenceMeshFace?: (
+    mesh: unknown,
+    origin: { x: number; y: number; z: number },
+    dir: { x: number; y: number; z: number },
+  ) => { faceId: number; distance: number; point: { x: number; y: number; z: number } } | null;
+  /** Extracts triangles belonging to a single B-Rep `faceId` for highlight rendering. */
+  extractFaceSubmesh?: (mesh: unknown, faceId: number | null | undefined) => unknown;
 }
 
 export interface KmxExternalPluginSdk {

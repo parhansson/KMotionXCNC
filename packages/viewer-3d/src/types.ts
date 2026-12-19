@@ -180,6 +180,8 @@ export interface ToolpathRenderer {
   setExecutedProgress?(completedSegmentCount: number | null): void;
   onSelect(handler: (source: SourceRef | null) => void): () => void;
   onHover(handler: (source: SourceRef | null) => void): () => void;
+  /** Subscribes to clicks on a B-Rep reference model face (when `mesh.faceIds` is present). */
+  onSelectFace?(handler: (faceId: number | null) => void): () => void;
 }
 
 // --- Stock Material-Removal Simulation Contracts ---
@@ -317,6 +319,12 @@ export interface SdfVolumeDescriptor {
   toolLegend?: Array<{ slot: number; toolNumber: number }>;
   /** GPU-detected G0 rapid crashes & non-cutting shank collisions (when `detectCollisions` is enabled). */
   collisions?: StockSimCollision[];
+  /**
+   * Optional lifecycle hook invoked by the renderer immediately AFTER it has rebuilt its
+   * bind group to reference this volume, so superseded GPU buffers from a previous resolution
+   * can be safely destroyed once in-flight GPU work finishes.
+   */
+  onBindSwapped?: () => void;
 }
 
 export interface StockSimEngine {

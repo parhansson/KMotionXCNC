@@ -23,8 +23,10 @@ import type {
 import {
   VIEWER_TOOL_SLOT_PALETTE,
   buildToolRenderParts,
+  extractFaceSubmesh,
   getDefaultViewerAppearance,
   hexToRgba,
+  pickReferenceMeshFace,
   type ToolPartRole,
   type ViewerAppearanceConfig,
   type ViewerLightingConfig,
@@ -136,6 +138,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private highlightGpu: SegmentLayerGpu | null = null;
   private stockMeshGpu: MeshGpu | null = null;
   private referenceMeshGpu: MeshGpu | null = null;
+  private selectedFaceGpu: MeshGpu | null = null;
   private stockWireBuf: GpuBufferLike | null = null;
   private stockWireCount = 0;
   private stockIsTranslucent = false;
@@ -207,6 +210,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private currentStockMesh: MeshGeometryData | null = null;
   private currentReferenceMesh: MeshGeometryData | null = null;
   private currentReferenceOpacity = 0.45;
+  private currentSelectedFaceId: number | null = null;
   private currentStockOpacity: number | null = null;
   private currentClipPlane: ViewerClipPlane | null = null;
   private currentTool: IgmTool | null = null;
@@ -216,6 +220,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private lastHovered: SourceRef | null = null;
 
   private readonly selectHandlers = new Set<(source: SourceRef | null) => void>();
+  private readonly selectFaceHandlers = new Set<(faceId: number | null) => void>();
   private readonly hoverHandlers = new Set<(source: SourceRef | null) => void>();
   private readonly cameraChangeHandlers = new Set<() => void>();
 
@@ -387,12 +392,21 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     mesh: MeshGeometryData | null,
     options?: ViewerReferenceModelOptions,
   ): void {
+    const meshChanged = this.currentReferenceMesh !== mesh;
     this.currentReferenceMesh = mesh;
     if (options?.opacity !== undefined) {
       this.currentReferenceOpacity = Math.max(0.05, Math.min(1, options.opacity));
     }
+    const nextFaceId = options?.selectedFaceId !== undefined ? options.selectedFaceId : null;
+    const faceChanged = this.currentSelectedFaceId !== nextFaceId;
+    this.currentSelectedFaceId = nextFaceId;
     if (this.ready) {
-      this.uploadReferenceMesh();
+      if (meshChanged) {
+        this.uploadReferenceMesh();
+      }
+      if (meshChanged || faceChanged) {
+        this.uploadSelectedFaceMesh();
+      }
       this.requestRender();
     }
   }
@@ -409,6 +423,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     const hadVolume = this.currentSdfVolume !== null;
     this.currentSdfVolume = volume;
     this.rebuildRaymarchBindGroup();
+    volume?.onBindSwapped?.();
     if (this.ready && hadVolume !== (volume !== null)) {
       this.uploadStockMesh();
     }
@@ -499,6 +514,11 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     return () => this.cameraChangeHandlers.delete(handler);
   }
 
+  onSelectFace(handler: (faceId: number | null) => void): () => void {
+    this.selectFaceHandlers.add(handler);
+    return () => this.selectFaceHandlers.delete(handler);
+  }
+
   setCameraPreset(preset: CameraPreset): void {
     const b = this.getActiveBounds();
     const cx = (b.min.x + b.max.x) * 0.5 * this.currentCoordSys.xDir;
@@ -583,6 +603,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.uploadHighlight();
       this.uploadStockMesh();
       this.uploadReferenceMesh();
+      this.uploadSelectedFaceMesh();
       this.uploadToolMesh();
       this.uploadKinematicsLinks();
       this.requestRender();
@@ -1149,6 +1170,19 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
+  private uploadSelectedFaceMesh(): void {
+    if (this.selectedFaceGpu) {
+      this.selectedFaceGpu.vertexBuffer.destroy?.();
+      this.selectedFaceGpu.indexBuffer?.destroy?.();
+      this.selectedFaceGpu.uniformBuffer.destroy?.();
+      this.selectedFaceGpu = null;
+    }
+    const submesh = extractFaceSubmesh(this.currentReferenceMesh, this.currentSelectedFaceId);
+    if (submesh && this.meshBindGroupLayout) {
+      this.selectedFaceGpu = this.uploadMesh(submesh);
+    }
+  }
+
   private uploadToolMesh(): void {
     for (const part of this.toolPartsGpu) {
       part.gpu.vertexBuffer.destroy?.();
@@ -1253,6 +1287,10 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.referenceMeshGpu?.indexBuffer?.destroy?.();
     this.referenceMeshGpu?.uniformBuffer.destroy?.();
     this.referenceMeshGpu = null;
+    this.selectedFaceGpu?.vertexBuffer.destroy?.();
+    this.selectedFaceGpu?.indexBuffer?.destroy?.();
+    this.selectedFaceGpu?.uniformBuffer.destroy?.();
+    this.selectedFaceGpu = null;
     this.raymarchUniformBuf?.destroy?.();
     this.raymarchUniformBuf = null;
     this.raymarchBindGroup = null;
@@ -1732,6 +1770,25 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       }
     }
 
+    // 5c. Selected B-Rep Reference Face Highlight
+    if (this.selectedFaceGpu && this.meshPipelineAlpha) {
+      const selCol = hexToRgba(this.palette.highlight, 0.72);
+      this.writeMeshUniforms(
+        this.selectedFaceGpu,
+        viewProj,
+        workScale,
+        selCol,
+        eye,
+        0.15,
+        0.35,
+        true,
+      );
+      pass.setPipeline(this.meshPipelineAlpha);
+      pass.setBindGroup(0, this.selectedFaceGpu.bindGroup);
+      pass.setVertexBuffer(0, this.selectedFaceGpu.vertexBuffer);
+      pass.draw(this.selectedFaceGpu.vertexCount);
+    }
+
     // 6. Stock Wireframe Outline & Kinematics Links
     if (this.simpleLinePipeline && this.helperBindGroup) {
       if (this.stockWireBuf && this.stockWireCount > 0) {
@@ -1852,12 +1909,59 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.requestRender();
   };
 
+  private pickFaceAt(clientX: number, clientY: number): number | null {
+    if (!this.canvas || !this.currentReferenceMesh?.faceIds) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+    const aspect = rect.width / rect.height;
+    const { viewProj } = computeOrbitViewProj(this.camera, aspect);
+    const workVP = mat4Multiply(
+      viewProj,
+      mat4Scale(this.currentCoordSys.xDir, this.currentCoordSys.yDir, this.currentCoordSys.zDir),
+    );
+    const invWorkVP = mat4Invert(workVP);
+    if (!invWorkVP) return null;
+
+    const unproject = (x: number, y: number, z: number): Vec3 | null => {
+      const w = invWorkVP[3]! * x + invWorkVP[7]! * y + invWorkVP[11]! * z + invWorkVP[15]!;
+      if (Math.abs(w) < 1e-8) return null;
+      return {
+        x: (invWorkVP[0]! * x + invWorkVP[4]! * y + invWorkVP[8]! * z + invWorkVP[12]!) / w,
+        y: (invWorkVP[1]! * x + invWorkVP[5]! * y + invWorkVP[9]! * z + invWorkVP[13]!) / w,
+        z: (invWorkVP[2]! * x + invWorkVP[6]! * y + invWorkVP[10]! * z + invWorkVP[14]!) / w,
+      };
+    };
+
+    const nearPt = unproject(ndcX, ndcY, 0);
+    const farPt = unproject(ndcX, ndcY, 1);
+    if (!nearPt || !farPt) return null;
+    const dx = farPt.x - nearPt.x;
+    const dy = farPt.y - nearPt.y;
+    const dz = farPt.z - nearPt.z;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-8) return null;
+    const hit = pickReferenceMeshFace(this.currentReferenceMesh, nearPt, {
+      x: dx / len,
+      y: dy / len,
+      z: dz / len,
+    });
+    return hit ? hit.faceId : null;
+  }
+
   private handlePointerUp = (e: PointerEvent): void => {
     const moved = Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y);
     this.dragMode = 'none';
-    if (moved < 5 && e.button === 0 && this.selectHandlers.size > 0) {
-      const picked = this.pickSourceAt(e.clientX, e.clientY);
-      for (const h of this.selectHandlers) h(picked);
+    if (moved < 5 && e.button === 0) {
+      if (this.selectFaceHandlers.size > 0 && this.currentReferenceMesh?.faceIds) {
+        const pickedFace = this.pickFaceAt(e.clientX, e.clientY);
+        for (const h of this.selectFaceHandlers) h(pickedFace);
+      }
+      if (this.selectHandlers.size > 0) {
+        const picked = this.pickSourceAt(e.clientX, e.clientY);
+        for (const h of this.selectHandlers) h(picked);
+      }
     }
   };
 

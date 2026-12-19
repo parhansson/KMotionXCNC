@@ -133,11 +133,33 @@ interface CachedSparseBuffers {
 const pipelineCache = new WeakMap<object, DevicePipelines>();
 let cachedSparse: CachedSparseBuffers | null = null;
 const retiredBuffers = new Set<GpuBufferLike>();
+const pendingSwapBuffers = new Set<GpuBufferLike>();
+
+function deferBufferUntilRendererSwap(buf: GpuBufferLike | null | undefined): void {
+  if (!buf) return;
+  pendingSwapBuffers.add(buf);
+}
+
+function flushPendingSwapBuffers(
+  device: GpuDeviceLike | null | undefined,
+  keepIndir: GpuBufferLike | null | undefined,
+  keepPool: GpuBufferLike | null | undefined,
+): void {
+  if (pendingSwapBuffers.size === 0) return;
+  const toRetire: GpuBufferLike[] = [];
+  for (const buf of pendingSwapBuffers) {
+    if (buf === keepIndir || buf === keepPool) continue;
+    pendingSwapBuffers.delete(buf);
+    toRetire.push(buf);
+  }
+  for (const buf of toRetire) {
+    retireBufferAfterGpuDone(device, buf);
+  }
+}
 
 function retireBufferAfterGpuDone(
   device: GpuDeviceLike | null | undefined,
   buf: GpuBufferLike | null | undefined,
-  waitForRendererSwap = false,
 ): void {
   if (!buf) return;
   retiredBuffers.add(buf);
@@ -146,16 +168,9 @@ function retireBufferAfterGpuDone(
       buf.destroy?.();
     }
   };
-  const scheduleDestroy = () => {
-    if (waitForRendererSwap && typeof globalThis.setTimeout === 'function') {
-      globalThis.setTimeout(finalize, 500);
-    } else {
-      finalize();
-    }
-  };
   const donePromise = device?.queue?.onSubmittedWorkDone?.();
   if (donePromise && typeof donePromise.then === 'function') {
-    void donePromise.then(scheduleDestroy, scheduleDestroy);
+    void donePromise.then(finalize, finalize);
   } else if (typeof globalThis.setTimeout === 'function') {
     globalThis.setTimeout(finalize, 500);
   } else {
@@ -164,6 +179,10 @@ function retireBufferAfterGpuDone(
 }
 
 export function disposeWebGpuRaymarchResources(): void {
+  for (const buf of pendingSwapBuffers) {
+    buf?.destroy?.();
+  }
+  pendingSwapBuffers.clear();
   for (const buf of retiredBuffers) {
     buf?.destroy?.();
   }
@@ -313,7 +332,7 @@ function getOrCreateSparseBuffers(
 
   const neededIndirBytes = Math.max(256, totalBricks * 4);
   if (!cachedSparse.indirectionBuf || cachedSparse.indirectionBytes < neededIndirBytes) {
-    retireBufferAfterGpuDone(device, cachedSparse.indirectionBuf, true);
+    deferBufferUntilRendererSwap(cachedSparse.indirectionBuf);
     cachedSparse.indirectionBytes = neededIndirBytes;
     cachedSparse.indirectionBuf = device.createBuffer({
       size: cachedSparse.indirectionBytes,
@@ -322,7 +341,7 @@ function getOrCreateSparseBuffers(
   }
 
   if (!cachedSparse.brickPoolBuf || cachedSparse.brickPoolCapacity < targetPoolBricks) {
-    retireBufferAfterGpuDone(device, cachedSparse.brickPoolBuf, true);
+    deferBufferUntilRendererSwap(cachedSparse.brickPoolBuf);
     cachedSparse.brickPoolCapacity = targetPoolBricks;
     cachedSparse.brickPoolBuf = device.createBuffer({
       size: cachedSparse.brickPoolCapacity * BRICK_VOXELS * 4,
@@ -1159,6 +1178,9 @@ export async function simulateWebGpuRaymarchVolume(
     stockMin: { x: stock.minX, y: stock.minY, z: stock.minZ },
     stockMax: { x: stock.maxX, y: stock.maxY, z: stock.maxZ },
     stockKind: stock.stockKind,
+    onBindSwapped: () => {
+      flushPendingSwapBuffers(device, volBufs.indirectionBuf, volBufs.brickPoolBuf);
+    },
   };
 }
 

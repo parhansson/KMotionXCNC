@@ -45,6 +45,7 @@ import {
 import { parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import {
   analyzePreflight,
+  computeBounds,
   createEmptyDocument,
   createSegmentId,
   ensureSegmentIds,
@@ -127,6 +128,11 @@ import { CadGeometryTree } from '../components/cad/CadGeometryTree';
 import { CadImportModal } from '../components/cad/CadImportModal';
 import { resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
+import {
+  buildStepDrillCamFeature,
+  buildStepPlanarCamFeature,
+  type StepFaceCamRequest,
+} from '../lib/step-to-cam';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
 import {
   loadCamWorkspaceSnapshot,
@@ -1290,6 +1296,61 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     flashNotice('Cleared model stock');
   };
 
+  const handleCreateCamFromStepFace = (request: StepFaceCamRequest) => {
+    const stockTopZ =
+      workingIgm.stock?.type === 'box'
+        ? Math.max(workingIgm.stock.min.z, workingIgm.stock.max.z)
+        : 0;
+    const stockBottomZ =
+      workingIgm.stock?.type === 'box'
+        ? Math.min(workingIgm.stock.min.z, workingIgm.stock.max.z)
+        : undefined;
+    const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const layerId = `step-${request.kind}-${stamp}`;
+    const opId = `op-${stamp}`;
+    const defaultPocket = makeDefaultPocketConfig();
+
+    if (request.kind === 'drill') {
+      const { layer, operation, holeCount } = buildStepDrillCamFeature({
+        holeFaces: request.holeFaces ?? [request.face],
+        stockTopZ,
+        layerId,
+        opId,
+        toolNumber: defaultPocket.toolNumber,
+        plungeFeed: jobDefaults.plungeFeedRate,
+      });
+      if (holeCount === 0) return;
+      const nextLayers = [...workingIgm.layers, layer];
+      commitDoc({ ...workingIgm, layers: nextLayers, bounds: computeBounds(nextLayers) });
+      setOperations((prev) => [...prev, operation]);
+      setSelectedOpId(opId);
+      flashNotice(`Created Drill operation for ${holeCount} STEP hole(s)`);
+      return;
+    }
+
+    if (!request.segments || request.segments.length === 0) return;
+    const { layer, operation } = buildStepPlanarCamFeature({
+      face: request.face,
+      segments: request.segments,
+      kind: request.kind,
+      stockTopZ,
+      stockBottomZ,
+      layerId,
+      opId,
+      toolDiameter: defaultPocket.toolDiameter,
+      toolNumber: defaultPocket.toolNumber,
+      feedRate: jobDefaults.feedRate,
+      plungeFeed: jobDefaults.plungeFeedRate,
+    });
+    const nextLayers = [...workingIgm.layers, layer];
+    commitDoc({ ...workingIgm, layers: nextLayers, bounds: computeBounds(nextLayers) });
+    setOperations((prev) => [...prev, operation]);
+    setSelectedOpId(opId);
+    flashNotice(
+      `Created ${request.kind === 'pocket' ? 'Pocket' : 'Contour'} from STEP Face #${request.face.faceId + 1}`,
+    );
+  };
+
   const {
     previewIgm,
     previewRawIgm,
@@ -2252,6 +2313,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               displayUnit={displayUnit}
               onApplyStockToProgram={handleApplyStockToModel}
               onClearStockFromProgram={handleClearStockFromModel}
+              onCreateCamFromStepFace={handleCreateCamFromStepFace}
             />
           )}
           </div>

@@ -34,6 +34,8 @@ import {
   buildToolRenderParts,
   computeViewerGridSpec,
   evaluateAxialProfileRadius,
+  extractFaceSubmesh,
+  pickReferenceMeshFace,
 } from '@kmxcnc/viewer-3d/theme';
 import { HEIGHTMAP_25D_ENGINE } from '@kmxcnc/viewer-3d/heightmap';
 import {
@@ -236,6 +238,12 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           computeViewerGridSpec: computeViewerGridSpec as NonNullable<
             KmxExternalPluginSdk['viewer3d']
           >['computeViewerGridSpec'],
+          pickReferenceMeshFace: pickReferenceMeshFace as NonNullable<
+            KmxExternalPluginSdk['viewer3d']
+          >['pickReferenceMeshFace'],
+          extractFaceSubmesh: extractFaceSubmesh as NonNullable<
+            KmxExternalPluginSdk['viewer3d']
+          >['extractFaceSubmesh'],
         },
       }),
     [],

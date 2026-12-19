@@ -18,7 +18,8 @@ import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
-import { use3dModelLoader } from '../../hooks/use3dModelLoader';
+import { formatBRepFaceSummary, use3dModelLoader } from '../../hooks/use3dModelLoader';
+import type { StepFaceCamRequest } from '../../lib/step-to-cam';
 import { useStockSimulation, type SimQuality } from '../../hooks/useStockSimulation';
 import { useToolProfiles } from '../../hooks/useToolProfiles';
 import {
@@ -99,6 +100,7 @@ export interface Viewer3DPanelProps {
   displayUnit?: 'mm' | 'in';
   onApplyStockToProgram?: (stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>) => void;
   onClearStockFromProgram?: () => void;
+  onCreateCamFromStepFace?: (request: StepFaceCamRequest) => void;
   onToggleRotary?: () => void;
   onSelectSource?: (source: SourceRef | null) => void;
   onHoverSource?: (source: SourceRef | null) => void;
@@ -143,6 +145,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   displayUnit = 'mm',
   onApplyStockToProgram,
   onClearStockFromProgram,
+  onCreateCamFromStepFace,
   onToggleRotary,
   onSelectSource,
   onHoverSource,
@@ -785,6 +788,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   const {
     loadedModel,
+    selectedFaceId,
+    setSelectedFaceId,
+    selectedFaceInfo,
+    matchingHoleGroup,
+    extractSelectedFaceContours,
     modelError,
     isDragOverModel,
     handleFileInputChange: handleLoad3dFile,
@@ -793,6 +801,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     handleDrop: handleViewportDrop,
     clearLoadedModel,
     clearModelError,
+    buildAutoStockFromModel,
   } = use3dModelLoader({
     enabled: mode === 'cam',
     pluginRegistry,
@@ -925,10 +934,22 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     }
   }, [cutSimEnabled, simMesh, loadedModel, effectiveStock, rendererEpoch]);
 
-  // Sync loaded 3D reference part model (.stl / .3mf / .wrl / .obj) alongside Cut Sim stock
+  // Subscribe to B-Rep face clicks on the active renderer
   useEffect(() => {
-    rendererRef.current?.setReferenceModel?.(loadedModel?.geometry ?? null, { opacity: 0.45 });
-  }, [loadedModel, rendererEpoch]);
+    const renderer = rendererRef.current;
+    if (!renderer?.onSelectFace) return;
+    return renderer.onSelectFace((faceId) => {
+      setSelectedFaceId(faceId);
+    });
+  }, [rendererEpoch, setSelectedFaceId]);
+
+  // Sync loaded 3D reference part model (.step / .stl / .3mf / .wrl / .obj) alongside Cut Sim stock
+  useEffect(() => {
+    rendererRef.current?.setReferenceModel?.(loadedModel?.geometry ?? null, {
+      opacity: 0.45,
+      selectedFaceId,
+    });
+  }, [loadedModel, selectedFaceId, rendererEpoch]);
 
   // Sync executed toolpath progress overlay
   useEffect(() => {
@@ -1142,12 +1163,30 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </>
               )}
 
-              {/* Load 3D Reference Model (.stl / .3mf / .wrl / .obj) */}
+              {/* Load 3D Reference Model (.step / .stl / .3mf / .wrl / .obj) */}
               {loadedModel ? (
                 <div className="flex items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-300 backdrop-blur-sm">
                   <span className="max-w-[110px] truncate" title={loadedModel.filename}>
                     {loadedModel.filename}
                   </span>
+                  {loadedModel.bounds && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const autoBox = buildAutoStockFromModel(2, 0, 1);
+                        if (autoBox) {
+                          setStockOverride(autoBox);
+                          if (onApplyStockToProgram) {
+                            onApplyStockToProgram(autoBox);
+                          }
+                        }
+                      }}
+                      title="Set stock box around 3D model bounds (+2 mm XY, +1 mm bottom)"
+                      className="rounded border border-cyan-400/40 bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/35"
+                    >
+                      Auto-Stock
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={clearLoadedModel}
@@ -1161,7 +1200,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  title="Overlay a 3D reference part/stock (.stl, .3mf, .wrl, .obj)"
+                  title="Overlay a 3D reference part/stock (.step, .stp, .stl, .3mf, .wrl, .obj)"
                   className="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-2 py-1 text-[11px] font-semibold text-[var(--text-secondary)] backdrop-blur-sm transition hover:text-[var(--text-primary)]"
                 >
                   <Upload className="h-3.5 w-3.5" />
@@ -1198,6 +1237,102 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               onClick={clearModelError}
               title="Dismiss error"
               className="shrink-0 rounded p-0.5 hover:bg-red-500/20 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+        {selectedFaceInfo && (
+          <div className="pointer-events-auto self-start flex flex-wrap items-center gap-2 rounded border border-rose-400/50 bg-[var(--bg-panel)]/95 px-2.5 py-1 text-[11px] font-semibold text-rose-300 shadow backdrop-blur-sm">
+            <span className="font-mono-tabular text-[10px] text-rose-400/90">
+              Face #{selectedFaceInfo.faceId + 1}
+            </span>
+            <span className="text-[var(--text-primary)]">
+              {formatBRepFaceSummary(selectedFaceInfo)}
+            </span>
+            {onCreateCamFromStepFace &&
+              selectedFaceInfo.surfaceType === 'plane' &&
+              Math.abs(selectedFaceInfo.normal?.z ?? 0) > 0.95 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void extractSelectedFaceContours().then((segments) => {
+                        if (segments.length > 0) {
+                          onCreateCamFromStepFace({
+                            kind: 'pocket',
+                            face: selectedFaceInfo,
+                            segments,
+                          });
+                        }
+                      });
+                    }}
+                    title="Extract exact face contours and create a 2.5D Pocket operation"
+                    className="rounded border border-sky-400/50 bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 transition hover:bg-sky-500/35"
+                  >
+                    + Pocket
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void extractSelectedFaceContours().then((segments) => {
+                        if (segments.length > 0) {
+                          onCreateCamFromStepFace({
+                            kind: 'contour',
+                            face: selectedFaceInfo,
+                            segments,
+                          });
+                        }
+                      });
+                    }}
+                    title="Extract exact face contours and create a 2.5D Contour operation"
+                    className="rounded border border-violet-400/50 bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200 transition hover:bg-violet-500/35"
+                  >
+                    + Contour
+                  </button>
+                </>
+              )}
+            {onCreateCamFromStepFace &&
+              selectedFaceInfo.surfaceType === 'cylinder' &&
+              Math.abs(selectedFaceInfo.axis?.z ?? 0) > 0.95 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCreateCamFromStepFace({
+                        kind: 'drill',
+                        face: selectedFaceInfo,
+                        holeFaces: [selectedFaceInfo],
+                      })
+                    }
+                    title="Create a Drill operation for this cylindrical hole"
+                    className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 transition hover:bg-amber-500/35"
+                  >
+                    + Drill
+                  </button>
+                  {matchingHoleGroup.count > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateCamFromStepFace({
+                          kind: 'drill',
+                          face: selectedFaceInfo,
+                          holeFaces: matchingHoleGroup.faces,
+                        })
+                      }
+                      title={`Create one Drill operation for all ${matchingHoleGroup.count} matching holes`}
+                      className="rounded border border-amber-400/50 bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100 transition hover:bg-amber-500/40"
+                    >
+                      + Drill alla {matchingHoleGroup.count}
+                    </button>
+                  )}
+                </>
+              )}
+            <button
+              type="button"
+              onClick={() => setSelectedFaceId(null)}
+              title="Clear face selection"
+              className="shrink-0 rounded p-0.5 hover:bg-rose-500/20 hover:text-white"
             >
               <X className="h-3 w-3" />
             </button>

@@ -184,6 +184,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private currentStockMesh: MeshGeometryData | null = null;
   private currentReferenceMesh: MeshGeometryData | null = null;
   private currentReferenceOpacity = 0.45;
+  private currentSelectedFaceId: number | null = null;
   private currentStockOpacity: number | null = null;
   private currentClipPlane: ViewerClipPlane | null = null;
   private threeClipPlane: Plane | null = null;
@@ -196,6 +197,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private lastHovered: SourceRef | null = null;
 
   private readonly selectHandlers = new Set<(source: SourceRef | null) => void>();
+  private readonly selectFaceHandlers = new Set<(faceId: number | null) => void>();
   private readonly hoverHandlers = new Set<(source: SourceRef | null) => void>();
   private readonly cameraChangeHandlers = new Set<() => void>();
 
@@ -577,6 +579,8 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (options?.opacity !== undefined) {
       this.currentReferenceOpacity = Math.max(0.05, Math.min(1, options.opacity));
     }
+    this.currentSelectedFaceId =
+      options?.selectedFaceId !== undefined ? options.selectedFaceId : null;
     if (this.mounted) {
       this.rebuildReferenceModel();
       this.requestRender();
@@ -788,6 +792,13 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.cameraChangeHandlers.add(handler);
     return () => {
       this.cameraChangeHandlers.delete(handler);
+    };
+  }
+
+  onSelectFace(handler: (faceId: number | null) => void): () => void {
+    this.selectFaceHandlers.add(handler);
+    return () => {
+      this.selectFaceHandlers.delete(handler);
     };
   }
 
@@ -1489,6 +1500,40 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
 
     const mesh = new Mesh(geom, mat);
     group.add(mesh);
+
+    // Optional highlighted B-Rep face overlay
+    const submesh = this.sdk?.viewer3d?.extractFaceSubmesh
+      ? (this.sdk.viewer3d.extractFaceSubmesh(
+          meshData,
+          this.currentSelectedFaceId,
+        ) as MeshGeometryData | null)
+      : null;
+    if (submesh && submesh.positions.length >= 9) {
+      const selGeom = new BufferGeometry();
+      selGeom.setAttribute('position', new Float32BufferAttribute(submesh.positions, 3));
+      if (submesh.normals.length === submesh.positions.length) {
+        selGeom.setAttribute('normal', new Float32BufferAttribute(submesh.normals, 3));
+      } else {
+        selGeom.computeVertexNormals();
+      }
+      const selMat = new MeshStandardMaterial({
+        color: palette.highlight,
+        metalness: 0.15,
+        roughness: 0.35,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        side: DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      if (this.threeClipPlane) {
+        selMat.clippingPlanes = [this.threeClipPlane];
+      }
+      group.add(new Mesh(selGeom, selMat));
+    }
+
     this.workRoot.add(group);
     this.referenceGroup = group;
   }
@@ -1794,6 +1839,29 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.pointerDownPos = { x: event.clientX, y: event.clientY };
   };
 
+  private pickFaceAt(clientX: number, clientY: number): number | null {
+    const picker = this.sdk?.viewer3d?.pickReferenceMeshFace;
+    if (!picker || !this.renderer || !this.camera || !this.currentReferenceMesh?.faceIds) {
+      return null;
+    }
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    const { xDir, yDir, zDir } = this.currentCoordinateSystem;
+    const o = this.raycaster.ray.origin;
+    const d = this.raycaster.ray.direction;
+    const hit = picker(
+      this.currentReferenceMesh,
+      { x: o.x * xDir, y: o.y * yDir, z: o.z * zDir },
+      { x: d.x * xDir, y: d.y * yDir, z: d.z * zDir },
+    );
+    return hit ? hit.faceId : null;
+  }
+
   private readonly handlePointerUp = (event: PointerEvent): void => {
     if (event.button !== 0 || !this.pointerDownPos) return;
     const dx = event.clientX - this.pointerDownPos.x;
@@ -1801,11 +1869,19 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.pointerDownPos = null;
 
     if (Math.hypot(dx, dy) > CLICK_DRAG_THRESHOLD_PX) return;
-    if (this.selectHandlers.size === 0) return;
 
-    const picked = this.pickSourceAt(event.clientX, event.clientY);
-    for (const handler of this.selectHandlers) {
-      handler(picked);
+    if (this.selectFaceHandlers.size > 0 && this.currentReferenceMesh?.faceIds) {
+      const pickedFace = this.pickFaceAt(event.clientX, event.clientY);
+      for (const handler of this.selectFaceHandlers) {
+        handler(pickedFace);
+      }
+    }
+
+    if (this.selectHandlers.size > 0) {
+      const picked = this.pickSourceAt(event.clientX, event.clientY);
+      for (const handler of this.selectHandlers) {
+        handler(picked);
+      }
     }
   };
 

@@ -171,6 +171,13 @@ export {
   evaluateAxialProfileRadius,
 } from './stock-sim-tool-profile';
 
+export {
+  computeMeshBounds,
+  extractFaceSubmesh,
+  pickReferenceMeshFace,
+  type FacePickHit,
+} from './face-picking';
+
 /** Shared metric grid specification (all units in mm) for consistent grids across renderers. */
 export interface ViewerGridSpec {
   plane: 'XY' | 'XZ';

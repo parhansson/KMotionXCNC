@@ -86,6 +86,12 @@ export {
 
 import { parseStlBuffer } from './stl-codec';
 export { meshToBinaryStl, parseStlBuffer } from './stl-codec';
+export {
+  computeMeshBounds,
+  extractFaceSubmesh,
+  pickReferenceMeshFace,
+  type FacePickHit,
+} from './face-picking';
 
 /**
  * Lazily loads a 3D mesh file (`.stl`, `.3mf`, `.wrl`, `.obj`) into `MeshGeometryData`.
