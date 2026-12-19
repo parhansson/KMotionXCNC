@@ -1,6 +1,6 @@
 import type { IgmTool, MeshGeometryData, RadialToolProfile } from './types';
 
-export type ToolPartRole = 'tip' | 'shank' | 'laser' | 'imported';
+export type ToolPartRole = 'tip' | 'shank' | 'holder' | 'laser' | 'imported';
 
 export interface ToolMeshPart {
   mesh: MeshGeometryData;
@@ -71,12 +71,43 @@ export function buildRevolvedProfileMesh(
   return buildRevolvedMesh(pts, segments);
 }
 
+function buildHolderMesh(tool: IgmTool): MeshGeometryData | null {
+  const holder = tool.holder;
+  if (!holder || !holder.segments || holder.segments.length === 0) return null;
+  const fallbackStickout = Math.max(tool.length || 0, Math.max((tool.diameter || 6) * 2, 16));
+  let curZ = Math.max(1, holder.stickoutMm ?? fallbackStickout);
+  const pts: Array<[number, number]> = [[0.02, curZ]];
+  for (const seg of holder.segments) {
+    const h = Math.max(0.5, seg.height);
+    const rBot = Math.max(0.5, seg.bottomDiameter * 0.5);
+    const rTop = Math.max(0.5, seg.topDiameter * 0.5);
+    pts.push([rBot, curZ], [rTop, curZ + h]);
+    curZ += h;
+  }
+  pts.push([0.02, curZ]);
+  return buildRevolvedMesh(pts, 32);
+}
+
 /**
  * Shared, renderer-agnostic 3D CNC tool geometry generator (zero Three.js dependencies).
- * Produces identical multi-material parts (cutting tip + steel shank, translucent laser cone,
- * compact default cone, or imported 3D mesh) for BOTH WebGPU and WebGL renderers.
+ * Produces identical multi-material parts (cutting tip + steel shank + optional holder,
+ * translucent laser cone, compact default cone, or imported 3D mesh) for BOTH WebGPU and WebGL renderers.
  */
 export function buildToolRenderParts(
+  tool: IgmTool | null,
+  importedMesh?: MeshGeometryData | null,
+): ToolMeshPart[] {
+  const parts = buildToolBodyParts(tool, importedMesh);
+  if (tool && tool.type !== 'laser' && tool.holder && tool.holder.segments.length > 0) {
+    const holderMesh = buildHolderMesh(tool);
+    if (holderMesh) {
+      parts.push({ mesh: holderMesh, role: 'holder' });
+    }
+  }
+  return parts;
+}
+
+function buildToolBodyParts(
   tool: IgmTool | null,
   importedMesh?: MeshGeometryData | null,
 ): ToolMeshPart[] {

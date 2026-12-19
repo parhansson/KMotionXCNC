@@ -23,6 +23,7 @@ import {
   normalizeToolMesh,
   type MeshGeometryData,
 } from '@kmxcnc/viewer-3d';
+import { ToolHolderControls } from '../cnc/ToolHolderControls';
 import { ToolMeshSetupControls } from '../cnc/ToolMeshSetupControls';
 import { loadViewer3dPrefs } from '../../lib/ui-preferences';
 import { CuttingPresetsTab } from './CuttingPresetsTab';
@@ -848,6 +849,13 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                 tool={selectedTool}
                 normalized={normalizedMesh}
                 onUpdateTool={(patch) => updateToolAt(safeIdx, patch)}
+              />
+            )}
+
+            {selectedTool && safeIdx >= 0 && selectedTool.type !== 'laser' && (
+              <ToolHolderControls
+                tool={selectedTool}
+                onChange={(patch) => updateToolAt(safeIdx, patch)}
               />
             )}
 

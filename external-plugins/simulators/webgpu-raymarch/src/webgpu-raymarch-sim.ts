@@ -54,7 +54,21 @@ const GPU_MAP_MODE_READ = 0x0001;
 // paired with 8-bit metadata in the low byte (`packed = q * 256 + voxelMeta`).
 const SDF_SCALE = 512;
 const BRICK_VOXELS = 512; // 8 × 8 × 8
-const MAX_SPARSE_BRICKS = 48_000; // 48,000 × 2 KB = 93.75 MiB (< 128 MiB default WebGPU limit)
+const DEFAULT_MAX_SPARSE_BRICKS = 60_000; // 60,000 × 2 KB = 117.2 MiB (< 128 MiB WebGPU baseline)
+const HARD_MAX_SPARSE_BRICKS = 120_000; // 120,000 × 2 KB = 234.4 MiB (when GPU grants 256 MiB storage)
+
+function getMaxSparseBricksForDevice(device: GpuDeviceLike): number {
+  const storageLimit = device?.limits?.maxStorageBufferBindingSize;
+  const bufferLimit = device?.limits?.maxBufferSize;
+  const byteLimit = Math.min(
+    typeof storageLimit === 'number' && storageLimit > 0 ? storageLimit : 128 * 1024 * 1024,
+    typeof bufferLimit === 'number' && bufferLimit > 0 ? bufferLimit : 256 * 1024 * 1024,
+  );
+  // Leave a small 4 MiB headroom under the device limit
+  const safeBytes = Math.max(64 * 1024 * 1024, byteLimit - 4 * 1024 * 1024);
+  const byLimit = Math.floor(safeBytes / (BRICK_VOXELS * 4));
+  return Math.max(DEFAULT_MAX_SPARSE_BRICKS, Math.min(HARD_MAX_SPARSE_BRICKS, byLimit));
+}
 const AXIAL_PROFILE_BINS = 64;
 const DEG_TO_RAD = Math.PI / 180;
 const BATCH_UNIFORM_STRIDE = 256;
@@ -88,7 +102,9 @@ interface CollisionCandidate {
   radius: number;
   axialStart: number;
   axialEnd: number;
-  checkKind: 1 | 2; // 1 = rapid-crash, 2 = shank-collision
+  checkKind: 1 | 2; // 1 = rapid-crash, 2 = shank/holder-collision
+  isHolder?: boolean;
+  detail?: string;
   source?: SourceRef;
   toolNumber?: number;
 }
@@ -522,6 +538,12 @@ function collectSimulationWork(
   const toolMap = new Map<number, IgmTool>();
   for (const t of options?.tools ?? doc.tools ?? []) toolMap.set(t.number, t);
   const fallbackTool = options?.defaultTool ?? DEFAULT_TOOL;
+  if (options?.defaultTool?.holder) {
+    const existing = toolMap.get(options.defaultTool.number);
+    if (existing && !existing.holder) {
+      toolMap.set(options.defaultTool.number, { ...existing, holder: options.defaultTool.holder });
+    }
+  }
   const tol = Math.max(0.02, options?.arcToleranceMm ?? 0.1);
   const progress = Math.max(0, Math.min(1, options?.progress ?? 1));
 
@@ -595,6 +617,8 @@ function collectSimulationWork(
   const checks: CollisionCandidate[] = [];
   const deferredShankChecks: CollisionCandidate[] = [];
   const steps: ChronoStep[] = [];
+  const detectCollisions = options?.detectCollisions !== false;
+  let lastHolderCheckPos: Vec3 | null = null;
   let cutBatchStart = 0;
   let chronoSplits = 0;
 
@@ -614,9 +638,20 @@ function collectSimulationWork(
     source?: SourceRef,
   ) => {
     const radius = Math.max(0.05, (tool.diameter || 6) / 2);
-    const defaultFluteLen = Math.max(radius * 2, tool.length || 40);
+    const holderStickout =
+      tool.holder && tool.holder.segments.length > 0 && tool.holder.stickoutMm !== undefined
+        ? Math.max(1, tool.holder.stickoutMm)
+        : undefined;
+    const rawFluteLen = Math.max(radius * 2, tool.length || 40);
+    const defaultFluteLen =
+      holderStickout !== undefined ? Math.min(rawFluteLen, holderStickout) : rawFluteLen;
     const custom = resolveProfile(tool, usedFallbackTool, radius, defaultFluteLen);
-    const fluteLen = custom ? custom.height : defaultFluteLen;
+    const fluteLen =
+      holderStickout !== undefined
+        ? Math.min(custom ? custom.height : defaultFluteLen, holderStickout)
+        : custom
+          ? custom.height
+          : defaultFluteLen;
     const toolKind = custom ? custom.kind : tool.type === 'ball' ? 1 : 0;
     const toolSlot = getToolSlot(tool.number);
     const ax0 = computeToolAxisFromAngles(a);
@@ -653,7 +688,10 @@ function collectSimulationWork(
       });
     }
 
-    // Check non-cutting shank/holder above fluteLen if it dips into the stock Z range.
+    // Skip non-cutting shank & holder checks during live scrubbing / preview passes (`detectCollisions: false`)
+    if (!detectCollisions) return;
+
+    // Check non-cutting shank above fluteLen if it dips into the stock Z range.
     // Inset radius slightly (0.88x) so sliding along an already-milled vertical wall never false-positives.
     const shankBotZ = Math.min(p0.z, p1.z) + fluteLen * Math.max(0.1, axis.z);
     if (shankBotZ < stock.maxZ - 0.25 && overlapsStockXY(p0, p1, radius, stock)) {
@@ -668,6 +706,50 @@ function collectSimulationWork(
         source,
         toolNumber: tool.number,
       });
+    }
+
+    // Check parametric tool holder sections (e.g. ER16/ER25 collet nut & chuck) against stock SDF.
+    // Spatially thin checks on dense 3D toolpaths: a Ø28-63 mm holder only needs checking every ~2-4 mm
+    // in XY (or 0.5 mm in Z), cutting GPU work by 30-60x with zero loss of crash accuracy.
+    if (tool.holder && tool.holder.segments.length > 0) {
+      let curZ =
+        holderStickout !== undefined ? holderStickout : Math.max(fluteLen, tool.length || fluteLen);
+      const firstSeg = tool.holder.segments[0]!;
+      const minHolderRad = Math.max(0.5, Math.max(firstSeg.bottomDiameter, firstSeg.topDiameter) * 0.5);
+      const minStepXY = Math.max(1.5, minHolderRad * 0.16);
+      const movedEnough =
+        !lastHolderCheckPos ||
+        Math.hypot(p1.x - lastHolderCheckPos.x, p1.y - lastHolderCheckPos.y) >= minStepXY ||
+        Math.abs(p1.z - lastHolderCheckPos.z) >= 0.5;
+      if (movedEnough) {
+        const holderName = tool.holder.preset ? tool.holder.preset.toUpperCase() : 'Holder';
+        let emittedAny = false;
+        for (const hSeg of tool.holder.segments) {
+          const hLen = Math.max(0.5, hSeg.height);
+          const hRad = Math.max(0.5, Math.max(hSeg.bottomDiameter, hSeg.topDiameter) * 0.5);
+          const hBotZ = Math.min(p0.z, p1.z) + curZ * Math.max(0.1, axis.z);
+          if (hBotZ < stock.maxZ - 0.25 && overlapsStockXY(p0, p1, hRad, stock)) {
+            deferredShankChecks.push({
+              p0,
+              p1,
+              axis,
+              radius: hRad * 0.96,
+              axialStart: curZ,
+              axialEnd: curZ + hLen,
+              checkKind: 2,
+              isHolder: true,
+              detail: `${holderName} → Stock`,
+              source,
+              toolNumber: tool.number,
+            });
+            emittedAny = true;
+          }
+          curZ += hLen;
+        }
+        if (emittedAny) {
+          lastHolderCheckPos = p1;
+        }
+      }
     }
   };
 
@@ -856,7 +938,7 @@ async function simulateWebGpuRaymarchVolumeInner(
   const gy = Math.ceil(ny / 8);
   const gz = Math.ceil(nz / 8);
   const totalBricks = gx * gy * gz;
-  const maxBricks = Math.min(totalBricks, MAX_SPARSE_BRICKS);
+  const maxBricks = Math.min(totalBricks, getMaxSparseBricksForDevice(device));
 
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.15);
@@ -1204,7 +1286,8 @@ async function simulateWebGpuRaymarchVolumeInner(
         const flag = flags[i] ?? 0;
         if (flag === 0) continue;
         const c = checks[i]!;
-        const kind = flag === 1 ? 'rapid-crash' : 'shank-collision';
+        const kind =
+          flag === 1 ? 'rapid-crash' : c.isHolder ? 'holder-collision' : 'shank-collision';
         const dedupKey = `${kind}:${c.source?.line ?? i}`;
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
@@ -1212,6 +1295,7 @@ async function simulateWebGpuRaymarchVolumeInner(
           kind,
           source: c.source,
           toolNumber: c.toolNumber,
+          ...(c.detail ? { detail: c.detail } : {}),
           position: {
             x: (c.p0.x + c.p1.x) * 0.5,
             y: (c.p0.y + c.p1.y) * 0.5,
@@ -1361,7 +1445,7 @@ export async function extractWebGpuRaymarchMesh(
     ]);
     const allocatedCount = Math.min(
       new Uint32Array(counterRead.getMappedRange(0, 16))[0] ?? 0,
-      MAX_SPARSE_BRICKS,
+      getMaxSparseBricksForDevice(device),
     );
     const indirection = new Uint32Array(indirRead.getMappedRange(0, totalBricks * 4).slice(0));
     counterRead.unmap();

@@ -33,7 +33,13 @@ export function mergeToolTables(options: MergeToolTablesOptions): IgmTool[] {
   }
   for (const tool of parsedTools) {
     if (tool.definedInProgram) {
-      merged.set(tool.number, { ...tool });
+      const prev = merged.get(tool.number);
+      merged.set(tool.number, {
+        ...(prev?.shapeFile ? { shapeFile: prev.shapeFile } : {}),
+        ...(prev?.shapeTransform ? { shapeTransform: prev.shapeTransform } : {}),
+        ...(prev?.holder ? { holder: prev.holder } : {}),
+        ...tool,
+      });
     }
   }
 
@@ -65,6 +71,9 @@ export function extractDocumentTools(
       byNum.set(num, { ...machineMatch, number: num });
     } else {
       byNum.set(num, {
+        ...(machineMatch?.shapeFile ? { shapeFile: machineMatch.shapeFile } : {}),
+        ...(machineMatch?.shapeTransform ? { shapeTransform: machineMatch.shapeTransform } : {}),
+        ...(machineMatch?.holder ? { holder: machineMatch.holder } : {}),
         ...tool,
         number: num,
         diameter: tool.diameter > 0 ? tool.diameter : (machineMatch?.diameter ?? 6),

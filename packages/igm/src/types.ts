@@ -110,6 +110,24 @@ export interface IgmToolShapeTransform {
   fluteLengthMm?: number;
 }
 
+export interface IgmToolHolderSegment {
+  /** Axial height of this cylindrical/conical section (mm). */
+  height: number;
+  /** Bottom diameter of this section (closest to tool tip, mm). */
+  bottomDiameter: number;
+  /** Top diameter of this section (closest to spindle, mm). */
+  topDiameter: number;
+}
+
+export interface IgmToolHolder {
+  /** Optional preset identifier (e.g. `'er16'`, `'er20'`, `'er25'`, `'er32'`, `'shrink-fit'`, `'custom'`). */
+  preset?: string;
+  /** Axial distance from tool tip to the bottom of the holder (mm). Defaults to `tool.length` when omitted. */
+  stickoutMm?: number;
+  /** Stacked cylindrical/conical holder sections ordered from bottom (nut) to top (flange). */
+  segments: IgmToolHolderSegment[];
+}
+
 export interface IgmTool {
   number: number;
   /** Optional controller tool ID (KMotionX `Default.tbl` `ID` column). */
@@ -137,6 +155,8 @@ export interface IgmTool {
   shapeFile?: string;
   /** Optional orientation, centering, and scale settings for `shapeFile`. */
   shapeTransform?: IgmToolShapeTransform;
+  /** Optional parametric tool holder (e.g. ER16/ER20/ER25/ER32 collet chuck or shrink-fit). */
+  holder?: IgmToolHolder;
   /** True when diameter/length came from an explicit program declaration (e.g. Heidenhain `TOOL DEF`). */
   definedInProgram?: boolean;
 }
@@ -430,6 +450,37 @@ export interface IgmSolidRef {
   offset?: Vec3;
 }
 
+/**
+ * Parametric machine vise (fixed jaw + auto-clamping movable jaw + base/parallels)
+ * that automatically clamps onto the active `IgmStock` bounds for 3D rendering and crash detection.
+ */
+export interface IgmViseFixture {
+  id: string;
+  name: string;
+  kind: 'vise';
+  enabled?: boolean;
+  /** Axis along which the movable jaw slides toward the stock (`'Y'` = standard front-to-back). */
+  clampAxis: 'Y' | 'X';
+  /** Jaw width perpendicular to the clamp axis (mm). */
+  jawWidthMm: number;
+  /** Jaw vertical height (mm). */
+  jawHeightMm: number;
+  /** Jaw thickness along the clamp axis (mm). */
+  jawThicknessMm: number;
+  /** How much of the stock protrudes above the top of the jaws (mm). */
+  stickOutMm: number;
+  /** Optional step-jaw shelf depth in Z (mm, e.g. 3 mm). */
+  stepDepthMm?: number;
+  /** Optional step-jaw shelf width along clamp axis (mm, e.g. 3 mm). */
+  stepWidthMm?: number;
+  /** Vise body/base height below the jaws (mm). */
+  baseHeightMm?: number;
+  /** Extra safety clearance margin for collision checks (mm, default 0.5). */
+  clearanceMm?: number;
+}
+
+export type IgmFixture = IgmViseFixture;
+
 export interface IgmDocument {
   version: 1;
   units: 'mm';
@@ -439,6 +490,8 @@ export interface IgmDocument {
   stock?: IgmStock;
   /** Optional 3D solid references (STEP / STL / B-Rep) attached to this workspace. */
   solids?: IgmSolidRef[];
+  /** Optional workholding fixtures (e.g. parametric machine vise) for 3D display & crash detection. */
+  fixtures?: IgmFixture[];
   tools?: IgmTool[];
   metadata?: Record<string, unknown>;
 }

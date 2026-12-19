@@ -59,6 +59,7 @@ import type {
   ViewerClipPlane,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
+  ViewerFixtureRenderOptions,
   ViewerReferenceModelOptions,
   ViewerTheme,
 } from '@kmxcnc/viewer-3d';
@@ -154,6 +155,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private toolMarker: Group | null = null;
   private stockGroup: Group | null = null;
   private referenceGroup: Group | null = null;
+  private fixtureGroup: Group | null = null;
   private kinematicsLinksLine: LineSegments | null = null;
 
   private theme: ViewerTheme;
@@ -184,6 +186,9 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private currentStockMesh: MeshGeometryData | null = null;
   private currentReferenceMesh: MeshGeometryData | null = null;
   private currentReferenceOpacity = 0.45;
+  private currentFixtureMesh: MeshGeometryData | null = null;
+  private currentFixtureOpacity = 0.84;
+  private currentFixtureHasCollision = false;
   private currentSelectedFaceId: number | null = null;
   private currentStockOpacity: number | null = null;
   private currentClipPlane: ViewerClipPlane | null = null;
@@ -381,6 +386,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.rebuildAxesAndDatums();
     this.rebuildStock();
     this.rebuildReferenceModel();
+    this.rebuildFixtureModel();
     this.rebuildToolMarker();
     this.rebuildKinematicsLinks();
     if (this.currentScene) {
@@ -431,6 +437,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.disposeHighlight();
     this.disposeStock();
     this.disposeReferenceModel();
+    this.disposeFixtureModel();
     this.disposeBounds();
     this.disposeGrid();
     this.disposeAxesAndDatums();
@@ -587,6 +594,21 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     }
   }
 
+  setFixtureMesh(
+    mesh: MeshGeometryData | null,
+    options?: ViewerFixtureRenderOptions,
+  ): void {
+    this.currentFixtureMesh = mesh;
+    if (options?.opacity !== undefined) {
+      this.currentFixtureOpacity = Math.max(0.1, Math.min(1, options.opacity));
+    }
+    this.currentFixtureHasCollision = Boolean(options?.hasCollision);
+    if (this.mounted) {
+      this.rebuildFixtureModel();
+      this.requestRender();
+    }
+  }
+
   setStockOpacity(opacity: number): void {
     this.currentStockOpacity = Math.max(0.1, Math.min(1, opacity));
     if (this.mounted) {
@@ -737,6 +759,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.rebuildAxesAndDatums();
     this.rebuildStock();
     this.rebuildReferenceModel();
+    this.rebuildFixtureModel();
     this.rebuildToolMarker();
     if (this.currentScene) {
       this.rebuildToolpaths(this.currentScene);
@@ -1460,6 +1483,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private rebuildReferenceModel(): void {
     if (!this.workRoot) return;
     this.disposeReferenceModel();
+    this.disposeFixtureModel();
 
     const meshData = this.currentReferenceMesh;
     if (!meshData || meshData.positions.length === 0) return;
@@ -1538,6 +1562,44 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.referenceGroup = group;
   }
 
+  private disposeFixtureModel(): void {
+    if (!this.fixtureGroup) return;
+    disposeGroupResources(this.fixtureGroup);
+    this.workRoot?.remove(this.fixtureGroup);
+    this.fixtureGroup = null;
+  }
+
+  private rebuildFixtureModel(): void {
+    if (!this.workRoot) return;
+    this.disposeFixtureModel();
+    const meshData = this.currentFixtureMesh;
+    if (!meshData || meshData.positions.length < 9) return;
+
+    const group = new Group();
+    group.name = 'fixture-model';
+    const geom = new BufferGeometry();
+    geom.setAttribute('position', new Float32BufferAttribute(meshData.positions, 3));
+    if (meshData.normals.length === meshData.positions.length) {
+      geom.setAttribute('normal', new Float32BufferAttribute(meshData.normals, 3));
+    } else {
+      geom.computeVertexNormals();
+    }
+    if (meshData.indices && meshData.indices.length > 0) {
+      geom.setIndex(new Uint32BufferAttribute(meshData.indices, 1));
+    }
+    const mat = new MeshStandardMaterial({
+      color: this.currentFixtureHasCollision ? 0xdc2626 : 0x475569,
+      metalness: 0.45,
+      roughness: 0.55,
+      transparent: this.currentFixtureOpacity < 0.99,
+      opacity: this.currentFixtureOpacity,
+      side: this.isLeftHanded() ? DoubleSide : FrontSide,
+    });
+    group.add(new Mesh(geom, mat));
+    this.workRoot.add(group);
+    this.fixtureGroup = group;
+  }
+
   private rebuildToolMarker(): void {
     if (!this.workRoot) return;
     this.disposeToolMarker();
@@ -1576,19 +1638,26 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
               roughness: 0.2,
               side: meshSide,
             })
-          : part.role === 'shank'
+          : part.role === 'holder'
             ? new MeshStandardMaterial({
-                color: palette.toolShank,
-                roughness: 0.35,
-                metalness: 0.65,
+                color: 0x334155,
+                roughness: 0.32,
+                metalness: 0.78,
                 side: meshSide,
               })
-            : new MeshStandardMaterial({
-                color: palette.tool,
-                roughness: this.lightingConfig.toolMaterial.roughness,
-                metalness: this.lightingConfig.toolMaterial.metalness,
-                side: meshSide,
-              });
+            : part.role === 'shank'
+              ? new MeshStandardMaterial({
+                  color: palette.toolShank,
+                  roughness: 0.35,
+                  metalness: 0.65,
+                  side: meshSide,
+                })
+              : new MeshStandardMaterial({
+                  color: palette.tool,
+                  roughness: this.lightingConfig.toolMaterial.roughness,
+                  metalness: this.lightingConfig.toolMaterial.metalness,
+                  side: meshSide,
+                });
 
       group.add(new Mesh(geom, mat));
     }

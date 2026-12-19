@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import {
+  createDefaultViseFixture,
+  createEmptyDocument,
+  createToolHolderFromPreset,
+  type IgmDocument,
+} from '@kmxcnc/igm';
+import {
+  buildFixtureMeshGeometry,
+  computeViseFixtureBoxes,
+  detectFixtureCollisions,
+} from './fixture-geometry';
+
+function makeTestDoc(segments: IgmDocument['layers'][0]['segments'], tools?: IgmDocument['tools']): IgmDocument {
+  const doc = createEmptyDocument(true);
+  doc.stock = {
+    type: 'box',
+    min: { x: 0, y: 0, z: -16 },
+    max: { x: 60, y: 45, z: 0 },
+  };
+  doc.tools = tools ?? [{ number: 1, type: 'flat', diameter: 6, length: 20 }];
+  doc.layers = [
+    {
+      id: 'op-1',
+      name: 'Op 1',
+      visible: true,
+      segments,
+    },
+  ];
+  return doc;
+}
+
+describe('fixture-geometry (parametric vise & tool holder collisions)', () => {
+  it('auto-clamps fixed jaw to stock max Y and movable jaw to stock min Y', () => {
+    const vise = createDefaultViseFixture({
+      clampAxis: 'Y',
+      jawWidthMm: 125,
+      jawHeightMm: 40,
+      jawThicknessMm: 16,
+      stickOutMm: 6,
+    });
+    const boxes = computeViseFixtureBoxes(vise, {
+      min: { x: 0, y: 0, z: -16 },
+      max: { x: 60, y: 45, z: 0 },
+    });
+    const fixed = boxes.find((b) => b.part === 'fixed-jaw')!;
+    const movable = boxes.find((b) => b.part === 'movable-jaw')!;
+    expect(fixed.min.y).toBeCloseTo(45, 4);
+    expect(fixed.max.y).toBeCloseTo(61, 4);
+    expect(fixed.max.z).toBeCloseTo(-6, 4);
+    expect(movable.max.y).toBeCloseTo(0, 4);
+    expect(movable.min.y).toBeCloseTo(-16, 4);
+    expect(movable.max.z).toBeCloseTo(-6, 4);
+
+    const mesh = buildFixtureMeshGeometry(boxes);
+    expect(mesh).not.toBeNull();
+    expect(mesh!.positions.length).toBe(boxes.length * 24 * 3);
+    expect(mesh!.indices!.length).toBe(boxes.length * 36);
+  });
+
+  it('detects a G1 cutting tool crash into the movable vise jaw', () => {
+    const vise = createDefaultViseFixture({ stickOutMm: 5, clearanceMm: 0.5 });
+    const doc = makeTestDoc([
+      {
+        id: 's1',
+        type: 'line',
+        kind: 'cut',
+        layer: 'op-1',
+        toolNumber: 1,
+        sourceRef: { source: 'gcode', key: 'L42', line: 42 },
+        start: { x: 30, y: 10, z: -10 },
+        end: { x: 30, y: -2, z: -10 },
+      },
+    ]);
+    doc.fixtures = [vise];
+
+    const hits = detectFixtureCollisions(doc);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]!.kind).toBe('fixture-collision');
+    expect(hits[0]!.source?.line).toBe(42);
+    expect(hits[0]!.detail).toContain('Movable Jaw');
+  });
+
+  it('detects an ER25 tool holder collision with the fixed jaw even when the narrow endmill clears it', () => {
+    // Stock Z: -16..0, stickOut: 4 => jaw top at Z = -4.
+    // Tool Ø6 (R=3), stickout=10 mm, ER25 nut Ø42 (R=21) starts at z = tipZ + 10.
+    // Cutting at Y = 35, Z = -15 => endmill edge at Y = 38 (< 45, safe!),
+    // but ER25 nut at Z = -5..-4 reaches Y = 35 + 21 = 56 (> 45, CRASH into Fixed Jaw!).
+    const vise = createDefaultViseFixture({ stickOutMm: 4, clearanceMm: 0.5 });
+    const doc = makeTestDoc(
+      [
+        {
+          id: 's1',
+          type: 'line',
+          kind: 'cut',
+          layer: 'op-1',
+          toolNumber: 1,
+          sourceRef: { source: 'gcode', key: 'L88', line: 88 },
+          start: { x: 30, y: 35, z: -15 },
+          end: { x: 40, y: 35, z: -15 },
+        },
+      ],
+      [
+        {
+          number: 1,
+          type: 'flat',
+          diameter: 6,
+          length: 40, // Even when nominal tool.length is 40 mm, stickoutMm = 10 places ER25 nut at Z + 10
+          holder: createToolHolderFromPreset('er25', 10),
+        },
+      ],
+    );
+    doc.fixtures = [vise];
+
+    const hits = detectFixtureCollisions(doc);
+    expect(hits.some((h) => h.kind === 'holder-collision')).toBe(true);
+    expect(hits[0]!.source?.line).toBe(88);
+    expect(hits[0]!.detail).toContain('ER25');
+  });
+
+  it('reports zero collisions when tool and holder stay safely above the vise jaws', () => {
+    const vise = createDefaultViseFixture({ stickOutMm: 8, clearanceMm: 0.5 });
+    const doc = makeTestDoc(
+      [
+        {
+          id: 's1',
+          type: 'line',
+          kind: 'cut',
+          layer: 'op-1',
+          toolNumber: 1,
+          start: { x: 10, y: 10, z: -4 },
+          end: { x: 50, y: 35, z: -4 },
+        },
+      ],
+      [
+        {
+          number: 1,
+          type: 'flat',
+          diameter: 6,
+          length: 25,
+          holder: createToolHolderFromPreset('er20', 25),
+        },
+      ],
+    );
+    doc.fixtures = [vise];
+
+    expect(detectFixtureCollisions(doc)).toHaveLength(0);
+  });
+});

@@ -21,6 +21,7 @@ import {
   normalizeToolMesh,
   type MeshGeometryData,
 } from '@kmxcnc/viewer-3d';
+import { ToolHolderControls } from '../cnc/ToolHolderControls';
 import { ToolMeshSetupControls } from '../cnc/ToolMeshSetupControls';
 import {
   isSupportedToolMeshFile,
@@ -648,6 +649,13 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
               </button>
             )}
           </div>
+
+          {selectedTool && selectedIdx >= 0 && selectedTool.type !== 'laser' && (
+            <ToolHolderControls
+              tool={selectedTool}
+              onChange={(patch) => updateToolAt(selectedIdx, patch)}
+            />
+          )}
 
           <datalist id="kmx-tool-images-list">
             {availableToolImages.map((name) => (

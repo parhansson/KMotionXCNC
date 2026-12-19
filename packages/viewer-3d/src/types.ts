@@ -1,8 +1,12 @@
 import type {
   IgmDocument,
+  IgmFixture,
   IgmStock,
   IgmTool,
+  IgmToolHolder,
+  IgmToolHolderSegment,
   IgmToolType,
+  IgmViseFixture,
   MoveKind,
   SourceRef,
 } from '@kmxcnc/igm';
@@ -13,7 +17,17 @@ import type {
   ViewerThemePalette,
 } from './theme';
 
-export type { IgmStock, IgmTool, IgmToolType, MoveKind, SourceRef };
+export type {
+  IgmFixture,
+  IgmStock,
+  IgmTool,
+  IgmToolHolder,
+  IgmToolHolderSegment,
+  IgmToolType,
+  IgmViseFixture,
+  MoveKind,
+  SourceRef,
+};
 export { sourceRefEquals } from '@kmxcnc/igm';
 
 export interface Vec3 {
@@ -136,6 +150,13 @@ export interface ViewerReferenceModelOptions {
   selectedFaceId?: number | null;
 }
 
+export interface ViewerFixtureRenderOptions {
+  /** Surface opacity in `[0, 1]` (default `0.82`). */
+  opacity?: number;
+  /** Highlights the fixture in warning red when a tool/holder crash is detected. */
+  hasCollision?: boolean;
+}
+
 export interface ToolpathRenderer {
   mount(container: HTMLElement): void;
   unmount(): void;
@@ -164,6 +185,11 @@ export interface ToolpathRenderer {
   setReferenceModel?(
     mesh: MeshGeometryData | null,
     options?: ViewerReferenceModelOptions,
+  ): void;
+  /** Optional workholding fixture mesh (e.g. parametric machine vise) rendered alongside stock. */
+  setFixtureMesh?(
+    mesh: MeshGeometryData | null,
+    options?: ViewerFixtureRenderOptions,
   ): void;
   /** Optional zero-readback GPU 3D SDF volume for Direct GPU Raymarching (WebGPU renderers). */
   setSdfVolume?(volume: SdfVolumeDescriptor | null): void;
@@ -245,7 +271,11 @@ export interface StockSimOptions {
   detectCollisions?: boolean;
 }
 
-export type StockSimCollisionKind = 'rapid-crash' | 'shank-collision';
+export type StockSimCollisionKind =
+  | 'rapid-crash'
+  | 'shank-collision'
+  | 'holder-collision'
+  | 'fixture-collision';
 
 export interface StockSimCollision {
   kind: StockSimCollisionKind;
@@ -253,6 +283,8 @@ export interface StockSimCollision {
   source?: SourceRef;
   /** Tool number active during the collision. */
   toolNumber?: number;
+  /** Optional human-readable target label (e.g. `"Movable Jaw"`, `"ER25 Holder"`). */
+  detail?: string;
   /** Approximate 3D work coordinate of the collision. */
   position: Vec3;
 }

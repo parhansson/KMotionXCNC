@@ -551,18 +551,20 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
   let paintBand = g.voxelSize * 1.6;
   var hitAny = false;
 
-  for (var iz = cMin.z; iz <= cMax.z; iz = iz + 1) {
+  // Pass 1: Detect whether this non-cutting body genuinely penetrates solid stock.
+  // Wide bodies (e.g. Ø28-63 mm ER holders) can safely stride by 2 voxels in Pass 1 (8x faster!).
+  let detectStride = select(1, 2, r > g.voxelSize * 8.0);
+  for (var iz = cMin.z; iz <= cMax.z && !hitAny; iz = iz + detectStride) {
     let wz = g.origin.z + f32(iz) * g.voxelSize;
     let bzOff = (u32(iz) >> 3u) * gdxy;
     let lzOff = (u32(iz) & 7u) << 6u;
-    for (var iy = cMin.y; iy <= cMax.y; iy = iy + 1) {
+    for (var iy = cMin.y; iy <= cMax.y && !hitAny; iy = iy + detectStride) {
       let wy = g.origin.y + f32(iy) * g.voxelSize;
       let byzOff = bzOff + (u32(iy) >> 3u) * gdx;
       let lyzOff = lzOff | ((u32(iy) & 7u) << 3u);
-      for (var ix = cMin.x; ix <= cMax.x; ix = ix + 1) {
+      for (var ix = cMin.x; ix <= cMax.x; ix = ix + detectStride) {
         let bVal = brickIndirection[byzOff + (u32(ix) >> 3u)];
         if (bVal == 0u) {
-          // Skip the rest of this unallocated 8-voxel brick span in one step
           ix = ix | 7;
           continue;
         }
@@ -575,7 +577,7 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
         }
         let tip = c.p0 + segVec * t;
         let dBody = sdCylinderSeg(wp, tip, axis, r, c.axialStart, c.axialEnd);
-        if (dBody >= paintBand) {
+        if (dBody >= 0.0) {
           continue;
         }
 
@@ -583,24 +585,56 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
         let cur = atomicLoad(&brickPool[poolIdx]);
         let curQ = cur >> 8u;
         let curDist = f32(curQ) * invScale;
-
-        if (dBody < 0.0 && curDist < crashThreshold) {
+        if (curDist < crashThreshold) {
           hitAny = true;
-          let redPacked = curQ * 256 + 255;
-          if (redPacked > cur) {
-            atomicMax(&brickPool[poolIdx], redPacked);
-          }
-        } else if (hitAny && dBody < paintBand && abs(curDist) < paintBand) {
-          let redPacked = curQ * 256 + 255;
-          if (redPacked > cur) {
-            atomicMax(&brickPool[poolIdx], redPacked);
-          }
+          break;
         }
       }
     }
   }
 
+  // Pass 2: Only on confirmed crashes, paint the entire visible surface footprint bright red (meta = 255)
   if (hitAny) {
+    for (var iz = cMin.z; iz <= cMax.z; iz = iz + 1) {
+      let wz = g.origin.z + f32(iz) * g.voxelSize;
+      let bzOff = (u32(iz) >> 3u) * gdxy;
+      let lzOff = (u32(iz) & 7u) << 6u;
+      for (var iy = cMin.y; iy <= cMax.y; iy = iy + 1) {
+        let wy = g.origin.y + f32(iy) * g.voxelSize;
+        let byzOff = bzOff + (u32(iy) >> 3u) * gdx;
+        let lyzOff = lzOff | ((u32(iy) & 7u) << 3u);
+        for (var ix = cMin.x; ix <= cMax.x; ix = ix + 1) {
+          let bVal = brickIndirection[byzOff + (u32(ix) >> 3u)];
+          if (bVal == 0u) {
+            ix = ix | 7;
+            continue;
+          }
+          let wx = g.origin.x + f32(ix) * g.voxelSize;
+          let wp = vec3<f32>(wx, wy, wz);
+
+          var t : f32 = 0.0;
+          if (segLenSq > 1e-8) {
+            t = clamp(dot(wp - c.p0, segVec) / segLenSq, 0.0, 1.0);
+          }
+          let tip = c.p0 + segVec * t;
+          let dBody = sdCylinderSeg(wp, tip, axis, r, c.axialStart, c.axialEnd);
+          if (dBody >= paintBand) {
+            continue;
+          }
+
+          let poolIdx = ((bVal - 1u) << 9u) | lyzOff | (u32(ix) & 7u);
+          let cur = atomicLoad(&brickPool[poolIdx]);
+          let curQ = cur >> 8u;
+          let curDist = f32(curQ) * invScale;
+          if (curDist < paintBand) {
+            let redPacked = curQ * 256 + 255;
+            if (redPacked > cur) {
+              atomicMax(&brickPool[poolIdx], redPacked);
+            }
+          }
+        }
+      }
+    }
     atomicMax(&collisionFlags[c.flagIndex], c.checkKind);
   }
 }

@@ -22,6 +22,8 @@ import { formatBRepFaceSummary, use3dModelLoader } from '../../hooks/use3dModelL
 import type { StepFaceCamRequest } from '../../lib/step-to-cam';
 import { useStockSimulation, type SimQuality } from '../../hooks/useStockSimulation';
 import { useToolProfiles } from '../../hooks/useToolProfiles';
+import { useViewerFixture } from '../../hooks/useViewerFixture';
+import { ViseFixtureControls } from './ViseFixtureControls';
 import {
   loadViewer3dPrefs,
   saveViewer3dCamera,
@@ -907,6 +909,28 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererEpoch,
   });
 
+  // Parametric machine vise fixture (auto-clamps to active stock) + analytical tool/holder crash checks
+  const {
+    viseEnabled,
+    setViseEnabled,
+    viseConfig,
+    updateViseConfig,
+    fixtureCollisions,
+  } = useViewerFixture({
+    rendererRef,
+    rendererReady: rendererEpoch > 0,
+    doc: igm,
+    stock: effectiveStock,
+    tools: igm?.tools,
+    defaultTool: activeTool ?? undefined,
+    progress: effectiveProgress,
+  });
+
+  const allCollisions = useMemo(
+    () => [...simCollisions, ...fixtureCollisions],
+    [simCollisions, fixtureCollisions],
+  );
+
   // Sync stock / carved billet to ToolpathRenderer (reference model uses dedicated channel when supported)
   useEffect(() => {
     const renderer = rendererRef.current;
@@ -1783,26 +1807,34 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               </div>
             )}
 
-          {simCollisions.length > 0 && (
+          {allCollisions.length > 0 && (
             <button
               type="button"
               onClick={() => {
-                const col = simCollisions[simCollisionIdx % simCollisions.length];
-                setSimCollisionIdx((i) => (i + 1) % simCollisions.length);
+                const col = allCollisions[simCollisionIdx % allCollisions.length];
+                setSimCollisionIdx((i) => (i + 1) % allCollisions.length);
                 if (col?.source) {
                   onSelectSource?.(col.source);
                 }
               }}
-              title="Click to jump to colliding G-code line (red highlight on stock)"
+              title="Click to jump to colliding G-code line (red highlight on stock / vise)"
               className="inline-flex items-center gap-1 rounded border border-red-500/70 bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300 transition hover:bg-red-500/30"
             >
               <AlertTriangle className="h-3 w-3 shrink-0" />
               <span>
-                {simCollisions.length} {simCollisions.length === 1 ? 'Collision' : 'Collisions'}
+                {allCollisions.length} {allCollisions.length === 1 ? 'Collision' : 'Collisions'}
                 {(() => {
-                  const cur = simCollisions[simCollisionIdx % simCollisions.length];
+                  const cur = allCollisions[simCollisionIdx % allCollisions.length];
                   if (!cur) return '';
-                  const tag = cur.kind === 'rapid-crash' ? 'G0' : 'Shank';
+                  const tag =
+                    cur.detail ??
+                    (cur.kind === 'rapid-crash'
+                      ? 'G0'
+                      : cur.kind === 'holder-collision'
+                        ? 'Holder'
+                        : cur.kind === 'fixture-collision'
+                          ? 'Vise'
+                          : 'Shank');
                   const line = cur.source?.line ? ` L${cur.source.line}` : '';
                   return ` (${tag}${line})`;
                 })()}
@@ -1861,6 +1893,16 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </>
               )}
             </div>
+          )}
+
+          {typeof rendererRef.current?.setFixtureMesh === 'function' && (
+            <ViseFixtureControls
+              enabled={viseEnabled}
+              onToggle={setViseEnabled}
+              config={viseConfig}
+              onUpdate={updateViseConfig}
+              collisionCount={fixtureCollisions.length}
+            />
           )}
 
           {cutSimEnabled && hasCutSegments && (

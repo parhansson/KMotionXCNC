@@ -17,6 +17,7 @@ import type {
   ViewerClipPlane,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
+  ViewerFixtureRenderOptions,
   ViewerReferenceModelOptions,
   ViewerTheme,
 } from '../../types';
@@ -138,6 +139,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private highlightGpu: SegmentLayerGpu | null = null;
   private stockMeshGpu: MeshGpu | null = null;
   private referenceMeshGpu: MeshGpu | null = null;
+  private fixtureMeshGpu: MeshGpu | null = null;
   private selectedFaceGpu: MeshGpu | null = null;
   private stockWireBuf: GpuBufferLike | null = null;
   private stockWireCount = 0;
@@ -210,6 +212,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private currentStockMesh: MeshGeometryData | null = null;
   private currentReferenceMesh: MeshGeometryData | null = null;
   private currentReferenceOpacity = 0.45;
+  private currentFixtureMesh: MeshGeometryData | null = null;
+  private currentFixtureOpacity = 0.84;
+  private currentFixtureHasCollision = false;
   private currentSelectedFaceId: number | null = null;
   private currentStockOpacity: number | null = null;
   private currentClipPlane: ViewerClipPlane | null = null;
@@ -411,6 +416,24 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
+  setFixtureMesh(
+    mesh: MeshGeometryData | null,
+    options?: ViewerFixtureRenderOptions,
+  ): void {
+    const meshChanged = this.currentFixtureMesh !== mesh;
+    this.currentFixtureMesh = mesh;
+    if (options?.opacity !== undefined) {
+      this.currentFixtureOpacity = Math.max(0.1, Math.min(1, options.opacity));
+    }
+    this.currentFixtureHasCollision = Boolean(options?.hasCollision);
+    if (this.ready) {
+      if (meshChanged) {
+        this.uploadFixtureMesh();
+      }
+      this.requestRender();
+    }
+  }
+
   getGpuDevice(): unknown | Promise<unknown | null> | null {
     if (this.ready && this.device) return this.device;
     if (this.initGpuPromise) {
@@ -565,11 +588,33 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       if (!gpu) {
         throw new Error('WebGPU (navigator.gpu) is not available in this browser');
       }
-      const adapter = (await gpu.requestAdapter()) as { requestDevice: () => Promise<GpuDeviceLike> } | null;
+      const adapter = (await gpu.requestAdapter()) as {
+        limits?: { maxStorageBufferBindingSize?: number; maxBufferSize?: number };
+        requestDevice: (desc?: unknown) => Promise<GpuDeviceLike>;
+      } | null;
       if (!adapter) {
         throw new Error('No WebGPU adapter found');
       }
-      const device = await adapter.requestDevice();
+      const targetLimit = 256 * 1024 * 1024;
+      const adapterStorage = adapter.limits?.maxStorageBufferBindingSize;
+      const adapterBuffer = adapter.limits?.maxBufferSize;
+      let device: GpuDeviceLike;
+      if (adapterStorage && adapterStorage > 128 * 1024 * 1024) {
+        try {
+          device = await adapter.requestDevice({
+            requiredLimits: {
+              maxStorageBufferBindingSize: Math.min(adapterStorage, targetLimit),
+              ...(adapterBuffer && adapterBuffer > 256 * 1024 * 1024
+                ? { maxBufferSize: Math.min(adapterBuffer, targetLimit) }
+                : {}),
+            },
+          });
+        } catch {
+          device = await adapter.requestDevice();
+        }
+      } else {
+        device = await adapter.requestDevice();
+      }
       if (!this.mounted || this.canvas !== canvas) {
         device.destroy?.();
         return;
@@ -603,6 +648,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.uploadHighlight();
       this.uploadStockMesh();
       this.uploadReferenceMesh();
+      this.uploadFixtureMesh();
       this.uploadSelectedFaceMesh();
       this.uploadToolMesh();
       this.uploadKinematicsLinks();
@@ -1170,6 +1216,18 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
+  private uploadFixtureMesh(): void {
+    if (this.fixtureMeshGpu) {
+      this.fixtureMeshGpu.vertexBuffer.destroy?.();
+      this.fixtureMeshGpu.indexBuffer?.destroy?.();
+      this.fixtureMeshGpu.uniformBuffer.destroy?.();
+      this.fixtureMeshGpu = null;
+    }
+    if (this.currentFixtureMesh && this.meshBindGroupLayout) {
+      this.fixtureMeshGpu = this.uploadMesh(this.currentFixtureMesh);
+    }
+  }
+
   private uploadSelectedFaceMesh(): void {
     if (this.selectedFaceGpu) {
       this.selectedFaceGpu.vertexBuffer.destroy?.();
@@ -1287,6 +1345,10 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.referenceMeshGpu?.indexBuffer?.destroy?.();
     this.referenceMeshGpu?.uniformBuffer.destroy?.();
     this.referenceMeshGpu = null;
+    this.fixtureMeshGpu?.vertexBuffer.destroy?.();
+    this.fixtureMeshGpu?.indexBuffer?.destroy?.();
+    this.fixtureMeshGpu?.uniformBuffer.destroy?.();
+    this.fixtureMeshGpu = null;
     this.selectedFaceGpu?.vertexBuffer.destroy?.();
     this.selectedFaceGpu?.indexBuffer?.destroy?.();
     this.selectedFaceGpu?.uniformBuffer.destroy?.();
@@ -1604,9 +1666,24 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     if (this.toolPartsGpu.length > 0 && this.meshPipelineOpaque) {
       for (const { gpu, role } of this.toolPartsGpu) {
         if (role === 'laser') continue; // Drawn in translucent pass 5
-        const partCol = role === 'shank' ? toolShankCol : toolCol;
-        const partMetal = role === 'shank' ? 0.65 : this.lighting.toolMaterial.metalness;
-        const partRough = role === 'shank' ? 0.35 : this.lighting.toolMaterial.roughness;
+        const partCol =
+          role === 'holder'
+            ? ([0.2, 0.25, 0.33, 1] as [number, number, number, number])
+            : role === 'shank'
+              ? toolShankCol
+              : toolCol;
+        const partMetal =
+          role === 'holder'
+            ? 0.78
+            : role === 'shank'
+              ? 0.65
+              : this.lighting.toolMaterial.metalness;
+        const partRough =
+          role === 'holder'
+            ? 0.32
+            : role === 'shank'
+              ? 0.35
+              : this.lighting.toolMaterial.roughness;
         this.writeMeshUniforms(gpu, viewProj, toolModel, partCol, eye, partMetal, partRough);
         pass.setPipeline(this.meshPipelineOpaque);
         pass.setBindGroup(0, gpu.bindGroup);
@@ -1767,6 +1844,31 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         pass.drawIndexed(this.referenceMeshGpu.indexCount);
       } else {
         pass.draw(this.referenceMeshGpu.vertexCount);
+      }
+    }
+
+    // 5d. Workholding Fixture Mesh (e.g. parametric machine vise)
+    if (this.fixtureMeshGpu && this.meshPipelineAlpha) {
+      const fxCol: [number, number, number, number] = this.currentFixtureHasCollision
+        ? [0.86, 0.16, 0.16, Math.min(0.92, this.currentFixtureOpacity)]
+        : [0.28, 0.33, 0.41, this.currentFixtureOpacity];
+      this.writeMeshUniforms(
+        this.fixtureMeshGpu,
+        viewProj,
+        workScale,
+        fxCol,
+        eye,
+        0.45,
+        0.55,
+      );
+      pass.setPipeline(this.meshPipelineAlpha);
+      pass.setBindGroup(0, this.fixtureMeshGpu.bindGroup);
+      pass.setVertexBuffer(0, this.fixtureMeshGpu.vertexBuffer);
+      if (this.fixtureMeshGpu.indexBuffer) {
+        pass.setIndexBuffer(this.fixtureMeshGpu.indexBuffer, 'uint32');
+        pass.drawIndexed(this.fixtureMeshGpu.indexCount);
+      } else {
+        pass.draw(this.fixtureMeshGpu.vertexCount);
       }
     }
 

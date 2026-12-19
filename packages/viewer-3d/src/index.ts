@@ -3,9 +3,13 @@ export {
   type BuiltinStockSimEngineId,
   type CameraPreset,
   type CameraViewState,
+  type IgmFixture,
   type IgmStock,
   type IgmTool,
+  type IgmToolHolder,
+  type IgmToolHolderSegment,
   type IgmToolType,
+  type IgmViseFixture,
   type MachineBounds,
   type MeshGeometryData,
   type MoveKind,
@@ -34,9 +38,21 @@ export {
   type ViewerClipPlane,
   type ViewerCoordinateSystem,
   type ViewerDatumInfo,
+  type ViewerFixtureRenderOptions,
   type ViewerReferenceModelOptions,
   type ViewerTheme,
 } from './types';
+
+export {
+  buildFixtureMeshGeometry,
+  computeAllFixtureBoxes,
+  computeViseFixtureBoxes,
+  detectFixtureCollisions,
+  resolveFixtureStockBounds,
+  type DetectFixtureCollisionsOptions,
+  type FixtureBox,
+  type FixtureBoxPart,
+} from './fixture-geometry';
 
 export { projectPoint, tessellateIgm } from './tessellate';
 
