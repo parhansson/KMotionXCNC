@@ -134,6 +134,14 @@ const pipelineCache = new WeakMap<object, DevicePipelines>();
 let cachedSparse: CachedSparseBuffers | null = null;
 const retiredBuffers = new Set<GpuBufferLike>();
 const pendingSwapBuffers = new Set<GpuBufferLike>();
+let activeSimTail: Promise<void> = Promise.resolve();
+
+function getMaxSegsPerGpuSubmit(res: number): number {
+  if (res <= 160) return 512;
+  if (res <= 256) return 256;
+  if (res <= 384) return 128;
+  return 64;
+}
 
 function deferBufferUntilRendererSwap(buf: GpuBufferLike | null | undefined): void {
   if (!buf) return;
@@ -802,6 +810,29 @@ export async function simulateWebGpuRaymarchVolume(
   deps?: WebGpuRaymarchDeps,
 ): Promise<SdfVolumeDescriptor | null> {
   if (!device) return null;
+
+  // Serialize GPU writes to the shared sparse brick buffers so an aborting chunked run
+  // finishes its tiny in-flight command buffer before the next simulation overwrites buffers.
+  const prevTail = activeSimTail;
+  let releaseTail!: () => void;
+  activeSimTail = new Promise<void>((resolve) => {
+    releaseTail = resolve;
+  });
+  await prevTail;
+
+  try {
+    return await simulateWebGpuRaymarchVolumeInner(device, doc, options, deps);
+  } finally {
+    releaseTail();
+  }
+}
+
+async function simulateWebGpuRaymarchVolumeInner(
+  device: GpuDeviceLike,
+  doc: IgmDocument,
+  options?: StockSimOptions,
+  deps?: WebGpuRaymarchDeps,
+): Promise<SdfVolumeDescriptor | null> {
   const stock = resolveStockDomain(doc, options?.stock);
   const spanX = Math.max(1, stock.maxX - stock.minX);
   const spanY = Math.max(1, stock.maxY - stock.minY);
@@ -909,11 +940,29 @@ export async function simulateWebGpuRaymarchVolume(
     cu[o + 13] = c.checkKind;
   }
 
-  // BatchUniforms: 256-byte aligned slot per chronological step
-  const batchBytes = Math.max(BATCH_UNIFORM_STRIDE, steps.length * BATCH_UNIFORM_STRIDE);
+  // Sub-chunk large carve/check steps so no single WebGPU/Metal command buffer ever exceeds
+  // the OS GPU watchdog timeout (TDR) on dense 3D surface toolpaths (thousands of G1 segments).
+  const maxPerSubmit = getMaxSegsPerGpuSubmit(res);
+  const chunkedSteps: ChronoStep[] = [];
+  for (const st of steps) {
+    if (st.count <= maxPerSubmit) {
+      chunkedSteps.push(st);
+    } else {
+      for (let off = 0; off < st.count; off += maxPerSubmit) {
+        chunkedSteps.push({
+          kind: st.kind,
+          startIdx: st.startIdx + off,
+          count: Math.min(maxPerSubmit, st.count - off),
+        });
+      }
+    }
+  }
+
+  // BatchUniforms: 256-byte aligned slot per chronological chunk
+  const batchBytes = Math.max(BATCH_UNIFORM_STRIDE, chunkedSteps.length * BATCH_UNIFORM_STRIDE);
   const batchData = new Uint32Array(batchBytes / 4);
-  for (let i = 0; i < steps.length; i++) {
-    const st = steps[i]!;
+  for (let i = 0; i < chunkedSteps.length; i++) {
+    const st = chunkedSteps[i]!;
     const o = (i * BATCH_UNIFORM_STRIDE) / 4;
     batchData[o + 0] = st.startIdx;
     batchData[o + 1] = st.count;
@@ -970,7 +1019,7 @@ export async function simulateWebGpuRaymarchVolume(
     device.queue.writeBuffer(volBufs.checkBuf, 0, checkBufData);
     device.queue.writeBuffer(volBufs.collisionFlagBuf, 0, new Uint32Array(checks.length));
   }
-  if (steps.length > 0) {
+  if (chunkedSteps.length > 0) {
     device.queue.writeBuffer(volBufs.batchUniformBuf, 0, batchData);
   }
 
@@ -1057,12 +1106,27 @@ export async function simulateWebGpuRaymarchVolume(
     initPass.end();
   }
 
-  // 4. Execute chronological cut batches & G0 rapid / shank collision checks
+  // Submit setup passes (clear + mark + alloc + initBricks) first
+  device.queue.submit([encoder.finish()]);
+  if (chunkedSteps.length > 1 && typeof device.queue.onSubmittedWorkDone === 'function') {
+    await device.queue.onSubmittedWorkDone();
+    if (options?.signal?.aborted) throw new Error('Simulation aborted');
+  }
+
+  // 4. Execute chronological cut chunks & G0 rapid / shank collision checks in TDR-safe submits
   const carveLayout = pipes.carvePipeline.getBindGroupLayout(0);
   const collisionLayout = pipes.collisionPipeline.getBindGroupLayout(0);
-  for (let i = 0; i < steps.length; i++) {
-    const st = steps[i]!;
+  const totalChunkWork = Math.max(
+    1,
+    chunkedSteps.reduce((acc, s) => acc + s.count, 0),
+  );
+  let doneChunkWork = 0;
+
+  for (let i = 0; i < chunkedSteps.length; i++) {
+    if (options?.signal?.aborted) throw new Error('Simulation aborted');
+    const st = chunkedSteps[i]!;
     const offset = i * BATCH_UNIFORM_STRIDE;
+    const chunkEnc = device.createCommandEncoder();
     if (st.kind === 'carve') {
       const bg = device.createBindGroup({
         layout: carveLayout,
@@ -1075,7 +1139,7 @@ export async function simulateWebGpuRaymarchVolume(
           { binding: 5, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
         ],
       });
-      const pass = encoder.beginComputePass();
+      const pass = chunkEnc.beginComputePass();
       pass.setPipeline(pipes.carvePipeline);
       pass.setBindGroup(0, bg);
       pass.dispatchWorkgroups(Math.ceil(st.count / 64));
@@ -1092,11 +1156,17 @@ export async function simulateWebGpuRaymarchVolume(
           { binding: 5, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
         ],
       });
-      const pass = encoder.beginComputePass();
+      const pass = chunkEnc.beginComputePass();
       pass.setPipeline(pipes.collisionPipeline);
       pass.setBindGroup(0, bg);
       pass.dispatchWorkgroups(Math.ceil(st.count / 64));
       pass.end();
+    }
+    device.queue.submit([chunkEnc.finish()]);
+    doneChunkWork += st.count;
+    if (chunkedSteps.length > 1 && typeof device.queue.onSubmittedWorkDone === 'function') {
+      await device.queue.onSubmittedWorkDone();
+      options?.onProgress?.(0.2 + 0.78 * (doneChunkWork / totalChunkWork));
     }
   }
 
@@ -1109,16 +1179,16 @@ export async function simulateWebGpuRaymarchVolume(
       })
     : null;
   if (collisionReadBuf) {
-    encoder.copyBufferToBuffer(
+    const copyEnc = device.createCommandEncoder();
+    copyEnc.copyBufferToBuffer(
       volBufs.collisionFlagBuf,
       0,
       collisionReadBuf,
       0,
       checks.length * 4,
     );
+    device.queue.submit([copyEnc.finish()]);
   }
-
-  device.queue.submit([encoder.finish()]);
 
   const collisions: StockSimCollision[] = [];
   if (collisionReadBuf?.mapAsync) {

@@ -480,6 +480,9 @@ export function compileCamOperations(
       continue;
     }
 
+    if (baseLayer.segments.some((s) => s.kind === 'cut')) {
+      anyExecutable = true;
+    }
     trackLastPos(baseLayer.segments, jobDefaults?.clearanceZ ?? 5);
     outLayers.push(baseLayer);
   }

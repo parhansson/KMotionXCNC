@@ -96,24 +96,31 @@ Nu när vi har en ren **0-triangels WebGPU Raymarching SDF**-pipeline öppnar si
 - **Effekt i verkstaden:** Exportera färdigfräst bit från Op 1 och ladda direkt som 3D-referens / Setup 2 (och `.stl`-laddning kräver inte längre Three.js-chunken).
 
 ### 4.4. CAD-vs-Fräst avvikelsekarta (Gouge / Rest-Material Heatmap)
-- **Idé:** Jämför det frästa SDF-fältet mot en laddad referens-STL eller framtida STEP-modell direkt i raymarch-shadern:
+- **Idé:** Jämför det frästa Sparse SDF-fältet mot en laddad referens-STL eller STEP-modell direkt i raymarch-shadern:
   - **Grönt** = inom tolerans (±0.05 mm)
-  - **Blått** = restmaterial kvar (ej färdigfräst)
+  - **Blått** = restmaterial kvar (ej färdigfräst, t.ex. efter `3D Rough` före `3D Finish`)
   - **Rött** = överfräst / gouge (verktyget skar in i färdig detalj)
-- **Komplexitet:** Medel (kräver SDF-konvertering av referensmeshen till en andra 3D-textur).
+- **Komplexitet:** Medel (kräver SDF-konvertering av referensmeshen till ett referensfält / andra 3D-textur).
 
-### 4.5. ✅ Sparse Brick-Grid SDF (NanoVDB-stil på GPU, `512³`) — *Implementerad*
+### 4.5. ✅ Sparse Brick-Grid SDF (NanoVDB-stil på GPU, `512³`) & TDR-säker chunkning — *Implementerad*
 - **Hur det fungerar:** Indirection-grid (`u32`) + `8 × 8 × 8` brick pool (upp till `48 000` aktiva block = 93,75 MiB < 128 MiB WebGPU-gränsen). Orörda block kostar 0 VRAM och utvärderas analytiskt; aktiva block allokeras lock-free på GPU och trilinjär-/kvintisk-interpoleras sömlöst över blockgränser direkt i `RAYMARCH_SDF_WGSL`.
+- **TDR-säker chunkad GPU-submit:** Stora verktygsbanor (tusentals 3D Surface-segment) delas upp i små GPU-chunks (`64–512` segment per `submit()` beroende på upplösning) med `onSubmittedWorkDone()` och 8-voxel empty-brick-skip, vilket eliminerar GPU-watchdog-krascher även på täta 3D-finfräsningsprogram.
 - **Effekt i verkstaden:** Når **`512³`** effektiv 3D-upplösning (4,8× fler voxlar än tidigare `304³`, men med **lägre** VRAM-topp och snabbare scrubbing).
 
-### 4.6. Exakt B-Rep / CSG (Manifold / OpenCASCADE i WASM)
-- **Idé:** Matematiskt exakta booleanska subtraktioner i WebAssembly (kopplat till STEP-konceptet i [`doc/step-import-export.md`](./step-import-export.md)).
-- **När det är värt att bygga:** Som en separat *"Verifiera / Exportera CAD-solid (STEP)"*-funktion på slutet, inte som interaktiv 60 fps realtidssimulator.
+### 4.6. ✅ Exakt B-Rep / STEP-kärna (`occt-brep` WASM) — *Implementerad (Import/Export/Face-picking)*
+- **Status:** `external-plugins/kernels/occt-brep` + `external-plugins/formats/step` hanterar redan förlustfri STEP-import/export, B-Rep-ytmetadata och 2D/3D-konturextraktion (se [`doc/step-and-3d-cam-concept.md`](./step-and-3d-cam-concept.md)).
+- **Kvar (valfritt):** Exakt B-Rep CSG-verifierare (`brep-csg-3d`) som separat *"Verifiera / Exportera CAD-solid (STEP)"*-funktion på slutet, inte som 60 fps realtidssimulator.
+
+### 4.7. Fixtur- & skruvstyckekollision (Fixture & Holder Crash Detection)
+- **Idé:** Ladda en extra STEP/STL som fixtur, spännjärn eller skruvstycke i 3D-vyn och låt GPU-kollisionspasset flagga krockar mellan verktyg/skaft/hållare och fixturen — med samma klickbara röda kraschbadge som G0-/skaftkollisioner.
+- **Effekt i verkstaden:** Fångar skruvstyckekrascher innan biten spänns upp på riktigt.
 
 ---
 
 ## 5. Rekommenderad roadmap
 
-1. **Klart idag:** 4 renodlade motorer utan överlapp — `webgpu-raymarch-3d` (Auto på WebGPU, 0 trianglar, 304³, live-snittplan, **färgkodning per verktyg** och **kronologisk GPU G0-/skaftkollisionsdetektion**), plus CPU-motorerna `heightmap-25d`, `cylindrical-4axis` och `voxel-sdf-3d` för WebGL / 4-axel.
-2. **Nästa snabba verkstads-vinst:** **Fristående STL-export** av färdigfräst bit (bygger på `MeshGeometryData`, med on-demand extraktion från `webgpu-raymarch-3d`).
-3. **Nästa stora steg:** **CAD-vs-Fräst avvikelsekarta (Gouge/Rest heatmap)** och **Sparse Brick-Grid SDF (`512³–1024³`)** för stora bitar med mikrodetaljer.
+1. **Klart idag:**
+   - 4 renodlade motorer utan överlapp — `webgpu-raymarch-3d` (Auto på WebGPU, 0 trianglar, **Sparse Brick-Grid upp till `512³`**, **TDR-säker chunkad GPU-submit**, live-snittplan, **färgkodning per verktyg**, **kronologisk GPU G0-/skaftkollisionsdetektion** och **on-demand STL-export** via Surface Nets), plus CPU-motorerna `heightmap-25d`, `cylindrical-4axis` och `voxel-sdf-3d` för WebGL / 4-axel.
+   - Samtidig **STEP/STL-referensmodell** i 3D-vyn + **B-Rep face-picking**, **Auto-Stock**, **1-klicks 2.5D CAM** och **3D Surface CAM (`3D Rough` + `3D Finish`)**.
+2. **Nästa stora verkstads-vinst:** **CAD-vs-Fräst avvikelsekarta (Gouge / Rest-material Heatmap)** — direkt jämförelse mellan fräst Sparse SDF och laddad STEP/STL-referensmodell.
+3. **Nästa CAM-lyft:** **Redigerbara 3D Surface-parametrar** i CAM-inspektorn, **Modellorientering (Setup)**, **Rest-machining / 2D-gränskontur** och **Fixtur-/skruvstyckekollision** (se även [`doc/step-and-3d-cam-concept.md`](./step-and-3d-cam-concept.md)).

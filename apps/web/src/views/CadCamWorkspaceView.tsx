@@ -131,6 +131,7 @@ import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
 import {
   buildStepDrillCamFeature,
   buildStepPlanarCamFeature,
+  buildStepSurface3dCamFeature,
   type StepFaceCamRequest,
 } from '../lib/step-to-cam';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
@@ -1310,9 +1311,37 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     const opId = `op-${stamp}`;
     const defaultPocket = makeDefaultPocketConfig();
 
+    if (request.kind === 'surface-rough' || request.kind === 'surface-finish') {
+      if (!request.mesh) return;
+      const { layer, operation, passCount } = buildStepSurface3dCamFeature({
+        mesh: request.mesh,
+        mode: request.kind,
+        stockTopZ,
+        layerId,
+        opId,
+        faceIds: request.faceIds,
+        label: request.face
+          ? `STEP Face #${request.face.faceId + 1}`
+          : request.modelName?.replace(/\.[^.]+$/, ''),
+        toolDiameter: defaultPocket.toolDiameter,
+        toolNumber: defaultPocket.toolNumber,
+        feedRate: jobDefaults.feedRate,
+        clearanceZ: jobDefaults.clearanceZ,
+      });
+      if (layer.segments.length === 0) return;
+      const nextLayers = [...workingIgm.layers, layer];
+      commitDoc({ ...workingIgm, layers: nextLayers, bounds: computeBounds(nextLayers) });
+      setOperations((prev) => [...prev, operation]);
+      setSelectedOpId(opId);
+      flashNotice(
+        `Created ${request.kind === 'surface-rough' ? '3D Roughing' : '3D Finishing'} (${passCount} passes)`,
+      );
+      return;
+    }
+
     if (request.kind === 'drill') {
       const { layer, operation, holeCount } = buildStepDrillCamFeature({
-        holeFaces: request.holeFaces ?? [request.face],
+        holeFaces: request.holeFaces ?? (request.face ? [request.face] : []),
         stockTopZ,
         layerId,
         opId,
@@ -1328,7 +1357,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       return;
     }
 
-    if (!request.segments || request.segments.length === 0) return;
+    if (!request.face || !request.segments || request.segments.length === 0) return;
     const { layer, operation } = buildStepPlanarCamFeature({
       face: request.face,
       segments: request.segments,

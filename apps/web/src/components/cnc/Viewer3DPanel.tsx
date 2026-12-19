@@ -1187,6 +1187,38 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                       Auto-Stock
                     </button>
                   )}
+                  {onCreateCamFromStepFace && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onCreateCamFromStepFace({
+                            kind: 'surface-rough',
+                            mesh: loadedModel.geometry,
+                            modelName: loadedModel.filename,
+                          })
+                        }
+                        title="Generate Z-Level Waterline 3D Roughing (+0.3 mm allowance) over the entire 3D model"
+                        className="rounded border border-orange-400/45 bg-orange-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-orange-200 transition hover:bg-orange-500/35"
+                      >
+                        3D Rough
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onCreateCamFromStepFace({
+                            kind: 'surface-finish',
+                            mesh: loadedModel.geometry,
+                            modelName: loadedModel.filename,
+                          })
+                        }
+                        title="Generate Parallel Ball-Endmill 3D Drop-Cutter Finishing over the entire 3D model"
+                        className="rounded border border-emerald-400/45 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 transition hover:bg-emerald-500/35"
+                      >
+                        3D Finish
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={clearLoadedModel}
@@ -1327,6 +1359,26 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     </button>
                   )}
                 </>
+              )}
+            {onCreateCamFromStepFace &&
+              loadedModel &&
+              selectedFaceInfo.surfaceType !== 'plane' &&
+              !(selectedFaceInfo.surfaceType === 'cylinder' && Math.abs(selectedFaceInfo.axis?.z ?? 0) > 0.95) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCreateCamFromStepFace({
+                      kind: 'surface-finish',
+                      face: selectedFaceInfo,
+                      mesh: loadedModel.geometry,
+                      faceIds: [selectedFaceInfo.faceId],
+                    })
+                  }
+                  title="Generate 3D Ball-Endmill Drop-Cutter Finishing on this 3D surface"
+                  className="rounded border border-emerald-400/50 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 transition hover:bg-emerald-500/35"
+                >
+                  + 3D Finish
+                </button>
               )}
             <button
               type="button"

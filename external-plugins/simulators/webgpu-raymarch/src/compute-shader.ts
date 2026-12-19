@@ -429,6 +429,8 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
       for (var ix = cMin.x; ix <= cMax.x; ix = ix + 1) {
         let bVal = brickIndirection[byzOff + (u32(ix) >> 3u)];
         if (bVal == 0u) {
+          // Skip the rest of this unallocated 8-voxel brick span in one step
+          ix = ix | 7;
           continue;
         }
         let wx = g.origin.x + f32(ix) * g.voxelSize;
@@ -560,6 +562,8 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
       for (var ix = cMin.x; ix <= cMax.x; ix = ix + 1) {
         let bVal = brickIndirection[byzOff + (u32(ix) >> 3u)];
         if (bVal == 0u) {
+          // Skip the rest of this unallocated 8-voxel brick span in one step
+          ix = ix | 7;
           continue;
         }
         let wx = g.origin.x + f32(ix) * g.voxelSize;

@@ -65,58 +65,36 @@ Eftersom OpenCASCADE WASM är tung (~5–10 MB gzip) ska den **aldrig** ligga i 
 
 ---
 
-## 3. Föreslagen 3-fasplan
+## 3. 3-fasplan & nuvarande status
 
-### Fas 1 — STEP-import + 3D-visning med klickbara ytor
-- **Import:** Dra in / öppna en `.step`/`.stp`-fil i CAD/CAM-vyn.
-- **Per-Face tessellering:** OpenCASCADE genererar en 3D-mesh där varje triangel har ett `faceId`, plus en lätt metadata-tabell per yta:
-  ```ts
-  export interface StepFaceInfo {
-    faceId: number;
-    surfaceType: 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus' | 'freeform';
-    normal?: Vec3;       // För plana ytor
-    axis?: Vec3;         // För cylindrar/hål
-    center?: Vec3;
-    radius?: number;     // Exakt hålradie i mm
-    minZ: number;
-    maxZ: number;
-  }
-  ```
-- **3D-vyn (`ToolpathRenderer`):** Visar STEP-modellen som referensmodell (och kan auto-sätta råämne `IgmStock` runt modellens bounding box + valfri bearbetningsmån). Klick på en yta i 3D-vyn markerar `faceId` och visar snabbinfo (t.ex. *"Plan yta, Z = -8.0 mm"* eller *"Cylindriskt hål Ø 10.0 mm, djup 15.0 mm"*).
+### ✅ Fas 1 — STEP-import + 3D-visning med klickbara ytor (*Implementerad*)
+- **Import:** Dra in / öppna `.step`/`.stp` (och `.stl`) direkt i 3D-vyn eller via Fil → Importera (`external-plugins/kernels/occt-brep` + `external-plugins/formats/step`).
+- **Per-Face tessellering & Face-picking:** OpenCASCADE genererar en 3D-mesh med `faceIds: Uint32Array` + `BRepFaceInfo[]` (`plane`, `cylinder`, `cone`, `sphere`, `torus`, `freeform`). Både `NativeWebGpuRenderer` och `ThreeToolpathRenderer` stöder `pickFaceAt(x, y)` (CPU ray-triangle picking + highlight av klickad yta) och **Auto-Stock** direkt från modellens bounding box.
 
 ---
 
-### Fas 2 — 1-klicks 2.5D CAM från STEP-ytor
-Gör 2.5D-programmering från 3D-modeller lika snabb som vår befintliga 2D-CAM:
-- **Klick på plan fickbotten / toppyta:**
-  - OCCT extraherar exakt ytterkontur och eventuella öar (med riktiga linjer & cirkelbågar, inte hackiga polygoner!).
-  - Räknar automatiskt ut djupet från `stock.max.z` ner till ytans `Z`.
-  - 1 klick → skapar en vanlig **Pocket**- eller **Contour**-operation i befintliga `CamOperationsPanel`.
-- **Klick på cylindriskt hål (eller "Hitta alla lika hål"):**
-  - Läser ut centrum `(X, Y)`, exakt diameter och djup (`maxZ → minZ`).
-  - 1 klick → skapar en **Drill**-operation (eller cirkelinterpolerad Pocket om håldiametern är större än tillgänglig borr).
-- **Modellorientering (Setup):** Enkel verkstadsdialog för att lägga en vald plan yta som **Topp (`Z = 0`)** och välja nollpunkt (hörn eller centrum), precis som när man spänner upp biten i skruvstycket.
+### ✅ Fas 2 — 1-klicks 2.5D CAM från STEP-ytor (*Implementerad — Setup kvar*)
+- **✅ Klick på plan yta (`plane`):** Extraherar exakta ytterkonturer/öar via OCCT (`extractFaceContours`) och skapar 1-klicks **Pocket**, **Contour** eller **Face** med automatiskt djup från `stock.max.z`.
+- **✅ Klick på cylindriskt hål (`cylinder`):** Läser ut exakt centrum `(X, Y)`, diameter och djup samt erbjuder **`+ Drill`** eller **`+ Drill alla N`** för alla lika hål i modellen.
+- **⏳ Modellorientering (Setup):** Verkstadsdialog för att lägga en vald plan yta som **Topp (`Z = 0`)** och välja nollpunkt (hörn eller centrum), precis som när man spänner upp biten i skruvstycket.
 
 ---
 
-### Fas 3 — 3D-ytfräsning (`3D Surface` CAM-operation) + STEP-export
-För rundade, lutande, skålformade och skulpterade 3D-ytor som inte går att beskriva med 2.5D:
-
-1. **Z-Level / Waterline Roughing (Grovfräsning):**
-   - Skär 3D-modellen i horisontella Z-skikt (`stepDown`) och grovfräser ut materialet med planfräs (`flat`) och valbar `finishAllowance` (t.ex. `0.3 mm` kvar till finfräsning).
-2. **3D Parallel / Raster Finishing (Drop-Cutter):**
-   - Sveper parallella linjer i valbar vinkel (`0°`, `45°`, `90°` eller korsad `0° + 90°`) med valbar `stepOver` över valda `faceId`:s (eller hela modellen).
-   - För varje punkt `(x, y)` längs banan beräknas exakt verktygsspets-Z med **Drop-Cutter** mot ytans trianglar för **kulfräs (`ball`)** eller **bullnose (`bullnose`)** — kan återanvända vår befintliga radiella verktygsprofil (`evaluateRadialProfileZ`).
-   - Kan köras i befintlig Web Worker och vid behov accelereras med en **WebGPU Compute Shader** (samma mönster som våra WebGPU-simulatorer!).
-   - Genererar vanliga 3D G1-segment (`X, Y, Z`) i IGM → fungerar direkt med alla befintliga postprocessorer (RS274, Heidenhain, ProtoTRAK) och kan verifieras direkt i **Cut Sim** (WebGPU Heightmap / Voxel SDF / Tri-Dexel)!
-3. **STEP-export:**
-   - Exportera både importerade STEP-modeller och 2D/2.5D-ritningar från CAD-editorn till `.step`.
+### ✅ Fas 3 — 3D-ytfräsning (`3D Surface` CAM) + STEP-export (*Grundmotor implementerad*)
+- **✅ Z-Level / Waterline Roughing (`3D Rough`):** Implementerad i [`packages/cam-engine/src/surface-3d.ts`](../packages/cam-engine/src/surface-3d.ts) med planfräs (`flat`), `stepDownMm` och `finishAllowanceMm`.
+- **✅ 3D Parallel / Raster Finishing (`3D Finish`):** Exakt 2D-spatial-grid Drop-Cutter (`ball` / `flat` / `bullnose`) mot hela modellen eller enskilda valda `faceIds`, med Douglas–Peucker 3D-förenkling och direkt 3D-kompilering i `cam-compiler.ts` → alla postprocessorer + WebGPU Cut Sim.
+- **✅ STEP-export:** Extrudering av 2D/2.5D IGM-ritningar till äkta B-Rep-solid och export som ISO-10303 `.step`.
+- **✅ Skulpterad testmodell:** [`doc/samples/demo-3d-surface.step`](./samples/demo-3d-surface.step) (`60 × 45 × 16 mm` med kupol, skål, plant däck och 2× Ø 6 mm hål).
 
 ---
 
-## 4. Öppna designfrågor inför implementation
+## 4. Nästa steg & kvarvarande förbättringar
 
-1. **WASM-cache & offline-stöd:** Hur stor blir den minimala `opencascade.js`-WASM-filen och bör den cachas separat (inte i PWA precache) så att appens grundladdning förblir blixtsnabb?
-2. **Visuell samexistens i 3D-vyn:** Hur visar vi samtidigt **STEP-referensmodellen** (t.ex. grön/blå halvgenomskinlig måldetalj) och **Cut Sim-stocken** så man direkt ser kvarvarande material / avvikelser?
-3. **Face-picking i båda renderarna:** Både `ThreeToolpathRenderer` (WebGL) och `NativeWebGpuRenderer` behöver stödja `pickFaceAt(x, y)` (t.ex. via BVH/ray-triangle-test på CPU eller ID-buffer på GPU) så att klick på STEP-ytor fungerar identiskt oavsett renderer.
-4. **Rest-machining / 3D-gränser:** Ska 3D Surface-operationen kunna begränsas både av valda STEP-ytor (`faceIds`) *och* av en vanlig 2D-kontur i IGM (t.ex. en ritad begränsningsbox)?
+1. **CAD-vs-Fräst avvikelsekarta (Gouge / Rest-material Heatmap):** Färglägg Cut Sim-ytan mot laddad STEP/STL-referensmodell (**Grönt** inom tolerans, **Blått** restmaterial kvar, **Rött** överfräsning/gouge) — se även [`doc/stock-simulation-engines.md`](./stock-simulation-engines.md#44-cad-vs-fräst-avvikelsekarta-gouge--rest-material-heatmap).
+2. **Redigerbara 3D Surface-parametrar i CAM-panelen:** Kunna justera `stepOver`, `stepDown`, `angleDeg`, `crossPass` (`0° + 90°`), `finishAllowance` och verktygsform (`ball`/`flat`/`bullnose`) direkt i CAM-inspektorn med live-regenerering av 3D-banan.
+3. **Modellorientering (Setup):** Lägg vald plan STEP-yta som Topp (`Z = 0`) och sätt arbetsnollpunkt (hörn / centrum).
+4. **Fler 3D-strategier & Rest-machining:**
+   - **Rest-machining:** Låt en mindre kulfräs enbart bearbeta kvarvarande material som grovfräsen inte kom åt.
+   - **Pencil / Hörnstädning** och **2D-begränsningskontur** (begränsa 3D Surface till både valda `faceIds` *och* en ritad 2D-kontur i IGM).
+5. **Fixtur- & skruvstyckekollision:** Ladda en STEP/STL som fixtur/skruvstycke i 3D-vyn och flagga verktygs-/hållarkrockar i Cut Sim.
+6. **WASM-cache & offline-stöd:** Håll `replicad_single.wasm` utanför PWA-precache och cacha separat on-demand så basappens laddning förblir blixtsnabb.

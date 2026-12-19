@@ -1,13 +1,20 @@
 import type { CamOperation, IgmLayer, IgmSegment } from '@kmxcnc/igm';
 import type { BRepFaceInfo } from '@kmxcnc/plugin-sdk';
+import { generateSurface3dIgm, type Surface3dMeshInput } from '@kmxcnc/cam-engine';
 
 export interface StepFaceCamRequest {
-  kind: 'pocket' | 'contour' | 'drill';
-  face: BRepFaceInfo;
+  kind: 'pocket' | 'contour' | 'drill' | 'surface-rough' | 'surface-finish';
+  face?: BRepFaceInfo;
   /** Extracted exact 2D/3D contour segments for planar Pocket/Contour operations. */
   segments?: IgmSegment[];
   /** One or more matched vertical cylindrical hole faces for Drill operations. */
   holeFaces?: BRepFaceInfo[];
+  /** Tessellated 3D mesh for 3D Surface Roughing / Drop-Cutter Finishing. */
+  mesh?: Surface3dMeshInput;
+  /** Optional subset of faceIds to restrict 3D Surface machining to. */
+  faceIds?: readonly number[];
+  /** Optional model filename for naming whole-model 3D Surface operations. */
+  modelName?: string;
 }
 
 export interface DeduplicatedHole {
@@ -255,4 +262,83 @@ export function buildStepDrillCamFeature(options: BuildDrillStepCamOptions): {
   };
 
   return { layer, operation, holeCount: holes.length };
+}
+
+export interface BuildSurface3dStepCamOptions {
+  mesh: Surface3dMeshInput;
+  mode: 'surface-rough' | 'surface-finish';
+  stockTopZ: number;
+  layerId: string;
+  opId: string;
+  faceIds?: readonly number[];
+  label?: string;
+  toolDiameter?: number;
+  toolNumber?: number;
+  feedRate?: number;
+  clearanceZ?: number;
+}
+
+/**
+ * Builds a 3D Surface CAM layer + executable 3D `CamOperation` from a `.step` / `.stl` mesh:
+ * - `'surface-rough'`: Z-Level Waterline Roughing with flat endmill + 0.3 mm finish allowance.
+ * - `'surface-finish'`: 3D Parallel Ball-Endmill Drop-Cutter Finishing with 0 mm allowance.
+ */
+export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptions): {
+  layer: IgmLayer;
+  operation: CamOperation;
+  passCount: number;
+} {
+  const {
+    mesh,
+    mode,
+    stockTopZ,
+    layerId,
+    opId,
+    faceIds,
+    label,
+    toolDiameter = 6,
+    toolNumber,
+    feedRate = 800,
+    clearanceZ = stockTopZ + 5,
+  } = options;
+
+  const isRough = mode === 'surface-rough';
+  const result = generateSurface3dIgm(mesh, {
+    strategy: isRough ? 'waterline' : 'parallel',
+    toolShape: isRough ? 'flat' : 'ball',
+    toolDiameterMm: toolDiameter,
+    stepOverMm: isRough ? Math.max(1.5, toolDiameter * 0.45) : Math.max(0.6, toolDiameter * 0.2),
+    sampleStepMm: isRough ? 1.0 : 0.6,
+    stepDownMm: 2.0,
+    finishAllowanceMm: isRough ? 0.3 : 0,
+    angleDeg: 0,
+    stockTopZ,
+    clearanceZ,
+    faceIds,
+    layerId,
+    toolNumber,
+    feedRate,
+  });
+
+  const baseName = label ?? (faceIds?.length ? `STEP Face #${faceIds[0]! + 1}` : '3D Model');
+  const opName = isRough ? `${baseName} 3D Rough` : `${baseName} 3D Finish`;
+
+  const layer: IgmLayer = {
+    id: layerId,
+    name: opName,
+    visible: true,
+    color: isRough ? '#fb923c' : '#22d3ee',
+    segments: result.segments,
+  };
+
+  const operation: CamOperation = {
+    id: opId,
+    name: opName,
+    enabled: true,
+    kind: 'contour',
+    target: { type: 'layer', layerId },
+    // Intentionally omit 2D `contour` params so cam-compiler preserves exact 3D (X, Y, Z) drop-cutter moves!
+  };
+
+  return { layer, operation, passCount: result.passCount };
 }
