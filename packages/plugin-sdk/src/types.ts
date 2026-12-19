@@ -217,6 +217,71 @@ export interface PluginStockSimMeshData {
   normals: Float32Array;
   indices?: Uint32Array;
   colors?: Float32Array;
+  /** Optional per-triangle B-Rep face ID for interactive 3D face picking. */
+  faceIds?: Uint32Array;
+}
+
+// --- Shared B-Rep / CAD Kernel Service Contract ---
+
+export type BRepSurfaceType =
+  | 'plane'
+  | 'cylinder'
+  | 'cone'
+  | 'sphere'
+  | 'torus'
+  | 'freeform';
+
+export interface BRepFaceInfo {
+  faceId: number;
+  surfaceType: BRepSurfaceType;
+  normal?: { x: number; y: number; z: number };
+  axis?: { x: number; y: number; z: number };
+  center?: { x: number; y: number; z: number };
+  radius?: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface BRepImportResult {
+  /** Opaque handle owned by the CAD kernel (release with `disposeSolid`). */
+  solidId: string;
+  /** Per-face tessellated triangle mesh (`faceIds` maps triangle index -> `faceId`). */
+  mesh: PluginStockSimMeshData;
+  faces: BRepFaceInfo[];
+  bounds: {
+    min: { x: number; y: number; z: number };
+    max: { x: number; y: number; z: number };
+  };
+}
+
+export interface BRepToolVolumeSpec {
+  p0: { x: number; y: number; z: number };
+  p1: { x: number; y: number; z: number };
+  radiusMm: number;
+  lengthMm: number;
+  toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom';
+}
+
+/**
+ * Shared B-Rep CAD kernel service (e.g. OpenCASCADE WASM in `external-plugins/kernels/occt-brep/`).
+ * Registered under service name `'cad-kernel'` so separate format plugins (`formats/step/`)
+ * and CSG simulators (`simulators/brep-csg/`) share one WASM instance with zero cross-plugin imports.
+ */
+export interface CadKernelService {
+  readonly id: string;
+  readonly name: string;
+  importStep(
+    bytes: ArrayBuffer,
+    options?: { linearDeflectionMm?: number },
+  ): Promise<BRepImportResult>;
+  exportStep(solidId: string): Promise<Uint8Array>;
+  extrudeIgmToSolid(
+    doc: IgmDocument,
+    options: { thicknessMm: number; baseZ?: number },
+  ): Promise<string>;
+  extractFaceContours(solidId: string, faceId: number): Promise<IgmDocument['layers'][number]['segments']>;
+  booleanSubtract?(stockSolidId: string, toolVolumes: readonly BRepToolVolumeSpec[]): Promise<string>;
+  disposeSolid(solidId: string): Promise<void> | void;
 }
 
 /** Lightweight synchronous metadata for a lazy-loaded stock simulation engine contribution. */
@@ -242,6 +307,12 @@ export interface PluginStockSimEngine extends PluginStockSimManifest {
     doc: IgmDocument,
     options?: Record<string, unknown>,
   ): Promise<unknown | null>;
+  /** Optional on-demand mesh extraction from a 0-triangle GPU volume (e.g. for STL export). */
+  extractMesh?(
+    device: unknown,
+    doc: IgmDocument,
+    options?: Record<string, unknown>,
+  ): Promise<PluginStockSimMeshData | null>;
   dispose?(): void;
 }
 
@@ -277,6 +348,8 @@ export interface KmxPluginManifest {
   exporters?: readonly PluginExporterManifest[];
   stockSimEngines?: readonly PluginStockSimManifest[];
   renderers?: readonly PluginRendererManifest[];
+  /** Service names provided by this plugin when loaded (e.g. `['cad-kernel']`). */
+  services?: readonly string[];
 }
 
 export type LazyPluginLoader = () => Promise<KmxPlugin>;
@@ -443,6 +516,8 @@ export interface KmxPlugin {
   dialects?: PluginDialect[];
   stockSimEngines?: PluginStockSimEngine[];
   renderers?: PluginRendererProvider[];
+  /** Named shared services contributed by this plugin (e.g. `{ 'cad-kernel': occtKernel }`). */
+  services?: Record<string, unknown>;
   /** Optional declarative flavour-base factories contributed by this plugin (e.g. `{ rs274: ... }`). */
   flavourBases?: Record<string, FlavourBaseFactory>;
   settingsSections?: PluginSettingsSection[];

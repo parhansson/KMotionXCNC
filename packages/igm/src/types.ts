@@ -416,6 +416,20 @@ export interface Bounds8 {
   empty: boolean;
 }
 
+/**
+ * Lightweight hybrid reference to an external 3D solid (STEP / STL / B-Rep) stored
+ * as a binary blob in IndexedDB or project storage, keeping `IgmDocument` JSON compact.
+ */
+export interface IgmSolidRef {
+  id: string;
+  name: string;
+  format: 'step' | 'stl' | 'brep';
+  /** Storage key referencing the raw binary file in the project/IndexedDB blob store. */
+  blobId: string;
+  /** Optional placement offset in work coordinates (mm). */
+  offset?: Vec3;
+}
+
 export interface IgmDocument {
   version: 1;
   units: 'mm';
@@ -423,6 +437,8 @@ export interface IgmDocument {
   layers: IgmLayer[];
   bounds: Bounds8;
   stock?: IgmStock;
+  /** Optional 3D solid references (STEP / STL / B-Rep) attached to this workspace. */
+  solids?: IgmSolidRef[];
   tools?: IgmTool[];
   metadata?: Record<string, unknown>;
 }

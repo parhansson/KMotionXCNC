@@ -91,10 +91,9 @@ Nu när vi har en ren **0-triangels WebGPU Raymarching SDF**-pipeline öppnar si
   - **Ogängat skaft/hållare** ovanför verktygets skärlängd (`fluteLen`) mot solid metall.
 - **Effekt i verkstaden:** Kollisionsställen målas automatiskt knallröda (`meta = 255`) direkt på 3D-biten (oavsett om *Tool Colors* är på eller av), och en klickbar röd varningsbadge (**`⚠ N Collisions (G0 L42)`**) hoppar direkt till den felande G-kodraden. (Under live-scrubbing skippas readback så 60 fps behålls.)
 
-### 4.3. Fristående STL-export av färdigfräst bit (simulator-oberoende)
-- **Idé:** En fristående `meshToBinaryStl(mesh: MeshGeometryData)`-exporter som fungerar på **alla** simulatorer — för `webgpu-raymarch-3d` körs mesh-extraktionen bara on-demand i det ögonblick man klickar *Export STL*.
-- **Effekt i verkstaden:** Kan använda resultatet från operation 1 som exakt råämne (Rest Machining / Setup 2) eller kontrollmäta i CAD.
-- **Komplexitet:** Låg (~40 rader för binär STL + knapp i UI).
+### 4.3. ✅ Fristående STL-export & -import (simulator-oberoende) — *Implementerad*
+- **Hur det fungerar:** Inbyggd, 0-beroendes binär/ASCII STL-kodare/avkodare ([`stl-codec.ts`](../packages/viewer-3d/src/stl-codec.ts)) + **STL**-knapp i Cut Sim-raden som fungerar med samtliga 4 motorer. För `webgpu-raymarch-3d` anropas `extractMesh()` (on-demand Surface Nets direkt ur vår Sparse 8×8×8 Brick-Grid) enbart i det ögonblick användaren klickar **STL**.
+- **Effekt i verkstaden:** Exportera färdigfräst bit från Op 1 och ladda direkt som 3D-referens / Setup 2 (och `.stl`-laddning kräver inte längre Three.js-chunken).
 
 ### 4.4. CAD-vs-Fräst avvikelsekarta (Gouge / Rest-Material Heatmap)
 - **Idé:** Jämför det frästa SDF-fältet mot en laddad referens-STL eller framtida STEP-modell direkt i raymarch-shadern:

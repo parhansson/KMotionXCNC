@@ -2,6 +2,7 @@ import type { KmxPlugin } from '@kmxcnc/plugin-sdk';
 import type { StockSimEngine } from '@kmxcnc/viewer-3d';
 import {
   disposeWebGpuRaymarchResources,
+  extractWebGpuRaymarchMesh,
   simulateWebGpuRaymarchFallbackMesh,
   simulateWebGpuRaymarchVolume,
 } from './webgpu-raymarch-sim.js';
@@ -21,6 +22,7 @@ export const WEBGPU_RAYMARCH_3D_ENGINE: StockSimEngine = {
   },
   simulate: (doc, options) => simulateWebGpuRaymarchFallbackMesh(doc, options),
   simulateGpuVolume: (device, doc, options) => simulateWebGpuRaymarchVolume(device, doc, options),
+  extractMesh: (device, doc, options) => extractWebGpuRaymarchMesh(device, doc, options),
   dispose: () => disposeWebGpuRaymarchResources(),
 };
 

@@ -34,6 +34,7 @@ export {
   type ViewerClipPlane,
   type ViewerCoordinateSystem,
   type ViewerDatumInfo,
+  type ViewerReferenceModelOptions,
   type ViewerTheme,
 } from './types';
 
@@ -83,15 +84,21 @@ export {
   type StockSimWorkerResponse,
 } from './stock-sim.worker';
 
+import { parseStlBuffer } from './stl-codec';
+export { meshToBinaryStl, parseStlBuffer } from './stl-codec';
+
 /**
  * Lazily loads a 3D mesh file (`.stl`, `.3mf`, `.wrl`, `.obj`) into `MeshGeometryData`.
- * Dynamically imports the Three.js mesh parsers on first call so Three.js is never loaded
- * during initial app startup.
+ * `.stl` is parsed directly with our zero-dependency codec (no Three.js chunk loaded);
+ * `.3mf`, `.wrl`, and `.obj` dynamically import the Three.js mesh parsers on demand.
  */
 export async function load3dMeshFile(
   buffer: ArrayBuffer,
   filename: string,
 ): Promise<import('./types').MeshGeometryData> {
+  if (filename.toLowerCase().endsWith('.stl')) {
+    return parseStlBuffer(buffer);
+  }
   const { load3dMeshFile: load } = await import('./mesh-loaders');
   return load(buffer, filename);
 }

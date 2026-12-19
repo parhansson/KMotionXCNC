@@ -32,22 +32,27 @@ Att spegla hela STEP/B-Rep-standarden i IGM JSON vore både tungt och onödigt. 
 
 ---
 
-## 2. Plugin- & WASM-kärnarkitektur
+## 2. Plugin- & WASM-kärnarkitektur (Strikt ansvarsseparering)
 
-Eftersom OpenCASCADE WASM är tung (~5–10 MB gzip) ska den **aldrig** ligga i basappen — den laddas helt lazy som en extern plugin först när användaren importerar/exporterar STEP eller använder B-Rep/CSG.
+Eftersom OpenCASCADE WASM är tung (~5–10 MB gzip) ska den **aldrig** ligga i basappen — den laddas helt lazy som en egen kärnplugin. Samtidigt håller vi format, kärna och simulering i **separata paket** utan tvär-plugin-importer via ett generiskt tjänstekontrakt i `@kmxcnc/plugin-sdk`:
 
-### Steg 1 (Enkelt att börja med): Kombinerad extern plugin
-En enda extern plugin (`external-plugins/formats/step-occt/`) paketerar WASM-kärnan **en gång** och registrerar flera bidrag i samma `KmxPlugin`:
-- `importers`: `.step` / `.stp` → 3D-mesh (med `faceId` per triangel) + valbar 2D-projektion/konturextraktion till IGM.
-- `exporters`: IGM / fräst modell → `.step`.
-- `stockSimEngines` *(valfritt i framtiden)*: Exakt B-Rep/CSG-simulering på samma laddade WASM-instans.
+### Inbyggt i kärnan (0 WASM, små generiska kontrakt)
+- **`@kmxcnc/igm`:** `IgmSolidRef` (hybrid-pekare till rå STEP/STL/B-Rep-blob i IndexedDB).
+- **`@kmxcnc/viewer-3d`:**
+  - Inbyggd, 0-beroendes **binär/ASCII STL-kodare & -avkodare** (`meshToBinaryStl` / `parseStlBuffer`) — fungerar på alla simulatorer (inkl. `webgpu-raymarch` via `StockSimEngine.extractMesh?()`).
+  - `faceIds?: Uint32Array` på `MeshGeometryData` + `setReferenceModel?()` & `pickFaceAt?()` på `ToolpathRenderer`.
+- **`@kmxcnc/plugin-sdk`:** Generiskt tjänstekontrakt **`CadKernelService`** (`registerService('cad-kernel', ...)` / `getService('cad-kernel')`):
+  - `importStep(bytes) → { solidId, mesh (med faceIds), faces: StepFaceInfo[] }`
+  - `exportStep(solidId) → Uint8Array`
+  - `extrudeIgmToSolid(doc, thicknessMm) → solidId`
+  - `extractFaceContours(solidId, faceId) → IgmSegment[]`
+  - `booleanSubtract(stockSolidId, toolVolume) → solidId`
+  - `disposeSolid(solidId)`
 
-### Steg 2 (Vid behov): Delad `CadKernel`-tjänst i `pluginRegistry`
-Om flera separata plugins (t.ex. STEP-format, B-Rep CSG-simulator och 3D-CAM) behöver anropa B-Rep-kärnan kan `pluginRegistry` exponera en lättvikts-tjänst (`registerService('cad-kernel', kernel)`):
-- `importStep(bytes) → { solidHandle, faces, mesh }`
-- `exportStep(solidHandle) → Uint8Array`
-- `extractFaceLoops(solidHandle, faceId) → IgmSegment[]`
-- `booleanSubtract(stockHandle, toolVolume) → solidHandle`
+### Externa plugins (3 fristående paket, 0 korsberoenden)
+1. **`external-plugins/kernels/occt-brep/`** — Äger *enbart* minimal **OpenCASCADE WASM** (körs i egen Web Worker via `sdk.pluginBaseUrl`) och registrerar `CadKernelService`. Kan i framtiden bytas mot en annan B-Rep-kärna eller backend-tjänst utan att övriga plugins ändras.
+2. **`external-plugins/formats/step/`** — Pytteliten (~3 kB, 0 byte WASM) formatplugin som registrerar `.step`/`.stp` `PluginImporter` + `PluginExporter`, options-UI och anropar `sdk.getService('cad-kernel')`.
+3. **`external-plugins/simulators/brep-csg/`** *(valfri exakt verifierare)* — Registrerar `StockSimEngine` (`brep-csg-3d`) och konsumerar samma `sdk.getService('cad-kernel')`.
 
 ### Val av WASM-bibliotek
 | Bibliotek | Storlek (ca) | STEP Import | STEP Export | Exakt B-Rep (ytor/hål) | Snabb CSG |

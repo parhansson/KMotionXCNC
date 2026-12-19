@@ -54,6 +54,7 @@ import type {
   ViewerClipPlane,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
+  ViewerReferenceModelOptions,
   ViewerTheme,
 } from '@kmxcnc/viewer-3d';
 
@@ -150,6 +151,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private datumGroup: Group | null = null;
   private toolMarker: Group | null = null;
   private stockGroup: Group | null = null;
+  private referenceGroup: Group | null = null;
   private kinematicsLinksLine: LineSegments | null = null;
 
   private theme: ViewerTheme;
@@ -177,6 +179,8 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private currentHighlight: SourceRef | null = null;
   private currentStock: IgmStock | null = null;
   private currentStockMesh: MeshGeometryData | null = null;
+  private currentReferenceMesh: MeshGeometryData | null = null;
+  private currentReferenceOpacity = 0.45;
   private currentStockOpacity: number | null = null;
   private currentClipPlane: ViewerClipPlane | null = null;
   private threeClipPlane: Plane | null = null;
@@ -320,6 +324,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.rebuildGridAndBounds();
     this.rebuildAxesAndDatums();
     this.rebuildStock();
+    this.rebuildReferenceModel();
     this.rebuildToolMarker();
     this.rebuildKinematicsLinks();
     if (this.currentScene) {
@@ -369,6 +374,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.disposeExecutedProgress();
     this.disposeHighlight();
     this.disposeStock();
+    this.disposeReferenceModel();
     this.disposeBounds();
     this.disposeGrid();
     this.disposeAxesAndDatums();
@@ -509,6 +515,20 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     }
   }
 
+  setReferenceModel(
+    mesh: MeshGeometryData | null,
+    options?: ViewerReferenceModelOptions,
+  ): void {
+    this.currentReferenceMesh = mesh;
+    if (options?.opacity !== undefined) {
+      this.currentReferenceOpacity = Math.max(0.05, Math.min(1, options.opacity));
+    }
+    if (this.mounted) {
+      this.rebuildReferenceModel();
+      this.requestRender();
+    }
+  }
+
   setStockOpacity(opacity: number): void {
     this.currentStockOpacity = Math.max(0.1, Math.min(1, opacity));
     if (this.mounted) {
@@ -561,9 +581,17 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   }
 
   private applyClipPlaneToStock(): void {
-    if (!this.stockGroup) return;
     const planes = this.threeClipPlane ? [this.threeClipPlane] : [];
     const active = Boolean(this.threeClipPlane);
+    if (this.referenceGroup) {
+      this.referenceGroup.traverse((obj) => {
+        if (obj instanceof Mesh && obj.material instanceof MeshStandardMaterial) {
+          obj.material.clippingPlanes = planes;
+          obj.material.needsUpdate = true;
+        }
+      });
+    }
+    if (!this.stockGroup) return;
     this.stockGroup.traverse((obj) => {
       if (obj === this.clipCapMesh || obj === this.clipStencilBackMesh || obj === this.clipStencilFrontMesh) {
         return;
@@ -650,6 +678,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     this.rebuildGridAndBounds();
     this.rebuildAxesAndDatums();
     this.rebuildStock();
+    this.rebuildReferenceModel();
     this.rebuildToolMarker();
     if (this.currentScene) {
       this.rebuildToolpaths(this.currentScene);
@@ -1340,6 +1369,60 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       this.workRoot.add(group);
       this.stockGroup = group;
     }
+  }
+
+  private disposeReferenceModel(): void {
+    if (!this.referenceGroup) return;
+    disposeGroupResources(this.referenceGroup);
+    this.workRoot?.remove(this.referenceGroup);
+    this.referenceGroup = null;
+  }
+
+  private rebuildReferenceModel(): void {
+    if (!this.workRoot) return;
+    this.disposeReferenceModel();
+
+    const meshData = this.currentReferenceMesh;
+    if (!meshData || meshData.positions.length === 0) return;
+
+    const palette = this.getActivePalette();
+    const meshSide = this.isLeftHanded() ? DoubleSide : FrontSide;
+    const group = new Group();
+    group.name = 'reference-model';
+
+    const geom = new BufferGeometry();
+    geom.setAttribute('position', new Float32BufferAttribute(meshData.positions, 3));
+    if (meshData.normals.length === meshData.positions.length) {
+      geom.setAttribute('normal', new Float32BufferAttribute(meshData.normals, 3));
+    } else {
+      geom.computeVertexNormals();
+    }
+    if (meshData.indices && meshData.indices.length > 0) {
+      geom.setIndex(new Uint32BufferAttribute(meshData.indices, 1));
+    }
+
+    const opacity = this.currentReferenceOpacity;
+    const isTransparent = opacity < 0.99;
+    const mat = new MeshStandardMaterial({
+      color: palette.referenceModel,
+      metalness: 0.25,
+      roughness: 0.45,
+      transparent: isTransparent,
+      opacity,
+      depthWrite: !isTransparent,
+      side: meshSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    if (this.threeClipPlane) {
+      mat.clippingPlanes = [this.threeClipPlane];
+    }
+
+    const mesh = new Mesh(geom, mat);
+    group.add(mesh);
+    this.workRoot.add(group);
+    this.referenceGroup = group;
   }
 
   private rebuildToolMarker(): void {

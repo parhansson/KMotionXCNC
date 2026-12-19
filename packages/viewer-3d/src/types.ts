@@ -56,6 +56,11 @@ export interface MeshGeometryData {
   normals: Float32Array;
   /** Optional triangle vertex indices for compact indexed BufferGeometry. */
   indices?: Uint32Array;
+  /**
+   * Optional per-triangle B-Rep face ID (`faceIds.length === triangleCount`)
+   * for future 3D face picking on STEP / B-Rep models.
+   */
+  faceIds?: Uint32Array;
 }
 
 export interface RenderLayerBuffer {
@@ -124,6 +129,13 @@ export interface ViewerClipPlane {
   flip?: boolean;
 }
 
+export interface ViewerReferenceModelOptions {
+  /** Surface opacity in `[0, 1]` (default `0.45`). */
+  opacity?: number;
+  /** Optional highlighted B-Rep face ID when `mesh.faceIds` is present. */
+  selectedFaceId?: number | null;
+}
+
 export interface ToolpathRenderer {
   mount(container: HTMLElement): void;
   unmount(): void;
@@ -145,6 +157,14 @@ export interface ToolpathRenderer {
   setTheme?(theme: ViewerTheme, palette?: ViewerThemePalette): void;
   setAppearance?(appearance: Partial<ViewerAppearanceConfig>): void;
   setStock?(stock: IgmStock | null, mesh?: MeshGeometryData | null): void;
+  /**
+   * Optional 3D reference part model (e.g. imported `.stl` or `.step` solid) rendered
+   * simultaneously alongside the active Cut Sim stock.
+   */
+  setReferenceModel?(
+    mesh: MeshGeometryData | null,
+    options?: ViewerReferenceModelOptions,
+  ): void;
   /** Optional zero-readback GPU 3D SDF volume for Direct GPU Raymarching (WebGPU renderers). */
   setSdfVolume?(volume: SdfVolumeDescriptor | null): void;
   /** Exposes the renderer's active WebGPU `GPUDevice` (or a promise while booting) so GPU-direct simulators can share textures. */
@@ -316,6 +336,15 @@ export interface StockSimEngine {
     doc: IgmDocument,
     options?: StockSimOptions,
   ): Promise<SdfVolumeDescriptor | null>;
+  /**
+   * Optional on-demand watertight triangle mesh extraction for 0-triangle GPU volume engines
+   * (used for simulator-agnostic STL export without generating triangles during live rendering).
+   */
+  extractMesh?(
+    device: unknown,
+    doc: IgmDocument,
+    options?: StockSimOptions,
+  ): Promise<MeshGeometryData | null>;
   /** Optional cleanup hook to release cached GPU devices/pipelines or worker resources. */
   dispose?(): void;
 }

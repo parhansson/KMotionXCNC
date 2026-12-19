@@ -17,6 +17,7 @@ import type {
   ViewerClipPlane,
   ViewerCoordinateSystem,
   ViewerDatumInfo,
+  ViewerReferenceModelOptions,
   ViewerTheme,
 } from '../../types';
 import {
@@ -134,6 +135,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private sceneLayersGpu: SegmentLayerGpu[] = [];
   private highlightGpu: SegmentLayerGpu | null = null;
   private stockMeshGpu: MeshGpu | null = null;
+  private referenceMeshGpu: MeshGpu | null = null;
   private stockWireBuf: GpuBufferLike | null = null;
   private stockWireCount = 0;
   private stockIsTranslucent = false;
@@ -203,6 +205,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private currentHighlight: SourceRef | null = null;
   private currentStock: IgmStock | null = null;
   private currentStockMesh: MeshGeometryData | null = null;
+  private currentReferenceMesh: MeshGeometryData | null = null;
+  private currentReferenceOpacity = 0.45;
   private currentStockOpacity: number | null = null;
   private currentClipPlane: ViewerClipPlane | null = null;
   private currentTool: IgmTool | null = null;
@@ -375,6 +379,20 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.currentStockMesh = mesh ?? null;
     if (this.ready) {
       this.uploadStockMesh();
+      this.requestRender();
+    }
+  }
+
+  setReferenceModel(
+    mesh: MeshGeometryData | null,
+    options?: ViewerReferenceModelOptions,
+  ): void {
+    this.currentReferenceMesh = mesh;
+    if (options?.opacity !== undefined) {
+      this.currentReferenceOpacity = Math.max(0.05, Math.min(1, options.opacity));
+    }
+    if (this.ready) {
+      this.uploadReferenceMesh();
       this.requestRender();
     }
   }
@@ -564,6 +582,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.uploadSceneLayers();
       this.uploadHighlight();
       this.uploadStockMesh();
+      this.uploadReferenceMesh();
       this.uploadToolMesh();
       this.uploadKinematicsLinks();
       this.requestRender();
@@ -1118,6 +1137,18 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
+  private uploadReferenceMesh(): void {
+    if (this.referenceMeshGpu) {
+      this.referenceMeshGpu.vertexBuffer.destroy?.();
+      this.referenceMeshGpu.indexBuffer?.destroy?.();
+      this.referenceMeshGpu.uniformBuffer.destroy?.();
+      this.referenceMeshGpu = null;
+    }
+    if (this.currentReferenceMesh && this.meshBindGroupLayout) {
+      this.referenceMeshGpu = this.uploadMesh(this.currentReferenceMesh);
+    }
+  }
+
   private uploadToolMesh(): void {
     for (const part of this.toolPartsGpu) {
       part.gpu.vertexBuffer.destroy?.();
@@ -1218,6 +1249,10 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.stockMeshGpu?.indexBuffer?.destroy?.();
     this.stockMeshGpu?.uniformBuffer.destroy?.();
     this.stockMeshGpu = null;
+    this.referenceMeshGpu?.vertexBuffer.destroy?.();
+    this.referenceMeshGpu?.indexBuffer?.destroy?.();
+    this.referenceMeshGpu?.uniformBuffer.destroy?.();
+    this.referenceMeshGpu = null;
     this.raymarchUniformBuf?.destroy?.();
     this.raymarchUniformBuf = null;
     this.raymarchBindGroup = null;
@@ -1495,6 +1530,31 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.drawStencilClipCap(pass, workVP, stockColor, eye, stockMat.metalness, stockMat.roughness, true);
     }
 
+    // 2b. Opaque Reference Part Model (if opacity >= 0.99)
+    const refAlpha = this.currentReferenceOpacity;
+    const refColor = hexToRgba(this.palette.referenceModel, refAlpha);
+    if (this.referenceMeshGpu && refAlpha >= 0.99 && this.meshPipelineOpaque) {
+      this.writeMeshUniforms(
+        this.referenceMeshGpu,
+        viewProj,
+        workScale,
+        refColor,
+        eye,
+        0.25,
+        0.45,
+        true,
+      );
+      pass.setPipeline(this.meshPipelineOpaque);
+      pass.setBindGroup(0, this.referenceMeshGpu.bindGroup);
+      pass.setVertexBuffer(0, this.referenceMeshGpu.vertexBuffer);
+      if (this.referenceMeshGpu.indexBuffer) {
+        pass.setIndexBuffer(this.referenceMeshGpu.indexBuffer, 'uint32');
+        pass.drawIndexed(this.referenceMeshGpu.indexCount);
+      } else {
+        pass.draw(this.referenceMeshGpu.vertexCount);
+      }
+    }
+
     // 3. 3D Tool Marker (shared multi-part geometry: cutting tip + steel shank + crosshair)
     const toolOrigin: Vec3 = {
       x: this.currentToolPos.x * this.currentCoordSys.xDir,
@@ -1647,6 +1707,29 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
 
       // Translucent CAD-hatched cross-section cap matching stock opacity
       this.drawStencilClipCap(pass, workVP, stockColor, eye, stockMat.metalness, stockMat.roughness, false);
+    }
+
+    // 5b. Translucent Reference Part Model (e.g. imported .stl / .step alongside Cut Sim)
+    if (this.referenceMeshGpu && refAlpha < 0.99 && this.meshPipelineAlpha) {
+      this.writeMeshUniforms(
+        this.referenceMeshGpu,
+        viewProj,
+        workScale,
+        refColor,
+        eye,
+        0.25,
+        0.45,
+        true,
+      );
+      pass.setPipeline(this.meshPipelineAlpha);
+      pass.setBindGroup(0, this.referenceMeshGpu.bindGroup);
+      pass.setVertexBuffer(0, this.referenceMeshGpu.vertexBuffer);
+      if (this.referenceMeshGpu.indexBuffer) {
+        pass.setIndexBuffer(this.referenceMeshGpu.indexBuffer, 'uint32');
+        pass.drawIndexed(this.referenceMeshGpu.indexCount);
+      } else {
+        pass.draw(this.referenceMeshGpu.vertexCount);
+      }
     }
 
     // 6. Stock Wireframe Outline & Kinematics Links

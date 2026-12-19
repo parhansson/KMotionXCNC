@@ -108,4 +108,37 @@ describe('PluginRegistry', () => {
     const defaults = getDefaultParams(universalPlugin.generators![0]!.params);
     expect(defaults).toEqual({ width: 50, lid: true });
   });
+
+  it('registers, retrieves, and lazily loads shared plugin services', async () => {
+    const registry = new PluginRegistry();
+    const mockKernel = { id: 'mock-occt', importStep: vi.fn() };
+
+    registry.registerLazyPlugin(
+      {
+        id: 'occt-brep',
+        name: 'OCCT B-Rep Kernel',
+        version: '0.1.0',
+        services: ['cad-kernel'],
+      },
+      async () => ({
+        id: 'occt-brep',
+        name: 'OCCT B-Rep Kernel',
+        version: '0.1.0',
+        services: { 'cad-kernel': mockKernel },
+      }),
+    );
+
+    expect(registry.hasService('cad-kernel')).toBe(true);
+    expect(registry.hasService('nonexistent')).toBe(false);
+    expect(registry.getService('cad-kernel')).toBeUndefined();
+
+    const loaded = await registry.loadService<typeof mockKernel>('cad-kernel');
+    expect(loaded).toBe(mockKernel);
+    expect(registry.hasService('cad-kernel')).toBe(true);
+    expect(registry.listServices()).toContain('cad-kernel');
+
+    // Manual service registration also works
+    registry.registerService('custom-svc', { ok: true });
+    expect(registry.getService<{ ok: boolean }>('custom-svc')?.ok).toBe(true);
+  });
 });

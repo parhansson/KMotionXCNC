@@ -51,6 +51,7 @@ export class PluginRegistry {
     { manifest: KmxPluginManifest; loader: LazyPluginLoader; inflight?: Promise<KmxPlugin> }
   >();
   private readonly flavourBases = new Map<string, FlavourBaseFactory>();
+  private readonly services = new Map<string, unknown>();
   private readonly listeners = new Set<() => void>();
 
   register(plugin: KmxPlugin): void {
@@ -62,6 +63,11 @@ export class PluginRegistry {
     if (plugin.flavourBases) {
       for (const [baseId, factory] of Object.entries(plugin.flavourBases)) {
         this.flavourBases.set(baseId.trim().toLowerCase(), factory);
+      }
+    }
+    if (plugin.services) {
+      for (const [serviceName, service] of Object.entries(plugin.services)) {
+        this.services.set(serviceName.trim().toLowerCase(), service);
       }
     }
     this.notify();
@@ -118,6 +124,57 @@ export class PluginRegistry {
 
   listFlavourBases(): string[] {
     return Array.from(this.flavourBases.keys());
+  }
+
+  /** Registers a named shared service (e.g. `'cad-kernel'`) consumable by other plugins without cross-imports. */
+  registerService<T = unknown>(name: string, service: T): void {
+    const key = name.trim().toLowerCase();
+    if (!key) throw new Error('Service name must be a non-empty string');
+    this.services.set(key, service);
+    this.notify();
+  }
+
+  /** Returns an already-loaded service by name, or `undefined` if not yet loaded. */
+  getService<T = unknown>(name: string): T | undefined {
+    return this.services.get(name.trim().toLowerCase()) as T | undefined;
+  }
+
+  /** True if a service is already registered OR advertised by a lazy plugin manifest. */
+  hasService(name: string): boolean {
+    const key = name.trim().toLowerCase();
+    if (this.services.has(key)) return true;
+    for (const { manifest } of this.lazyPlugins.values()) {
+      if (manifest.services?.some((s) => s.trim().toLowerCase() === key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Lists all available service names (loaded + lazy-manifest advertised). */
+  listServices(): string[] {
+    const names = new Set<string>(this.services.keys());
+    for (const { manifest } of this.lazyPlugins.values()) {
+      for (const s of manifest.services ?? []) {
+        const key = s.trim().toLowerCase();
+        if (key) names.add(key);
+      }
+    }
+    return Array.from(names);
+  }
+
+  /** Lazily loads the plugin advertising `name` (if needed) and returns the service instance. */
+  async loadService<T = unknown>(name: string): Promise<T | undefined> {
+    const key = name.trim().toLowerCase();
+    const existing = this.services.get(key);
+    if (existing !== undefined) return existing as T;
+    for (const [pluginId, { manifest }] of this.lazyPlugins.entries()) {
+      if (manifest.services?.some((s) => s.trim().toLowerCase() === key)) {
+        await this.ensurePluginLoaded(pluginId);
+        return this.services.get(key) as T | undefined;
+      }
+    }
+    return undefined;
   }
 
   /**

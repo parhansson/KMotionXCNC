@@ -108,12 +108,18 @@ export interface KmxExternalPluginSdk {
   readonly viewer3d?: KmxExternalViewer3dSdk;
   /** Optional dialect-family helpers injected by host (e.g. `families.rs274`). */
   readonly families?: Record<string, unknown>;
+  /** Optional shared plugin service lookup (e.g. `'cad-kernel'` for STEP/B-Rep plugins). */
+  readonly getService?: <T = unknown>(serviceId: string) => T | undefined;
+  /** Optional async lazy loader for shared plugin services (e.g. `'cad-kernel'`). */
+  readonly loadService?: <T = unknown>(serviceId: string) => Promise<T | undefined>;
 }
 
 export interface CreateExternalPluginSdkOptions {
   families?: Record<string, unknown>;
   editor?: KmxExternalEditorSdk;
   viewer3d?: KmxExternalViewer3dSdk;
+  /** Optional plugin registry enabling `sdk.getService` and `sdk.loadService`. */
+  registry?: PluginRegistry;
 }
 
 export function createExternalPluginSdk(
@@ -123,7 +129,8 @@ export function createExternalPluginSdk(
     familiesOrOptions &&
     ('families' in familiesOrOptions ||
       'editor' in familiesOrOptions ||
-      'viewer3d' in familiesOrOptions);
+      'viewer3d' in familiesOrOptions ||
+      'registry' in familiesOrOptions);
   const families = isOpts
     ? (familiesOrOptions as CreateExternalPluginSdkOptions).families
     : (familiesOrOptions as Record<string, unknown> | undefined);
@@ -132,6 +139,9 @@ export function createExternalPluginSdk(
     : undefined;
   const viewer3d = isOpts
     ? (familiesOrOptions as CreateExternalPluginSdkOptions).viewer3d
+    : undefined;
+  const registry = isOpts
+    ? (familiesOrOptions as CreateExternalPluginSdkOptions).registry
     : undefined;
   return {
     sdkVersion: 1,
@@ -169,6 +179,12 @@ export function createExternalPluginSdk(
     ...(editor ? { editor } : {}),
     ...(viewer3d ? { viewer3d } : {}),
     ...(families ? { families } : {}),
+    ...(registry
+      ? {
+          getService: <T = unknown>(serviceId: string) => registry.getService<T>(serviceId),
+          loadService: <T = unknown>(serviceId: string) => registry.loadService<T>(serviceId),
+        }
+      : {}),
   };
 }
 
@@ -309,8 +325,18 @@ export async function registerExternalPluginFromManifestUrl(
     entryUrl,
   };
 
+  const sdkWithServices: KmxExternalPluginSdk =
+    sdk.getService && sdk.loadService
+      ? sdk
+      : {
+          ...sdk,
+          getService: sdk.getService ?? (<T = unknown>(id: string) => registry.getService<T>(id)),
+          loadService:
+            sdk.loadService ?? (<T = unknown>(id: string) => registry.loadService<T>(id)),
+        };
+
   registry.registerLazyPlugin(enrichedManifest, async () => {
-    const loaded = await loadExternalEsmPlugin(entryUrl, sdk, options);
+    const loaded = await loadExternalEsmPlugin(entryUrl, sdkWithServices, options);
     if (loaded.stockSimEngines?.length) {
       return {
         ...loaded,

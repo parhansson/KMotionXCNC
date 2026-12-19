@@ -5,6 +5,7 @@ import {
   Box,
   Compass,
   Cuboid,
+  Download,
   Layers,
   Loader2,
   Maximize2,
@@ -37,6 +38,7 @@ import {
   isWebGpuSupported,
   listStockSimEngines,
   load3dMeshFile,
+  meshToBinaryStl,
   normalizeToolMesh,
   registerToolpathRenderer,
   resolveAutoStockSimEngineId,
@@ -190,6 +192,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [simulating, setSimulating] = useState(false);
   const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
   const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
+  const [exportingStl, setExportingStl] = useState(false);
+  const [isDragOverModel, setIsDragOverModel] = useState(false);
   const [stockColorByTool, setStockColorByTool] = useState(initialPrefs.stockColorByTool ?? false);
 
   useEffect(() => {
@@ -1187,17 +1191,66 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererEpoch,
   ]);
 
-  // Sync stock / carved billet / loaded 3D reference model to ToolpathRenderer
+  const handleExportCutSimStl = async () => {
+    if (!igm || exportingStl) return;
+    setExportingStl(true);
+    try {
+      let mesh: MeshGeometryData | null = simMesh;
+      if (!mesh && resolvedSimEngine.capabilities.includes('gpu-volume')) {
+        const [gpuDevice, loaded] = await Promise.all([
+          Promise.resolve(rendererRef.current?.getGpuDevice?.() ?? null),
+          pluginRegistry.loadStockSimEngine(resolvedSimEngine.id),
+        ]);
+        if (gpuDevice && loaded?.extractMesh) {
+          const extracted = await loaded.extractMesh(gpuDevice, igm, {
+            stock: effectiveStock ?? undefined,
+            tools: igm.tools,
+            defaultTool: activeTool ?? undefined,
+            defaultToolProfile: activeToolProfile ?? undefined,
+            toolProfiles: allToolProfiles,
+            progress: effectiveProgress,
+            resolution: Math.min(resolvedSimEngine.qualityResolutions[simQuality], 256),
+            rotaryAxisA: rotary4thAxis
+              ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
+              : { enabled: false, radiusMm: rotaryRadiusMm },
+            kinematics: kinematics ?? undefined,
+          });
+          mesh = extracted;
+        }
+      }
+      if (!mesh || mesh.positions.length === 0) return;
+
+      const stlBytes = meshToBinaryStl(mesh, 'KMotionXCNC Cut Sim Stock');
+      const copy = new Uint8Array(stlBytes.byteLength);
+      copy.set(stlBytes);
+      const blob = new Blob([copy.buffer], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'cut-sim-stock.stl';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('[stock-sim] STL export failed:', err);
+    } finally {
+      setExportingStl(false);
+    }
+  };
+
+  // Sync stock / carved billet to ToolpathRenderer (reference model uses dedicated channel when supported)
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer?.setStock) return;
+    const hasDedicatedRefChannel = typeof renderer.setReferenceModel === 'function';
 
     if (cutSimEnabled && simMesh) {
       renderer.setStock(
         effectiveStock ?? { type: 'mesh', sourceFile: 'cut-sim', format: 'stl' },
         simMesh,
       );
-    } else if (loadedModel) {
+    } else if (!hasDedicatedRefChannel && loadedModel) {
       renderer.setStock(
         {
           type: 'mesh',
@@ -1212,6 +1265,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       renderer.setStock(null, null);
     }
   }, [cutSimEnabled, simMesh, loadedModel, effectiveStock, rendererEpoch]);
+
+  // Sync loaded 3D reference part model (.stl / .3mf / .wrl / .obj) alongside Cut Sim stock
+  useEffect(() => {
+    rendererRef.current?.setReferenceModel?.(loadedModel?.geometry ?? null, { opacity: 0.45 });
+  }, [loadedModel, rendererEpoch]);
 
   // Sync executed toolpath progress overlay
   useEffect(() => {
@@ -1231,23 +1289,68 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setCameraPreset(preset);
   };
 
-  const handleLoad3dFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const load3dModelFromFile = async (file: File) => {
     try {
       setModelError(null);
       const buffer = await file.arrayBuffer();
       const geometry = await load3dMeshFile(buffer, file.name);
       setLoadedModel({ filename: file.name, geometry });
-      setCutSimEnabled(false);
     } catch (err) {
       setModelError(err instanceof Error ? err.message : 'Failed to load 3D model');
     }
   };
 
+  const handleLoad3dFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await load3dModelFromFile(file);
+  };
+
+  const isSupported3dDropFile = (name: string): boolean =>
+    /\.(stl|3mf|wrl|vrml|obj)$/i.test(name);
+
+  const handleViewportDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (mode !== 'cam') return;
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!isDragOverModel) setIsDragOverModel(true);
+    }
+  };
+
+  const handleViewportDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDragOverModel(false);
+    }
+  };
+
+  const handleViewportDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    setIsDragOverModel(false);
+    if (mode !== 'cam') return;
+    const files = Array.from(e.dataTransfer.files ?? []);
+    const meshFile = files.find((f) => isSupported3dDropFile(f.name));
+    if (!meshFile) return;
+    e.preventDefault();
+    void load3dModelFromFile(meshFile);
+  };
+
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]">
+    <div
+      onDragOver={handleViewportDragOver}
+      onDragLeave={handleViewportDragLeave}
+      onDrop={handleViewportDrop}
+      className={`relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)] ${
+        isDragOverModel ? 'ring-2 ring-inset ring-emerald-400/80' : ''
+      }`}
+    >
+      {isDragOverModel && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-emerald-500/10 backdrop-blur-[1px]">
+          <div className="rounded-lg border border-dashed border-emerald-400 bg-[var(--bg-panel)]/95 px-4 py-2.5 text-xs font-semibold text-emerald-300 shadow-lg">
+            Drop 3D reference model (.stl, .3mf, .wrl, .obj)
+          </div>
+        </div>
+      )}
       {/* Hidden 3D model file input */}
       <input
         ref={fileInputRef}
@@ -1958,6 +2061,23 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </>
               )}
             </div>
+          )}
+
+          {cutSimEnabled && hasCutSegments && (
+            <button
+              type="button"
+              disabled={exportingStl || simulating}
+              onClick={() => void handleExportCutSimStl()}
+              title="Export current simulated machined stock as binary STL (works with all simulators)"
+              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              {exportingStl ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Download className="h-3 w-3" />
+              )}
+              <span>STL</span>
+            </button>
           )}
         </div>
       )}

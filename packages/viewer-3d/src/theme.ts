@@ -24,6 +24,8 @@ export interface ViewerThemePalette {
   stockWire: number;
   /** Highlight color for G0 rapid crashes & non-cutting shank/holder collisions on stock. */
   stockCollision: number;
+  /** Tint color for imported 3D reference part models (`.stl`, `.step`) shown alongside stock. */
+  referenceModel: number;
 }
 
 /**
@@ -65,6 +67,7 @@ export const VIEWER_THEME_PALETTES: Record<ViewerTheme, ViewerThemePalette> = {
     stockTranslucent: 0x38bdf8,
     stockWire: 0x64748b,
     stockCollision: 0xfa292e,
+    referenceModel: 0x22c55e,
   },
   light: {
     background: 0xf8fafc,
@@ -83,6 +86,7 @@ export const VIEWER_THEME_PALETTES: Record<ViewerTheme, ViewerThemePalette> = {
     stockTranslucent: 0x0284c7,
     stockWire: 0x475569,
     stockCollision: 0xdc2626,
+    referenceModel: 0x16a34a,
   },
 };
 

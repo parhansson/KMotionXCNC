@@ -261,7 +261,7 @@ function getOrCreatePipelines(device: GpuDeviceLike): DevicePipelines {
   });
   const brickCounterBuf = device.createBuffer({
     size: 16,
-    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
   });
 
   const created: DevicePipelines = {
@@ -312,7 +312,7 @@ function getOrCreateSparseBuffers(
     cachedSparse.indirectionBytes = neededIndirBytes;
     cachedSparse.indirectionBuf = device.createBuffer({
       size: cachedSparse.indirectionBytes,
-      usage: GPU_BUFFER_USAGE.STORAGE,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
     });
   }
 
@@ -321,7 +321,7 @@ function getOrCreateSparseBuffers(
     cachedSparse.brickPoolCapacity = targetPoolBricks;
     cachedSparse.brickPoolBuf = device.createBuffer({
       size: cachedSparse.brickPoolCapacity * BRICK_VOXELS * 4,
-      usage: GPU_BUFFER_USAGE.STORAGE,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
     });
   }
 
@@ -1143,6 +1143,325 @@ export async function simulateWebGpuRaymarchVolume(
     stockMax: { x: stock.maxX, y: stock.maxY, z: stock.maxZ },
     stockKind: stock.stockKind,
   };
+}
+
+function evalAnalyticalStockCpu(x: number, y: number, z: number, stock: StockDomain): number {
+  const cx = (stock.minX + stock.maxX) * 0.5;
+  const cy = (stock.minY + stock.maxY) * 0.5;
+  const cz = (stock.minZ + stock.maxZ) * 0.5;
+  const hx = (stock.maxX - stock.minX) * 0.5;
+  const hy = (stock.maxY - stock.minY) * 0.5;
+  const hz = (stock.maxZ - stock.minZ) * 0.5;
+  if (stock.stockKind === 0) {
+    const qx = Math.abs(x - cx) - hx;
+    const qy = Math.abs(y - cy) - hy;
+    const qz = Math.abs(z - cz) - hz;
+    return (
+      Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) +
+      Math.min(Math.max(qx, qy, qz), 0)
+    );
+  }
+  const dx = x - cx;
+  const dy = y - cy;
+  const dz = z - cz;
+  let axial = 0;
+  let radial = 0;
+  let halfH = 1;
+  let r = 1;
+  if (stock.stockKind === 1) {
+    axial = Math.abs(dx);
+    radial = Math.hypot(dy, dz);
+    halfH = hx;
+    r = Math.max(hy, hz);
+  } else if (stock.stockKind === 2) {
+    axial = Math.abs(dy);
+    radial = Math.hypot(dx, dz);
+    halfH = hy;
+    r = Math.max(hx, hz);
+  } else {
+    axial = Math.abs(dz);
+    radial = Math.hypot(dx, dy);
+    halfH = hz;
+    r = Math.max(hx, hy);
+  }
+  const qx = radial - r;
+  const qy = axial - halfH;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0);
+}
+
+const CUBE_EDGES: ReadonlyArray<[number, number]> = [
+  [0, 1], [2, 3], [4, 5], [6, 7],
+  [0, 2], [1, 3], [4, 6], [5, 7],
+  [0, 4], [1, 5], [2, 6], [3, 7],
+];
+
+/**
+ * On-demand watertight Surface Nets triangle mesh extraction directly from the Sparse 8×8×8
+ * Brick-Grid GPU SDF (called only when exporting STL — zero triangles during live rendering!).
+ */
+export async function extractWebGpuRaymarchMesh(
+  device: GpuDeviceLike,
+  doc: IgmDocument,
+  options?: StockSimOptions,
+): Promise<MeshGeometryData | null> {
+  if (!device) return null;
+  // Cap export resolution at 256³ for crisp yet practical STL file sizes (~2-20 MB)
+  const exportRes = Math.max(48, Math.min(256, Math.round(options?.resolution ?? 224)));
+  const vol = await simulateWebGpuRaymarchVolume(device, doc, {
+    ...options,
+    resolution: exportRes,
+    detectCollisions: false,
+  });
+  if (!vol?.sparse) return null;
+
+  const pipes = getOrCreatePipelines(device);
+  const { indirectionBuffer, brickPoolBuffer, volDims, gridDims, sdfScale } = vol.sparse;
+  const nx = volDims.x;
+  const ny = volDims.y;
+  const nz = volDims.z;
+  const gx = gridDims.x;
+  const gy = gridDims.y;
+  const gz = gridDims.z;
+  const totalBricks = gx * gy * gz;
+
+  const counterRead = device.createBuffer({
+    size: 16,
+    usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
+  });
+  const indirRead = device.createBuffer({
+    size: totalBricks * 4,
+    usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
+  });
+  let poolRead: GpuBufferLike | null = null;
+
+  try {
+    const enc1 = device.createCommandEncoder();
+    enc1.copyBufferToBuffer(pipes.brickCounterBuf, 0, counterRead, 0, 16);
+    enc1.copyBufferToBuffer(indirectionBuffer, 0, indirRead, 0, totalBricks * 4);
+    device.queue.submit([enc1.finish()]);
+
+    await Promise.all([
+      counterRead.mapAsync(GPU_MAP_MODE_READ, 0, 16),
+      indirRead.mapAsync(GPU_MAP_MODE_READ, 0, totalBricks * 4),
+    ]);
+    const allocatedCount = Math.min(
+      new Uint32Array(counterRead.getMappedRange(0, 16))[0] ?? 0,
+      MAX_SPARSE_BRICKS,
+    );
+    const indirection = new Uint32Array(indirRead.getMappedRange(0, totalBricks * 4).slice(0));
+    counterRead.unmap();
+    indirRead.unmap();
+
+    let brickPool = new Int32Array(0);
+    if (allocatedCount > 0) {
+      const poolBytes = allocatedCount * BRICK_VOXELS * 4;
+      poolRead = device.createBuffer({
+        size: poolBytes,
+        usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
+      });
+      const enc2 = device.createCommandEncoder();
+      enc2.copyBufferToBuffer(brickPoolBuffer, 0, poolRead, 0, poolBytes);
+      device.queue.submit([enc2.finish()]);
+      await poolRead.mapAsync(GPU_MAP_MODE_READ, 0, poolBytes);
+      brickPool = new Int32Array(poolRead.getMappedRange(0, poolBytes).slice(0));
+      poolRead.unmap();
+    }
+
+    const stock: StockDomain = {
+      minX: vol.stockMin.x,
+      maxX: vol.stockMax.x,
+      minY: vol.stockMin.y,
+      maxY: vol.stockMax.y,
+      minZ: vol.stockMin.z,
+      maxZ: vol.stockMax.z,
+      stockKind: vol.stockKind,
+    };
+    const vs = vol.voxelSize;
+    const ox = vol.origin.x;
+    const oy = vol.origin.y;
+    const oz = vol.origin.z;
+    const invScale = 1 / sdfScale;
+    const gxy = gx * gy;
+
+    const readDist = (ix: number, iy: number, iz: number): number => {
+      const bVal = indirection[(ix >> 3) + (iy >> 3) * gx + (iz >> 3) * gxy] ?? 0;
+      if (bVal === 0) {
+        return evalAnalyticalStockCpu(ox + ix * vs, oy + iy * vs, oz + iz * vs, stock);
+      }
+      const poolIdx = ((bVal - 1) << 9) | ((iz & 7) << 6) | ((iy & 7) << 3) | (ix & 7);
+      return ((brickPool[poolIdx] ?? 0) >> 8) * invScale;
+    };
+
+    // Surface Nets vertex map keyed by flat cell index
+    const cellToVert = new Map<number, number>();
+    const vertPos: number[] = [];
+    const nxy = nx * ny;
+    const cVals = new Float32Array(8);
+    const brickSkipDist = vs * 10;
+
+    // 1. Generate 1 vertex per sign-changing cell (skipping empty interior/air bricks)
+    for (let bz = 0; bz < gz; bz++) {
+      const iz0 = bz << 3;
+      const iz1 = Math.min(iz0 + 8, nz - 1);
+      for (let by = 0; by < gy; by++) {
+        const iy0 = by << 3;
+        const iy1 = Math.min(iy0 + 8, ny - 1);
+        for (let bx = 0; bx < gx; bx++) {
+          const ix0 = bx << 3;
+          const ix1 = Math.min(ix0 + 8, nx - 1);
+          const bVal = indirection[bx + by * gx + bz * gxy] ?? 0;
+          if (bVal === 0) {
+            // Skip untouched bricks far from the analytical outer stock surface
+            const midD = evalAnalyticalStockCpu(
+              ox + (ix0 + 4) * vs,
+              oy + (iy0 + 4) * vs,
+              oz + (iz0 + 4) * vs,
+              stock,
+            );
+            if (Math.abs(midD) > brickSkipDist) continue;
+          }
+
+          for (let iz = iz0; iz < iz1; iz++) {
+            for (let iy = iy0; iy < iy1; iy++) {
+              for (let ix = ix0; ix < ix1; ix++) {
+                let mask = 0;
+                cVals[0] = readDist(ix, iy, iz);
+                cVals[1] = readDist(ix + 1, iy, iz);
+                cVals[2] = readDist(ix, iy + 1, iz);
+                cVals[3] = readDist(ix + 1, iy + 1, iz);
+                cVals[4] = readDist(ix, iy, iz + 1);
+                cVals[5] = readDist(ix + 1, iy, iz + 1);
+                cVals[6] = readDist(ix, iy + 1, iz + 1);
+                cVals[7] = readDist(ix + 1, iy + 1, iz + 1);
+                for (let k = 0; k < 8; k++) {
+                  if (cVals[k]! < 0) mask |= 1 << k;
+                }
+                if (mask === 0 || mask === 255) continue;
+
+                let sx = 0;
+                let sy = 0;
+                let sz = 0;
+                let hits = 0;
+                for (const [e0, e1] of CUBE_EDGES) {
+                  const v0 = cVals[e0]!;
+                  const v1 = cVals[e1]!;
+                  if ((v0 < 0) === (v1 < 0)) continue;
+                  const t = Math.max(0, Math.min(1, v0 / (v0 - v1)));
+                  const x0 = e0 & 1;
+                  const y0 = (e0 >> 1) & 1;
+                  const z0 = (e0 >> 2) & 1;
+                  const x1 = e1 & 1;
+                  const y1 = (e1 >> 1) & 1;
+                  const z1 = (e1 >> 2) & 1;
+                  sx += x0 + (x1 - x0) * t;
+                  sy += y0 + (y1 - y0) * t;
+                  sz += z0 + (z1 - z0) * t;
+                  hits++;
+                }
+                if (hits === 0) continue;
+                const vIdx = vertPos.length / 3;
+                cellToVert.set(ix + iy * nx + iz * nxy, vIdx);
+                vertPos.push(
+                  ox + (ix + sx / hits) * vs,
+                  oy + (iy + sy / hits) * vs,
+                  oz + (iz + sz / hits) * vs,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Emit 2 outward-wound triangles for each sign-changing interior grid edge
+    const indices: number[] = [];
+    const emitQuad = (a: number, b: number, c: number, d: number, flip: boolean) => {
+      if (flip) {
+        indices.push(a, c, b, a, d, c);
+      } else {
+        indices.push(a, b, c, a, c, d);
+      }
+    };
+
+    for (const [cellKey, v00] of cellToVert) {
+      const iz = Math.floor(cellKey / nxy);
+      const rem = cellKey - iz * nxy;
+      const iy = Math.floor(rem / nx);
+      const ix = rem - iy * nx;
+
+      const d0 = readDist(ix, iy, iz);
+      // Edge along +X: shared by cells (ix, iy-1, iz-1), (ix, iy, iz-1), (ix, iy, iz), (ix, iy-1, iz)
+      if (iy > 0 && iz > 0 && ix + 1 < nx) {
+        const dX = readDist(ix + 1, iy, iz);
+        if ((d0 < 0) !== (dX < 0)) {
+          const v01 = cellToVert.get(ix + (iy - 1) * nx + iz * nxy);
+          const v11 = cellToVert.get(ix + (iy - 1) * nx + (iz - 1) * nxy);
+          const v10 = cellToVert.get(ix + iy * nx + (iz - 1) * nxy);
+          if (v01 !== undefined && v11 !== undefined && v10 !== undefined) {
+            emitQuad(v00, v01, v11, v10, d0 >= 0);
+          }
+        }
+      }
+      // Edge along +Y
+      if (ix > 0 && iz > 0 && iy + 1 < ny) {
+        const dY = readDist(ix, iy + 1, iz);
+        if ((d0 < 0) !== (dY < 0)) {
+          const v01 = cellToVert.get((ix - 1) + iy * nx + iz * nxy);
+          const v11 = cellToVert.get((ix - 1) + iy * nx + (iz - 1) * nxy);
+          const v10 = cellToVert.get(ix + iy * nx + (iz - 1) * nxy);
+          if (v01 !== undefined && v11 !== undefined && v10 !== undefined) {
+            emitQuad(v00, v10, v11, v01, d0 >= 0);
+          }
+        }
+      }
+      // Edge along +Z
+      if (ix > 0 && iy > 0 && iz + 1 < nz) {
+        const dZ = readDist(ix, iy, iz + 1);
+        if ((d0 < 0) !== (dZ < 0)) {
+          const v01 = cellToVert.get((ix - 1) + iy * nx + iz * nxy);
+          const v11 = cellToVert.get((ix - 1) + (iy - 1) * nx + iz * nxy);
+          const v10 = cellToVert.get(ix + (iy - 1) * nx + iz * nxy);
+          if (v01 !== undefined && v11 !== undefined && v10 !== undefined) {
+            emitQuad(v00, v01, v11, v10, d0 >= 0);
+          }
+        }
+      }
+    }
+
+    const positions = new Float32Array(vertPos);
+    const normals = new Float32Array(vertPos.length);
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i]! * 3;
+      const b = indices[i + 1]! * 3;
+      const c = indices[i + 2]! * 3;
+      const ux = positions[b]! - positions[a]!;
+      const uy = positions[b + 1]! - positions[a + 1]!;
+      const uz = positions[b + 2]! - positions[a + 2]!;
+      const vx = positions[c]! - positions[a]!;
+      const vy = positions[c + 1]! - positions[a + 1]!;
+      const vz = positions[c + 2]! - positions[a + 2]!;
+      const nxv = uy * vz - uz * vy;
+      const nyv = uz * vx - ux * vz;
+      const nzv = ux * vy - uy * vx;
+      for (const idx of [a, b, c]) {
+        normals[idx]! += nxv;
+        normals[idx + 1]! += nyv;
+        normals[idx + 2]! += nzv;
+      }
+    }
+    for (let i = 0; i < normals.length; i += 3) {
+      const len = Math.hypot(normals[i]!, normals[i + 1]!, normals[i + 2]!) || 1;
+      normals[i]! /= len;
+      normals[i + 1]! /= len;
+      normals[i + 2]! /= len;
+    }
+
+    return { positions, normals, indices: new Uint32Array(indices) };
+  } finally {
+    counterRead.destroy?.();
+    indirRead.destroy?.();
+    poolRead?.destroy?.();
+  }
 }
 
 /**
