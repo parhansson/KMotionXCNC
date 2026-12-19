@@ -1,0 +1,8 @@
+{
+  "id": "occt-brep",
+  "name": "OpenCASCADE B-Rep Kernel",
+  "version": "1.0.0",
+  "description": "Standalone lazy-loaded OpenCASCADE Technology (OCCT) WASM B-Rep CAD kernel providing the shared 'cad-kernel' service for STEP import/export, 2D-to-3D extrusion, and exact B-Rep CSG.",
+  "entry": "./occt-brep.mjs",
+  "services": ["cad-kernel"]
+}

@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatSourceRefLabel, type IgmDocument, type IgmStock, type IgmTool, type SourceRef } from '@kmxcnc/igm';
-import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
+import type { CadKernelService, PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
@@ -1293,8 +1293,22 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     try {
       setModelError(null);
       const buffer = await file.arrayBuffer();
-      const geometry = await load3dMeshFile(buffer, file.name);
-      setLoadedModel({ filename: file.name, geometry });
+      if (/\.(step|stp)$/i.test(file.name)) {
+        const kernel = await pluginRegistry.loadService<CadKernelService>('cad-kernel');
+        if (!kernel) {
+          throw new Error(
+            'STEP support requires the OpenCASCADE B-Rep Kernel plugin ("cad-kernel" service).',
+          );
+        }
+        const imported = await kernel.importStep(buffer, {
+          linearDeflectionMm: 0.1,
+        });
+        kernel.disposeSolid(imported.solidId);
+        setLoadedModel({ filename: file.name, geometry: imported.mesh });
+      } else {
+        const geometry = await load3dMeshFile(buffer, file.name);
+        setLoadedModel({ filename: file.name, geometry });
+      }
     } catch (err) {
       setModelError(err instanceof Error ? err.message : 'Failed to load 3D model');
     }
@@ -1308,7 +1322,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   };
 
   const isSupported3dDropFile = (name: string): boolean =>
-    /\.(stl|3mf|wrl|vrml|obj)$/i.test(name);
+    /\.(step|stp|stl|3mf|wrl|vrml|obj)$/i.test(name);
 
   const handleViewportDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     if (mode !== 'cam') return;
@@ -1347,7 +1361,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       {isDragOverModel && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-emerald-500/10 backdrop-blur-[1px]">
           <div className="rounded-lg border border-dashed border-emerald-400 bg-[var(--bg-panel)]/95 px-4 py-2.5 text-xs font-semibold text-emerald-300 shadow-lg">
-            Drop 3D reference model (.stl, .3mf, .wrl, .obj)
+            Drop 3D reference model (.step, .stp, .stl, .3mf, .wrl, .obj)
           </div>
         </div>
       )}
@@ -1355,7 +1369,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".stl,.3mf,.wrl,.vrml,.obj"
+        accept=".step,.stp,.stl,.3mf,.wrl,.vrml,.obj"
         className="hidden"
         onChange={handleLoad3dFile}
       />

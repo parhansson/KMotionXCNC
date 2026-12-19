@@ -1,0 +1,25 @@
+{
+  "id": "format-step",
+  "name": "STEP (ISO 10303)",
+  "version": "1.0.0",
+  "description": "Lightweight STEP (.step, .stp) importer and exporter plugin consuming any registered 'cad-kernel' B-Rep service.",
+  "entry": "./format-step.mjs",
+  "importers": [
+    {
+      "id": "step",
+      "name": "STEP (.step / .stp)",
+      "description": "Import ISO 10303 STEP 3D solids and extract planar contours for 2.5D/3D CAM.",
+      "extensions": [".step", ".stp"],
+      "inputKind": "binary"
+    }
+  ],
+  "exporters": [
+    {
+      "id": "step",
+      "name": "STEP (.step)",
+      "description": "Extrude 2D/2.5D CAD contours to an exact B-Rep solid and export as ISO 10303 STEP.",
+      "extension": ".step",
+      "mimeType": "model/step"
+    }
+  ]
+}
