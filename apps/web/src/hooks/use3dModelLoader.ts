@@ -3,6 +3,20 @@ import type React from 'react';
 import type { IgmSegment, IgmStock, Vec3 } from '@kmxcnc/igm';
 import type { BRepFaceInfo, CadKernelService, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { computeMeshBounds, load3dMeshFile, type MeshGeometryData } from '@kmxcnc/viewer-3d';
+import {
+  IDENTITY_MODEL_TRANSFORM,
+  applyDatumPreset,
+  applyRotationAroundBounds,
+  computeTransformedMeshBounds,
+  isIdentityTransform,
+  rotationAlignVectorToPlusZ,
+  rotationMatrixAxisDeg,
+  transformBRepFaces,
+  transformIgmSegments,
+  transformMeshGeometry,
+  type ModelDatumPreset,
+  type ModelRigidTransform,
+} from '../lib/model-setup-transform';
 import { findMatchingCylinderHoles } from '../lib/step-to-cam';
 
 export interface Loaded3dModel {
@@ -69,10 +83,27 @@ export function formatBRepFaceSummary(face: BRepFaceInfo): string {
  * generation, and viewport drag-and-drop.
  */
 export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOptions) {
-  const [loadedModel, setLoadedModel] = useState<Loaded3dModel | null>(null);
+  const [rawModel, setRawModel] = useState<Loaded3dModel | null>(null);
+  const [setupTransform, setSetupTransform] = useState<ModelRigidTransform>(
+    IDENTITY_MODEL_TRANSFORM,
+  );
   const [selectedFaceId, setSelectedFaceId] = useState<number | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [isDragOverModel, setIsDragOverModel] = useState(false);
+
+  const loadedModel = useMemo<Loaded3dModel | null>(() => {
+    if (!rawModel) return null;
+    if (isIdentityTransform(setupTransform)) return rawModel;
+    const geometry = transformMeshGeometry(rawModel.geometry, setupTransform);
+    const bounds = computeTransformedMeshBounds(rawModel.geometry, setupTransform);
+    const faces = transformBRepFaces(rawModel.faces, geometry, setupTransform);
+    return {
+      ...rawModel,
+      geometry,
+      bounds,
+      faces,
+    };
+  }, [rawModel, setupTransform]);
 
   const activeSolidRef = useRef<string | null>(null);
 
@@ -108,7 +139,8 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
           });
           disposeActiveSolid();
           activeSolidRef.current = imported.solidId;
-          setLoadedModel({
+          setSetupTransform(IDENTITY_MODEL_TRANSFORM);
+          setRawModel({
             filename: file.name,
             geometry: imported.mesh,
             bounds: imported.bounds,
@@ -118,7 +150,8 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
         } else {
           disposeActiveSolid();
           const geometry = await load3dMeshFile(buffer, file.name);
-          setLoadedModel({
+          setSetupTransform(IDENTITY_MODEL_TRANSFORM);
+          setRawModel({
             filename: file.name,
             geometry,
             bounds: computeMeshBounds(geometry),
@@ -174,7 +207,8 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
 
   const clearLoadedModel = useCallback(() => {
     disposeActiveSolid();
-    setLoadedModel(null);
+    setRawModel(null);
+    setSetupTransform(IDENTITY_MODEL_TRANSFORM);
     setSelectedFaceId(null);
     setModelError(null);
   }, [disposeActiveSolid]);
@@ -200,8 +234,40 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
     if (!loadedModel?.solidId || selectedFaceId === null) return [];
     const kernel = await pluginRegistry.loadService<CadKernelService>('cad-kernel');
     if (!kernel) return [];
-    return kernel.extractFaceContours(loadedModel.solidId, selectedFaceId);
-  }, [loadedModel?.solidId, selectedFaceId, pluginRegistry]);
+    const rawSegs = await kernel.extractFaceContours(loadedModel.solidId, selectedFaceId);
+    return transformIgmSegments(rawSegs, setupTransform);
+  }, [loadedModel?.solidId, selectedFaceId, pluginRegistry, setupTransform]);
+
+  const alignSelectedFaceAsTop = useCallback(() => {
+    if (!rawModel || !selectedFaceInfo || selectedFaceInfo.surfaceType !== 'plane' || !selectedFaceInfo.normal) {
+      return;
+    }
+    const rotDelta = rotationAlignVectorToPlusZ(selectedFaceInfo.normal);
+    setSetupTransform((prev) => applyRotationAroundBounds(prev, rawModel.geometry, rotDelta));
+  }, [rawModel, selectedFaceInfo]);
+
+  const rotateModelAxis = useCallback(
+    (axis: 'X' | 'Y' | 'Z', angleDeg: number) => {
+      if (!rawModel) return;
+      const rotDelta = rotationMatrixAxisDeg(axis, angleDeg);
+      setSetupTransform((prev) => applyRotationAroundBounds(prev, rawModel.geometry, rotDelta));
+    },
+    [rawModel],
+  );
+
+  const applyModelDatum = useCallback(
+    (preset: ModelDatumPreset) => {
+      if (!rawModel) return;
+      setSetupTransform((prev) => applyDatumPreset(prev, rawModel.geometry, preset));
+    },
+    [rawModel],
+  );
+
+  const resetModelSetup = useCallback(() => {
+    setSetupTransform(IDENTITY_MODEL_TRANSFORM);
+  }, []);
+
+  const hasSetupTransform = useMemo(() => !isIdentityTransform(setupTransform), [setupTransform]);
 
   const buildAutoStockFromModel = useCallback(
     (
@@ -245,5 +311,10 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
     clearLoadedModel,
     clearModelError,
     buildAutoStockFromModel,
+    hasSetupTransform,
+    alignSelectedFaceAsTop,
+    rotateModelAxis,
+    applyModelDatum,
+    resetModelSetup,
   };
 }

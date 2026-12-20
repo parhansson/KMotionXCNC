@@ -23,6 +23,7 @@ import type { StepFaceCamRequest } from '../../lib/step-to-cam';
 import { useStockSimulation, type SimQuality } from '../../hooks/useStockSimulation';
 import { useToolProfiles } from '../../hooks/useToolProfiles';
 import { useViewerFixture } from '../../hooks/useViewerFixture';
+import { ModelSetupControls } from './ModelSetupControls';
 import { ViseFixtureControls } from './ViseFixtureControls';
 import {
   loadViewer3dPrefs,
@@ -804,6 +805,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     clearLoadedModel,
     clearModelError,
     buildAutoStockFromModel,
+    hasSetupTransform,
+    alignSelectedFaceAsTop,
+    rotateModelAxis,
+    applyModelDatum,
+    resetModelSetup,
   } = use3dModelLoader({
     enabled: mode === 'cam',
     pluginRegistry,
@@ -1193,6 +1199,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   <span className="max-w-[110px] truncate" title={loadedModel.filename}>
                     {loadedModel.filename}
                   </span>
+                  <ModelSetupControls
+                    hasTransform={hasSetupTransform}
+                    onRotateAxis={rotateModelAxis}
+                    onApplyDatum={applyModelDatum}
+                    onReset={resetModelSetup}
+                  />
                   {loadedModel.bounds && (
                     <button
                       type="button"
@@ -1306,6 +1318,16 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             <span className="text-[var(--text-primary)]">
               {formatBRepFaceSummary(selectedFaceInfo)}
             </span>
+            {selectedFaceInfo.surfaceType === 'plane' && selectedFaceInfo.normal && (
+              <button
+                type="button"
+                onClick={alignSelectedFaceAsTop}
+                title="Rotate 3D model so this planar face becomes Top (Z = 0)"
+                className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 transition hover:bg-amber-500/35"
+              >
+                Topp (Z=0)
+              </button>
+            )}
             {onCreateCamFromStepFace &&
               selectedFaceInfo.surfaceType === 'plane' &&
               Math.abs(selectedFaceInfo.normal?.z ?? 0) > 0.95 && (
