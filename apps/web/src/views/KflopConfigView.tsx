@@ -41,6 +41,7 @@ import {
 import { CodeMirrorEditor } from '../components/editor/CodeMirrorEditor';
 import { ToolTableTab } from '../components/settings/ToolTableTab';
 import { KinematicsTab } from '../components/settings/KinematicsTab';
+import { NumberInput } from '../components/ui/NumberInput';
 
 const SAMPLE_C_PROGRAM = `#include "KMotionDef.h"
 
@@ -173,14 +174,13 @@ const ActionEditorRow: React.FC<{
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                   {def.paramNames[pIdx]}
                 </span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   value={item[key] ?? 0}
-                  onChange={(e) =>
+                  onChange={(v) =>
                     onChange({
                       ...item,
-                      [key]: e.target.value === '' ? 0 : Number(e.target.value),
+                      [key]: v,
                     })
                   }
                   className="w-20 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
@@ -507,13 +507,12 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
               <span className="font-semibold text-[var(--text-secondary)]">
                 Envelope {k.replace('dim', '')} ({unit})
               </span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.01}
                 value={lengthToUi(draft[k], 3)}
-                onChange={(e) =>
-                  setDraft((d) => ({ ...d, [k]: lengthFromUi(Number(e.target.value)) }))
+                onChange={(v) =>
+                  setDraft((d) => ({ ...d, [k]: lengthFromUi(v) }))
                 }
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono-tabular"
               />
@@ -774,41 +773,34 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
                         </span>
                       </td>
                       <td className="px-1.5 py-1">
-                        <input
-                          type="number"
+                        <NumberInput
                           step="any"
                           value={countsToUi(act.scale, isRot)}
-                          onChange={(e) =>
-                            updateAct({ scale: countsFromUi(Number(e.target.value), isRot) })
+                          onChange={(v) =>
+                            updateAct({ scale: countsFromUi(v, isRot) })
                           }
                           className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
                         />
                       </td>
                       <td className="px-1.5 py-1">
-                        <input
-                          type="number"
+                        <NumberInput
                           step="any"
                           value={isRot ? roundDisplay(act.maxVel, 4) : lengthToUi(act.maxVel, 4)}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             updateAct({
-                              maxVel: isRot
-                                ? Number(e.target.value)
-                                : lengthFromUi(Number(e.target.value)),
+                              maxVel: isRot ? v : lengthFromUi(v),
                             })
                           }
                           className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
                         />
                       </td>
                       <td className="px-1.5 py-1">
-                        <input
-                          type="number"
+                        <NumberInput
                           step="any"
                           value={isRot ? roundDisplay(act.maxAccel, 4) : lengthToUi(act.maxAccel, 4)}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             updateAct({
-                              maxAccel: isRot
-                                ? Number(e.target.value)
-                                : lengthFromUi(Number(e.target.value)),
+                              maxAccel: isRot ? v : lengthFromUi(v),
                             })
                           }
                           className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
@@ -816,19 +808,13 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
                       </td>
                       {draft.tplanner.thirdOrderTP && (
                         <td className="px-1.5 py-1">
-                          <input
-                            type="number"
+                          <NumberInput
                             step="any"
                             min={0}
                             value={isRot ? roundDisplay(act.maxJerk, 4) : lengthToUi(act.maxJerk, 4)}
-                            onChange={(e) =>
+                            onChange={(v) =>
                               updateAct({
-                                maxJerk: Math.max(
-                                  0,
-                                  isRot
-                                    ? Number(e.target.value)
-                                    : lengthFromUi(Number(e.target.value)),
-                                ),
+                                maxJerk: Math.max(0, isRot ? v : lengthFromUi(v)),
                               })
                             }
                             className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
@@ -922,12 +908,10 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
                               : lengthToUi(rawVal, 4);
                         return (
                           <td key={field} className="px-1.5 py-1">
-                            <input
-                              type="number"
+                            <NumberInput
                               step="any"
                               value={displayVal}
-                              onChange={(e) => {
-                                const num = Number(e.target.value);
+                              onChange={(num) => {
                                 const stored =
                                   field === 'countsPerUnit'
                                     ? countsFromUi(num, isRotary)
@@ -951,15 +935,14 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
                               onChange={(e) => updateAx({ degrees: e.target.checked })}
                               className="accent-[var(--accent-primary)]"
                             />
-                            <input
-                              type="number"
+                            <NumberInput
                               step="any"
                               min={0}
                               placeholder="R"
                               title={`Radius${axis} (${unit})`}
                               value={lengthToUi(ax.radius ?? 0, 3)}
-                              onChange={(e) =>
-                                updateAx({ radius: Math.max(0, lengthFromUi(Number(e.target.value))) })
+                              onChange={(v) =>
+                                updateAx({ radius: Math.max(0, lengthFromUi(v)) })
                               }
                               className="w-16 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 text-xs"
                             />
@@ -994,12 +977,10 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
               ).map(({ k, label, isLength }) => (
                 <label key={k} className="flex flex-col gap-1">
                   <span className="text-[11px] text-[var(--text-secondary)]">{label}</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={isLength ? lengthToUi(draft.tplanner[k], 5) : draft.tplanner[k]}
-                    onChange={(e) => {
-                      const num = Number(e.target.value);
+                    onChange={(num) => {
                       setDraft((d) => ({
                         ...d,
                         tplanner: {
@@ -1014,17 +995,16 @@ export const KflopConfigView: React.FC<KflopConfigViewProps> = ({
               ))}
               <label className="flex flex-col gap-1">
                 <span className="text-[11px] text-[var(--text-secondary)]">Max Rapid FRO</span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   min={0.1}
                   value={draft.tplanner.maxRapidFRO ?? 1.0}
-                  onChange={(e) =>
+                  onChange={(v) =>
                     setDraft((d) => ({
                       ...d,
                       tplanner: {
                         ...d.tplanner,
-                        maxRapidFRO: Math.max(0.1, Number(e.target.value) || 1.0),
+                        maxRapidFRO: v,
                       },
                     }))
                   }

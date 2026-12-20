@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
 import type { IgmViseFixture } from '@kmxcnc/igm';
+import { NumberInput } from '../ui/NumberInput';
 
 export interface ViseFixtureControlsProps {
   enabled: boolean;
@@ -78,78 +79,67 @@ export function ViseFixtureControls({
           <div className="grid grid-cols-2 gap-1.5 text-[10px]">
             <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
               <span>Stick-out (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={0}
                 max={80}
                 step={0.5}
                 value={config.stickOutMm}
-                onChange={(e) => onUpdate({ stickOutMm: Math.max(0, Number(e.target.value) || 0) })}
+                onChange={(v) => onUpdate({ stickOutMm: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[var(--text-primary)]"
               />
             </label>
             <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
               <span>Clearance (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={0}
                 max={10}
                 step={0.1}
                 value={config.clearanceMm ?? 0.5}
-                onChange={(e) => onUpdate({ clearanceMm: Math.max(0, Number(e.target.value) || 0) })}
+                onChange={(v) => onUpdate({ clearanceMm: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[var(--text-primary)]"
               />
             </label>
             <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
               <span>Jaw Width (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={20}
                 max={400}
                 step={5}
                 value={config.jawWidthMm}
-                onChange={(e) => onUpdate({ jawWidthMm: Math.max(20, Number(e.target.value) || 20) })}
+                onChange={(v) => onUpdate({ jawWidthMm: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[var(--text-primary)]"
               />
             </label>
             <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
               <span>Jaw Height (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={10}
                 max={120}
                 step={2}
                 value={config.jawHeightMm}
-                onChange={(e) => onUpdate({ jawHeightMm: Math.max(10, Number(e.target.value) || 10) })}
+                onChange={(v) => onUpdate({ jawHeightMm: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[var(--text-primary)]"
               />
             </label>
             <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
               <span>Jaw Thick (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={5}
                 max={60}
                 step={1}
                 value={config.jawThicknessMm}
-                onChange={(e) =>
-                  onUpdate({ jawThicknessMm: Math.max(5, Number(e.target.value) || 5) })
-                }
+                onChange={(v) => onUpdate({ jawThicknessMm: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[var(--text-primary)]"
               />
             </label>
             <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
               <span>Step Jaw (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={0}
                 max={15}
                 step={0.5}
                 value={config.stepDepthMm ?? 0}
-                onChange={(e) => {
-                  const v = Math.max(0, Number(e.target.value) || 0);
-                  onUpdate({ stepDepthMm: v, stepWidthMm: v });
-                }}
+                onChange={(v) => onUpdate({ stepDepthMm: v, stepWidthMm: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[var(--text-primary)]"
               />
             </label>

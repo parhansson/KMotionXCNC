@@ -7,6 +7,7 @@ import {
 } from '@kmxcnc/plugin-sdk';
 import { igmToSvg, type IgmDocument } from '@kmxcnc/igm';
 import { useCncRuntime } from '../../context/CncContext';
+import { NumberInput } from '../ui/NumberInput';
 
 export interface CadGeneratorsPanelProps {
   /** Optional generator list; defaults to all generators registered in pluginRegistry. */
@@ -246,20 +247,23 @@ export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
                 {field.label}
                 {field.unit ? ` (${field.unit})` : ''}
               </span>
-              <input
-                type={field.type === 'number' ? 'number' : 'text'}
-                min={field.min}
-                max={field.max}
-                step={field.step ?? (field.type === 'number' ? 'any' : undefined)}
-                value={String(val)}
-                onChange={(e) =>
-                  updateField(
-                    field,
-                    field.type === 'number' ? Number(e.target.value) : e.target.value,
-                  )
-                }
-                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
-              />
+              {field.type === 'number' ? (
+                <NumberInput
+                  min={field.min}
+                  max={field.max}
+                  step={field.step ?? 'any'}
+                  value={typeof val === 'number' ? val : Number(val)}
+                  onChange={(v) => updateField(field, v)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+                />
+              ) : (
+                <input
+                  type="text"
+                  value={String(val)}
+                  onChange={(e) => updateField(field, e.target.value)}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+                />
+              )}
             </label>
           );
         })}
@@ -267,21 +271,19 @@ export const CadGeneratorsPanel: React.FC<CadGeneratorsPanelProps> = ({
         {/* Insertion offset */}
         <label className="flex flex-col gap-1">
           <span className="text-[11px] text-[var(--text-secondary)]">Insert X (mm)</span>
-          <input
-            type="number"
+          <NumberInput
             step="any"
             value={offsetX}
-            onChange={(e) => setOffsetX(Number(e.target.value) || 0)}
+            onChange={setOffsetX}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
           />
         </label>
         <label className="flex flex-col gap-1">
           <span className="text-[11px] text-[var(--text-secondary)]">Insert Y (mm)</span>
-          <input
-            type="number"
+          <NumberInput
             step="any"
             value={offsetY}
-            onChange={(e) => setOffsetY(Number(e.target.value) || 0)}
+            onChange={setOffsetY}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
           />
         </label>

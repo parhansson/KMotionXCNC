@@ -46,6 +46,7 @@ export {
 export {
   buildFixtureMeshGeometry,
   computeAllFixtureBoxes,
+  computeAllFixturePrisms,
   computeViseFixtureBoxes,
   detectFixtureCollisions,
   detectFixtureCollisionsWithMesh,
@@ -54,6 +55,7 @@ export {
   type FixtureBox,
   type FixtureBoxPart,
   type FixtureCollisionResult,
+  type FixtureExtrudedPrism,
 } from './fixture-geometry';
 
 export { projectPoint, tessellateIgm } from './tessellate';

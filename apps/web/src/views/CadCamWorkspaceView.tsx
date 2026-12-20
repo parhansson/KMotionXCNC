@@ -47,6 +47,7 @@ import {
   analyzePreflight,
   computeBounds,
   createEmptyDocument,
+  createExtrudedFixture,
   createSegmentId,
   ensureSegmentIds,
   parseIgmProject,
@@ -125,6 +126,7 @@ import {
 import { CadInspectorPanel } from '../components/cad/CadInspectorPanel';
 import { CadGeneratorsPanel } from '../components/cad/CadGeneratorsPanel';
 import { CadGeometryTree } from '../components/cad/CadGeometryTree';
+import { NumberInput } from '../components/ui/NumberInput';
 import { CadImportModal } from '../components/cad/CadImportModal';
 import { resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
@@ -1641,6 +1643,28 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   ),
                 );
               }}
+              onSetLayerExtrudedFixture={(layerId, heightMm) => {
+                const curLayer = workingIgm.layers.find((l) => l.id === layerId);
+                if (!curLayer) return;
+                const prevFixtures = workingIgm.fixtures ?? [];
+                const withoutLayer = prevFixtures.filter(
+                  (f) => !(f.kind === 'extrude' && f.layerId === layerId),
+                );
+                if (heightMm === null) {
+                  commitDoc({ ...workingIgm, fixtures: withoutLayer });
+                  return;
+                }
+                // Auto-mark extruded fixture layers as Reference so CAM never machines clamps
+                const baseDoc =
+                  curLayer.role === 'reference'
+                    ? workingIgm
+                    : setLayerRole(workingIgm, layerId, 'reference');
+                const nextFx = createExtrudedFixture(layerId, curLayer.name, { heightMm });
+                commitDoc({
+                  ...baseDoc,
+                  fixtures: [...withoutLayer, nextFx],
+                });
+              }}
               onDeleteLayer={(layerId) => commitDoc(deleteLayer(workingIgm, layerId))}
               onRenameGroup={(layerId, oldShapeId, newShapeId) =>
                 commitDoc(renameShapeGroup(workingIgm, layerId, oldShapeId, newShapeId))
@@ -1793,87 +1817,61 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                   <label className="flex flex-col gap-0.5">
                     <span className="text-[var(--text-muted)]">Clearance Z</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       step="any"
                       value={jobDefaults.clearanceZ}
-                      onChange={(e) =>
-                        setJobDefaults((prev) => ({ ...prev, clearanceZ: Number(e.target.value) || 0 }))
-                      }
+                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, clearanceZ: v }))}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                     />
                   </label>
                   <label className="flex flex-col gap-0.5">
                     <span className="text-[var(--text-muted)]">Cut Z</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       step="any"
                       value={jobDefaults.cutZ}
-                      onChange={(e) =>
-                        setJobDefaults((prev) => ({ ...prev, cutZ: Number(e.target.value) || 0 }))
-                      }
+                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, cutZ: v }))}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                     />
                   </label>
                   <label className="flex flex-col gap-0.5">
                     <span className="text-[var(--text-muted)]">Passes</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
+                      integer
                       value={jobDefaults.passCount}
-                      onChange={(e) =>
-                        setJobDefaults((prev) => ({
-                          ...prev,
-                          passCount: Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                        }))
-                      }
+                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, passCount: v }))}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                     />
                   </label>
                   <label className="flex flex-col gap-0.5">
                     <span className="text-[var(--text-muted)]">Feed</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
+                      step={50}
                       value={jobDefaults.feedRate}
-                      onChange={(e) =>
-                        setJobDefaults((prev) => ({
-                          ...prev,
-                          feedRate: Math.max(1, Number(e.target.value) || 100),
-                        }))
-                      }
+                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, feedRate: v }))}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                     />
                   </label>
                   <label className="flex flex-col gap-0.5">
                     <span className="text-[var(--text-muted)]">Plunge</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
+                      step={25}
                       value={jobDefaults.plungeFeedRate}
-                      onChange={(e) =>
-                        setJobDefaults((prev) => ({
-                          ...prev,
-                          plungeFeedRate: Math.max(1, Number(e.target.value) || 50),
-                        }))
-                      }
+                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, plungeFeedRate: v }))}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                     />
                   </label>
                   <label className="flex flex-col gap-0.5">
                     <span className="text-[var(--text-muted)]">Spindle</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={0}
                       step={500}
+                      integer
                       placeholder="Off"
                       value={jobDefaults.spindleSpeed}
-                      onChange={(e) =>
-                        setJobDefaults((prev) => ({
-                          ...prev,
-                          spindleSpeed: Math.max(0, Number(e.target.value) || 0),
-                        }))
-                      }
+                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, spindleSpeed: v }))}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                     />
                   </label>
@@ -2360,6 +2358,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               persistedSolids={workingIgm.solids}
               onSolidsChange={handleSolidsChange}
               onActiveModelMeshChange={handleActiveModelMeshChange}
+              docFixtures={workingIgm.fixtures}
+              cadLayers={workingIgm.layers}
             />
           )}
           </div>

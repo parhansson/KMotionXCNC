@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from 'react';
-import { createDefaultViseFixture, type IgmDocument, type IgmStock, type IgmTool, type IgmViseFixture } from '@kmxcnc/igm';
+import {
+  createDefaultViseFixture,
+  type IgmDocument,
+  type IgmFixture,
+  type IgmLayer,
+  type IgmStock,
+  type IgmTool,
+  type IgmViseFixture,
+} from '@kmxcnc/igm';
 import {
   buildFixtureMeshGeometry,
   computeAllFixtureBoxes,
+  computeAllFixturePrisms,
   detectFixtureCollisionsWithMesh,
   resolveFixtureStockBounds,
   type StockSimCollision,
@@ -41,6 +50,10 @@ export interface UseViewerFixtureOptions {
   rendererRef: MutableRefObject<ToolpathRenderer | null>;
   rendererReady: boolean;
   doc: IgmDocument | null;
+  /** Optional document-persisted fixtures (e.g. explicitly extruded 2D CAD fixtures). */
+  docFixtures?: readonly IgmFixture[];
+  /** Optional 2D CAD layers used to extrude `kind: 'extrude'` fixtures live. */
+  cadLayers?: readonly IgmLayer[];
   stock?: IgmStock | null;
   tools?: IgmTool[];
   defaultTool?: IgmTool;
@@ -60,7 +73,17 @@ export interface UseViewerFixtureResult {
  * and real-time analytical tool/shank/holder-vs-vise collision detection.
  */
 export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFixtureResult {
-  const { rendererRef, rendererReady, doc, stock, tools, defaultTool, progress = 1 } = options;
+  const {
+    rendererRef,
+    rendererReady,
+    doc,
+    docFixtures,
+    cadLayers,
+    stock,
+    tools,
+    defaultTool,
+    progress = 1,
+  } = options;
   const [state, setState] = useState<StoredViseState>(loadStoredVise);
 
   useEffect(() => {
@@ -82,10 +105,21 @@ export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFix
     }));
   }, []);
 
-  const activeFixtures = useMemo(
-    () => (state.enabled ? [{ ...state.vise, enabled: true }] : []),
-    [state.enabled, state.vise],
-  );
+  const activeFixtures = useMemo<IgmFixture[]>(() => {
+    const list: IgmFixture[] = [];
+    if (state.enabled) {
+      list.push({ ...state.vise, enabled: true });
+    }
+    const extra = docFixtures ?? doc?.fixtures;
+    if (extra && extra.length > 0) {
+      for (const fx of extra) {
+        if (fx.enabled !== false) list.push(fx);
+      }
+    }
+    return list;
+  }, [state.enabled, state.vise, docFixtures, doc?.fixtures]);
+
+  const effectiveCadLayers = cadLayers ?? doc?.layers;
 
   const stockBounds = useMemo(
     () => (doc ? resolveFixtureStockBounds(doc, stock) : null),
@@ -93,21 +127,25 @@ export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFix
   );
 
   const fixtureMesh = useMemo(() => {
-    if (!state.enabled || !stockBounds) return null;
-    const boxes = computeAllFixtureBoxes(activeFixtures, stockBounds);
-    return buildFixtureMeshGeometry(boxes);
-  }, [state.enabled, activeFixtures, stockBounds]);
+    if (activeFixtures.length === 0) return null;
+    const boxes = stockBounds ? computeAllFixtureBoxes(activeFixtures, stockBounds) : [];
+    const prisms = computeAllFixturePrisms(activeFixtures, effectiveCadLayers);
+    return buildFixtureMeshGeometry(boxes, prisms);
+  }, [activeFixtures, stockBounds, effectiveCadLayers]);
 
   const { collisions: fixtureCollisions, collisionMesh: fixtureCollisionMesh } = useMemo(() => {
-    if (!state.enabled || !doc) return { collisions: [] as StockSimCollision[], collisionMesh: null };
+    if (activeFixtures.length === 0 || !doc) {
+      return { collisions: [] as StockSimCollision[], collisionMesh: null };
+    }
     return detectFixtureCollisionsWithMesh(doc, {
       stock,
       fixtures: activeFixtures,
+      cadLayers: effectiveCadLayers,
       tools,
       defaultTool,
       progress,
     });
-  }, [state.enabled, doc, stock, activeFixtures, tools, defaultTool, progress]);
+  }, [activeFixtures, doc, stock, effectiveCadLayers, tools, defaultTool, progress]);
 
   useEffect(() => {
     if (!rendererReady) return;

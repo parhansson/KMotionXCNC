@@ -68,6 +68,7 @@ import {
 import type { PluginGenerator, PluginGeneratorManifest } from '@kmxcnc/plugin-sdk';
 import type { MachineBounds } from '@kmxcnc/viewer-3d';
 import { wheelCamera, zoomCamera, type Camera2D } from './cad-camera';
+import { NumberInput } from '../ui/NumberInput';
 
 export type ParametricToolSelection = { kind: 'generator'; generatorId: string };
 
@@ -2348,16 +2349,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           {!isCamMode && tool === 'polygon' && (
             <label className="ml-1 flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-200">
               <span>Sides</span>
-              <input
-                type="number"
+              <NumberInput
                 step={1}
                 min={3}
                 max={64}
+                integer
                 value={polygonSides}
-                onChange={(e) => {
-                  const v = Math.round(Number(e.target.value));
-                  if (Number.isFinite(v) && v >= 3 && v <= 64) setPolygonSides(v);
-                }}
+                onChange={setPolygonSides}
                 className="w-12 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0 text-right font-mono-tabular text-[11px] text-[var(--text-primary)]"
               />
             </label>
@@ -2366,15 +2364,11 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           {!isCamMode && tool === 'slot' && (
             <label className="ml-1 flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-200">
               <span>W</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.1}
                 value={slotWidth}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v) && v > 0) setSlotWidth(v);
-                }}
+                onChange={setSlotWidth}
                 className="w-12 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0 text-right font-mono-tabular text-[11px] text-[var(--text-primary)]"
               />
               <span className="text-[10px] text-[var(--text-muted)]">mm</span>
@@ -2384,17 +2378,13 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
           {!isCamMode && (tool === 'fillet' || tool === 'chamfer') && (
             <label className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
               <span>{tool === 'fillet' ? 'R' : 'CHF'}</span>
-              <input
-                type="number"
+              <NumberInput
                 min={0.1}
                 step={0.5}
                 value={tool === 'fillet' ? filletRadius : chamferSize}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v) && v > 0) {
-                    if (tool === 'fillet') setFilletRadius(v);
-                    else setChamferSize(v);
-                  }
+                onChange={(v) => {
+                  if (tool === 'fillet') setFilletRadius(v);
+                  else setChamferSize(v);
                 }}
                 className="w-14 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 font-mono-tabular text-[11px] text-[var(--text-primary)]"
               />

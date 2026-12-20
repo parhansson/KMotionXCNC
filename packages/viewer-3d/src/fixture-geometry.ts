@@ -1,7 +1,10 @@
 import type {
   ArcSegment,
   IgmDocument,
+  IgmExtrudedFixture,
   IgmFixture,
+  IgmLayer,
+  IgmSegment,
   IgmStock,
   IgmTool,
   IgmViseFixture,
@@ -18,6 +21,22 @@ export interface FixtureBox {
   part: FixtureBoxPart;
   min: Vec3;
   max: Vec3;
+}
+
+export interface FixtureExtrudedPrism {
+  id: string;
+  label: string;
+  /** Closed CCW simple 2D polygon in work XY coordinates (mm). */
+  poly: Array<[number, number]>;
+  /** Ear-clipped triangle index triples into `poly`. */
+  tris: number[];
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  clearance: number;
 }
 
 const DEFAULT_TOOL: IgmTool = { number: 1, type: 'flat', diameter: 6, length: 30 };
@@ -280,20 +299,306 @@ export function computeAllFixtureBoxes(
   return out;
 }
 
+function signedPolygonArea2D(poly: readonly [number, number][]): number {
+  let a = 0;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const p = poly[i]!;
+    const q = poly[(i + 1) % n]!;
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return a * 0.5;
+}
+
+function pointInTri2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+): boolean {
+  const c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+  const c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+  const c3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+  return c1 >= -1e-9 && c2 >= -1e-9 && c3 >= -1e-9;
+}
+
 /**
- * Builds a clean outward-wound indexed `MeshGeometryData` from `FixtureBox[]`
- * so both WebGPU and Three.js renderers display the exact same fixture geometry.
+ * Simple zero-dependency ear-clipping triangulator for any simple CCW 2D polygon
+ * (handles both convex rectangles/circles and concave L-/T-/C-shaped clamps).
  */
-export function buildFixtureMeshGeometry(boxes: readonly FixtureBox[]): MeshGeometryData | null {
-  if (boxes.length === 0) return null;
-  const vertCount = boxes.length * 24;
-  const idxCount = boxes.length * 36;
+function triangulateSimplePolygon2D(poly: readonly [number, number][]): number[] {
+  const n = poly.length;
+  if (n < 3) return [];
+  if (n === 3) return [0, 1, 2];
+
+  const idx: number[] = [];
+  for (let i = 0; i < n; i++) idx.push(i);
+
+  const tris: number[] = [];
+  let guard = n * n + 16;
+
+  while (idx.length > 3 && guard-- > 0) {
+    const m = idx.length;
+    let clipped = false;
+    for (let i = 0; i < m; i++) {
+      const iPrev = idx[(i + m - 1) % m]!;
+      const iCurr = idx[i]!;
+      const iNext = idx[(i + 1) % m]!;
+      const a = poly[iPrev]!;
+      const b = poly[iCurr]!;
+      const c = poly[iNext]!;
+      const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      if (cross <= 1e-8) continue;
+
+      let containsOther = false;
+      for (let j = 0; j < m; j++) {
+        const k = idx[j]!;
+        if (k === iPrev || k === iCurr || k === iNext) continue;
+        const p = poly[k]!;
+        if (pointInTri2D(p[0], p[1], a[0], a[1], b[0], b[1], c[0], c[1])) {
+          containsOther = true;
+          break;
+        }
+      }
+      if (containsOther) continue;
+
+      tris.push(iPrev, iCurr, iNext);
+      idx.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) {
+      // Degenerate/collinear fallback: remove one vertex to guarantee termination
+      idx.splice(0, 1);
+    }
+  }
+  if (idx.length === 3) {
+    tris.push(idx[0]!, idx[1]!, idx[2]!);
+  }
+  return tris;
+}
+
+function segmentToPolyline2D(seg: IgmSegment): Array<[number, number]> {
+  if (seg.type === 'line') {
+    return [
+      [seg.start.x, seg.start.y],
+      [seg.end.x, seg.end.y],
+    ];
+  }
+  if (seg.type === 'arc') {
+    return sampleArcPointsSimple(seg).map((p) => [p.x, p.y]);
+  }
+  if (seg.type === 'bezier') {
+    const steps = 12;
+    const pts: Array<[number, number]> = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const mt = 1 - t;
+      const x =
+        mt * mt * mt * seg.start.x +
+        3 * mt * mt * t * seg.cp1.x +
+        3 * mt * t * t * seg.cp2.x +
+        t * t * t * seg.end.x;
+      const y =
+        mt * mt * mt * seg.start.y +
+        3 * mt * mt * t * seg.cp1.y +
+        3 * mt * t * t * seg.cp2.y +
+        t * t * t * seg.end.y;
+      pts.push([x, y]);
+    }
+    return pts;
+  }
+  if (seg.type === 'spline' && seg.controlPoints.length >= 2) {
+    return seg.controlPoints.map((p) => [p.x, p.y]);
+  }
+  return [];
+}
+
+/**
+ * Chains closed 2D contours (lines, arcs, circles, beziers) from a CAD layer into
+ * deduplicated CCW simple polygons suitable for 3D extrusion & fixture collision checks.
+ */
+function extractClosedPolygonsFromLayer(
+  layer: IgmLayer,
+  shapeIds?: readonly string[],
+): Array<Array<[number, number]>> {
+  const shapeSet = shapeIds && shapeIds.length > 0 ? new Set(shapeIds) : null;
+  const chains: Array<Array<[number, number]>> = [];
+  for (const seg of layer.segments) {
+    if (shapeSet && (!seg.shapeId || !shapeSet.has(seg.shapeId))) continue;
+    const pts = segmentToPolyline2D(seg);
+    if (pts.length >= 2) chains.push(pts);
+  }
+  if (chains.length === 0) return [];
+
+  const tolSq = 0.05 * 0.05;
+  const samePt = (a: [number, number], b: [number, number]) => {
+    const dx = a[0] - b[0];
+    const dy = a[1] - b[1];
+    return dx * dx + dy * dy <= tolSq;
+  };
+
+  const used = new Uint8Array(chains.length);
+  const closedPolys: Array<Array<[number, number]>> = [];
+
+  for (let i = 0; i < chains.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const loop: Array<[number, number]> = [...chains[i]!];
+
+    // Check if single segment already forms a closed loop (e.g. full circle arc)
+    let isClosed = loop.length >= 4 && samePt(loop[0]!, loop[loop.length - 1]!);
+
+    while (!isClosed) {
+      const tail = loop[loop.length - 1]!;
+      let extended = false;
+      for (let j = 0; j < chains.length; j++) {
+        if (used[j]) continue;
+        const cand = chains[j]!;
+        if (samePt(tail, cand[0]!)) {
+          used[j] = 1;
+          for (let k = 1; k < cand.length; k++) loop.push(cand[k]!);
+          extended = true;
+          break;
+        }
+        if (samePt(tail, cand[cand.length - 1]!)) {
+          used[j] = 1;
+          for (let k = cand.length - 2; k >= 0; k--) loop.push(cand[k]!);
+          extended = true;
+          break;
+        }
+      }
+      if (!extended) break;
+      if (loop.length >= 4 && samePt(loop[0]!, loop[loop.length - 1]!)) {
+        isClosed = true;
+      }
+    }
+
+    if (!isClosed) continue;
+    // Remove duplicate closing point and tiny consecutive duplicates
+    const clean: Array<[number, number]> = [];
+    for (let k = 0; k < loop.length - 1; k++) {
+      const pt = loop[k]!;
+      const prev = clean[clean.length - 1];
+      if (!prev || !samePt(prev, pt)) {
+        clean.push(pt);
+      }
+    }
+    if (clean.length > 2 && samePt(clean[0]!, clean[clean.length - 1]!)) {
+      clean.pop();
+    }
+    if (clean.length < 3) continue;
+
+    const area = signedPolygonArea2D(clean);
+    if (Math.abs(area) < 1e-2) continue;
+    if (area < 0) clean.reverse();
+    closedPolys.push(clean);
+  }
+
+  return closedPolys;
+}
+
+/**
+ * Computes extruded 3D prism primitives for all enabled `IgmExtrudedFixture` definitions
+ * by reading live closed 2D contours from `cadLayers`.
+ */
+export function computeAllFixturePrisms(
+  fixtures: readonly IgmFixture[] | undefined,
+  cadLayers: readonly IgmLayer[] | undefined,
+): FixtureExtrudedPrism[] {
+  if (!fixtures || fixtures.length === 0 || !cadLayers || cadLayers.length === 0) return [];
+  const layerMap = new Map<string, IgmLayer>();
+  for (const l of cadLayers) layerMap.set(l.id, l);
+
+  const out: FixtureExtrudedPrism[] = [];
+  for (const fx of fixtures) {
+    if (fx.enabled === false || fx.kind !== 'extrude') continue;
+    const ext: IgmExtrudedFixture = fx;
+    const layer = layerMap.get(ext.layerId);
+    if (!layer || !layer.visible) continue;
+    const baseZ = layer.elevationZ ?? 0;
+    const zA = typeof ext.heightMm === 'number' ? baseZ : (ext.minZ ?? baseZ);
+    const zB =
+      typeof ext.heightMm === 'number' ? baseZ + ext.heightMm : (ext.maxZ ?? baseZ + 12);
+    const minZ = Math.min(zA, zB);
+    const maxZ = Math.max(zA, zB);
+    if (maxZ - minZ < 0.05) continue;
+    const clearance = Math.max(0, ext.clearanceMm ?? 0.5);
+    const polys = extractClosedPolygonsFromLayer(layer, ext.shapeIds);
+    for (let pi = 0; pi < polys.length; pi++) {
+      const poly = polys[pi]!;
+      const tris = triangulateSimplePolygon2D(poly);
+      if (tris.length < 3) continue;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of poly) {
+        if (p[0] < minX) minX = p[0];
+        if (p[0] > maxX) maxX = p[0];
+        if (p[1] < minY) minY = p[1];
+        if (p[1] > maxY) maxY = p[1];
+      }
+      out.push({
+        id: `${ext.id}:${pi}`,
+        label: ext.name || layer.name || '2D Fixture',
+        poly,
+        tris,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        minZ,
+        maxZ,
+        clearance,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds a clean outward-wound indexed `MeshGeometryData` from `FixtureBox[]` and optional
+ * extruded 2D `FixtureExtrudedPrism[]` so both WebGPU and Three.js renderers display the
+ * exact same combined fixture geometry.
+ */
+export function buildFixtureMeshGeometry(
+  boxes: readonly FixtureBox[],
+  prisms: readonly FixtureExtrudedPrism[] = [],
+): MeshGeometryData | null {
+  let vertCount = boxes.length * 24;
+  let idxCount = boxes.length * 36;
+  for (const pr of prisms) {
+    const n = pr.poly.length;
+    if (n < 3 || pr.tris.length < 3) continue;
+    vertCount += n * 2 + n * 4;
+    idxCount += pr.tris.length * 2 + n * 6;
+  }
+  if (vertCount === 0 || idxCount === 0) return null;
+
   const positions = new Float32Array(vertCount * 3);
   const normals = new Float32Array(vertCount * 3);
   const indices = new Uint32Array(idxCount);
 
   let vOff = 0;
   let iOff = 0;
+
+  const pushVert = (x: number, y: number, z: number, nx: number, ny: number, nz: number): number => {
+    const idx = vOff;
+    const o = vOff * 3;
+    positions[o] = x;
+    positions[o + 1] = y;
+    positions[o + 2] = z;
+    normals[o] = nx;
+    normals[o + 1] = ny;
+    normals[o + 2] = nz;
+    vOff++;
+    return idx;
+  };
 
   const pushFace = (
     p0: [number, number, number],
@@ -305,13 +610,7 @@ export function buildFixtureMeshGeometry(boxes: readonly FixtureBox[]): MeshGeom
     const base = vOff;
     const pts = [p0, p1, p2, p3];
     for (let k = 0; k < 4; k++) {
-      const idx = (vOff + k) * 3;
-      positions[idx] = pts[k]![0];
-      positions[idx + 1] = pts[k]![1];
-      positions[idx + 2] = pts[k]![2];
-      normals[idx] = n[0];
-      normals[idx + 1] = n[1];
-      normals[idx + 2] = n[2];
+      pushVert(pts[k]![0], pts[k]![1], pts[k]![2], n[0], n[1], n[2]);
     }
     indices[iOff++] = base;
     indices[iOff++] = base + 1;
@@ -319,7 +618,6 @@ export function buildFixtureMeshGeometry(boxes: readonly FixtureBox[]): MeshGeom
     indices[iOff++] = base;
     indices[iOff++] = base + 2;
     indices[iOff++] = base + 3;
-    vOff += 4;
   };
 
   for (const box of boxes) {
@@ -339,7 +637,60 @@ export function buildFixtureMeshGeometry(boxes: readonly FixtureBox[]): MeshGeom
     pushFace([x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [-1, 0, 0]);
   }
 
-  return { positions, normals, indices };
+  for (const pr of prisms) {
+    const { poly, tris, minZ, maxZ } = pr;
+    const n = poly.length;
+    if (n < 3 || tris.length < 3) continue;
+
+    // +Z top cap
+    const topBase = vOff;
+    for (let i = 0; i < n; i++) {
+      pushVert(poly[i]![0], poly[i]![1], maxZ, 0, 0, 1);
+    }
+    for (let i = 0; i < tris.length; i += 3) {
+      indices[iOff++] = topBase + tris[i]!;
+      indices[iOff++] = topBase + tris[i + 1]!;
+      indices[iOff++] = topBase + tris[i + 2]!;
+    }
+
+    // -Z bottom cap (reversed winding)
+    const botBase = vOff;
+    for (let i = 0; i < n; i++) {
+      pushVert(poly[i]![0], poly[i]![1], minZ, 0, 0, -1);
+    }
+    for (let i = 0; i < tris.length; i += 3) {
+      indices[iOff++] = botBase + tris[i]!;
+      indices[iOff++] = botBase + tris[i + 2]!;
+      indices[iOff++] = botBase + tris[i + 1]!;
+    }
+
+    // Outward side quads (poly is CCW in XY)
+    for (let i = 0; i < n; i++) {
+      const a = poly[i]!;
+      const b = poly[(i + 1) % n]!;
+      const ex = b[0] - a[0];
+      const ey = b[1] - a[1];
+      const elen = Math.hypot(ex, ey) || 1;
+      const nx = ey / elen;
+      const ny = -ex / elen;
+      const q0 = pushVert(a[0], a[1], minZ, nx, ny, 0);
+      const q1 = pushVert(b[0], b[1], minZ, nx, ny, 0);
+      const q2 = pushVert(b[0], b[1], maxZ, nx, ny, 0);
+      const q3 = pushVert(a[0], a[1], maxZ, nx, ny, 0);
+      indices[iOff++] = q0;
+      indices[iOff++] = q1;
+      indices[iOff++] = q2;
+      indices[iOff++] = q0;
+      indices[iOff++] = q2;
+      indices[iOff++] = q3;
+    }
+  }
+
+  return {
+    positions: positions.subarray(0, vOff * 3),
+    normals: normals.subarray(0, vOff * 3),
+    indices: indices.subarray(0, iOff),
+  };
 }
 
 /**
@@ -483,6 +834,8 @@ function sampleArcPointsSimple(arc: ArcSegment): Vec3[] {
 export interface DetectFixtureCollisionsOptions {
   stock?: IgmStock | null;
   fixtures?: readonly IgmFixture[];
+  /** Optional source 2D CAD layers for `kind: 'extrude'` fixtures (defaults to `doc.layers`). */
+  cadLayers?: readonly IgmLayer[];
   tools?: readonly IgmTool[];
   defaultTool?: IgmTool;
   /** Fraction of executable cut moves to check `[0, 1]` (default `1`). */
@@ -691,10 +1044,109 @@ function buildCollisionPrismsMesh(prisms: readonly HitPrism[]): MeshGeometryData
   };
 }
 
+function clipPolygonToTriangle(
+  poly: readonly Pt2[],
+  a: Pt2,
+  b: Pt2,
+  c: Pt2,
+): Pt2[] {
+  const clipEdge = (input: readonly Pt2[], e0: Pt2, e1: Pt2): Pt2[] => {
+    const ex = e1[0] - e0[0];
+    const ey = e1[1] - e0[1];
+    return clipPolygonHalfPlane(
+      input,
+      (p) => ex * (p[1] - e0[1]) - ey * (p[0] - e0[0]) >= -1e-7,
+      (p0, p1) => {
+        const d0 = ex * (p0[1] - e0[1]) - ey * (p0[0] - e0[0]);
+        const d1 = ex * (p1[1] - e0[1]) - ey * (p1[0] - e0[0]);
+        const t = d0 / (d0 - d1 || 1e-12);
+        return [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
+      },
+    );
+  };
+  let cur = clipEdge(poly, a, b);
+  if (cur.length < 3) return [];
+  cur = clipEdge(cur, b, c);
+  if (cur.length < 3) return [];
+  return clipEdge(cur, c, a);
+}
+
+function seg2dToSeg2dDistSq(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): number {
+  const ux = bx - ax;
+  const uy = by - ay;
+  const vx = dx - cx;
+  const vy = dy - cy;
+  // Check proper intersection first
+  const denom = ux * vy - uy * vx;
+  if (Math.abs(denom) > 1e-12) {
+    const t = ((cx - ax) * vy - (cy - ay) * vx) / denom;
+    const s = ((cx - ax) * uy - (cy - ay) * ux) / denom;
+    if (t >= 0 && t <= 1 && s >= 0 && s <= 1) return 0;
+  }
+  const ptToSegSq = (px: number, py: number, s0x: number, s0y: number, s1x: number, s1y: number) => {
+    const sx = s1x - s0x;
+    const sy = s1y - s0y;
+    const lenSq = sx * sx + sy * sy;
+    const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - s0x) * sx + (py - s0y) * sy) / lenSq)) : 0;
+    const ex = s0x + sx * t - px;
+    const ey = s0y + sy * t - py;
+    return ex * ex + ey * ey;
+  };
+  return Math.min(
+    ptToSegSq(ax, ay, cx, cy, dx, dy),
+    ptToSegSq(bx, by, cx, cy, dx, dy),
+    ptToSegSq(cx, cy, ax, ay, bx, by),
+    ptToSegSq(dx, dy, ax, ay, bx, by),
+  );
+}
+
+function seg2dIntersectsPolygonWithinRadius(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  r: number,
+  pr: FixtureExtrudedPrism,
+): boolean {
+  const rSq = r * r;
+  // Fast test: either endpoint inside any ear-clipped triangle
+  for (let i = 0; i < pr.tris.length; i += 3) {
+    const t0 = pr.poly[pr.tris[i]!]!;
+    const t1 = pr.poly[pr.tris[i + 1]!]!;
+    const t2 = pr.poly[pr.tris[i + 2]!]!;
+    if (
+      pointInTri2D(ax, ay, t0[0], t0[1], t1[0], t1[1], t2[0], t2[1]) ||
+      pointInTri2D(bx, by, t0[0], t0[1], t1[0], t1[1], t2[0], t2[1])
+    ) {
+      return true;
+    }
+  }
+  // Distance from segment to every polygon boundary edge
+  const n = pr.poly.length;
+  for (let i = 0; i < n; i++) {
+    const e0 = pr.poly[i]!;
+    const e1 = pr.poly[(i + 1) % n]!;
+    if (seg2dToSeg2dDistSq(ax, ay, bx, by, e0[0], e0[1], e1[0], e1[1]) <= rSq) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Fast, exact analytical swept-cylinder-vs-AABB collision detector checking EVERY tool move
- * (G0 rapid + G1/G2/G3 cut + shank + parametric `tool.holder` sections) against all enabled
- * workholding fixtures, returning both collision records and a localized 3D red impact-zone mesh.
+ * Fast, exact analytical swept-cylinder-vs-AABB & extruded-polygon collision detector checking
+ * EVERY tool move (G0 rapid + G1/G2/G3 cut + shank + parametric `tool.holder` sections) against
+ * all enabled workholding fixtures, returning both collision records and a localized 3D red
+ * impact-zone mesh.
  */
 export function detectFixtureCollisionsWithMesh(
   doc: IgmDocument,
@@ -714,7 +1166,13 @@ export function detectFixtureCollisionsWithMesh(
       boxesWithClearance.push({ box, clearance });
     }
   }
-  if (boxesWithClearance.length === 0) return { collisions: [], collisionMesh: null };
+  const extrudedPrisms = computeAllFixturePrisms(
+    enabledFixtures,
+    options?.cadLayers ?? doc.layers,
+  );
+  if (boxesWithClearance.length === 0 && extrudedPrisms.length === 0) {
+    return { collisions: [], collisionMesh: null };
+  }
 
   const toolMap = new Map<number, IgmTool>();
   for (const t of doc.tools ?? []) toolMap.set(t.number, t);
@@ -828,6 +1286,78 @@ export function detectFixtureCollisionsWithMesh(
                   hitPrisms.push({ poly: clipped, z0: hitZ0, z1: hitZ1 });
                   lastPrismPos.set(thinKey, p1);
                 }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Check extruded 2D CAD fixtures (arbitrary convex/concave closed contours)
+    for (let pi = 0; pi < extrudedPrisms.length; pi++) {
+      const pr = extrudedPrisms[pi]!;
+      for (let zi = 0; zi < zones.length; zi++) {
+        const zone = zones[zi]!;
+        if (zMinSeg + zone.z0 > pr.maxZ + pr.clearance) continue;
+        if (zMaxSeg + zone.z1 < pr.minZ - pr.clearance) continue;
+        const r = zone.radius + pr.clearance;
+        if (
+          seg2dToRectDistSq(p0.x, p0.y, p1.x, p1.y, pr.minX, pr.maxX, pr.minY, pr.maxY) >
+          r * r
+        ) {
+          continue;
+        }
+        if (!seg2dIntersectsPolygonWithinRadius(p0.x, p0.y, p1.x, p1.y, r, pr)) continue;
+
+        const kind = zone.isHolder ? 'holder-collision' : 'fixture-collision';
+        const key = `${kind}:ext:${pr.id}:${source?.line ?? moveIdx ?? 0}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          collisions.push({
+            kind,
+            source,
+            toolNumber: tool.number,
+            detail: zone.isHolder ? `${zone.label} → ${pr.label}` : pr.label,
+            position: {
+              x: (p0.x + p1.x) * 0.5,
+              y: (p0.y + p1.y) * 0.5,
+              z: Math.min(pr.maxZ, Math.max(pr.minZ, zMinSeg + zone.z0)),
+            },
+          });
+        }
+
+        if (hitPrisms.length < MAX_HIT_PRISMS) {
+          const thinKey = `ext:${pi}:${zi}`;
+          const prev = lastPrismPos.get(thinKey);
+          const minStepXY = Math.max(0.6, zone.radius * 0.22);
+          const movedEnough =
+            !prev ||
+            Math.hypot(p1.x - prev.x, p1.y - prev.y) >= minStepXY ||
+            Math.abs(p1.z - prev.z) >= 0.5;
+          if (movedEnough) {
+            const hitZ0 = Math.max(pr.minZ, zMinSeg + zone.z0) - SKIN_OFFSET;
+            const hitZ1 = Math.min(pr.maxZ, zMaxSeg + zone.z1) + SKIN_OFFSET;
+            if (hitZ1 > hitZ0 + 0.05) {
+              const swept = buildSweptCirclePolygon2D(
+                p0.x,
+                p0.y,
+                p1.x,
+                p1.y,
+                Math.max(zone.radius, r) + SKIN_OFFSET,
+              );
+              let emitted = false;
+              for (let ti = 0; ti < pr.tris.length && hitPrisms.length < MAX_HIT_PRISMS; ti += 3) {
+                const a = pr.poly[pr.tris[ti]!]!;
+                const b = pr.poly[pr.tris[ti + 1]!]!;
+                const c = pr.poly[pr.tris[ti + 2]!]!;
+                const clipped = clipPolygonToTriangle(swept, a, b, c);
+                if (clipped.length >= 3) {
+                  hitPrisms.push({ poly: clipped, z0: hitZ0, z1: hitZ1 });
+                  emitted = true;
+                }
+              }
+              if (emitted) {
+                lastPrismPos.set(thinKey, p1);
               }
             }
           }

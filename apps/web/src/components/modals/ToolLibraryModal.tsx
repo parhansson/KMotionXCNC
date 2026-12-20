@@ -25,6 +25,7 @@ import {
 } from '@kmxcnc/viewer-3d';
 import { ToolHolderControls } from '../cnc/ToolHolderControls';
 import { ToolMeshSetupControls } from '../cnc/ToolMeshSetupControls';
+import { NumberInput } from '../ui/NumberInput';
 import { loadViewer3dPrefs } from '../../lib/ui-preferences';
 import { CuttingPresetsTab } from './CuttingPresetsTab';
 import {
@@ -641,13 +642,12 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                         }`}
                       >
                         <td className="py-1.5 pr-2">
-                          <input
-                            type="number"
+                          <NumberInput
                             min={1}
                             step={1}
+                            integer
                             value={tool.number}
-                            onChange={(e) => {
-                              const n = Math.max(1, Math.trunc(Number(e.target.value) || 1));
+                            onChange={(n) => {
                               if (n !== tool.number && !activeTools.some((t) => t.number === n)) {
                                 updateToolAt(idx, { number: n });
                               }
@@ -671,30 +671,20 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                           </select>
                         </td>
                         <td className="py-1.5 pr-2">
-                          <input
-                            type="number"
+                          <NumberInput
                             min={0.01}
                             step="any"
                             value={tool.diameter}
-                            onChange={(e) =>
-                              updateToolAt(idx, {
-                                diameter: Math.max(0.01, Number(e.target.value) || 0.01),
-                              })
-                            }
+                            onChange={(v) => updateToolAt(idx, { diameter: v })}
                             className="w-20 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular"
                           />
                         </td>
                         <td className="py-1.5 pr-2">
-                          <input
-                            type="number"
+                          <NumberInput
                             min={0}
                             step="any"
                             value={tool.length}
-                            onChange={(e) =>
-                              updateToolAt(idx, {
-                                length: Math.max(0, Number(e.target.value) || 0),
-                              })
-                            }
+                            onChange={(v) => updateToolAt(idx, { length: v })}
                             className="w-20 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular"
                           />
                         </td>
@@ -867,17 +857,12 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                     <span className="font-semibold text-[var(--text-secondary)]">
                       Tip Angle (deg)
                     </span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={10}
                       max={170}
                       step={1}
                       value={selectedTool.tipAngleDeg ?? (selectedTool.type === 'drill' ? 118 : 90)}
-                      onChange={(e) =>
-                        updateToolAt(safeIdx, {
-                          tipAngleDeg: Math.max(10, Math.min(170, Number(e.target.value) || 90)),
-                        })
-                      }
+                      onChange={(v) => updateToolAt(safeIdx, { tipAngleDeg: v })}
                       className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                     />
                   </label>
@@ -888,16 +873,11 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                     <span className="font-semibold text-[var(--text-secondary)]">
                       Corner Radius (mm)
                     </span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={0}
                       step="any"
                       value={selectedTool.cornerRadius ?? selectedTool.diameter * 0.125}
-                      onChange={(e) =>
-                        updateToolAt(safeIdx, {
-                          cornerRadius: Math.max(0, Number(e.target.value) || 0),
-                        })
-                      }
+                      onChange={(v) => updateToolAt(safeIdx, { cornerRadius: v })}
                       className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                     />
                   </label>
@@ -915,33 +895,23 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                     </div>
                     <label className="flex items-center justify-between gap-2">
                       <span className="text-[var(--text-secondary)]">Pulses / Inch (P)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={1}
                         max={10000}
                         step={10}
                         value={selectedTool.laserPpi ?? 1000}
-                        onChange={(e) =>
-                          updateToolAt(safeIdx, {
-                            laserPpi: Math.max(1, Number(e.target.value) || 1),
-                          })
-                        }
+                        onChange={(v) => updateToolAt(safeIdx, { laserPpi: v })}
                         className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                       />
                     </label>
                     <label className="flex items-center justify-between gap-2">
                       <span className="text-[var(--text-secondary)]">Power % (Q)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
                         max={100}
                         step={5}
                         value={selectedTool.laserPowerPct ?? 100}
-                        onChange={(e) =>
-                          updateToolAt(safeIdx, {
-                            laserPowerPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
-                          })
-                        }
+                        onChange={(v) => updateToolAt(safeIdx, { laserPowerPct: v })}
                         className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                       />
                     </label>

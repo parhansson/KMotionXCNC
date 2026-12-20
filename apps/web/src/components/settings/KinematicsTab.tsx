@@ -16,6 +16,7 @@ import {
   type KinematicsConfig,
   type KinematicsType,
 } from '@kmxcnc/cnc-core';
+import { NumberInput } from '../ui/NumberInput';
 
 export interface KinematicsTabProps {
   kinematics: KinematicsConfig;
@@ -46,7 +47,7 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [newParamKey, setNewParamKey] = useState('');
-  const [newParamVal, setNewParamVal] = useState('0');
+  const [newParamVal, setNewParamVal] = useState<number>(0);
 
   useEffect(() => {
     setDraft(kinematics);
@@ -106,18 +107,17 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
 
   const handleAddCustomParam = () => {
     const key = newParamKey.trim();
-    const val = Number.parseFloat(newParamVal);
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
       setErrorMsg('Parameter name must start with a letter and contain only letters/digits/_.');
       return;
     }
-    if (!Number.isFinite(val)) {
+    if (!Number.isFinite(newParamVal)) {
       setErrorMsg('Parameter value must be a valid number.');
       return;
     }
-    setParam(key, val);
+    setParam(key, newParamVal);
     setNewParamKey('');
-    setNewParamVal('0');
+    setNewParamVal(0);
     setErrorMsg(null);
   };
 
@@ -261,11 +261,10 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
                         </span>
                       )}
                     </div>
-                    <input
-                      type="number"
+                    <NumberInput
                       step="any"
                       value={draft.params[def.key] ?? def.defaultValue}
-                      onChange={(e) => setParam(def.key, Number(e.target.value))}
+                      onChange={(v) => setParam(def.key, v)}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                     />
                     <span className="text-[10px] text-[var(--text-muted)]">
@@ -288,11 +287,10 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
                   <code className="min-w-36 rounded bg-[var(--bg-surface)] px-2 py-1 text-[11px]">
                     {key}
                   </code>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={val}
-                    onChange={(e) => setParam(key, Number(e.target.value))}
+                    onChange={(v) => setParam(key, v)}
                     className="w-28 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                   />
                   <button
@@ -313,11 +311,10 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
                   onChange={(e) => setNewParamKey(e.target.value)}
                   className="w-40 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                 />
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   value={newParamVal}
-                  onChange={(e) => setNewParamVal(e.target.value)}
+                  onChange={setNewParamVal}
                   className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                 />
                 <button

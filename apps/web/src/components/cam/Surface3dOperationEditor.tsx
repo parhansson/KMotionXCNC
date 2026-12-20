@@ -1,4 +1,5 @@
 import type { CamOperationSurface3dParams, IgmTool } from '@kmxcnc/igm';
+import { NumberInput } from '../ui/NumberInput';
 
 export interface Surface3dOperationEditorProps {
   params: CamOperationSurface3dParams;
@@ -117,15 +118,12 @@ export function Surface3dOperationEditor({
         </label>
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] text-[var(--text-muted)]">Diameter (mm)</span>
-          <input
-            type="number"
+          <NumberInput
             min={0.5}
             max={100}
             step={0.5}
             value={params.toolDiameter}
-            onChange={(e) =>
-              onChange({ toolDiameter: Math.max(0.5, Number(e.target.value) || 0.5) })
-            }
+            onChange={(v) => onChange({ toolDiameter: v })}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
           />
         </label>
@@ -134,15 +132,12 @@ export function Surface3dOperationEditor({
       {params.toolShape === 'bullnose' && (
         <label className="flex items-center justify-between gap-2">
           <span className="text-[10px] text-[var(--text-muted)]">Corner Radius (mm)</span>
-          <input
-            type="number"
+          <NumberInput
             min={0.1}
             max={params.toolDiameter * 0.49}
             step={0.1}
             value={params.cornerRadius ?? 0.5}
-            onChange={(e) =>
-              onChange({ cornerRadius: Math.max(0.1, Number(e.target.value) || 0.1) })
-            }
+            onChange={(v) => onChange({ cornerRadius: v })}
             className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-right font-mono-tabular text-[11px]"
           />
         </label>
@@ -152,15 +147,12 @@ export function Surface3dOperationEditor({
       <div className="grid grid-cols-2 gap-2">
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] text-[var(--text-muted)]">Stepover (mm)</span>
-          <input
-            type="number"
+          <NumberInput
             min={0.15}
             max={50}
             step={0.1}
             value={params.stepOverMm}
-            onChange={(e) =>
-              onChange({ stepOverMm: Math.max(0.15, Number(e.target.value) || 0.15) })
-            }
+            onChange={(v) => onChange({ stepOverMm: v })}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
           />
         </label>
@@ -168,30 +160,24 @@ export function Surface3dOperationEditor({
         {isRough ? (
           <label className="flex flex-col gap-0.5">
             <span className="text-[10px] text-[var(--text-muted)]">Stepdown Z (mm)</span>
-            <input
-              type="number"
+            <NumberInput
               min={0.25}
               max={30}
               step={0.25}
               value={params.stepDownMm}
-              onChange={(e) =>
-                onChange({ stepDownMm: Math.max(0.25, Number(e.target.value) || 0.25) })
-              }
+              onChange={(v) => onChange({ stepDownMm: v })}
               className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
             />
           </label>
         ) : (
           <label className="flex flex-col gap-0.5">
             <span className="text-[10px] text-[var(--text-muted)]">Sample Step (mm)</span>
-            <input
-              type="number"
+            <NumberInput
               min={0.2}
               max={10}
               step={0.1}
               value={params.sampleStepMm}
-              onChange={(e) =>
-                onChange({ sampleStepMm: Math.max(0.2, Number(e.target.value) || 0.2) })
-              }
+              onChange={(v) => onChange({ sampleStepMm: v })}
               className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
             />
           </label>
@@ -199,15 +185,12 @@ export function Surface3dOperationEditor({
 
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] text-[var(--text-muted)]">Allowance (mm)</span>
-          <input
-            type="number"
+          <NumberInput
             min={0}
             max={5}
             step={0.05}
             value={params.finishAllowanceMm}
-            onChange={(e) =>
-              onChange({ finishAllowanceMm: Math.max(0, Number(e.target.value) || 0) })
-            }
+            onChange={(v) => onChange({ finishAllowanceMm: v })}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
           />
         </label>
@@ -215,13 +198,12 @@ export function Surface3dOperationEditor({
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] text-[var(--text-muted)]">Angle (deg)</span>
           <div className="flex items-center gap-1">
-            <input
-              type="number"
+            <NumberInput
               min={-180}
               max={180}
               step={15}
               value={params.angleDeg}
-              onChange={(e) => onChange({ angleDeg: Number(e.target.value) || 0 })}
+              onChange={(v) => onChange({ angleDeg: v })}
               className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
             />
             {[0, 45, 90].map((ang) => (
@@ -258,29 +240,23 @@ export function Surface3dOperationEditor({
       <div className="grid grid-cols-2 gap-2">
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] text-[var(--text-muted)]">Feed (mm/min)</span>
-          <input
-            type="number"
+          <NumberInput
             min={10}
             max={20000}
             step={50}
             value={params.feedRate ?? 800}
-            onChange={(e) =>
-              onChange({ feedRate: Math.max(10, Number(e.target.value) || 10) })
-            }
+            onChange={(v) => onChange({ feedRate: v })}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
           />
         </label>
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] text-[var(--text-muted)]">Plunge (mm/min)</span>
-          <input
-            type="number"
+          <NumberInput
             min={10}
             max={5000}
             step={20}
             value={params.plungeFeed ?? 200}
-            onChange={(e) =>
-              onChange({ plungeFeed: Math.max(10, Number(e.target.value) || 10) })
-            }
+            onChange={(v) => onChange({ plungeFeed: v })}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
           />
         </label>

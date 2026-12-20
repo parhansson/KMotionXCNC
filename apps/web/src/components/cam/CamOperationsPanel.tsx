@@ -24,6 +24,7 @@ import type {
   IgmTool,
 } from '@kmxcnc/igm';
 import { Surface3dOperationEditor } from './Surface3dOperationEditor';
+import { NumberInput } from '../ui/NumberInput';
 import {
   chainContourSegments,
   extractDrillCenters,
@@ -457,19 +458,21 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                   <label className="flex flex-col gap-0.5">
                     <span className="text-[var(--text-muted)]">Spindle RPM (optional)</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={0}
                       step={500}
                       placeholder="Job default"
                       value={op.spindleSpeed ?? ''}
-                      onChange={(e) =>
+                      onChange={(v) =>
                         onUpdateOperation(op.id, (cur) => ({
                           ...cur,
-                          spindleSpeed:
-                            e.target.value === ''
-                              ? undefined
-                              : Math.max(0, Number(e.target.value) || 0),
+                          spindleSpeed: v,
+                        }))
+                      }
+                      onClear={() =>
+                        onUpdateOperation(op.id, (cur) => ({
+                          ...cur,
+                          spindleSpeed: undefined,
                         }))
                       }
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -648,17 +651,20 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             {wp.rapid ? 'G0' : 'G1'}
                           </button>
                           {(['x', 'y', 'z'] as const).map((axis) => (
-                            <input
+                            <NumberInput
                               key={axis}
-                              type="number"
                               step="any"
                               placeholder={axis.toUpperCase()}
                               value={wp[axis] ?? ''}
-                              onChange={(e) => {
-                                const val =
-                                  e.target.value === '' ? undefined : Number(e.target.value);
+                              onChange={(v) => {
                                 const next = waypoints.map((w, i) =>
-                                  i === wpIdx ? { ...w, [axis]: val } : w,
+                                  i === wpIdx ? { ...w, [axis]: v } : w,
+                                );
+                                setWaypoints(next);
+                              }}
+                              onClear={() => {
+                                const next = waypoints.map((w, i) =>
+                                  i === wpIdx ? { ...w, [axis]: undefined } : w,
                                 );
                                 setWaypoints(next);
                               }}
@@ -674,16 +680,19 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             <Trash2 className="h-3 w-3" />
                           </button>
                           {!wp.rapid && (
-                            <input
-                              type="number"
+                            <NumberInput
                               min={1}
                               placeholder={`Feed (${jobDefaults.feedRate})`}
                               value={wp.feed ?? ''}
-                              onChange={(e) => {
-                                const val =
-                                  e.target.value === '' ? undefined : Number(e.target.value);
+                              onChange={(v) => {
                                 const next = waypoints.map((w, i) =>
-                                  i === wpIdx ? { ...w, feed: val } : w,
+                                  i === wpIdx ? { ...w, feed: v } : w,
+                                );
+                                setWaypoints(next);
+                              }}
+                              onClear={() => {
+                                const next = waypoints.map((w, i) =>
+                                  i === wpIdx ? { ...w, feed: undefined } : w,
                                 );
                                 setWaypoints(next);
                               }}
@@ -863,130 +872,156 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     placeholder={String(defaultToolDia)}
                     value={c.toolDiameter ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         contour: { ...c, toolDiameter: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, toolDiameter: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={1}
                     placeholder={String(jobDefaults.feedRate)}
                     value={c.feed ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         contour: { ...c, feed: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, feed: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Top Z (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     placeholder="0"
                     value={c.topZ ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         contour: { ...c, topZ: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, topZ: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Cut Z (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     placeholder={String(jobDefaults.cutZ)}
                     value={c.cutZ ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         contour: { ...c, cutZ: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, cutZ: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     placeholder={`Default (${jobDefaults.clearanceZ})`}
                     value={c.clearanceZ ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         contour: { ...c, clearanceZ: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, clearanceZ: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     placeholder={`Auto (${(c.topZ ?? 0) + 2})`}
                     value={c.retractZ ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         contour: { ...c, retractZ: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, retractZ: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Passes</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={1}
+                    integer
                     placeholder={String(jobDefaults.passCount)}
                     value={c.passCount ?? ''}
-                    onChange={(e) => {
-                      const v =
-                        e.target.value === ''
-                          ? undefined
-                          : Math.max(1, Math.floor(Number(e.target.value) || 1));
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         contour: { ...c, passCount: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: { ...c, passCount: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1068,22 +1103,29 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                         <>
                           <label className="flex flex-col gap-0.5">
                             <span className="text-[var(--text-muted)]">Lead Len (mm)</span>
-                            <input
-                              type="number"
+                            <NumberInput
                               step="any"
                               min={0.1}
                               placeholder={`Auto (${autoLen})`}
                               value={c.leadIn?.lengthMm ?? ''}
-                              onChange={(e) => {
-                                const v = e.target.value === '' ? undefined : Number(e.target.value);
+                              onChange={(v) =>
                                 onUpdateOperation(op.id, (cur) => ({
                                   ...cur,
                                   contour: {
                                     ...c,
                                     leadIn: { ...c.leadIn, mode: effectiveLeadIn, lengthMm: v },
                                   },
-                                }));
-                              }}
+                                }))
+                              }
+                              onClear={() =>
+                                onUpdateOperation(op.id, (cur) => ({
+                                  ...cur,
+                                  contour: {
+                                    ...c,
+                                    leadIn: { ...c.leadIn, mode: effectiveLeadIn, lengthMm: undefined },
+                                  },
+                                }))
+                              }
                               className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                             />
                           </label>
@@ -1117,22 +1159,29 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                           {effectiveEntryPlane === 'cut-plane' && effectiveLeadIn === 'arc' && (
                             <label className="flex flex-col gap-0.5">
                               <span className="text-[var(--text-muted)]">Lead Arc R (mm)</span>
-                              <input
-                                type="number"
+                              <NumberInput
                                 step="any"
                                 min={0.5}
                                 placeholder="Auto"
                                 value={c.leadIn?.radiusMm ?? ''}
-                                onChange={(e) => {
-                                  const v = e.target.value === '' ? undefined : Number(e.target.value);
+                                onChange={(v) =>
                                   onUpdateOperation(op.id, (cur) => ({
                                     ...cur,
                                     contour: {
                                       ...c,
                                       leadIn: { ...c.leadIn, mode: effectiveLeadIn, radiusMm: v },
                                     },
-                                  }));
-                                }}
+                                  }))
+                                }
+                                onClear={() =>
+                                  onUpdateOperation(op.id, (cur) => ({
+                                    ...cur,
+                                    contour: {
+                                      ...c,
+                                      leadIn: { ...c.leadIn, mode: effectiveLeadIn, radiusMm: undefined },
+                                    },
+                                  }))
+                                }
                                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                               />
                             </label>
@@ -1143,22 +1192,23 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             (c.compMode ?? 'cam') === 'cam' && (
                               <label className="flex flex-col gap-0.5">
                                 <span className="text-[var(--text-muted)]">Finish Pass (mm)</span>
-                                <input
-                                  type="number"
+                                <NumberInput
                                   min={0}
                                   step={0.05}
                                   placeholder="0 (off)"
                                   value={c.finishAllowance ?? ''}
-                                  onChange={(e) => {
-                                    const v =
-                                      e.target.value === ''
-                                        ? undefined
-                                        : Math.max(0, Number(e.target.value) || 0);
+                                  onChange={(v) =>
                                     onUpdateOperation(op.id, (cur) => ({
                                       ...cur,
                                       contour: { ...c, finishAllowance: v },
-                                    }));
-                                  }}
+                                    }))
+                                  }
+                                  onClear={() =>
+                                    onUpdateOperation(op.id, (cur) => ({
+                                      ...cur,
+                                      contour: { ...c, finishAllowance: undefined },
+                                    }))
+                                  }
                                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                                 />
                               </label>
@@ -1211,14 +1261,13 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                           <div className="col-span-2 grid grid-cols-3 gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
                             <label className="flex flex-col gap-0.5">
                               <span className="text-[var(--text-muted)]">Tabs (count)</span>
-                              <input
-                                type="number"
+                              <NumberInput
                                 min={0}
                                 max={24}
                                 step={1}
+                                integer
                                 value={c.tabs?.count ?? 0}
-                                onChange={(e) => {
-                                  const count = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                onChange={(count) =>
                                   onUpdateOperation(op.id, (cur) => ({
                                     ...cur,
                                     contour: {
@@ -1232,8 +1281,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                                             }
                                           : undefined,
                                     },
-                                  }));
-                                }}
+                                  }))
+                                }
                                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                               />
                             </label>
@@ -1241,19 +1290,18 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                               <>
                                 <label className="flex flex-col gap-0.5">
                                   <span className="text-[var(--text-muted)]">Tab W (mm)</span>
-                                  <input
-                                    type="number"
+                                  <NumberInput
                                     min={0.5}
                                     step={0.5}
                                     value={c.tabs?.widthMm ?? 4}
-                                    onChange={(e) =>
+                                    onChange={(v) =>
                                       onUpdateOperation(op.id, (cur) => ({
                                         ...cur,
                                         contour: {
                                           ...c,
                                           tabs: {
                                             count: c.tabs?.count ?? 2,
-                                            widthMm: Math.max(0.5, Number(e.target.value) || 4),
+                                            widthMm: v,
                                             heightMm: c.tabs?.heightMm ?? 1.5,
                                           },
                                         },
@@ -1264,12 +1312,11 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                                 </label>
                                 <label className="flex flex-col gap-0.5">
                                   <span className="text-[var(--text-muted)]">Tab H (mm)</span>
-                                  <input
-                                    type="number"
+                                  <NumberInput
                                     min={0.2}
                                     step={0.25}
                                     value={c.tabs?.heightMm ?? 1.5}
-                                    onChange={(e) =>
+                                    onChange={(v) =>
                                       onUpdateOperation(op.id, (cur) => ({
                                         ...cur,
                                         contour: {
@@ -1277,7 +1324,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                                           tabs: {
                                             count: c.tabs?.count ?? 2,
                                             widthMm: c.tabs?.widthMm ?? 4,
-                                            heightMm: Math.max(0.2, Number(e.target.value) || 1.5),
+                                            heightMm: v,
                                           },
                                         },
                                       }))
@@ -1431,15 +1478,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     value={p.toolDiameter}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, toolDiameter: Number(e.target.value) || 1 },
+                        pocket: { ...p, toolDiameter: v },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1448,15 +1494,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Depth (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.05}
                     value={p.depth}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, depth: Number(e.target.value) || 1 },
+                        pocket: { ...p, depth: v },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1465,51 +1510,58 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     placeholder={`Default (${jobDefaults.clearanceZ})`}
                     value={p.clearanceZ ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         pocket: { ...p, clearanceZ: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, clearanceZ: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     placeholder={`Auto (${(p.surfaceZ ?? 0) + 2})`}
                     value={p.retractZ ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value === '' ? undefined : Number(e.target.value);
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
                         pocket: { ...p, retractZ: v },
-                      }));
-                    }}
+                      }))
+                    }
+                    onClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: { ...p, retractZ: undefined },
+                      }))
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Step Down (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.05}
                     value={p.stepDown ?? p.depth}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, stepDown: Number(e.target.value) || 1 },
+                        pocket: { ...p, stepDown: v },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1518,15 +1570,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Step Over %</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={10}
                     max={95}
                     value={p.stepOverPct ?? 50}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, stepOverPct: Number(e.target.value) || 50 },
+                        pocket: { ...p, stepOverPct: v },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1535,15 +1586,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Finish Allow (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0}
                     value={p.finishAllowance ?? 0}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, finishAllowance: Math.max(0, Number(e.target.value) || 0) },
+                        pocket: { ...p, finishAllowance: v },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1569,14 +1619,13 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={1}
                     value={p.feed ?? jobDefaults.feedRate}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, feed: Number(e.target.value) || 100 },
+                        pocket: { ...p, feed: v },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1585,14 +1634,13 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Plunge (mm/min)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={1}
                     value={p.plungeFeed ?? jobDefaults.plungeFeedRate}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, plungeFeed: Number(e.target.value) || 50 },
+                        pocket: { ...p, plungeFeed: v },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1672,15 +1720,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     </label>
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Drill Depth (mm)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         step={0.5}
                         min={0.1}
                         value={d.depth}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
-                            drill: { ...d, depth: Math.max(0.1, Number(e.target.value) || 1) },
+                            drill: { ...d, depth: v },
                           }))
                         }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1689,15 +1736,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     {(d.cycle ?? 'peck') === 'peck' && (
                       <label className="flex flex-col gap-0.5">
                         <span className="text-[var(--text-muted)]">Peck Depth (mm)</span>
-                        <input
-                          type="number"
+                        <NumberInput
                           step={0.5}
                           min={0.1}
                           value={d.peckDepth ?? 2}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             onUpdateOperation(op.id, (cur) => ({
                               ...cur,
-                              drill: { ...d, peckDepth: Math.max(0.1, Number(e.target.value) || 1) },
+                              drill: { ...d, peckDepth: v },
                             }))
                           }
                           className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1706,14 +1752,13 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     )}
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Surface Z (mm)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         step={0.5}
                         value={d.surfaceZ ?? 0}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
-                            drill: { ...d, surfaceZ: Number(e.target.value) || 0 },
+                            drill: { ...d, surfaceZ: v },
                           }))
                         }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1721,48 +1766,55 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     </label>
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         step="any"
                         placeholder={`Default (${jobDefaults.clearanceZ})`}
                         value={d.clearanceZ ?? ''}
-                        onChange={(e) => {
-                          const v = e.target.value === '' ? undefined : Number(e.target.value);
+                        onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
                             drill: { ...d, clearanceZ: v },
-                          }));
-                        }}
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, clearanceZ: undefined },
+                          }))
+                        }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         step="any"
                         placeholder={`Auto (${(d.surfaceZ ?? 0) + 2})`}
                         value={d.retractZ ?? ''}
-                        onChange={(e) => {
-                          const v = e.target.value === '' ? undefined : Number(e.target.value);
+                        onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
                             drill: { ...d, retractZ: v },
-                          }));
-                        }}
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, retractZ: undefined },
+                          }))
+                        }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Plunge Feed (mm/min)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={1}
                         value={d.plungeFeed ?? jobDefaults.plungeFeedRate}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
-                            drill: { ...d, plungeFeed: Number(e.target.value) || 60 },
+                            drill: { ...d, plungeFeed: v },
                           }))
                         }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1770,15 +1822,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     </label>
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         step={0.5}
                         min={0.1}
                         value={d.toolDiameter ?? defaultToolDia}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
-                            drill: { ...d, toolDiameter: Math.max(0.1, Number(e.target.value) || 1) },
+                            drill: { ...d, toolDiameter: v },
                           }))
                         }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1786,19 +1837,21 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     </label>
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Min Hole Ø (optional)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         step={0.5}
                         min={0}
                         placeholder="Any"
                         value={d.minHoleDiameter ?? ''}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
-                            drill: {
-                              ...d,
-                              minHoleDiameter: e.target.value === '' ? undefined : Number(e.target.value),
-                            },
+                            drill: { ...d, minHoleDiameter: v },
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, minHoleDiameter: undefined },
                           }))
                         }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1806,19 +1859,21 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     </label>
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Max Hole Ø (optional)</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         step={0.5}
                         min={0}
                         placeholder="Any"
                         value={d.maxHoleDiameter ?? ''}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
-                            drill: {
-                              ...d,
-                              maxHoleDiameter: e.target.value === '' ? undefined : Number(e.target.value),
-                            },
+                            drill: { ...d, maxHoleDiameter: v },
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            drill: { ...d, maxHoleDiameter: undefined },
                           }))
                         }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"

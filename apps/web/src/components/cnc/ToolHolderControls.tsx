@@ -4,6 +4,7 @@ import {
   type IgmTool,
   type ToolHolderPresetId,
 } from '@kmxcnc/igm';
+import { NumberInput } from '../ui/NumberInput';
 
 export interface ToolHolderControlsProps {
   tool: IgmTool;
@@ -55,14 +56,12 @@ export function ToolHolderControls({ tool, onChange }: ToolHolderControlsProps) 
       {tool.holder && tool.holder.segments.length > 0 && (
         <label className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
           <span>Stickout (tip → nut, mm)</span>
-          <input
-            type="number"
+          <NumberInput
             min={4}
             max={200}
             step={1}
             value={stickout}
-            onChange={(e) => {
-              const next = Math.max(4, Number(e.target.value) || 4);
+            onChange={(next) => {
               onChange({
                 holder: {
                   ...tool.holder!,

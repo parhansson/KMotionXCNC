@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Box,
   Copy,
@@ -19,6 +19,7 @@ import {
   type LineLengthAnchor,
   type Point2D,
 } from '@kmxcnc/cad-editor';
+import { NumberInput } from '../ui/NumberInput';
 
 export interface CadInspectorPanelProps {
   doc: IgmDocument;
@@ -114,52 +115,13 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
 
   // Line form state
   const [anchor, setAnchor] = useState<LineLengthAnchor>('start');
-  const [lengthInput, setLengthInput] = useState('');
-  const [angleInput, setAngleInput] = useState('');
-  const [sxInput, setSxInput] = useState('');
-  const [syInput, setSyInput] = useState('');
-  const [exInput, setExInput] = useState('');
-  const [eyInput, setEyInput] = useState('');
-
-  // Arc form state
-  const [radiusInput, setRadiusInput] = useState('');
-  const [diameterInput, setDiameterInput] = useState('');
-  const [cxInput, setCxInput] = useState('');
-  const [cyInput, setCyInput] = useState('');
-  const [sweepInput, setSweepInput] = useState('');
 
   // Multi-selection transform state
-  const [targetW, setTargetW] = useState('');
-  const [targetH, setTargetH] = useState('');
   const [uniformScale, setUniformScale] = useState(true);
-  const [moveDx, setMoveDx] = useState('0');
-  const [moveDy, setMoveDy] = useState('0');
-  const [rotDeg, setRotDeg] = useState('90');
+  const [moveDx, setMoveDx] = useState(0);
+  const [moveDy, setMoveDy] = useState(0);
+  const [rotDeg, setRotDeg] = useState(90);
   const [mirrorKeepOrig, setMirrorKeepOrig] = useState(false);
-
-  useEffect(() => {
-    if (singleEntry && singleMetrics?.type === 'line') {
-      setLengthInput(fmt(singleMetrics.length2d));
-      setAngleInput(fmt(singleMetrics.angleDeg));
-      setSxInput(fmt(singleEntry.segment.start.x));
-      setSyInput(fmt(singleEntry.segment.start.y));
-      setExInput(fmt(singleEntry.segment.end.x));
-      setEyInput(fmt(singleEntry.segment.end.y));
-    } else if (singleEntry && singleMetrics?.type === 'arc') {
-      setRadiusInput(fmt(singleMetrics.radius));
-      setDiameterInput(fmt(singleMetrics.diameter));
-      setCxInput(fmt(singleMetrics.center.x));
-      setCyInput(fmt(singleMetrics.center.y));
-      setSweepInput(fmt(singleMetrics.sweepDeg));
-    }
-  }, [singleEntry, singleMetrics]);
-
-  useEffect(() => {
-    if (selBounds && !selBounds.empty) {
-      setTargetW(fmt(selBounds.max.x - selBounds.min.x));
-      setTargetH(fmt(selBounds.max.y - selBounds.min.y));
-    }
-  }, [selBounds]);
 
   const renderParametricShapeEditor = () => {
     if (!selectedShapeEntry || !onUpdateShapeObject) return null;
@@ -210,27 +172,19 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
         <div className="grid grid-cols-2 gap-1.5 text-[11px]">
           <label className="flex flex-col gap-0.5">
             <span className="text-[10px] text-[var(--text-secondary)]">Center X (mm)</span>
-            <input
-              type="number"
+            <NumberInput
               step="any"
               value={Number(shape.centerX.toFixed(3))}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isFinite(v)) update({ ...shape, centerX: v });
-              }}
+              onChange={(v) => update({ ...shape, centerX: v })}
               className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
             />
           </label>
           <label className="flex flex-col gap-0.5">
             <span className="text-[10px] text-[var(--text-secondary)]">Center Y (mm)</span>
-            <input
-              type="number"
+            <NumberInput
               step="any"
               value={Number(shape.centerY.toFixed(3))}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isFinite(v)) update({ ...shape, centerY: v });
-              }}
+              onChange={(v) => update({ ...shape, centerY: v })}
               className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
             />
           </label>
@@ -239,60 +193,48 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             <>
               <label className="flex flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-secondary)]">Length X (mm)</span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   min={0.1}
                   value={Number(shape.lengthX.toFixed(3))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v > 0.05) {
-                      const maxCr = Math.min(v, shape.widthY) / 2;
-                      update({
-                        ...shape,
-                        lengthX: v,
-                        cornerRadius: Math.min(shape.cornerRadius, maxCr),
-                      });
-                    }
+                  onChange={(v) => {
+                    const maxCr = Math.min(v, shape.widthY) / 2;
+                    update({
+                      ...shape,
+                      lengthX: v,
+                      cornerRadius: Math.min(shape.cornerRadius, maxCr),
+                    });
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                 />
               </label>
               <label className="flex flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-secondary)]">Width Y (mm)</span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   min={0.1}
                   value={Number(shape.widthY.toFixed(3))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v > 0.05) {
-                      const maxCr = Math.min(shape.lengthX, v) / 2;
-                      update({
-                        ...shape,
-                        widthY: v,
-                        cornerRadius: Math.min(shape.cornerRadius, maxCr),
-                      });
-                    }
+                  onChange={(v) => {
+                    const maxCr = Math.min(shape.lengthX, v) / 2;
+                    update({
+                      ...shape,
+                      widthY: v,
+                      cornerRadius: Math.min(shape.cornerRadius, maxCr),
+                    });
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                 />
               </label>
               <label className="col-span-2 flex flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-secondary)]">Corner Radius (mm)</span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   min={0}
                   max={Math.min(shape.lengthX, shape.widthY) / 2}
                   value={Number(shape.cornerRadius.toFixed(3))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v >= 0) {
-                      const maxCr = Math.min(shape.lengthX, shape.widthY) / 2;
-                      update({ ...shape, cornerRadius: Math.min(v, maxCr) });
-                    }
+                  onChange={(v) => {
+                    const maxCr = Math.min(shape.lengthX, shape.widthY) / 2;
+                    update({ ...shape, cornerRadius: Math.min(v, maxCr) });
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                 />
@@ -303,15 +245,11 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           {shape.kind === 'circle' && (
             <label className="col-span-2 flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--text-secondary)]">Diameter (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.1}
                 value={Number(shape.diameter.toFixed(3))}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v) && v > 0.05) update({ ...shape, diameter: v });
-                }}
+                onChange={(v) => update({ ...shape, diameter: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
               />
             </label>
@@ -326,18 +264,13 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-secondary)]">Sides</span>
                   <div className="flex items-center gap-1">
-                    <input
-                      type="number"
+                    <NumberInput
                       step={1}
                       min={3}
                       max={64}
+                      integer
                       value={n}
-                      onChange={(e) => {
-                        const v = Math.round(Number(e.target.value));
-                        if (Number.isFinite(v) && v >= 3 && v <= 64) {
-                          update({ ...shape, sides: v });
-                        }
-                      }}
+                      onChange={(v) => update({ ...shape, sides: v })}
                       className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                     />
                     {[5, 6, 8].map((preset) => (
@@ -358,61 +291,43 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-secondary)]">Angle (°)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={Number(shape.angleDeg.toFixed(2))}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) update({ ...shape, angleDeg: v });
-                    }}
+                    onChange={(v) => update({ ...shape, angleDeg: v })}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-secondary)]">Radius (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     value={Number(shape.radius.toFixed(3))}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v > 0.05) update({ ...shape, radius: v });
-                    }}
+                    onChange={(v) => update({ ...shape, radius: v })}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-secondary)]">Flat-to-Flat (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     value={Number(flatToFlat.toFixed(3))}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v > 0.05) {
-                        update({ ...shape, radius: polygonFlatToFlatToRadius(v, n) });
-                      }
-                    }}
+                    onChange={(v) =>
+                      update({ ...shape, radius: polygonFlatToFlatToRadius(v, n) })
+                    }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                   />
                 </label>
                 <label className="col-span-2 flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-secondary)]">Corner Radius (mm)</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0}
                     max={maxCr}
                     value={Number(shape.cornerRadius.toFixed(3))}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v >= 0) {
-                        update({ ...shape, cornerRadius: Math.min(v, maxCr) });
-                      }
-                    }}
+                    onChange={(v) => update({ ...shape, cornerRadius: Math.min(v, maxCr) })}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                   />
                 </label>
@@ -424,42 +339,30 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             <>
               <label className="flex flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-secondary)]">Slot Length (mm)</span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   min={0.1}
                   value={Number(shape.length.toFixed(3))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v > 0.05) update({ ...shape, length: v });
-                  }}
+                  onChange={(v) => update({ ...shape, length: v })}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                 />
               </label>
               <label className="flex flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-secondary)]">Slot Width (mm)</span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   min={0.1}
                   value={Number(shape.width.toFixed(3))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v > 0.05) update({ ...shape, width: v });
-                  }}
+                  onChange={(v) => update({ ...shape, width: v })}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                 />
               </label>
               <label className="col-span-2 flex flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-secondary)]">Angle (°)</span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   value={Number(shape.angleDeg.toFixed(2))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v)) update({ ...shape, angleDeg: v });
-                  }}
+                  onChange={(v) => update({ ...shape, angleDeg: v })}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular"
                 />
               </label>
@@ -561,34 +464,16 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                   ? 'Fillet Radius (mm)'
                   : 'Chamfer Size (mm)'}
               </span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.05}
-                defaultValue={fmt(
-                  singleEntry.segment.cornerFeature.kind === 'fillet'
-                    ? singleEntry.segment.cornerFeature.radius
-                    : singleEntry.segment.cornerFeature.size,
-                )}
-                key={`${singleEntry.segment.id}-cf-${
-                  singleEntry.segment.cornerFeature.kind === 'fillet'
+                value={Number(
+                  (singleEntry.segment.cornerFeature.kind === 'fillet'
                     ? singleEntry.segment.cornerFeature.radius
                     : singleEntry.segment.cornerFeature.size
-                }`}
-                onBlur={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v) && v > 0) {
-                    onUpdateCornerFeature(singleEntry.segment.id!, v);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const v = Number((e.target as HTMLInputElement).value);
-                    if (Number.isFinite(v) && v > 0) {
-                      onUpdateCornerFeature(singleEntry.segment.id!, v);
-                    }
-                  }
-                }}
+                  ).toFixed(3),
+                )}
+                onChange={(v) => onUpdateCornerFeature(singleEntry.segment.id!, v)}
                 className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-0.5 font-mono-tabular text-xs"
               />
             </label>
@@ -621,119 +506,61 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
               <span className="text-[11px] font-semibold text-amber-300">Length (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.001}
-                value={lengthInput}
-                onChange={(e) => setLengthInput(e.target.value)}
-                onBlur={() => {
-                  const v = Number(lengthInput);
-                  if (v > 0) onSetLineLength(singleEntry.segment.id!, v, anchor);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const v = Number(lengthInput);
-                    if (v > 0) onSetLineLength(singleEntry.segment.id!, v, anchor);
-                  }
-                }}
+                value={Number(singleMetrics.length2d.toFixed(3))}
+                onChange={(v) => onSetLineLength(singleEntry.segment.id!, v, anchor)}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-[var(--text-secondary)]">Angle (°)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
-                value={angleInput}
-                onChange={(e) => setAngleInput(e.target.value)}
-                onBlur={() => {
-                  const v = Number(angleInput);
-                  if (Number.isFinite(v)) onSetLineAngle(singleEntry.segment.id!, v, anchor);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const v = Number(angleInput);
-                    if (Number.isFinite(v)) onSetLineAngle(singleEntry.segment.id!, v, anchor);
-                  }
-                }}
+                value={Number(singleMetrics.angleDeg.toFixed(3))}
+                onChange={(v) => onSetLineAngle(singleEntry.segment.id!, v, anchor)}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-[var(--text-secondary)]">Start X (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
-                value={sxInput}
-                onChange={(e) => setSxInput(e.target.value)}
-                onBlur={() =>
-                  onSetLineEndpoints(singleEntry.segment.id!, { x: Number(sxInput) }, {})
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    onSetLineEndpoints(singleEntry.segment.id!, { x: Number(sxInput) }, {});
-                  }
-                }}
+                value={Number(singleEntry.segment.start.x.toFixed(3))}
+                onChange={(v) => onSetLineEndpoints(singleEntry.segment.id!, { x: v }, {})}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-[var(--text-secondary)]">Start Y (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
-                value={syInput}
-                onChange={(e) => setSyInput(e.target.value)}
-                onBlur={() =>
-                  onSetLineEndpoints(singleEntry.segment.id!, { y: Number(syInput) }, {})
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    onSetLineEndpoints(singleEntry.segment.id!, { y: Number(syInput) }, {});
-                  }
-                }}
+                value={Number(singleEntry.segment.start.y.toFixed(3))}
+                onChange={(v) => onSetLineEndpoints(singleEntry.segment.id!, { y: v }, {})}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-[var(--text-secondary)]">End X (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
-                value={exInput}
-                onChange={(e) => setExInput(e.target.value)}
-                onBlur={() =>
-                  onSetLineEndpoints(singleEntry.segment.id!, {}, { x: Number(exInput) })
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    onSetLineEndpoints(singleEntry.segment.id!, {}, { x: Number(exInput) });
-                  }
-                }}
+                value={Number(singleEntry.segment.end.x.toFixed(3))}
+                onChange={(v) => onSetLineEndpoints(singleEntry.segment.id!, {}, { x: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-[var(--text-secondary)]">End Y (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
-                value={eyInput}
-                onChange={(e) => setEyInput(e.target.value)}
-                onBlur={() =>
-                  onSetLineEndpoints(singleEntry.segment.id!, {}, { y: Number(eyInput) })
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    onSetLineEndpoints(singleEntry.segment.id!, {}, { y: Number(eyInput) });
-                  }
-                }}
+                value={Number(singleEntry.segment.end.y.toFixed(3))}
+                onChange={(v) => onSetLineEndpoints(singleEntry.segment.id!, {}, { y: v })}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
@@ -747,82 +574,46 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
               <span className="text-[11px] font-semibold text-amber-300">Radius (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.01}
-                value={radiusInput}
-                onChange={(e) => setRadiusInput(e.target.value)}
-                onBlur={() => {
-                  const v = Number(radiusInput);
-                  if (v > 0) onSetArcRadius(singleEntry.segment.id!, v);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const v = Number(radiusInput);
-                    if (v > 0) onSetArcRadius(singleEntry.segment.id!, v);
-                  }
-                }}
+                value={Number(singleMetrics.radius.toFixed(3))}
+                onChange={(v) => onSetArcRadius(singleEntry.segment.id!, v)}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-[var(--text-secondary)]">Diameter (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.02}
-                value={diameterInput}
-                onChange={(e) => setDiameterInput(e.target.value)}
-                onBlur={() => {
-                  const v = Number(diameterInput);
-                  if (v > 0) onSetArcRadius(singleEntry.segment.id!, v / 2);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const v = Number(diameterInput);
-                    if (v > 0) onSetArcRadius(singleEntry.segment.id!, v / 2);
-                  }
-                }}
+                value={Number(singleMetrics.diameter.toFixed(3))}
+                onChange={(v) => onSetArcRadius(singleEntry.segment.id!, v / 2)}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-[var(--text-secondary)]">Center X (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
-                value={cxInput}
-                onChange={(e) => setCxInput(e.target.value)}
-                onBlur={() =>
-                  onSetArcCenter(singleEntry.segment.id!, Number(cxInput), Number(cyInput))
+                value={Number(singleMetrics.center.x.toFixed(3))}
+                onChange={(v) =>
+                  onSetArcCenter(singleEntry.segment.id!, v, singleMetrics.center.y)
                 }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    onSetArcCenter(singleEntry.segment.id!, Number(cxInput), Number(cyInput));
-                  }
-                }}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-[var(--text-secondary)]">Center Y (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
-                value={cyInput}
-                onChange={(e) => setCyInput(e.target.value)}
-                onBlur={() =>
-                  onSetArcCenter(singleEntry.segment.id!, Number(cxInput), Number(cyInput))
+                value={Number(singleMetrics.center.y.toFixed(3))}
+                onChange={(v) =>
+                  onSetArcCenter(singleEntry.segment.id!, singleMetrics.center.x, v)
                 }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    onSetArcCenter(singleEntry.segment.id!, Number(cxInput), Number(cyInput));
-                  }
-                }}
                 className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
               />
             </label>
@@ -839,23 +630,12 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                     </span>
                   )}
                 </span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
                   min={0.1}
                   max={360}
-                  value={sweepInput}
-                  onChange={(e) => setSweepInput(e.target.value)}
-                  onBlur={() => {
-                    const v = Number(sweepInput);
-                    if (v > 0 && v <= 360) onSetArcSweepAngle(singleEntry.segment.id!, v);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      const v = Number(sweepInput);
-                      if (v > 0 && v <= 360) onSetArcSweepAngle(singleEntry.segment.id!, v);
-                    }
-                  }}
+                  value={Number(singleMetrics.sweepDeg.toFixed(3))}
+                  onChange={(v) => onSetArcSweepAngle(singleEntry.segment.id!, v)}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
                 />
               </label>
@@ -911,32 +691,22 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                   <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
                     {label}
                   </span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     aria-label={`${label} X`}
-                    defaultValue={fmt(pt.x)}
-                    key={`${singleEntry.segment.id}-${key}-x-${fmt(pt.x)}`}
-                    onBlur={(e) => {
-                      const x = Number(e.target.value);
-                      if (Number.isFinite(x)) {
-                        onSetBezierPoint(singleEntry.segment.id!, key, { x, y: pt.y });
-                      }
-                    }}
+                    value={Number(pt.x.toFixed(3))}
+                    onChange={(x) =>
+                      onSetBezierPoint(singleEntry.segment.id!, key, { x, y: pt.y })
+                    }
                     className="col-span-2 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     aria-label={`${label} Y`}
-                    defaultValue={fmt(pt.y)}
-                    key={`${singleEntry.segment.id}-${key}-y-${fmt(pt.y)}`}
-                    onBlur={(e) => {
-                      const y = Number(e.target.value);
-                      if (Number.isFinite(y)) {
-                        onSetBezierPoint(singleEntry.segment.id!, key, { x: pt.x, y });
-                      }
-                    }}
+                    value={Number(pt.y.toFixed(3))}
+                    onChange={(y) =>
+                      onSetBezierPoint(singleEntry.segment.id!, key, { x: pt.x, y })
+                    }
                     className="col-span-2 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </div>
@@ -958,14 +728,10 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
               {(['x', 'y', 'z'] as const).map((axis) => (
                 <label key={axis} className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                   <span className="uppercase">{axis} (mm)</span>
-                  <input
-                    key={`${singleEntry.segment.id}-${axis}-${singleEntry.segment.start[axis]}`}
-                    type="number"
-                    step="0.1"
-                    defaultValue={Number(singleEntry.segment.start[axis].toFixed(3))}
-                    onBlur={(e) => {
-                      const val = parseFloat(e.target.value);
-                      if (!Number.isFinite(val)) return;
+                  <NumberInput
+                    step={0.1}
+                    value={Number(singleEntry.segment.start[axis].toFixed(3))}
+                    onChange={(val) => {
                       const cur = singleEntry.segment.start;
                       onSetPointPosition(
                         singleEntry.segment.id!,
@@ -984,18 +750,13 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             <div className="grid grid-cols-2 gap-1.5">
               <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                 <span>Nominal Ø (mm)</span>
-                <input
-                  key={`${singleEntry.segment.id}-dia-${singleEntry.segment.diameter ?? ''}`}
-                  type="number"
-                  min="0"
-                  step="0.1"
+                <NumberInput
+                  min={0}
+                  step={0.1}
                   placeholder="Optional"
-                  defaultValue={singleEntry.segment.diameter ?? ''}
-                  onBlur={(e) => {
-                    const raw = e.target.value.trim();
-                    const val = raw === '' ? null : parseFloat(raw);
-                    onSetPointMetadata(singleEntry.segment.id!, { diameter: val });
-                  }}
+                  value={singleEntry.segment.diameter ?? ''}
+                  onChange={(val) => onSetPointMetadata(singleEntry.segment.id!, { diameter: val })}
+                  onClear={() => onSetPointMetadata(singleEntry.segment.id!, { diameter: null })}
                   className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 font-mono-tabular text-[11px] text-[var(--text-primary)]"
                 />
               </label>
@@ -1042,32 +803,22 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                   <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
                     P{idx + 1}
                   </span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     aria-label={`P${idx + 1} X`}
-                    defaultValue={fmt(cp.x)}
-                    key={`${singleEntry.segment.id}-p${idx}-x-${fmt(cp.x)}`}
-                    onBlur={(e) => {
-                      const x = Number(e.target.value);
-                      if (Number.isFinite(x)) {
-                        onSetSplineControlPoint(singleEntry.segment.id!, idx, { x, y: cp.y });
-                      }
-                    }}
+                    value={Number(cp.x.toFixed(3))}
+                    onChange={(x) =>
+                      onSetSplineControlPoint(singleEntry.segment.id!, idx, { x, y: cp.y })
+                    }
                     className="col-span-2 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     aria-label={`P${idx + 1} Y`}
-                    defaultValue={fmt(cp.y)}
-                    key={`${singleEntry.segment.id}-p${idx}-y-${fmt(cp.y)}`}
-                    onBlur={(e) => {
-                      const y = Number(e.target.value);
-                      if (Number.isFinite(y)) {
-                        onSetSplineControlPoint(singleEntry.segment.id!, idx, { x: cp.x, y });
-                      }
-                    }}
+                    value={Number(cp.y.toFixed(3))}
+                    onChange={(y) =>
+                      onSetSplineControlPoint(singleEntry.segment.id!, idx, { x: cp.x, y })
+                    }
                     className="col-span-2 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                   />
                 </div>
@@ -1083,22 +834,13 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
               <span className="text-[11px] font-semibold text-amber-300">Width (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.01}
-                value={targetW}
-                onChange={(e) => setTargetW(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const v = Number(targetW);
-                    if (v > 0) onScaleSelectionToSize(v, undefined, uniformScale);
-                  }
-                }}
-                onBlur={() => {
-                  const v = Number(targetW);
+                value={Number((selBounds.max.x - selBounds.min.x).toFixed(3))}
+                onChange={(v) => {
                   const curW = selBounds.max.x - selBounds.min.x;
-                  if (v > 0 && Math.abs(v - curW) > 1e-3) {
+                  if (Math.abs(v - curW) > 1e-3) {
                     onScaleSelectionToSize(v, undefined, uniformScale);
                   }
                 }}
@@ -1108,22 +850,13 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] font-semibold text-amber-300">Height (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
                 min={0.01}
-                value={targetH}
-                onChange={(e) => setTargetH(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const v = Number(targetH);
-                    if (v > 0) onScaleSelectionToSize(undefined, v, uniformScale);
-                  }
-                }}
-                onBlur={() => {
-                  const v = Number(targetH);
+                value={Number((selBounds.max.y - selBounds.min.y).toFixed(3))}
+                onChange={(v) => {
                   const curH = selBounds.max.y - selBounds.min.y;
-                  if (v > 0 && Math.abs(v - curH) > 1e-3) {
+                  if (Math.abs(v - curH) > 1e-3) {
                     onScaleSelectionToSize(undefined, v, uniformScale);
                   }
                 }}
@@ -1160,14 +893,14 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
           <div className="flex items-end gap-1.5">
             <label className="flex flex-1 flex-col gap-0.5">
               <span className="text-[10px] text-[var(--text-muted)]">Move ΔX</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
+                debounceMs={0}
                 value={moveDx}
-                onChange={(e) => setMoveDx(e.target.value)}
+                onChange={setMoveDx}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    onMoveSelection(Number(moveDx) || 0, Number(moveDy) || 0);
+                    onMoveSelection(moveDx, moveDy);
                   }
                 }}
                 className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1175,14 +908,14 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             </label>
             <label className="flex flex-1 flex-col gap-0.5">
               <span className="text-[10px] text-[var(--text-muted)]">Move ΔY</span>
-              <input
-                type="number"
+              <NumberInput
                 step="any"
+                debounceMs={0}
                 value={moveDy}
-                onChange={(e) => setMoveDy(e.target.value)}
+                onChange={setMoveDy}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    onMoveSelection(Number(moveDx) || 0, Number(moveDy) || 0);
+                    onMoveSelection(moveDx, moveDy);
                   }
                 }}
                 className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1191,7 +924,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             <button
               type="button"
               onClick={() => {
-                onMoveSelection(Number(moveDx) || 0, Number(moveDy) || 0);
+                onMoveSelection(moveDx, moveDy);
               }}
               className="btn-workshop !min-h-7 !px-2 !text-[11px]"
             >
@@ -1216,14 +949,14 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
             <div className="flex items-end gap-1.5">
               <label className="flex flex-1 flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-muted)]">Rotate (°)</span>
-                <input
-                  type="number"
+                <NumberInput
                   step="any"
+                  debounceMs={0}
                   value={rotDeg}
-                  onChange={(e) => setRotDeg(e.target.value)}
+                  onChange={setRotDeg}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
-                      onRotateSelection(Number(rotDeg) || 0);
+                      onRotateSelection(rotDeg);
                     }
                   }}
                   className="w-full rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1231,7 +964,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
               </label>
               <button
                 type="button"
-                onClick={() => onRotateSelection(Number(rotDeg) || 0)}
+                onClick={() => onRotateSelection(rotDeg)}
                 className="btn-workshop !min-h-7 !px-2 !text-[11px]"
               >
                 <RotateCw className="h-3 w-3" />

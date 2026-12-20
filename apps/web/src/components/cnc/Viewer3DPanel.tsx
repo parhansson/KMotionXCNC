@@ -16,6 +16,8 @@ import {
 import {
   formatSourceRefLabel,
   type IgmDocument,
+  type IgmFixture,
+  type IgmLayer,
   type IgmSolidRef,
   type IgmStock,
   type IgmTool,
@@ -30,6 +32,7 @@ import type { StepFaceCamRequest } from '../../lib/step-to-cam';
 import { useStockSimulation, type SimQuality } from '../../hooks/useStockSimulation';
 import { useToolProfiles } from '../../hooks/useToolProfiles';
 import { useViewerFixture } from '../../hooks/useViewerFixture';
+import { NumberInput } from '../ui/NumberInput';
 import { ModelSetupControls } from './ModelSetupControls';
 import { ViseFixtureControls } from './ViseFixtureControls';
 import {
@@ -114,6 +117,8 @@ export interface Viewer3DPanelProps {
   persistedSolids?: readonly IgmSolidRef[];
   onSolidsChange?: (solids: IgmSolidRef[]) => void;
   onActiveModelMeshChange?: (mesh: MeshGeometryData | null) => void;
+  docFixtures?: readonly IgmFixture[];
+  cadLayers?: readonly IgmLayer[];
   onToggleRotary?: () => void;
   onSelectSource?: (source: SourceRef | null) => void;
   onHoverSource?: (source: SourceRef | null) => void;
@@ -162,6 +167,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   persistedSolids,
   onSolidsChange,
   onActiveModelMeshChange,
+  docFixtures,
+  cadLayers,
   onToggleRotary,
   onSelectSource,
   onHoverSource,
@@ -979,6 +986,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef,
     rendererReady: rendererEpoch > 0,
     doc: igm,
+    docFixtures,
+    cadLayers,
     stock: effectiveStock,
     tools: igm?.tools,
     defaultTool: activeTool ?? undefined,
@@ -1564,13 +1573,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               <div className="grid grid-cols-3 gap-1.5">
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Width X</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     value={toUiLen(boxW)}
-                    onChange={(e) => {
-                      setBoxW(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                    onChange={(v) => {
+                      setBoxW(Math.max(0.1, fromUiLen(v)));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1578,13 +1586,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Depth Y</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     value={toUiLen(boxD)}
-                    onChange={(e) => {
-                      setBoxD(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                    onChange={(v) => {
+                      setBoxD(Math.max(0.1, fromUiLen(v)));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1592,13 +1599,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Height Z</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     value={toUiLen(boxH)}
-                    onChange={(e) => {
-                      setBoxH(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                    onChange={(v) => {
+                      setBoxH(Math.max(0.1, fromUiLen(v)));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1608,12 +1614,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               <div className="grid grid-cols-3 gap-1.5">
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Min X</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={toUiLen(boxMinX)}
-                    onChange={(e) => {
-                      setBoxMinX(fromUiLen(Number(e.target.value)));
+                    onChange={(v) => {
+                      setBoxMinX(fromUiLen(v));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1621,12 +1626,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Min Y</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={toUiLen(boxMinY)}
-                    onChange={(e) => {
-                      setBoxMinY(fromUiLen(Number(e.target.value)));
+                    onChange={(v) => {
+                      setBoxMinY(fromUiLen(v));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1634,12 +1638,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Min Z</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={toUiLen(boxMinZ)}
-                    onChange={(e) => {
-                      setBoxMinZ(fromUiLen(Number(e.target.value)));
+                    onChange={(v) => {
+                      setBoxMinZ(fromUiLen(v));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1697,13 +1700,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               <div className="grid grid-cols-3 gap-1.5">
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Diameter</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     value={toUiLen(cylDia)}
-                    onChange={(e) => {
-                      setCylDia(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                    onChange={(v) => {
+                      setCylDia(Math.max(0.1, fromUiLen(v)));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1711,13 +1713,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Height</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     min={0.1}
                     value={toUiLen(cylH)}
-                    onChange={(e) => {
-                      setCylH(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                    onChange={(v) => {
+                      setCylH(Math.max(0.1, fromUiLen(v)));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1742,12 +1743,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               <div className="grid grid-cols-3 gap-1.5">
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Center X</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={toUiLen(cylCx)}
-                    onChange={(e) => {
-                      setCylCx(fromUiLen(Number(e.target.value)));
+                    onChange={(v) => {
+                      setCylCx(fromUiLen(v));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1755,12 +1755,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Center Y</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={toUiLen(cylCy)}
-                    onChange={(e) => {
-                      setCylCy(fromUiLen(Number(e.target.value)));
+                    onChange={(v) => {
+                      setCylCy(fromUiLen(v));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
@@ -1768,12 +1767,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </label>
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">Z Top</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     step="any"
                     value={toUiLen(cylZTop)}
-                    onChange={(e) => {
-                      setCylZTop(fromUiLen(Number(e.target.value)));
+                    onChange={(v) => {
+                      setCylZTop(fromUiLen(v));
                       setStockDraftDirty(true);
                     }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"

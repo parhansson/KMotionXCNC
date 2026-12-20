@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   createDefaultViseFixture,
   createEmptyDocument,
+  createExtrudedFixture,
   createToolHolderFromPreset,
   type IgmDocument,
 } from '@kmxcnc/igm';
 import {
   buildFixtureMeshGeometry,
+  computeAllFixturePrisms,
   computeViseFixtureBoxes,
   detectFixtureCollisions,
   detectFixtureCollisionsWithMesh,
@@ -154,5 +156,57 @@ describe('fixture-geometry (parametric vise & tool holder collisions)', () => {
     doc.fixtures = [vise];
 
     expect(detectFixtureCollisions(doc)).toHaveLength(0);
+  });
+
+  it('extrudes a closed 2D CAD clamp contour into a 3D fixture and generates localized red collision zones', () => {
+    const doc = makeTestDoc([
+      {
+        id: 's1',
+        type: 'line',
+        kind: 'rapid',
+        layer: 'op-1',
+        toolNumber: 1,
+        sourceRef: { source: 'gcode', key: 'L15', line: 15 },
+        start: { x: 0, y: 10, z: 5 },
+        end: { x: 25, y: 10, z: 5 },
+      },
+    ]);
+    // Add a REF layer at elevationZ = 2 with a closed 10x10 mm clamp rectangle at X=10..20, Y=5..15
+    doc.layers.push({
+      id: 'clamp-layer',
+      name: 'Toe Clamp',
+      visible: true,
+      role: 'reference',
+      elevationZ: 2,
+      segments: [
+        { id: 'c1', type: 'line', kind: 'geometry', layer: 'clamp-layer', start: { x: 10, y: 5, z: 0 }, end: { x: 20, y: 5, z: 0 } },
+        { id: 'c2', type: 'line', kind: 'geometry', layer: 'clamp-layer', start: { x: 20, y: 5, z: 0 }, end: { x: 20, y: 15, z: 0 } },
+        { id: 'c3', type: 'line', kind: 'geometry', layer: 'clamp-layer', start: { x: 20, y: 15, z: 0 }, end: { x: 10, y: 15, z: 0 } },
+        { id: 'c4', type: 'line', kind: 'geometry', layer: 'clamp-layer', start: { x: 10, y: 15, z: 0 }, end: { x: 10, y: 5, z: 0 } },
+      ],
+    });
+    const extFx = createExtrudedFixture('clamp-layer', 'Toe Clamp', { heightMm: 10 });
+    doc.fixtures = [extFx];
+
+    const prisms = computeAllFixturePrisms(doc.fixtures, doc.layers);
+    expect(prisms).toHaveLength(1);
+    expect(prisms[0]!.poly).toHaveLength(4);
+    expect(prisms[0]!.minZ).toBe(2);
+    expect(prisms[0]!.maxZ).toBe(12);
+
+    const mesh = buildFixtureMeshGeometry([], prisms);
+    expect(mesh).not.toBeNull();
+    expect(mesh!.indices!.length).toBeGreaterThan(0);
+
+    const { collisions, collisionMesh } = detectFixtureCollisionsWithMesh(doc);
+    expect(collisions.length).toBeGreaterThan(0);
+    expect(collisions[0]!.kind).toBe('fixture-collision');
+    expect(collisions[0]!.detail).toContain('Toe Clamp');
+    expect(collisionMesh).not.toBeNull();
+    // Localized impact zone must stay inside the clamp's X=[10..20] bounds
+    for (let i = 0; i < collisionMesh!.positions.length; i += 3) {
+      expect(collisionMesh!.positions[i]!).toBeGreaterThanOrEqual(9.8);
+      expect(collisionMesh!.positions[i]!).toBeLessThanOrEqual(20.2);
+    }
   });
 });

@@ -38,9 +38,31 @@ export const PwaUpdateBanner: React.FC<PwaUpdateBannerProps> = ({ machineState }
 
   const canActivate = SAFE_UPDATE_STATES.has(machineState);
 
+  const [updating, setUpdating] = useState(false);
+
   const handleUpdate = async () => {
-    if (!canActivate || !updateFn) return;
-    await updateFn(true);
+    if (!canActivate || !updateFn || updating) return;
+    setUpdating(true);
+    setNeedRefresh(false);
+    setDismissed(true);
+
+    let reloaded = false;
+    const reloadOnce = () => {
+      if (reloaded) return;
+      reloaded = true;
+      window.location.reload();
+    };
+
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    sw?.addEventListener('controllerchange', reloadOnce, { once: true });
+    const fallbackTimer = window.setTimeout(reloadOnce, 700);
+
+    try {
+      await updateFn(true);
+    } catch {
+      window.clearTimeout(fallbackTimer);
+      reloadOnce();
+    }
   };
 
   return (

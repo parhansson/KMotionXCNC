@@ -488,7 +488,32 @@ export interface IgmViseFixture {
   clearanceMm?: number;
 }
 
-export type IgmFixture = IgmViseFixture;
+/**
+ * Explicitly extruded 3D workholding fixture derived live from closed 2D CAD contours
+ * on a layer (e.g. hold-down clamps, side stops, or custom soft-jaw profiles).
+ */
+export interface IgmExtrudedFixture {
+  id: string;
+  name: string;
+  kind: 'extrude';
+  enabled?: boolean;
+  /** 2D CAD layer ID whose closed contours are extruded. */
+  layerId: string;
+  /** Optional subset of `shapeId`s on `layerId` (omit to extrude all closed contours on the layer). */
+  shapeIds?: string[];
+  /**
+   * Extrusion height/thickness in mm relative to the layer's `elevationZ ?? 0`
+   * (positive = upward `+Z`, negative = downward `-Z`).
+   */
+  heightMm: number;
+  /** Optional legacy absolute Z bounds fallback. */
+  minZ?: number;
+  maxZ?: number;
+  /** Extra safety clearance margin for collision checks (mm, default 0.5). */
+  clearanceMm?: number;
+}
+
+export type IgmFixture = IgmViseFixture | IgmExtrudedFixture;
 
 export interface IgmDocument {
   version: 1;

@@ -1,4 +1,5 @@
 import React from 'react';
+import { NumberInput } from '../ui/NumberInput';
 import type {
   IgmTool,
   IgmToolShapeAxis,
@@ -141,23 +142,13 @@ export const ToolMeshSetupControls: React.FC<ToolMeshSetupControlsProps> = ({
           title="Optional cutting-flute Z cutoff in mm above the tip so wider tool holders/collets are ignored for Ø calibration and cut sim"
         >
           <span>Flute Z (mm)</span>
-          <input
-            type="number"
+          <NumberInput
             min={0}
             step={1}
             placeholder="Full"
             value={fluteLengthMm ?? ''}
-            onChange={(e) => {
-              const raw = e.target.value.trim();
-              if (!raw) {
-                updateTransform({ fluteLengthMm: undefined });
-              } else {
-                const n = Number(raw);
-                if (Number.isFinite(n) && n >= 0) {
-                  updateTransform({ fluteLengthMm: n > 0 ? n : undefined });
-                }
-              }
-            }}
+            onChange={(n) => updateTransform({ fluteLengthMm: n > 0 ? n : undefined })}
+            onClear={() => updateTransform({ fluteLengthMm: undefined })}
             className="w-16 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--text-primary)]"
           />
         </label>

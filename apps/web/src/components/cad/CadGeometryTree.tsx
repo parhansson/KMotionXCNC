@@ -12,13 +12,20 @@ import {
   Spline as SplineIcon,
   Trash2,
 } from 'lucide-react';
-import type { IgmDocument, IgmGroupObject, IgmLayer, IgmSegment } from '@kmxcnc/igm';
+import type {
+  IgmDocument,
+  IgmExtrudedFixture,
+  IgmGroupObject,
+  IgmLayer,
+  IgmSegment,
+} from '@kmxcnc/igm';
 import {
   buildLayerHierarchy,
   getGroupSegmentIds,
   type LayerHierarchy,
   type ParametricShapeTreeEntry,
 } from '@kmxcnc/cad-editor';
+import { NumberInput } from '../ui/NumberInput';
 
 const INITIAL_SEGMENT_RENDER_CAP = 50;
 const LOOSE_GROUP_THRESHOLD = 8;
@@ -34,6 +41,10 @@ export interface CadGeometryTreeProps {
   onRenameLayer: (layerId: string, name: string) => void;
   onSetLayerElevation?: (layerId: string, elevationZ: number | undefined) => void;
   onToggleLayerRole?: (layerId: string) => void;
+  onSetLayerExtrudedFixture?: (
+    layerId: string,
+    heightMm: number | null,
+  ) => void;
   onDeleteLayer: (layerId: string) => void;
   onRenameGroup: (layerId: string, oldShapeId: string, newShapeId: string) => void;
   onDeleteShapeObject: (shapeId: string) => void;
@@ -143,6 +154,7 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
   onRenameLayer,
   onSetLayerElevation,
   onToggleLayerRole,
+  onSetLayerExtrudedFixture,
   onDeleteLayer,
   onRenameGroup,
   onDeleteShapeObject,
@@ -161,6 +173,18 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
   // Inline Z elevation edit state per layer
   const [editingZLayerId, setEditingZLayerId] = useState<string | null>(null);
   const [editingZValue, setEditingZValue] = useState('');
+  // Inline 3D Fixture extrusion editor per layer
+  const [editingFixtureLayerId, setEditingFixtureLayerId] = useState<string | null>(null);
+
+  const extrudedFixtureByLayer = useMemo(() => {
+    const map = new Map<string, IgmExtrudedFixture>();
+    for (const fx of document.fixtures ?? []) {
+      if (fx.kind === 'extrude' && fx.enabled !== false) {
+        map.set(fx.layerId, fx);
+      }
+    }
+    return map;
+  }, [document.fixtures]);
 
   const breakdowns = useMemo(() => {
     const map = new Map<string, LayerBreakdown>();
@@ -631,6 +655,42 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
                     </button>
                   ))}
 
+                {/* Explicit 3D Fixture extrusion toggle (extrudes closed 2D contours from layer elevationZ by heightMm) */}
+                {onSetLayerExtrudedFixture && (() => {
+                  const extFx = extrudedFixtureByLayer.get(layer.id);
+                  const h = extFx?.heightMm ?? (extFx ? (extFx.maxZ ?? 12) - (extFx.minZ ?? 0) : 12);
+                  const baseZ = layer.elevationZ ?? 0;
+                  const zLo = Math.min(baseZ, baseZ + h);
+                  const zHi = Math.max(baseZ, baseZ + h);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (extFx) {
+                          setEditingFixtureLayerId((cur) => (cur === layer.id ? null : layer.id));
+                        } else {
+                          onSetLayerExtrudedFixture(layer.id, 12);
+                          setEditingFixtureLayerId(layer.id);
+                        }
+                      }}
+                      title={
+                        extFx
+                          ? `Extruded 3D Fixture (Height ${h >= 0 ? '+' : ''}${fmtMm(h)} mm from layer Z${fmtMm(baseZ)} → Z ${fmtMm(zLo)}..${fmtMm(zHi)} mm) — click to edit height or remove`
+                          : 'Extrude closed 2D contours on this layer into a 3D collision Fixture starting at layer Z'
+                      }
+                      className={`shrink-0 rounded px-1 py-0.5 font-mono-tabular text-[9px] uppercase transition ${
+                        extFx
+                          ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50'
+                          : layer.role === 'reference'
+                            ? 'text-amber-300/70 hover:bg-amber-500/15 hover:text-amber-200'
+                            : 'opacity-0 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-amber-300 group-hover:opacity-100'
+                      }`}
+                    >
+                      {extFx ? `FIX ${h >= 0 ? '+' : ''}${fmtMm(h)}` : 'FIX'}
+                    </button>
+                  );
+                })()}
+
                 <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
                   {layer.segments.length}
                 </span>
@@ -663,6 +723,44 @@ export const CadGeometryTree: React.FC<CadGeometryTreeProps> = ({
                   </button>
                 )}
               </div>
+
+              {/* Inline 3D Fixture Extrude Height bar (anchored to layer elevationZ) */}
+              {onSetLayerExtrudedFixture &&
+                editingFixtureLayerId === layer.id &&
+                (() => {
+                  const extFx = extrudedFixtureByLayer.get(layer.id);
+                  if (!extFx) return null;
+                  const h = extFx.heightMm ?? (extFx.maxZ ?? 12) - (extFx.minZ ?? 0);
+                  const baseZ = layer.elevationZ ?? 0;
+                  const zLo = Math.min(baseZ, baseZ + h);
+                  const zHi = Math.max(baseZ, baseZ + h);
+                  return (
+                    <div className="mb-1 ml-5 flex flex-wrap items-center gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
+                      <span className="font-semibold text-amber-300">Extrude H:</span>
+                      <NumberInput
+                        step="any"
+                        value={h}
+                        onChange={(v) => onSetLayerExtrudedFixture(layer.id, v)}
+                        title="Extrusion height from layer Z (positive = up, negative = down)"
+                        className="w-14 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 font-mono-tabular text-[10px] text-[var(--text-primary)]"
+                      />
+                      <span className="font-mono-tabular text-[9px] text-[var(--text-muted)]">
+                        mm (Z {fmtMm(zLo)}..{fmtMm(zHi)})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetLayerExtrudedFixture(layer.id, null);
+                          setEditingFixtureLayerId(null);
+                        }}
+                        className="ml-auto rounded border border-red-500/40 bg-red-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-red-300 hover:bg-red-500/25"
+                        title="Remove 3D fixture extrusion from this layer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  );
+                })()}
 
               {/* Level 2: Children of expanded layer */}
               {isExpanded && hasChildren && (

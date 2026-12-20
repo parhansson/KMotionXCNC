@@ -18,6 +18,7 @@ import {
   parseCuttingPresetsFile,
   serializeCuttingPresetsJson,
 } from '../../lib/global-tool-library-storage';
+import { NumberInput } from '../ui/NumberInput';
 
 export interface CuttingPresetsTabProps {
   presets: readonly CuttingPreset[];
@@ -408,14 +409,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                   <span className="text-[11px] text-[var(--text-secondary)]">
                     Feed Rate (mm/min)
                   </span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={1}
                     step="any"
                     value={selectedPreset.feedRate}
-                    onChange={(e) =>
-                      updateSelected({ feedRate: Math.max(1, Number(e.target.value) || 1) })
-                    }
+                    onChange={(v) => updateSelected({ feedRate: v })}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                   />
                 </label>
@@ -426,16 +424,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       ? 'Kerf / Spot Ø (mm)'
                       : 'Tool Diameter (mm)'}
                   </span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={0.01}
                     step="any"
                     value={selectedPreset.toolDiameter}
-                    onChange={(e) =>
-                      updateSelected({
-                        toolDiameter: Math.max(0.01, Number(e.target.value) || 0.15),
-                      })
-                    }
+                    onChange={(v) => updateSelected({ toolDiameter: v })}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                   />
                 </label>
@@ -470,16 +463,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Laser PPI (P)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
                         step={10}
                         value={selectedPreset.laserPpi ?? 300}
-                        onChange={(e) =>
-                          updateSelected({
-                            laserPpi: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ laserPpi: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -487,32 +475,23 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Power % (Q)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
                         max={100}
                         step={5}
                         value={selectedPreset.laserPowerPct ?? 100}
-                        onChange={(e) =>
-                          updateSelected({
-                            laserPowerPct: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ laserPowerPct: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
                     <label className="flex flex-col gap-1">
                       <span className="text-[11px] text-[var(--text-secondary)]">Passes</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={1}
                         step={1}
+                        integer
                         value={selectedPreset.passes ?? 1}
-                        onChange={(e) =>
-                          updateSelected({
-                            passes: Math.max(1, Math.trunc(Number(e.target.value) || 1)),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ passes: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -520,16 +499,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Thickness (mm)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
                         step="any"
                         value={selectedPreset.thickness ?? 0}
-                        onChange={(e) =>
-                          updateSelected({
-                            thickness: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ thickness: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -537,17 +511,12 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Etch Stepover (%)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={5}
                         max={95}
                         step={5}
                         value={selectedPreset.stepOverPct}
-                        onChange={(e) =>
-                          updateSelected({
-                            stepOverPct: Math.min(95, Math.max(5, Number(e.target.value) || 50)),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ stepOverPct: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -558,16 +527,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Spindle (RPM)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
                         step={500}
                         value={selectedPreset.spindleSpeed}
-                        onChange={(e) =>
-                          updateSelected({
-                            spindleSpeed: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ spindleSpeed: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -575,16 +539,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Plunge Feed (mm/min)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={1}
                         step="any"
                         value={selectedPreset.plungeFeed}
-                        onChange={(e) =>
-                          updateSelected({
-                            plungeFeed: Math.max(1, Number(e.target.value) || 1),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ plungeFeed: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -592,16 +551,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Step Down / DOC (mm)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0.05}
                         step="any"
                         value={selectedPreset.stepDown}
-                        onChange={(e) =>
-                          updateSelected({
-                            stepDown: Math.max(0.05, Number(e.target.value) || 0.5),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ stepDown: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -609,17 +563,12 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Stepover (%)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={5}
                         max={95}
                         step={5}
                         value={selectedPreset.stepOverPct}
-                        onChange={(e) =>
-                          updateSelected({
-                            stepOverPct: Math.min(95, Math.max(5, Number(e.target.value) || 40)),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ stepOverPct: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -627,16 +576,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Finish Allowance (mm)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
                         step="any"
                         value={selectedPreset.finishAllowance ?? 0}
-                        onChange={(e) =>
-                          updateSelected({
-                            finishAllowance: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ finishAllowance: v })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>
@@ -665,20 +609,13 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
                       <span className="text-[11px] text-[var(--text-secondary)]">
                         Drill Peck Depth (mm)
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0.05}
                         step="any"
                         placeholder={String(selectedPreset.stepDown)}
                         value={selectedPreset.peckDepth ?? ''}
-                        onChange={(e) =>
-                          updateSelected({
-                            peckDepth:
-                              e.target.value.trim() === ''
-                                ? undefined
-                                : Math.max(0.05, Number(e.target.value) || 0.5),
-                          })
-                        }
+                        onChange={(v) => updateSelected({ peckDepth: v })}
+                        onClear={() => updateSelected({ peckDepth: undefined })}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
                       />
                     </label>

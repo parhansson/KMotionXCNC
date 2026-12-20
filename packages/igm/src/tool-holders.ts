@@ -1,4 +1,9 @@
-import type { IgmToolHolder, IgmToolHolderSegment, IgmViseFixture } from './types';
+import type {
+  IgmExtrudedFixture,
+  IgmToolHolder,
+  IgmToolHolderSegment,
+  IgmViseFixture,
+} from './types';
 
 export type ToolHolderPresetId = 'none' | 'er16' | 'er20' | 'er25' | 'er32' | 'shrink-fit';
 
@@ -102,6 +107,23 @@ export function createDefaultViseFixture(overrides?: Partial<IgmViseFixture>): I
     stepDepthMm: 0,
     stepWidthMm: 0,
     baseHeightMm: 24,
+    clearanceMm: 0.5,
+    ...overrides,
+  };
+}
+
+export function createExtrudedFixture(
+  layerId: string,
+  name: string,
+  overrides?: Partial<Omit<IgmExtrudedFixture, 'kind' | 'layerId'>>,
+): IgmExtrudedFixture {
+  return {
+    id: `fix-${layerId}`,
+    name: name || '2D Fixture',
+    kind: 'extrude',
+    enabled: true,
+    layerId,
+    heightMm: 12,
     clearanceMm: 0.5,
     ...overrides,
   };
