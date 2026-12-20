@@ -5,7 +5,7 @@ import type {
   IgmSegment,
 } from '@kmxcnc/igm';
 import type { BRepFaceInfo } from '@kmxcnc/plugin-sdk';
-import { generateSurface3dIgm, type Surface3dMeshInput } from '@kmxcnc/cam-engine';
+import type { Surface3dMeshInput } from '@kmxcnc/cam-engine';
 
 export interface StepFaceCamRequest {
   kind: 'pocket' | 'contour' | 'drill' | 'surface-rough' | 'surface-finish';
@@ -270,41 +270,31 @@ export function buildStepDrillCamFeature(options: BuildDrillStepCamOptions): {
 }
 
 export interface BuildSurface3dStepCamOptions {
-  mesh: Surface3dMeshInput;
   mode: 'surface-rough' | 'surface-finish';
-  stockTopZ: number;
-  layerId: string;
   opId: string;
   faceIds?: readonly number[];
   label?: string;
   toolDiameter?: number;
   toolNumber?: number;
   feedRate?: number;
-  clearanceZ?: number;
 }
 
 /**
- * Builds a 3D Surface CAM layer + executable 3D `CamOperation` from a `.step` / `.stl` mesh:
- * - `'surface-rough'`: Z-Level Waterline Roughing with flat endmill + 0.3 mm finish allowance.
- * - `'surface-finish'`: 3D Parallel Ball-Endmill Drop-Cutter Finishing with 0 mm allowance.
+ * Builds a pure `surface3d` `CamOperation` (`target: { type: 'solid' }`) compiled on-the-fly
+ * inside `compileCamOperations` directly from the active 3D STEP/STL mesh — adds ZERO layers
+ * to the 2D CAD document, matching how Pocket / Contour / Drill operations work.
  */
 export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptions): {
-  layer: IgmLayer;
   operation: CamOperation;
-  passCount: number;
 } {
   const {
-    mesh,
     mode,
-    stockTopZ,
-    layerId,
     opId,
     faceIds,
     label,
     toolDiameter = 6,
     toolNumber,
     feedRate = 800,
-    clearanceZ = stockTopZ + 5,
   } = options;
 
   const isRough = mode === 'surface-rough';
@@ -313,7 +303,9 @@ export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptio
     toolShape: isRough ? 'flat' : 'ball',
     toolDiameter,
     ...(toolNumber !== undefined ? { toolNumber } : {}),
-    stepOverMm: isRough ? Math.max(1.5, Number((toolDiameter * 0.45).toFixed(2))) : Math.max(0.6, Number((toolDiameter * 0.2).toFixed(2))),
+    stepOverMm: isRough
+      ? Math.max(1.5, Number((toolDiameter * 0.45).toFixed(2)))
+      : Math.max(0.6, Number((toolDiameter * 0.2).toFixed(2))),
     stepDownMm: 2.0,
     sampleStepMm: isRough ? 1.0 : 0.6,
     angleDeg: 0,
@@ -324,79 +316,17 @@ export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptio
     ...(faceIds && faceIds.length > 0 ? { faceIds: [...faceIds] } : {}),
   };
 
-  const result = generateSurface3dIgm(mesh, {
-    strategy: surface3dParams.strategy,
-    toolShape: surface3dParams.toolShape,
-    toolDiameterMm: surface3dParams.toolDiameter,
-    cornerRadiusMm: surface3dParams.cornerRadius,
-    stepOverMm: surface3dParams.stepOverMm,
-    sampleStepMm: surface3dParams.sampleStepMm,
-    stepDownMm: surface3dParams.stepDownMm,
-    finishAllowanceMm: surface3dParams.finishAllowanceMm,
-    angleDeg: surface3dParams.angleDeg,
-    crossPass: surface3dParams.crossPass,
-    stockTopZ,
-    clearanceZ,
-    faceIds: surface3dParams.faceIds,
-    layerId,
-    toolNumber: surface3dParams.toolNumber,
-    feedRate: surface3dParams.feedRate,
-    plungeFeedRate: surface3dParams.plungeFeed,
-  });
-
   const baseName = label ?? (faceIds?.length ? `STEP Face #${faceIds[0]! + 1}` : '3D Model');
   const opName = isRough ? `${baseName} 3D Rough` : `${baseName} 3D Finish`;
-
-  const layer: IgmLayer = {
-    id: layerId,
-    name: opName,
-    visible: true,
-    color: isRough ? '#fb923c' : '#22d3ee',
-    segments: result.segments,
-  };
 
   const operation: CamOperation = {
     id: opId,
     name: opName,
     enabled: true,
     kind: 'surface3d',
-    target: { type: 'layer', layerId },
+    target: { type: 'solid' },
     surface3d: surface3dParams,
   };
 
-  return { layer, operation, passCount: result.passCount };
-}
-
-/**
- * Regenerates the 3D Drop-Cutter / Waterline segments for an existing `surface3d` `CamOperation`
- * whenever the user edits any parameter (`stepOverMm`, `stepDownMm`, `angleDeg`, `crossPass`, etc.)
- * in the CAM inspector.
- */
-export function regenerateSurface3dSegments(
-  mesh: Surface3dMeshInput,
-  params: CamOperationSurface3dParams,
-  layerId: string,
-  stockTopZ: number,
-  clearanceZ: number,
-): IgmSegment[] {
-  const result = generateSurface3dIgm(mesh, {
-    strategy: params.strategy,
-    toolShape: params.toolShape,
-    toolDiameterMm: Math.max(0.5, params.toolDiameter || 6),
-    cornerRadiusMm: params.cornerRadius,
-    stepOverMm: Math.max(0.1, params.stepOverMm || 1.2),
-    sampleStepMm: Math.max(0.15, params.sampleStepMm || 0.8),
-    stepDownMm: Math.max(0.25, params.stepDownMm || 2.0),
-    finishAllowanceMm: Math.max(0, params.finishAllowanceMm ?? 0),
-    angleDeg: params.angleDeg ?? 0,
-    crossPass: Boolean(params.crossPass),
-    stockTopZ,
-    clearanceZ,
-    faceIds: params.faceIds,
-    layerId,
-    toolNumber: params.toolNumber,
-    feedRate: params.feedRate ?? 800,
-    plungeFeedRate: params.plungeFeed ?? 200,
-  });
-  return result.segments;
+  return { operation };
 }

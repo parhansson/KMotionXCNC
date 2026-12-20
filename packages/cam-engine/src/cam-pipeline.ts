@@ -25,6 +25,7 @@ import {
   type RadiusCompStrategy,
 } from './radius-comp';
 import type { PostProcessType } from './postprocessor';
+import type { Surface3dMeshInput } from './surface-3d';
 import { mergeToolTables } from './tool-merge';
 
 export interface CamPostProcessorLike {
@@ -64,6 +65,8 @@ export interface EvaluateCamGeometryOptions {
   postDialect?: string;
   supportsNativeMirroring?: boolean;
   nativeMirroring?: boolean;
+  /** Optional active 3D reference model mesh for on-the-fly `surface3d` CAM compilation. */
+  surface3dMesh?: Surface3dMeshInput | null;
 }
 
 export interface EvaluateCamGeometryResult {
@@ -152,7 +155,13 @@ export function evaluateCamGeometry(
     joinAdjacent: false,
     shortestPath: false,
   });
-  const res = compileCamOperations(positioned, operations, jobDefaults, toolTable);
+  const res = compileCamOperations(
+    positioned,
+    operations,
+    jobDefaults,
+    toolTable,
+    options.surface3dMesh,
+  );
   return {
     optimizedIgm: res.document,
     positionedIgm: positioned,

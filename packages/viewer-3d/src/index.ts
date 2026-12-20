@@ -48,10 +48,12 @@ export {
   computeAllFixtureBoxes,
   computeViseFixtureBoxes,
   detectFixtureCollisions,
+  detectFixtureCollisionsWithMesh,
   resolveFixtureStockBounds,
   type DetectFixtureCollisionsOptions,
   type FixtureBox,
   type FixtureBoxPart,
+  type FixtureCollisionResult,
 } from './fixture-geometry';
 
 export { projectPoint, tessellateIgm } from './tessellate';

@@ -12,7 +12,8 @@ export const IGM_PROJECT_FORMAT = 'kmxcnc-igm-project' as const;
 export type CamOperationTarget =
   | { type: 'layer'; layerId: string }
   | { type: 'shapes'; shapeIds: string[] }
-  | { type: 'segments'; segmentIds: string[] };
+  | { type: 'segments'; segmentIds: string[] }
+  | { type: 'solid'; solidId?: string };
 
 export type ContourEntryPlane = 'above-part' | 'cut-plane';
 export type ContourLeadMode = 'none' | 'tangent-line' | 'normal-line' | 'arc';

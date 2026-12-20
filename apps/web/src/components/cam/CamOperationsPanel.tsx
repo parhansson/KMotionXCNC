@@ -90,6 +90,12 @@ function formatTargetSummary(doc: IgmDocument, target: CamOperationTarget): stri
     }
     return `${target.shapeIds.length} shapes`;
   }
+  if (target.type === 'solid') {
+    const s = target.solidId
+      ? doc.solids?.find((solid) => solid.id === target.solidId)
+      : doc.solids?.[0];
+    return `3D: ${s?.name || 'Active model'}`;
+  }
   return `${target.segmentIds.length} segs`;
 }
 
@@ -446,7 +452,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             </div>
 
             {/* Target Geometry & Cutting Preset (not needed for Move ops) */}
-            {op.kind !== 'move' && (
+            {op.kind !== 'move' && op.kind !== 'surface3d' && (
               <>
                 <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                   <label className="flex flex-col gap-0.5">

@@ -153,8 +153,10 @@ export interface ViewerReferenceModelOptions {
 export interface ViewerFixtureRenderOptions {
   /** Surface opacity in `[0, 1]` (default `0.82`). */
   opacity?: number;
-  /** Highlights the fixture in warning red when a tool/holder crash is detected. */
+  /** Highlights the fixture in warning red when a tool/holder crash is detected (fallback when `collisionMesh` is omitted). */
   hasCollision?: boolean;
+  /** Optional localized red impact-zone mesh showing exact tool/holder contact on fixture solids. */
+  collisionMesh?: MeshGeometryData | null;
 }
 
 export interface ToolpathRenderer {

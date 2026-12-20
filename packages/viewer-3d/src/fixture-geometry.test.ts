@@ -9,6 +9,7 @@ import {
   buildFixtureMeshGeometry,
   computeViseFixtureBoxes,
   detectFixtureCollisions,
+  detectFixtureCollisionsWithMesh,
 } from './fixture-geometry';
 
 function makeTestDoc(segments: IgmDocument['layers'][0]['segments'], tools?: IgmDocument['tools']): IgmDocument {
@@ -74,11 +75,19 @@ describe('fixture-geometry (parametric vise & tool holder collisions)', () => {
     ]);
     doc.fixtures = [vise];
 
-    const hits = detectFixtureCollisions(doc);
+    const { collisions: hits, collisionMesh } = detectFixtureCollisionsWithMesh(doc);
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0]!.kind).toBe('fixture-collision');
     expect(hits[0]!.source?.line).toBe(42);
     expect(hits[0]!.detail).toContain('Movable Jaw');
+    expect(collisionMesh).not.toBeNull();
+    expect(collisionMesh!.positions.length).toBeGreaterThan(0);
+    expect(collisionMesh!.indices!.length).toBeGreaterThan(0);
+    // Localized impact zone must stay tightly clipped to the hit movable jaw (Y <= 0.2),
+    // not covering the untouched fixed jaw (Y >= 45).
+    for (let i = 1; i < collisionMesh!.positions.length; i += 3) {
+      expect(collisionMesh!.positions[i]!).toBeLessThan(0.5);
+    }
   });
 
   it('detects an ER25 tool holder collision with the fixed jaw even when the narrow endmill clears it', () => {

@@ -96,6 +96,7 @@ export function resolveOperationSegments(
     }
     return out;
   }
+  if (target.type === 'solid') return [];
   const segSet = new Set(target.segmentIds);
   if (segSet.size === 0) return [];
   const out: IgmSegment[] = [];
@@ -106,6 +107,54 @@ export function resolveOperationSegments(
     }
   }
   return out;
+}
+
+import {
+  generateSurface3dIgm,
+  type Surface3dMeshInput,
+} from './surface-3d';
+
+const surface3dSegmentCache = new WeakMap<Float32Array, Map<string, IgmSegment[]>>();
+
+function getCachedSurface3dSegments(
+  mesh: Surface3dMeshInput,
+  params: NonNullable<CamOperation['surface3d']>,
+  layerId: string,
+  stockTopZ: number,
+  clearanceZ: number,
+  toolNumber?: number,
+): IgmSegment[] {
+  let byKey = surface3dSegmentCache.get(mesh.positions);
+  if (!byKey) {
+    byKey = new Map<string, IgmSegment[]>();
+    surface3dSegmentCache.set(mesh.positions, byKey);
+  }
+  const key = JSON.stringify({ params, layerId, stockTopZ, clearanceZ, toolNumber });
+  const hit = byKey.get(key);
+  if (hit) return hit;
+
+  const res = generateSurface3dIgm(mesh, {
+    strategy: params.strategy,
+    toolShape: params.toolShape,
+    toolDiameterMm: Math.max(0.5, params.toolDiameter || 6),
+    cornerRadiusMm: params.cornerRadius,
+    stepOverMm: Math.max(0.15, params.stepOverMm || 1.2),
+    sampleStepMm: Math.max(0.15, params.sampleStepMm || 0.8),
+    stepDownMm: Math.max(0.25, params.stepDownMm || 2.0),
+    finishAllowanceMm: Math.max(0, params.finishAllowanceMm ?? 0),
+    angleDeg: params.angleDeg ?? 0,
+    crossPass: Boolean(params.crossPass),
+    stockTopZ,
+    clearanceZ,
+    faceIds: params.faceIds,
+    layerId,
+    toolNumber,
+    feedRate: params.feedRate ?? 800,
+    plungeFeedRate: params.plungeFeed ?? 200,
+  });
+  if (byKey.size > 24) byKey.clear();
+  byKey.set(key, res.segments);
+  return res.segments;
 }
 
 /**
@@ -120,6 +169,7 @@ export function compileCamOperations(
   operations: readonly CamOperation[],
   jobDefaults?: CamJobDefaults,
   toolTable?: readonly IgmTool[],
+  surface3dMesh?: Surface3dMeshInput | null,
 ): CompileCamOperationsResult {
   const warnings: string[] = [];
   const warningsByOpId: Record<string, string[]> = {};
@@ -292,6 +342,43 @@ export function compileCamOperations(
         : {}),
       ...(op.coolant !== undefined ? { coolant: op.coolant } : {}),
     };
+
+    // On-the-fly 3D Surface CAM (Waterline Roughing / Parallel Finishing) directly from active 3D mesh
+    if (op.kind === 'surface3d' && op.surface3d && op.target.type === 'solid') {
+      if (!surface3dMesh) {
+        pushWarning(op.id, opName, '3D Surface operation requires a loaded 3D STEP/STL model.');
+        continue;
+      }
+      const stockTopZ =
+        doc.stock?.type === 'box' ? Math.max(doc.stock.min.z, doc.stock.max.z) : 0;
+      const clearanceZ = jobDefaults?.clearanceZ ?? stockTopZ + 5;
+      const surfaceToolNum = op.surface3d.toolNumber ?? resolvedToolNumByOpId.get(op.id);
+      const surfaceSegs = getCachedSurface3dSegments(
+        surface3dMesh,
+        op.surface3d,
+        op.id,
+        stockTopZ,
+        clearanceZ,
+        surfaceToolNum,
+      );
+      if (surfaceSegs.length === 0) {
+        pushWarning(op.id, opName, '3D Surface generated 0 passes for the current model/parameters.');
+        continue;
+      }
+      anyExecutable = true;
+      trackLastPos(surfaceSegs, clearanceZ);
+      const compiledLayer: CompiledCamLayer = {
+        id: op.id,
+        name: opName,
+        visible: true,
+        color: op.surface3d.strategy === 'waterline' ? '#fb923c' : '#22d3ee',
+        segments: surfaceSegs,
+        ...opLayerMeta,
+      };
+      outLayers.push(compiledLayer);
+      hasPrevOp = true;
+      continue;
+    }
 
     // Explicit Move / Safe Transfer operation (does not require CAD target geometry)
     if (op.kind === 'move') {

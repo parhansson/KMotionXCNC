@@ -31,6 +31,7 @@ export function resolveTargetElevationZ(
     }
     return undefined;
   }
+  if (target.type === 'solid') return undefined;
   const segSet = new Set(target.segmentIds);
   for (const l of doc.layers) {
     if (l.elevationZ !== undefined && l.segments.some((s) => s.id && segSet.has(s.id))) {

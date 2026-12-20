@@ -3,7 +3,7 @@ import { createDefaultViseFixture, type IgmDocument, type IgmStock, type IgmTool
 import {
   buildFixtureMeshGeometry,
   computeAllFixtureBoxes,
-  detectFixtureCollisions,
+  detectFixtureCollisionsWithMesh,
   resolveFixtureStockBounds,
   type StockSimCollision,
   type ToolpathRenderer,
@@ -98,9 +98,9 @@ export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFix
     return buildFixtureMeshGeometry(boxes);
   }, [state.enabled, activeFixtures, stockBounds]);
 
-  const fixtureCollisions = useMemo(() => {
-    if (!state.enabled || !doc) return [];
-    return detectFixtureCollisions(doc, {
+  const { collisions: fixtureCollisions, collisionMesh: fixtureCollisionMesh } = useMemo(() => {
+    if (!state.enabled || !doc) return { collisions: [] as StockSimCollision[], collisionMesh: null };
+    return detectFixtureCollisionsWithMesh(doc, {
       stock,
       fixtures: activeFixtures,
       tools,
@@ -114,8 +114,9 @@ export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFix
     rendererRef.current?.setFixtureMesh?.(fixtureMesh, {
       opacity: 0.84,
       hasCollision: fixtureCollisions.length > 0,
+      collisionMesh: fixtureCollisionMesh,
     });
-  }, [rendererRef, rendererReady, fixtureMesh, fixtureCollisions.length]);
+  }, [rendererRef, rendererReady, fixtureMesh, fixtureCollisions.length, fixtureCollisionMesh]);
 
   return {
     viseEnabled: state.enabled,

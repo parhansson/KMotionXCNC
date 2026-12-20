@@ -1634,8 +1634,10 @@ async function simulateWebGpuRaymarchVolumeInner(
           },
         });
       }
-    } catch {
-      // Non-fatal if device was reset or aborted mid-readback
+    } catch (err) {
+      if (!options?.signal?.aborted) {
+        console.warn('[webgpu-raymarch] Collision readback failed:', err);
+      }
     } finally {
       collisionReadBuf.destroy?.();
     }

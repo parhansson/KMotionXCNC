@@ -140,6 +140,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private stockMeshGpu: MeshGpu | null = null;
   private referenceMeshGpu: MeshGpu | null = null;
   private fixtureMeshGpu: MeshGpu | null = null;
+  private fixtureCollisionGpu: MeshGpu | null = null;
   private selectedFaceGpu: MeshGpu | null = null;
   private stockWireBuf: GpuBufferLike | null = null;
   private stockWireCount = 0;
@@ -213,6 +214,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   private currentReferenceMesh: MeshGeometryData | null = null;
   private currentReferenceOpacity = 0.45;
   private currentFixtureMesh: MeshGeometryData | null = null;
+  private currentFixtureCollisionMesh: MeshGeometryData | null = null;
   private currentFixtureOpacity = 0.84;
   private currentFixtureHasCollision = false;
   private currentSelectedFaceId: number | null = null;
@@ -421,7 +423,10 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     options?: ViewerFixtureRenderOptions,
   ): void {
     const meshChanged = this.currentFixtureMesh !== mesh;
+    const nextCollisionMesh = options?.collisionMesh ?? null;
+    const collisionMeshChanged = this.currentFixtureCollisionMesh !== nextCollisionMesh;
     this.currentFixtureMesh = mesh;
+    this.currentFixtureCollisionMesh = nextCollisionMesh;
     if (options?.opacity !== undefined) {
       this.currentFixtureOpacity = Math.max(0.1, Math.min(1, options.opacity));
     }
@@ -429,6 +434,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     if (this.ready) {
       if (meshChanged) {
         this.uploadFixtureMesh();
+      }
+      if (collisionMeshChanged) {
+        this.uploadFixtureCollisionMesh();
       }
       this.requestRender();
     }
@@ -626,6 +634,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       }
 
       this.device = device;
+      device.addEventListener?.('uncapturederror', (ev: { error?: { message?: string } }) => {
+        console.error('[native-webgpu] uncapturederror:', ev?.error?.message ?? ev);
+      });
       this.context = context;
       this.format = gpu.getPreferredCanvasFormat();
       context.configure({
@@ -649,6 +660,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.uploadStockMesh();
       this.uploadReferenceMesh();
       this.uploadFixtureMesh();
+      this.uploadFixtureCollisionMesh();
       this.uploadSelectedFaceMesh();
       this.uploadToolMesh();
       this.uploadKinematicsLinks();
@@ -1228,6 +1240,18 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
+  private uploadFixtureCollisionMesh(): void {
+    if (this.fixtureCollisionGpu) {
+      this.fixtureCollisionGpu.vertexBuffer.destroy?.();
+      this.fixtureCollisionGpu.indexBuffer?.destroy?.();
+      this.fixtureCollisionGpu.uniformBuffer.destroy?.();
+      this.fixtureCollisionGpu = null;
+    }
+    if (this.currentFixtureCollisionMesh && this.meshBindGroupLayout) {
+      this.fixtureCollisionGpu = this.uploadMesh(this.currentFixtureCollisionMesh);
+    }
+  }
+
   private uploadSelectedFaceMesh(): void {
     if (this.selectedFaceGpu) {
       this.selectedFaceGpu.vertexBuffer.destroy?.();
@@ -1349,6 +1373,10 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.fixtureMeshGpu?.indexBuffer?.destroy?.();
     this.fixtureMeshGpu?.uniformBuffer.destroy?.();
     this.fixtureMeshGpu = null;
+    this.fixtureCollisionGpu?.vertexBuffer.destroy?.();
+    this.fixtureCollisionGpu?.indexBuffer?.destroy?.();
+    this.fixtureCollisionGpu?.uniformBuffer.destroy?.();
+    this.fixtureCollisionGpu = null;
     this.selectedFaceGpu?.vertexBuffer.destroy?.();
     this.selectedFaceGpu?.indexBuffer?.destroy?.();
     this.selectedFaceGpu?.uniformBuffer.destroy?.();
@@ -1849,9 +1877,12 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
 
     // 5d. Workholding Fixture Mesh (e.g. parametric machine vise)
     if (this.fixtureMeshGpu && this.meshPipelineAlpha) {
-      const fxCol: [number, number, number, number] = this.currentFixtureHasCollision
-        ? [0.86, 0.16, 0.16, Math.min(0.92, this.currentFixtureOpacity)]
-        : [0.28, 0.33, 0.41, this.currentFixtureOpacity];
+      // Keep the vise steel-grey when localized collision zones are available; only tint the whole
+      // fixture red as a legacy fallback when `hasCollision` is set without `collisionMesh`.
+      const fxCol: [number, number, number, number] =
+        this.currentFixtureHasCollision && !this.fixtureCollisionGpu
+          ? [0.86, 0.16, 0.16, Math.min(0.92, this.currentFixtureOpacity)]
+          : [0.28, 0.33, 0.41, this.currentFixtureOpacity];
       this.writeMeshUniforms(
         this.fixtureMeshGpu,
         viewProj,
@@ -1869,6 +1900,29 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         pass.drawIndexed(this.fixtureMeshGpu.indexCount);
       } else {
         pass.draw(this.fixtureMeshGpu.vertexCount);
+      }
+    }
+
+    // 5e. Localized Fixture Collision Impact Zones (exact clipped red gouges on hit jaws/base)
+    if (this.fixtureCollisionGpu && this.meshPipelineAlpha) {
+      const colRgba = hexToRgba(this.palette.stockCollision ?? 0xfa292e, 0.94);
+      this.writeMeshUniforms(
+        this.fixtureCollisionGpu,
+        viewProj,
+        workScale,
+        colRgba,
+        eye,
+        0.15,
+        0.38,
+      );
+      pass.setPipeline(this.meshPipelineAlpha);
+      pass.setBindGroup(0, this.fixtureCollisionGpu.bindGroup);
+      pass.setVertexBuffer(0, this.fixtureCollisionGpu.vertexBuffer);
+      if (this.fixtureCollisionGpu.indexBuffer) {
+        pass.setIndexBuffer(this.fixtureCollisionGpu.indexBuffer, 'uint32');
+        pass.drawIndexed(this.fixtureCollisionGpu.indexCount);
+      } else {
+        pass.draw(this.fixtureCollisionGpu.vertexCount);
       }
     }
 

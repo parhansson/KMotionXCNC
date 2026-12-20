@@ -187,6 +187,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private currentReferenceMesh: MeshGeometryData | null = null;
   private currentReferenceOpacity = 0.45;
   private currentFixtureMesh: MeshGeometryData | null = null;
+  private currentFixtureCollisionMesh: MeshGeometryData | null = null;
   private currentFixtureOpacity = 0.84;
   private currentFixtureHasCollision = false;
   private currentSelectedFaceId: number | null = null;
@@ -599,6 +600,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     options?: ViewerFixtureRenderOptions,
   ): void {
     this.currentFixtureMesh = mesh;
+    this.currentFixtureCollisionMesh = options?.collisionMesh ?? null;
     if (options?.opacity !== undefined) {
       this.currentFixtureOpacity = Math.max(0.1, Math.min(1, options.opacity));
     }
@@ -1587,8 +1589,11 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     if (meshData.indices && meshData.indices.length > 0) {
       geom.setIndex(new Uint32BufferAttribute(meshData.indices, 1));
     }
+    const hasLocalizedOverlay =
+      this.currentFixtureCollisionMesh !== null &&
+      this.currentFixtureCollisionMesh.positions.length >= 9;
     const mat = new MeshStandardMaterial({
-      color: this.currentFixtureHasCollision ? 0xdc2626 : 0x475569,
+      color: this.currentFixtureHasCollision && !hasLocalizedOverlay ? 0xdc2626 : 0x475569,
       metalness: 0.45,
       roughness: 0.55,
       transparent: this.currentFixtureOpacity < 0.99,
@@ -1596,6 +1601,29 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       side: this.isLeftHanded() ? DoubleSide : FrontSide,
     });
     group.add(new Mesh(geom, mat));
+
+    if (hasLocalizedOverlay && this.currentFixtureCollisionMesh) {
+      const colData = this.currentFixtureCollisionMesh;
+      const colGeom = new BufferGeometry();
+      colGeom.setAttribute('position', new Float32BufferAttribute(colData.positions, 3));
+      if (colData.normals.length === colData.positions.length) {
+        colGeom.setAttribute('normal', new Float32BufferAttribute(colData.normals, 3));
+      } else {
+        colGeom.computeVertexNormals();
+      }
+      if (colData.indices && colData.indices.length > 0) {
+        colGeom.setIndex(new Uint32BufferAttribute(colData.indices, 1));
+      }
+      const colMat = new MeshStandardMaterial({
+        color: 0xef4444,
+        metalness: 0.15,
+        roughness: 0.38,
+        transparent: true,
+        opacity: 0.94,
+        side: this.isLeftHanded() ? DoubleSide : FrontSide,
+      });
+      group.add(new Mesh(colGeom, colMat));
+    }
     this.workRoot.add(group);
     this.fixtureGroup = group;
   }

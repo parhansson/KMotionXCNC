@@ -489,21 +489,223 @@ export interface DetectFixtureCollisionsOptions {
   progress?: number;
 }
 
+export interface FixtureCollisionResult {
+  collisions: StockSimCollision[];
+  /** Localized 3D impact-zone mesh clipped to the exact hit fixture boxes (null if no hits). */
+  collisionMesh: MeshGeometryData | null;
+}
+
+type Pt2 = [number, number];
+
+function buildSweptCirclePolygon2D(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  r: number,
+): Pt2[] {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy);
+  const pts: Pt2[] = [];
+  if (len < 1e-4) {
+    const segs = 16;
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      pts.push([x0 + Math.cos(a) * r, y0 + Math.sin(a) * r]);
+    }
+    return pts;
+  }
+  const baseAngle = Math.atan2(dy, dx);
+  const halfSegs = 8;
+  // Semicircle around p1 from baseAngle - PI/2 to baseAngle + PI/2 (CCW)
+  for (let i = 0; i <= halfSegs; i++) {
+    const a = baseAngle - Math.PI * 0.5 + (i / halfSegs) * Math.PI;
+    pts.push([x1 + Math.cos(a) * r, y1 + Math.sin(a) * r]);
+  }
+  // Semicircle around p0 from baseAngle + PI/2 to baseAngle + 3*PI/2 (CCW)
+  for (let i = 0; i <= halfSegs; i++) {
+    const a = baseAngle + Math.PI * 0.5 + (i / halfSegs) * Math.PI;
+    pts.push([x0 + Math.cos(a) * r, y0 + Math.sin(a) * r]);
+  }
+  return pts;
+}
+
+function clipPolygonHalfPlane(
+  poly: readonly Pt2[],
+  isInside: (p: Pt2) => boolean,
+  intersect: (a: Pt2, b: Pt2) => Pt2,
+): Pt2[] {
+  if (poly.length === 0) return [];
+  const out: Pt2[] = [];
+  let prev = poly[poly.length - 1]!;
+  let prevIn = isInside(prev);
+  for (let i = 0; i < poly.length; i++) {
+    const curr = poly[i]!;
+    const currIn = isInside(curr);
+    if (currIn) {
+      if (!prevIn) out.push(intersect(prev, curr));
+      out.push(curr);
+    } else if (prevIn) {
+      out.push(intersect(prev, curr));
+    }
+    prev = curr;
+    prevIn = currIn;
+  }
+  return out;
+}
+
+function clipPolygonToRect(
+  poly: readonly Pt2[],
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): Pt2[] {
+  let cur = clipPolygonHalfPlane(
+    poly,
+    (p) => p[0] >= minX,
+    (a, b) => {
+      const t = (minX - a[0]) / (b[0] - a[0] || 1e-12);
+      return [minX, a[1] + (b[1] - a[1]) * t];
+    },
+  );
+  cur = clipPolygonHalfPlane(
+    cur,
+    (p) => p[0] <= maxX,
+    (a, b) => {
+      const t = (maxX - a[0]) / (b[0] - a[0] || 1e-12);
+      return [maxX, a[1] + (b[1] - a[1]) * t];
+    },
+  );
+  cur = clipPolygonHalfPlane(
+    cur,
+    (p) => p[1] >= minY,
+    (a, b) => {
+      const t = (minY - a[1]) / (b[1] - a[1] || 1e-12);
+      return [a[0] + (b[0] - a[0]) * t, minY];
+    },
+  );
+  cur = clipPolygonHalfPlane(
+    cur,
+    (p) => p[1] <= maxY,
+    (a, b) => {
+      const t = (maxY - a[1]) / (b[1] - a[1] || 1e-12);
+      return [a[0] + (b[0] - a[0]) * t, maxY];
+    },
+  );
+  return cur;
+}
+
+interface HitPrism {
+  poly: Pt2[];
+  z0: number;
+  z1: number;
+}
+
+function buildCollisionPrismsMesh(prisms: readonly HitPrism[]): MeshGeometryData | null {
+  if (prisms.length === 0) return null;
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (const pr of prisms) {
+    const n = pr.poly.length;
+    if (n < 3) continue;
+    // Top cap (n verts, (n-2)*3 idx) + bottom cap (n verts, (n-2)*3 idx) + n side quads (4n verts, 6n idx)
+    totalVerts += n * 6;
+    totalIndices += (n - 2) * 6 + n * 6;
+  }
+  if (totalVerts === 0 || totalIndices === 0) return null;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const indices = new Uint32Array(totalIndices);
+  let vOff = 0;
+  let iOff = 0;
+
+  const pushVert = (x: number, y: number, z: number, nx: number, ny: number, nz: number): number => {
+    const idx = vOff;
+    const o = vOff * 3;
+    positions[o] = x;
+    positions[o + 1] = y;
+    positions[o + 2] = z;
+    normals[o] = nx;
+    normals[o + 1] = ny;
+    normals[o + 2] = nz;
+    vOff++;
+    return idx;
+  };
+
+  for (const pr of prisms) {
+    const poly = pr.poly;
+    const n = poly.length;
+    if (n < 3) continue;
+
+    // Top cap (+Z)
+    const topBase = vOff;
+    for (let i = 0; i < n; i++) {
+      pushVert(poly[i]![0], poly[i]![1], pr.z1, 0, 0, 1);
+    }
+    for (let i = 1; i < n - 1; i++) {
+      indices[iOff++] = topBase;
+      indices[iOff++] = topBase + i;
+      indices[iOff++] = topBase + i + 1;
+    }
+
+    // Bottom cap (-Z)
+    const botBase = vOff;
+    for (let i = 0; i < n; i++) {
+      pushVert(poly[i]![0], poly[i]![1], pr.z0, 0, 0, -1);
+    }
+    for (let i = 1; i < n - 1; i++) {
+      indices[iOff++] = botBase;
+      indices[iOff++] = botBase + i + 1;
+      indices[iOff++] = botBase + i;
+    }
+
+    // Side quads (outward normal for CCW XY polygon)
+    for (let i = 0; i < n; i++) {
+      const a = poly[i]!;
+      const b = poly[(i + 1) % n]!;
+      const ex = b[0] - a[0];
+      const ey = b[1] - a[1];
+      const elen = Math.hypot(ex, ey) || 1;
+      const nx = ey / elen;
+      const ny = -ex / elen;
+      const q0 = pushVert(a[0], a[1], pr.z0, nx, ny, 0);
+      const q1 = pushVert(b[0], b[1], pr.z0, nx, ny, 0);
+      const q2 = pushVert(b[0], b[1], pr.z1, nx, ny, 0);
+      const q3 = pushVert(a[0], a[1], pr.z1, nx, ny, 0);
+      indices[iOff++] = q0;
+      indices[iOff++] = q1;
+      indices[iOff++] = q2;
+      indices[iOff++] = q0;
+      indices[iOff++] = q2;
+      indices[iOff++] = q3;
+    }
+  }
+
+  return {
+    positions: positions.subarray(0, vOff * 3),
+    normals: normals.subarray(0, vOff * 3),
+    indices: indices.subarray(0, iOff),
+  };
+}
+
 /**
  * Fast, exact analytical swept-cylinder-vs-AABB collision detector checking EVERY tool move
  * (G0 rapid + G1/G2/G3 cut + shank + parametric `tool.holder` sections) against all enabled
- * workholding fixtures (e.g. parametric machine vise jaws & base).
+ * workholding fixtures, returning both collision records and a localized 3D red impact-zone mesh.
  */
-export function detectFixtureCollisions(
+export function detectFixtureCollisionsWithMesh(
   doc: IgmDocument,
   options?: DetectFixtureCollisionsOptions,
-): StockSimCollision[] {
+): FixtureCollisionResult {
   const fixtures = options?.fixtures ?? doc.fixtures;
-  if (!fixtures || fixtures.length === 0) return [];
+  if (!fixtures || fixtures.length === 0) return { collisions: [], collisionMesh: null };
 
   const stockBounds = resolveFixtureStockBounds(doc, options?.stock);
   const enabledFixtures = fixtures.filter((f) => f.enabled !== false);
-  if (enabledFixtures.length === 0) return [];
+  if (enabledFixtures.length === 0) return { collisions: [], collisionMesh: null };
 
   const boxesWithClearance: Array<{ box: FixtureBox; clearance: number }> = [];
   for (const fx of enabledFixtures) {
@@ -512,7 +714,7 @@ export function detectFixtureCollisions(
       boxesWithClearance.push({ box, clearance });
     }
   }
-  if (boxesWithClearance.length === 0) return [];
+  if (boxesWithClearance.length === 0) return { collisions: [], collisionMesh: null };
 
   const toolMap = new Map<number, IgmTool>();
   for (const t of doc.tools ?? []) toolMap.set(t.number, t);
@@ -550,6 +752,10 @@ export function detectFixtureCollisions(
 
   const collisions: StockSimCollision[] = [];
   const seen = new Set<string>();
+  const hitPrisms: HitPrism[] = [];
+  const lastPrismPos = new Map<string, Vec3>();
+  const MAX_HIT_PRISMS = 320;
+  const SKIN_OFFSET = 0.1;
 
   const testPair = (
     p0: Vec3,
@@ -562,8 +768,10 @@ export function detectFixtureCollisions(
     const zMaxSeg = Math.max(p0.z, p1.z);
     const zones = getZones(tool);
 
-    for (const { box, clearance } of boxesWithClearance) {
-      for (const zone of zones) {
+    for (let bi = 0; bi < boxesWithClearance.length; bi++) {
+      const { box, clearance } = boxesWithClearance[bi]!;
+      for (let zi = 0; zi < zones.length; zi++) {
+        const zone = zones[zi]!;
         if (zMinSeg + zone.z0 > box.max.z + clearance) continue;
         if (zMaxSeg + zone.z1 < box.min.z - clearance) continue;
         const r = zone.radius + clearance;
@@ -594,7 +802,35 @@ export function detectFixtureCollisions(
               },
             });
           }
-          break;
+
+          // Emit a localized 3D clipped impact prism on the exact hit box surface
+          if (hitPrisms.length < MAX_HIT_PRISMS) {
+            const thinKey = `${bi}:${zi}`;
+            const prev = lastPrismPos.get(thinKey);
+            const minStepXY = Math.max(0.6, zone.radius * 0.22);
+            const movedEnough =
+              !prev ||
+              Math.hypot(p1.x - prev.x, p1.y - prev.y) >= minStepXY ||
+              Math.abs(p1.z - prev.z) >= 0.5;
+            if (movedEnough) {
+              const hitZ0 = Math.max(box.min.z, zMinSeg + zone.z0) - SKIN_OFFSET;
+              const hitZ1 = Math.min(box.max.z, zMaxSeg + zone.z1) + SKIN_OFFSET;
+              if (hitZ1 > hitZ0 + 0.05) {
+                const poly = buildSweptCirclePolygon2D(p0.x, p0.y, p1.x, p1.y, Math.max(zone.radius, r));
+                const clipped = clipPolygonToRect(
+                  poly,
+                  box.min.x - SKIN_OFFSET,
+                  box.max.x + SKIN_OFFSET,
+                  box.min.y - SKIN_OFFSET,
+                  box.max.y + SKIN_OFFSET,
+                );
+                if (clipped.length >= 3) {
+                  hitPrisms.push({ poly: clipped, z0: hitZ0, z1: hitZ1 });
+                  lastPrismPos.set(thinKey, p1);
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -619,5 +855,20 @@ export function detectFixtureCollisions(
     }
   }
 
-  return collisions;
+  return {
+    collisions,
+    collisionMesh: buildCollisionPrismsMesh(hitPrisms),
+  };
+}
+
+/**
+ * Fast, exact analytical swept-cylinder-vs-AABB collision detector checking EVERY tool move
+ * (G0 rapid + G1/G2/G3 cut + shank + parametric `tool.holder` sections) against all enabled
+ * workholding fixtures (e.g. parametric machine vise jaws & base).
+ */
+export function detectFixtureCollisions(
+  doc: IgmDocument,
+  options?: DetectFixtureCollisionsOptions,
+): StockSimCollision[] {
+  return detectFixtureCollisionsWithMesh(doc, options).collisions;
 }

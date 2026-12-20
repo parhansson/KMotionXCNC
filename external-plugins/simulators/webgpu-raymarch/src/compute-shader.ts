@@ -137,7 +137,10 @@ fn cs_mark_cuts(@builtin(global_invocation_id) gid : vec3<u32>) {
     for (var by = brickMin.y; by <= brickMax.y; by = by + 1u) {
       let yzOff = zOff + by * gdx;
       for (var bx = brickMin.x; bx <= brickMax.x; bx = bx + 1u) {
-        atomicCompareExchangeWeak(&brickIndirection[yzOff + bx], 0u, 0x80000000u);
+        // Avoid atomicCompareExchangeWeak (Safari/WebKit WGSL->Metal compiler bug on __atomic_compare_exchange_result)
+        if (atomicLoad(&brickIndirection[yzOff + bx]) == 0u) {
+          atomicOr(&brickIndirection[yzOff + bx], 0x80000000u);
+        }
       }
     }
   }
@@ -209,7 +212,10 @@ fn cs_mark_checks(@builtin(global_invocation_id) gid : vec3<u32>) {
     for (var by = brickMin.y; by <= brickMax.y; by = by + 1u) {
       let yzOff = zOff + by * gdx;
       for (var bx = brickMin.x; bx <= brickMax.x; bx = bx + 1u) {
-        atomicCompareExchangeWeak(&brickIndirection[yzOff + bx], 0u, 0x80000000u);
+        // Avoid atomicCompareExchangeWeak (Safari/WebKit WGSL->Metal compiler bug on __atomic_compare_exchange_result)
+        if (atomicLoad(&brickIndirection[yzOff + bx]) == 0u) {
+          atomicOr(&brickIndirection[yzOff + bx], 0x80000000u);
+        }
       }
     }
   }
@@ -936,7 +942,7 @@ var<workgroup> sharedBrickVal : u32;
 var<workgroup> sharedHead : u32;
 var<workgroup> sharedCount : u32;
 var<workgroup> sharedNext : u32;
-var<workgroup> sharedCheckHitAtomic : atomic<u32>;
+var<workgroup> sharedThreadHits : array<u32, 64>;
 var<workgroup> sharedCheckHitVal : u32;
 var<workgroup> sharedCheckIds : array<u32, 64>;
 var<workgroup> sharedChecks : array<CollisionCheckSeg, 64>;
@@ -1046,11 +1052,6 @@ fn cs_gather_check_collisions(
       let segVec = c.p1 - c.p0;
       let segLenSq = dot(segVec, segVec);
 
-      if (tid == 0u) {
-        atomicStore(&sharedCheckHitAtomic, 0u);
-      }
-      workgroupBarrier();
-
       var dBodies : array<f32, 8>;
       var threadHit = false;
       for (var k : u32 = 0u; k < 8u; k = k + 1u) {
@@ -1071,17 +1072,20 @@ fn cs_gather_check_collisions(
         }
       }
 
-      if (threadHit) {
-        atomicStore(&sharedCheckHitAtomic, 1u);
-      }
+      sharedThreadHits[tid] = select(0u, 1u, threadHit);
       workgroupBarrier();
       if (tid == 0u) {
-        sharedCheckHitVal = atomicLoad(&sharedCheckHitAtomic);
-        if (sharedCheckHitVal != 0u) {
+        var hit : u32 = 0u;
+        for (var ti : u32 = 0u; ti < 64u; ti = ti + 1u) {
+          hit = hit | sharedThreadHits[ti];
+        }
+        sharedCheckHitVal = hit;
+        if (hit != 0u) {
           atomicMax(&collisionFlags[c.flagIndex], c.checkKind);
         }
       }
-      let anyHit = workgroupUniformLoad(&sharedCheckHitVal);
+      workgroupBarrier();
+      let anyHit = sharedCheckHitVal;
       if (anyHit != 0u) {
         for (var k : u32 = 0u; k < 8u; k = k + 1u) {
           if (localValid[k] && dBodies[k] < paintBand && localDist[k] < paintBand) {
@@ -1093,6 +1097,7 @@ fn cs_gather_check_collisions(
           }
         }
       }
+      workgroupBarrier();
     }
 
     curNode = workgroupUniformLoad(&sharedNext);

@@ -245,6 +245,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   // Stock definition popover state
   const [stockPopoverOpen, setStockPopoverOpen] = useState(false);
+  const [stockDraftDirty, setStockDraftDirty] = useState(false);
   const [stockOverride, setStockOverride] = useState<Extract<
     IgmStock,
     { type: 'box' | 'cylinder' }
@@ -345,7 +346,40 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       setBoxMinY(Number(minY.toFixed(2)));
       setBoxMinZ(Number(botZ.toFixed(2)));
     }
+    setStockDraftDirty(true);
   };
+
+  const cancelStockPopover = () => {
+    setStockOverride(null);
+    setStockDraftDirty(false);
+    setStockPopoverOpen(false);
+  };
+
+  // Live-preview stock edits automatically while the Stock popover is open
+  useEffect(() => {
+    if (!stockPopoverOpen || !stockDraftDirty) return;
+    const timer = window.setTimeout(() => {
+      setStockOverride(buildDraftStock());
+    }, 150);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    stockPopoverOpen,
+    stockDraftDirty,
+    stockKind,
+    boxW,
+    boxD,
+    boxH,
+    boxMinX,
+    boxMinY,
+    boxMinZ,
+    cylDia,
+    cylH,
+    cylCx,
+    cylCy,
+    cylZTop,
+    cylAxis,
+  ]);
 
   const onSelectRef = useRef(onSelectSource);
   const onHoverRef = useRef(onHoverSource);
@@ -1117,10 +1151,13 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (!stockPopoverOpen) {
+                  if (stockPopoverOpen) {
+                    cancelStockPopover();
+                  } else {
                     syncFormFromStock(effectiveStock);
+                    setStockDraftDirty(false);
+                    setStockPopoverOpen(true);
                   }
-                  setStockPopoverOpen((v) => !v);
                 }}
                 title="Define Stock / Blank (for Cut Sim & NC output)"
                 className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold backdrop-blur-sm transition ${
@@ -1482,8 +1519,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => setStockPopoverOpen(false)}
+              onClick={cancelStockPopover}
               className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              title="Cancel stock changes"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -1493,7 +1531,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           <div className="mb-2.5 grid grid-cols-2 gap-1 rounded bg-[var(--bg-surface)] p-0.5 text-[11px] font-semibold">
             <button
               type="button"
-              onClick={() => setStockKind('box')}
+              onClick={() => {
+                setStockKind('box');
+                setStockDraftDirty(true);
+              }}
               className={`rounded py-1 transition ${
                 stockKind === 'box'
                   ? 'bg-[var(--accent-primary)] text-slate-950'
@@ -1504,7 +1545,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setStockKind('cylinder')}
+              onClick={() => {
+                setStockKind('cylinder');
+                setStockDraftDirty(true);
+              }}
               className={`rounded py-1 transition ${
                 stockKind === 'cylinder'
                   ? 'bg-[var(--accent-primary)] text-slate-950'
@@ -1525,7 +1569,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     step="any"
                     min={0.1}
                     value={toUiLen(boxW)}
-                    onChange={(e) => setBoxW(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    onChange={(e) => {
+                      setBoxW(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1536,7 +1583,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     step="any"
                     min={0.1}
                     value={toUiLen(boxD)}
-                    onChange={(e) => setBoxD(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    onChange={(e) => {
+                      setBoxD(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1547,7 +1597,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     step="any"
                     min={0.1}
                     value={toUiLen(boxH)}
-                    onChange={(e) => setBoxH(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    onChange={(e) => {
+                      setBoxH(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1559,7 +1612,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     type="number"
                     step="any"
                     value={toUiLen(boxMinX)}
-                    onChange={(e) => setBoxMinX(fromUiLen(Number(e.target.value)))}
+                    onChange={(e) => {
+                      setBoxMinX(fromUiLen(Number(e.target.value)));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1569,7 +1625,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     type="number"
                     step="any"
                     value={toUiLen(boxMinY)}
-                    onChange={(e) => setBoxMinY(fromUiLen(Number(e.target.value)))}
+                    onChange={(e) => {
+                      setBoxMinY(fromUiLen(Number(e.target.value)));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1579,7 +1638,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     type="number"
                     step="any"
                     value={toUiLen(boxMinZ)}
-                    onChange={(e) => setBoxMinZ(fromUiLen(Number(e.target.value)))}
+                    onChange={(e) => {
+                      setBoxMinZ(fromUiLen(Number(e.target.value)));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1588,14 +1650,20 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               <div className="flex flex-wrap gap-1 text-[10px]">
                 <button
                   type="button"
-                  onClick={() => setBoxMinZ(-boxH)}
+                  onClick={() => {
+                    setBoxMinZ(-boxH);
+                    setStockDraftDirty(true);
+                  }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   Z=0 Top
                 </button>
                 <button
                   type="button"
-                  onClick={() => setBoxMinZ(0)}
+                  onClick={() => {
+                    setBoxMinZ(0);
+                    setStockDraftDirty(true);
+                  }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   Z=0 Bottom
@@ -1605,6 +1673,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   onClick={() => {
                     setBoxMinX(-boxW / 2);
                     setBoxMinY(-boxD / 2);
+                    setStockDraftDirty(true);
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
@@ -1615,6 +1684,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   onClick={() => {
                     setBoxMinX(0);
                     setBoxMinY(0);
+                    setStockDraftDirty(true);
                   }}
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
@@ -1632,7 +1702,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     step="any"
                     min={0.1}
                     value={toUiLen(cylDia)}
-                    onChange={(e) => setCylDia(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    onChange={(e) => {
+                      setCylDia(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1643,7 +1716,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     step="any"
                     min={0.1}
                     value={toUiLen(cylH)}
-                    onChange={(e) => setCylH(Math.max(0.1, fromUiLen(Number(e.target.value))))}
+                    onChange={(e) => {
+                      setCylH(Math.max(0.1, fromUiLen(Number(e.target.value))));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1651,7 +1727,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   <span className="text-[10px] text-[var(--text-muted)]">Axis</span>
                   <select
                     value={cylAxis}
-                    onChange={(e) => setCylAxis(e.target.value as 'X' | 'Y' | 'Z')}
+                    onChange={(e) => {
+                      setCylAxis(e.target.value as 'X' | 'Y' | 'Z');
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 text-[11px]"
                   >
                     <option value="Z">Z</option>
@@ -1667,7 +1746,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     type="number"
                     step="any"
                     value={toUiLen(cylCx)}
-                    onChange={(e) => setCylCx(fromUiLen(Number(e.target.value)))}
+                    onChange={(e) => {
+                      setCylCx(fromUiLen(Number(e.target.value)));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1677,7 +1759,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     type="number"
                     step="any"
                     value={toUiLen(cylCy)}
-                    onChange={(e) => setCylCy(fromUiLen(Number(e.target.value)))}
+                    onChange={(e) => {
+                      setCylCy(fromUiLen(Number(e.target.value)));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1687,7 +1772,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     type="number"
                     step="any"
                     value={toUiLen(cylZTop)}
-                    onChange={(e) => setCylZTop(fromUiLen(Number(e.target.value)))}
+                    onChange={(e) => {
+                      setCylZTop(fromUiLen(Number(e.target.value)));
+                      setStockDraftDirty(true);
+                    }}
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
@@ -1706,16 +1794,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             >
               Auto-Fit
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setStockOverride(buildDraftStock());
-                clearLoadedModel();
-              }}
-              className="btn-workshop !min-h-7 !px-2 !text-[11px] !bg-[var(--accent-primary)] !text-slate-950 !border-transparent"
-            >
-              Apply Live
-            </button>
             {onApplyStockToProgram && (() => {
               const supportedShapes = stockSupport?.shapes ?? [];
               const targetLabel = stockSupport?.label;
@@ -1727,7 +1805,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                     const st = buildDraftStock();
                     onApplyStockToProgram(st);
                     setStockOverride(null);
-                    clearLoadedModel();
+                    setStockDraftDirty(false);
                     setStockPopoverOpen(false);
                   }}
                   className="btn-workshop !min-h-7 !px-2 !text-[11px] !bg-emerald-600 !text-white !border-transparent"
@@ -1741,21 +1819,24 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 </button>
               );
             })()}
-            {(stockOverride || (igm?.stock && onClearStockFromProgram)) && (
+            <button
+              type="button"
+              onClick={cancelStockPopover}
+              title="Discard unsaved stock changes"
+              className="btn-workshop !min-h-7 !px-2 !text-[11px]"
+            >
+              Cancel
+            </button>
+            {igm?.stock && onClearStockFromProgram && (
               <button
                 type="button"
                 onClick={() => {
-                  if (stockOverride) {
-                    setStockOverride(null);
-                  } else if (onClearStockFromProgram) {
-                    onClearStockFromProgram();
-                  }
+                  onClearStockFromProgram();
+                  setStockOverride(null);
+                  setStockDraftDirty(false);
+                  setStockPopoverOpen(false);
                 }}
-                title={
-                  stockOverride
-                    ? 'Revert live preview stock override'
-                    : 'Remove stock from model and program'
-                }
+                title="Remove stock from model and program"
                 className="btn-workshop !min-h-7 !px-2 !text-[11px] text-red-300"
               >
                 Clear
