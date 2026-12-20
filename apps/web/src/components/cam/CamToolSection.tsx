@@ -1,9 +1,12 @@
 import React from 'react';
 import { Save, Trash2 } from 'lucide-react';
 import type { CamCoolantMode, IgmTool, IgmToolType } from '@kmxcnc/igm';
-import type { CuttingPreset, CuttingPresetProcessType } from '@kmxcnc/cam-engine';
+import {
+  resolveToolNumberForSpec,
+  type CuttingPreset,
+  type CuttingPresetProcessType,
+} from '@kmxcnc/cam-engine';
 import { NumberInput } from '../ui/NumberInput';
-import { resolveToolNumberForSpec } from '../../lib/tool-match';
 
 const ALL_TOOL_TYPES: ReadonlyArray<{ value: IgmToolType; label: string }> = [
   { value: 'flat', label: 'Flat' },

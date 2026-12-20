@@ -58,6 +58,8 @@ export {
   type FixtureExtrudedPrism,
 } from './fixture-geometry';
 
+export * from './model-setup-transform';
+
 export { projectPoint, tessellateIgm } from './tessellate';
 
 export {

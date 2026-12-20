@@ -4,6 +4,8 @@ import {
   ArrowDown,
   ArrowUp,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Copy,
   ListOrdered,
   Plus,
@@ -132,6 +134,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
   onStartCamPick,
   arcFormatOptions = [],
 }) => {
+  const [collapsed, setCollapsed] = React.useState(false);
   const selectedOp = operations.find((o) => o.id === selectedOpId) ?? null;
   const allShapes = doc.layers.flatMap((l) =>
     (l.shapes ?? []).map((sh) => ({ layerId: l.id, layerName: l.name || l.id, shape: sh })),
@@ -143,7 +146,17 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
   return (
     <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+        <button
+          type="button"
+          onClick={() => setCollapsed((v) => !v)}
+          className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          title={collapsed ? 'Expand CAM Operations' : 'Collapse CAM Operations'}
+        >
+          {collapsed ? (
+            <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          )}
           <ListOrdered className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
           CAM Operations ({operations.length})
           {totalTimeSec !== undefined && totalTimeSec > 0 && (
@@ -154,8 +167,9 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               ~{formatDurationShort(totalTimeSec)}
             </span>
           )}
-        </span>
-        <div className="flex flex-wrap items-center gap-1">
+        </button>
+        {!collapsed && (
+          <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => onAddOperation('pocket')}
@@ -192,9 +206,12 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             <Plus className="h-3 w-3" />
             Move
           </button>
-        </div>
+          </div>
+        )}
       </div>
 
+      {!collapsed && (
+        <>
       {operations.length === 0 ? (
         <div className="rounded border border-dashed border-[var(--border-default)] p-2.5 text-[11px] text-[var(--text-muted)]">
           No CAM operations yet. Add a <strong>Pocket</strong> or <strong>Contour</strong> operation to control toolpaths and machining order.
@@ -1907,6 +1924,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
           </div>
         );
       })()}
+        </>
+      )}
     </section>
   );
 };

@@ -148,7 +148,7 @@ export function useStockSimulation({
     const useProgressiveRefine =
       !hasGpuDirectRenderer &&
       !isScrubbing &&
-      resolvedSimEngine.id === 'voxel-sdf-3d' &&
+      resolvedSimEngine.capabilities.includes('undercuts') &&
       targetResolution > 112;
 
     const abortController = new AbortController();

@@ -3,6 +3,8 @@ import { loadCadCamUiPrefs, saveCadCamUiPrefs } from '../lib/ui-preferences';
 import {
   Box,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Download,
@@ -13,7 +15,6 @@ import {
   Save,
   Send,
   SlidersHorizontal,
-  Wrench,
 } from 'lucide-react';
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
@@ -136,7 +137,7 @@ import {
   buildStepPlanarCamFeature,
   buildStepSurface3dCamFeature,
   type StepFaceCamRequest,
-} from '../lib/step-to-cam';
+} from '@kmxcnc/cam-engine';
 import type { Surface3dMeshInput } from '@kmxcnc/cam-engine';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
 import {
@@ -561,6 +562,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     setWorkOrigin(enabled ? 'bottom-left' : 'cad');
   const [joinAdjacent, setJoinAdjacent] = useState(true);
   const [shortestPath, setShortestPath] = useState(true);
+  const [jobDefaultsOpen, setJobDefaultsOpen] = useState(false);
+  const [postSettingsOpen, setPostSettingsOpen] = useState(false);
   const [camMirrorX, setCamMirrorX] = useState(false);
   const [camMirrorY, setCamMirrorY] = useState(false);
   const [selectedPostId, setSelectedPostId] = useState<string>(
@@ -875,21 +878,12 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       setProjectName(base);
       setSelectedIds(new Set());
       if (normalized.layers[0]) setActiveLayerId(normalized.layers[0].id);
-      // Create default contour operations in layer order for freshly imported machinable layers
-      setOperations(
-        normalized.layers
-          .filter((l) => l.segments.length > 0 && l.role !== 'reference')
-          .map((l, idx) => ({
-            id: `op-${l.id}-${idx + 1}`,
-            name: l.name || l.id,
-            enabled: true,
-            kind: 'contour' as const,
-            target: { type: 'layer' as const, layerId: l.id },
-            ...(l.elevationZ !== undefined ? { contour: { topZ: l.elevationZ } } : {}),
-          })),
-      );
+      // Do not auto-create contour operations on raw 2D CAD import; let the user add CAM operations explicitly
+      setOperations([]);
       setSelectedOpId(null);
-      flashNotice(`Loaded ${sourceFilename} into IGM`);
+      flashNotice(
+        `Loaded ${sourceFilename} (${normalized.layers.length} layer${normalized.layers.length === 1 ? '' : 's'}) — add CAM operations or edit in CAD`,
+      );
     }
   };
 
@@ -1811,154 +1805,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           </>
         )}
 
-        {/* WORKSPACE 2: CAM (Job Defaults + Ordered CAM Operations + Postprocessor & Export) */}
+        {/* WORKSPACE 2: CAM (Ordered CAM Operations -> Tools -> Collapsible Job Defaults & Postprocessor) */}
         {workspaceMode === 'cam' && (
           <>
-            {/* CAM Job Defaults (Dialect-independent machining & toolpath optimization) */}
-            <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                    CAM Job Defaults
-                  </span>
-                  <span className="text-[10px] text-[var(--text-muted)]">Shared across posts</span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5 text-[10px]">
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Clearance Z</span>
-                    <NumberInput
-                      step="any"
-                      value={jobDefaults.clearanceZ}
-                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, clearanceZ: v }))}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Cut Z</span>
-                    <NumberInput
-                      step="any"
-                      value={jobDefaults.cutZ}
-                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, cutZ: v }))}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Passes</span>
-                    <NumberInput
-                      min={1}
-                      integer
-                      value={jobDefaults.passCount}
-                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, passCount: v }))}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Feed</span>
-                    <NumberInput
-                      min={1}
-                      step={50}
-                      value={jobDefaults.feedRate}
-                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, feedRate: v }))}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Plunge</span>
-                    <NumberInput
-                      min={1}
-                      step={25}
-                      value={jobDefaults.plungeFeedRate}
-                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, plungeFeedRate: v }))}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Spindle</span>
-                    <NumberInput
-                      min={0}
-                      step={500}
-                      integer
-                      placeholder="Off"
-                      value={jobDefaults.spindleSpeed}
-                      onChange={(v) => setJobDefaults((prev) => ({ ...prev, spindleSpeed: v }))}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                    />
-                  </label>
-                </div>
-                <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-[11px]">
-                  <label className="flex items-center gap-1">
-                    <span className="text-[10px] text-[var(--text-muted)]">Origin</span>
-                    <select
-                      value={workOrigin}
-                      onChange={(e) => setWorkOrigin(e.target.value as CamWorkOriginPreset)}
-                      title="Work Coordinate System (WCS X0 Y0) anchor relative to part bounding box"
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 text-[10px]"
-                    >
-                      <option value="cad">CAD Origin (keep)</option>
-                      <option value="bottom-left">Bottom-Left (0,0)</option>
-                      <option value="bottom-center">Bottom-Center</option>
-                      <option value="bottom-right">Bottom-Right</option>
-                      <option value="middle-left">Middle-Left</option>
-                      <option value="center">Center</option>
-                      <option value="middle-right">Middle-Right</option>
-                      <option value="top-left">Top-Left</option>
-                      <option value="top-center">Top-Center</option>
-                      <option value="top-right">Top-Right</option>
-                    </select>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1">
-                    <input
-                      type="checkbox"
-                      checked={joinAdjacent}
-                      onChange={(e) => setJoinAdjacent(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    <span>Join</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1">
-                    <input
-                      type="checkbox"
-                      checked={shortestPath}
-                      onChange={(e) => setShortestPath(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    <span>Shortest Path</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1" title="CAM Mirror X (flips X on output)">
-                    <input
-                      type="checkbox"
-                      checked={camMirrorX}
-                      onChange={(e) => setCamMirrorX(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    <span>CAM Mirror X</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1" title="CAM Mirror Y (flips Y on output)">
-                    <input
-                      type="checkbox"
-                      checked={camMirrorY}
-                      onChange={(e) => setCamMirrorY(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    <span>CAM Mirror Y</span>
-                  </label>
-                </div>
-              </section>
-
-            {/* Live Program & Project Tools (collapsible, defaults to Used tools with inline Type editing) */}
-            <ProgramToolsCard
-              projectTools={projectTools}
-              programTools={optimizedIgm.tools ?? []}
-              usedToolNumbers={usedToolNumbers}
-              onOpenLibrary={() => setToolLibraryOpen(true)}
-              onUpsertProjectTool={(tool) => {
-                const next = [...projectTools.filter((t) => t.number !== tool.number), tool].sort(
-                  (a, b) => a.number - b.number,
-                );
-                commitDoc({ ...workingIgm, tools: next });
-              }}
-            />
-
-            {/* Ordered CAM Operations (Execution Order + Tool/Preset/Cutting Data) */}
+            {/* Ordered CAM Operations (Primary workspace panel — always at top) */}
             <CamOperationsPanel
                 doc={workingIgm}
                 operations={operations}
@@ -2008,12 +1858,190 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 }}
               />
 
-            <section className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
-            <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-              Postprocessor &amp; Export
-            </div>
+            {/* Live Program & Project Tools (collapsible, defaults to Used tools with inline Type editing) */}
+            <ProgramToolsCard
+              projectTools={projectTools}
+              programTools={optimizedIgm.tools ?? []}
+              usedToolNumbers={usedToolNumbers}
+              onOpenLibrary={() => setToolLibraryOpen(true)}
+              onUpsertProjectTool={(tool) => {
+                const next = [...projectTools.filter((t) => t.number !== tool.number), tool].sort(
+                  (a, b) => a.number - b.number,
+                );
+                commitDoc({ ...workingIgm, tools: next });
+              }}
+            />
 
+            {/* Collapsible CAM Job Defaults (collapsed by default to keep Operations in focus) */}
+            <section className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setJobDefaultsOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  {jobDefaultsOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  )}
+                  <span>Job Defaults</span>
+                </span>
+                <span className="truncate font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                  Z{jobDefaults.clearanceZ >= 0 ? '+' : ''}
+                  {jobDefaults.clearanceZ}/{jobDefaults.cutZ} · F{jobDefaults.feedRate}
+                </span>
+              </button>
+              {jobDefaultsOpen && (
+                <div className="mt-2 space-y-2">
+                  <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Clearance Z</span>
+                      <NumberInput
+                        step="any"
+                        value={jobDefaults.clearanceZ}
+                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, clearanceZ: v }))}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Cut Z</span>
+                      <NumberInput
+                        step="any"
+                        value={jobDefaults.cutZ}
+                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, cutZ: v }))}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Passes</span>
+                      <NumberInput
+                        min={1}
+                        integer
+                        value={jobDefaults.passCount}
+                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, passCount: v }))}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Feed</span>
+                      <NumberInput
+                        min={1}
+                        step={50}
+                        value={jobDefaults.feedRate}
+                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, feedRate: v }))}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Plunge</span>
+                      <NumberInput
+                        min={1}
+                        step={25}
+                        value={jobDefaults.plungeFeedRate}
+                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, plungeFeedRate: v }))}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Spindle</span>
+                      <NumberInput
+                        min={0}
+                        step={500}
+                        integer
+                        placeholder="Off"
+                        value={jobDefaults.spindleSpeed}
+                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, spindleSpeed: v }))}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-[11px]">
+                    <label className="flex items-center gap-1">
+                      <span className="text-[10px] text-[var(--text-muted)]">Origin</span>
+                      <select
+                        value={workOrigin}
+                        onChange={(e) => setWorkOrigin(e.target.value as CamWorkOriginPreset)}
+                        title="Work Coordinate System (WCS X0 Y0) anchor relative to part bounding box"
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 text-[10px]"
+                      >
+                        <option value="cad">CAD Origin (keep)</option>
+                        <option value="bottom-left">Bottom-Left (0,0)</option>
+                        <option value="bottom-center">Bottom-Center</option>
+                        <option value="bottom-right">Bottom-Right</option>
+                        <option value="middle-left">Middle-Left</option>
+                        <option value="center">Center</option>
+                        <option value="middle-right">Middle-Right</option>
+                        <option value="top-left">Top-Left</option>
+                        <option value="top-center">Top-Center</option>
+                        <option value="top-right">Top-Right</option>
+                      </select>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={joinAdjacent}
+                        onChange={(e) => setJoinAdjacent(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>Join</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={shortestPath}
+                        onChange={(e) => setShortestPath(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>Shortest Path</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1" title="CAM Mirror X (flips X on output)">
+                      <input
+                        type="checkbox"
+                        checked={camMirrorX}
+                        onChange={(e) => setCamMirrorX(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>CAM Mirror X</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1" title="CAM Mirror Y (flips Y on output)">
+                      <input
+                        type="checkbox"
+                        checked={camMirrorY}
+                        onChange={(e) => setCamMirrorY(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>CAM Mirror Y</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Collapsible Postprocessor & Export (Export / Send always 1 click away) */}
+            <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setPostSettingsOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 text-left"
+            >
+              <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                {postSettingsOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                )}
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                <span>Post &amp; Export</span>
+              </span>
+              {selectedPost && (
+                <span className="truncate rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--accent-cyan)]">
+                  {selectedPost.name} ({selectedPost.fileExtension})
+                </span>
+              )}
+            </button>
+
+            {postSettingsOpen && (
             <div className="grid grid-cols-2 gap-2">
               <label className="col-span-2 flex flex-col gap-1">
                 <span className="flex items-center justify-between text-[11px] font-semibold text-[var(--text-secondary)]">
@@ -2101,6 +2129,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   );
                 })}
             </div>
+            )}
 
             {selectedPost?.mountAssistant && (
               <PostProcessorAssistantHost

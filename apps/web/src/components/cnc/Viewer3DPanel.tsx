@@ -24,11 +24,10 @@ import {
   type SourceRef,
 } from '@kmxcnc/igm';
 import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
-import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
+import { PROGRAMMED_CONTOUR_LAYER_ID, type StepFaceCamRequest } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
 import { formatBRepFaceSummary, use3dModelLoader } from '../../hooks/use3dModelLoader';
-import type { StepFaceCamRequest } from '../../lib/step-to-cam';
 import { useStockSimulation, type SimQuality } from '../../hooks/useStockSimulation';
 import { useToolProfiles } from '../../hooks/useToolProfiles';
 import { useViewerFixture } from '../../hooks/useViewerFixture';

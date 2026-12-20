@@ -3,9 +3,23 @@ import type {
   CamOperationSurface3dParams,
   IgmLayer,
   IgmSegment,
+  Vec3,
 } from '@kmxcnc/igm';
-import type { BRepFaceInfo } from '@kmxcnc/plugin-sdk';
-import type { Surface3dMeshInput } from '@kmxcnc/cam-engine';
+import type { Surface3dMeshInput } from './surface-3d';
+
+/** Structural B-Rep face descriptor compatible with `@kmxcnc/plugin-sdk`'s `BRepFaceInfo`. */
+export interface StepBRepFaceInfo {
+  faceId: number;
+  surfaceType: 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus' | 'freeform' | (string & {});
+  normal?: Vec3;
+  axis?: Vec3;
+  center?: Vec3;
+  radius?: number;
+  minZ: number;
+  maxZ: number;
+}
+
+type BRepFaceInfo = StepBRepFaceInfo;
 
 export interface StepFaceCamRequest {
   kind: 'pocket' | 'contour' | 'drill' | 'surface-rough' | 'surface-finish';
@@ -71,11 +85,11 @@ export function deduplicateVerticalCylinderHoles(
  * Finds all vertical cylindrical faces in a STEP model whose radius matches `targetFace`
  * within `radiusTolMm`, returning both the matching raw faces and deduplicated hole centers.
  */
-export function findMatchingCylinderHoles(
-  allFaces: readonly BRepFaceInfo[],
-  targetFace: BRepFaceInfo,
+export function findMatchingCylinderHoles<T extends BRepFaceInfo>(
+  allFaces: readonly T[],
+  targetFace: T,
   radiusTolMm = 0.05,
-): { faces: BRepFaceInfo[]; holes: DeduplicatedHole[] } {
+): { faces: T[]; holes: DeduplicatedHole[] } {
   if (
     targetFace.surfaceType !== 'cylinder' ||
     targetFace.radius === undefined ||

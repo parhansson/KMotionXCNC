@@ -18,3 +18,5 @@ export * from './cam-to-program';
 export * from './cam-pipeline';
 export * from './nc-to-cam';
 export * from './surface-3d';
+export * from './step-to-cam';
+export * from './tool-match';

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Compass, RotateCcw } from 'lucide-react';
-import type { ModelDatumPreset } from '../../lib/model-setup-transform';
+import type { ModelDatumPreset } from '@kmxcnc/viewer-3d';
 
 export interface ModelSetupControlsProps {
   hasTransform: boolean;

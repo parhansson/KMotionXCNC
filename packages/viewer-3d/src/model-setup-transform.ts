@@ -1,6 +1,19 @@
 import type { IgmSegment, Vec3, Vec8 } from '@kmxcnc/igm';
-import type { BRepFaceInfo } from '@kmxcnc/plugin-sdk';
-import type { MeshGeometryData } from '@kmxcnc/viewer-3d';
+import type { MeshGeometryData } from './types';
+
+/** Structural B-Rep face descriptor compatible with `@kmxcnc/plugin-sdk`'s `BRepFaceInfo`. */
+export interface SetupBRepFaceInfo {
+  faceId: number;
+  surfaceType: 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus' | 'freeform' | (string & {});
+  normal?: Vec3;
+  axis?: Vec3;
+  center?: Vec3;
+  radius?: number;
+  minZ: number;
+  maxZ: number;
+}
+
+type BRepFaceInfo = SetupBRepFaceInfo;
 
 /**
  * Proper 3D rigid transformation (`p' = R · p + t`, `det(R) = +1`) stored as a row-major 3×3
@@ -298,11 +311,11 @@ export function transformMeshGeometry(
  * Transforms B-Rep face metadata (`normal`, `axis`, `center`) and recomputes exact `minZ`/`maxZ`
  * per face directly from the transformed mesh triangles.
  */
-export function transformBRepFaces(
-  faces: readonly BRepFaceInfo[] | undefined,
+export function transformBRepFaces<T extends BRepFaceInfo>(
+  faces: readonly T[] | undefined,
   transformedMesh: MeshGeometryData,
   tr: ModelRigidTransform,
-): BRepFaceInfo[] | undefined {
+): T[] | undefined {
   if (!faces) return undefined;
   if (isIdentityTransform(tr)) return [...faces];
 

@@ -2,23 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import type { IgmSegment, IgmSolidRef, IgmStock, Vec3 } from '@kmxcnc/igm';
 import type { BRepFaceInfo, CadKernelService, PluginRegistry } from '@kmxcnc/plugin-sdk';
-import { computeMeshBounds, load3dMeshFile, type MeshGeometryData } from '@kmxcnc/viewer-3d';
 import {
   IDENTITY_MODEL_TRANSFORM,
   applyDatumPreset,
   applyRotationAroundBounds,
+  computeMeshBounds,
   computeTransformedMeshBounds,
   isIdentityTransform,
+  load3dMeshFile,
   rotationAlignVectorToPlusZ,
   rotationMatrixAxisDeg,
   transformBRepFaces,
   transformIgmSegments,
   transformMeshGeometry,
+  type MeshGeometryData,
   type ModelDatumPreset,
   type ModelRigidTransform,
-} from '../lib/model-setup-transform';
+} from '@kmxcnc/viewer-3d';
+import { findMatchingCylinderHoles } from '@kmxcnc/cam-engine';
 import { deleteSolidBlob, loadSolidBlob, saveSolidBlob } from '../lib/solid-blob-storage';
-import { findMatchingCylinderHoles } from '../lib/step-to-cam';
 
 export interface Loaded3dModel {
   filename: string;

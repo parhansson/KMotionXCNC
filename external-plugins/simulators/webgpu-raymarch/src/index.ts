@@ -11,7 +11,7 @@ import {
 export function createWebGpuRaymarchEngine(deps?: WebGpuRaymarchDeps): StockSimEngine {
   return {
     id: 'webgpu-raymarch-3d',
-    label: '3D WebGPU Raymarch (0 Triangles)',
+    label: 'WebGPU Raymarch',
     shortLabel: 'Raymarch 3D',
     description:
       'Sparse 8×8×8 Brick-Grid GPU Raymarching SDF up to 512³ on the shared WebGPU device — 0 triangles, 0 CPU readback, razor-sharp outer stock walls, smooth holes & undercuts.',
