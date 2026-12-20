@@ -168,13 +168,17 @@ export function compileCamOperations(
         ? op.pocket?.toolNumber
         : op.kind === 'drill'
           ? op.drill?.toolNumber
-          : op.contour?.toolNumber;
+          : op.kind === 'surface3d'
+            ? op.surface3d?.toolNumber
+            : op.contour?.toolNumber;
     const rawDia =
       op.kind === 'pocket'
         ? op.pocket?.toolDiameter
         : op.kind === 'drill'
           ? op.drill?.toolDiameter
-          : op.contour?.toolDiameter;
+          : op.kind === 'surface3d'
+            ? op.surface3d?.toolDiameter
+            : op.contour?.toolDiameter;
     const explicitNum =
       rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
         ? Math.floor(rawNum)
@@ -237,7 +241,9 @@ export function compileCamOperations(
         ? op.pocket?.toolNumber
         : op.kind === 'drill'
           ? op.drill?.toolNumber
-          : op.contour?.toolNumber;
+          : op.kind === 'surface3d'
+            ? op.surface3d?.toolNumber
+            : op.contour?.toolNumber;
     const explicitNum =
       rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
         ? Math.floor(rawNum)
@@ -249,7 +255,9 @@ export function compileCamOperations(
         ? op.pocket?.toolDiameter
         : op.kind === 'drill'
           ? op.drill?.toolDiameter
-          : op.contour?.toolDiameter;
+          : op.kind === 'surface3d'
+            ? op.surface3d?.toolDiameter
+            : op.contour?.toolDiameter;
     const opDia =
       rawDia !== undefined && Number.isFinite(rawDia) && rawDia > 0 ? rawDia : undefined;
     const isControllerComp =
@@ -483,8 +491,21 @@ export function compileCamOperations(
     if (baseLayer.segments.some((s) => s.kind === 'cut')) {
       anyExecutable = true;
     }
-    trackLastPos(baseLayer.segments, jobDefaults?.clearanceZ ?? 5);
-    outLayers.push(baseLayer);
+    const surfaceToolNum =
+      op.kind === 'surface3d'
+        ? (op.surface3d?.toolNumber ?? resolvedToolNumByOpId.get(op.id))
+        : undefined;
+    const finalLayer =
+      surfaceToolNum !== undefined
+        ? {
+            ...baseLayer,
+            segments: baseLayer.segments.map((s) =>
+              s.kind === 'cut' || s.kind === 'rapid' ? { ...s, toolNumber: surfaceToolNum } : s,
+            ),
+          }
+        : baseLayer;
+    trackLastPos(finalLayer.segments, jobDefaults?.clearanceZ ?? 5);
+    outLayers.push(finalLayer);
   }
 
   const finalToolsMap = new Map<number, IgmTool>();

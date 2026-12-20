@@ -1,4 +1,9 @@
-import type { CamOperation, IgmLayer, IgmSegment } from '@kmxcnc/igm';
+import type {
+  CamOperation,
+  CamOperationSurface3dParams,
+  IgmLayer,
+  IgmSegment,
+} from '@kmxcnc/igm';
 import type { BRepFaceInfo } from '@kmxcnc/plugin-sdk';
 import { generateSurface3dIgm, type Surface3dMeshInput } from '@kmxcnc/cam-engine';
 
@@ -303,21 +308,40 @@ export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptio
   } = options;
 
   const isRough = mode === 'surface-rough';
-  const result = generateSurface3dIgm(mesh, {
+  const surface3dParams: CamOperationSurface3dParams = {
     strategy: isRough ? 'waterline' : 'parallel',
     toolShape: isRough ? 'flat' : 'ball',
-    toolDiameterMm: toolDiameter,
-    stepOverMm: isRough ? Math.max(1.5, toolDiameter * 0.45) : Math.max(0.6, toolDiameter * 0.2),
-    sampleStepMm: isRough ? 1.0 : 0.6,
+    toolDiameter,
+    ...(toolNumber !== undefined ? { toolNumber } : {}),
+    stepOverMm: isRough ? Math.max(1.5, Number((toolDiameter * 0.45).toFixed(2))) : Math.max(0.6, Number((toolDiameter * 0.2).toFixed(2))),
     stepDownMm: 2.0,
-    finishAllowanceMm: isRough ? 0.3 : 0,
+    sampleStepMm: isRough ? 1.0 : 0.6,
     angleDeg: 0,
+    crossPass: false,
+    finishAllowanceMm: isRough ? 0.3 : 0,
+    feedRate,
+    plungeFeed: Math.min(240, Math.round(feedRate * 0.35)),
+    ...(faceIds && faceIds.length > 0 ? { faceIds: [...faceIds] } : {}),
+  };
+
+  const result = generateSurface3dIgm(mesh, {
+    strategy: surface3dParams.strategy,
+    toolShape: surface3dParams.toolShape,
+    toolDiameterMm: surface3dParams.toolDiameter,
+    cornerRadiusMm: surface3dParams.cornerRadius,
+    stepOverMm: surface3dParams.stepOverMm,
+    sampleStepMm: surface3dParams.sampleStepMm,
+    stepDownMm: surface3dParams.stepDownMm,
+    finishAllowanceMm: surface3dParams.finishAllowanceMm,
+    angleDeg: surface3dParams.angleDeg,
+    crossPass: surface3dParams.crossPass,
     stockTopZ,
     clearanceZ,
-    faceIds,
+    faceIds: surface3dParams.faceIds,
     layerId,
-    toolNumber,
-    feedRate,
+    toolNumber: surface3dParams.toolNumber,
+    feedRate: surface3dParams.feedRate,
+    plungeFeedRate: surface3dParams.plungeFeed,
   });
 
   const baseName = label ?? (faceIds?.length ? `STEP Face #${faceIds[0]! + 1}` : '3D Model');
@@ -335,10 +359,44 @@ export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptio
     id: opId,
     name: opName,
     enabled: true,
-    kind: 'contour',
+    kind: 'surface3d',
     target: { type: 'layer', layerId },
-    // Intentionally omit 2D `contour` params so cam-compiler preserves exact 3D (X, Y, Z) drop-cutter moves!
+    surface3d: surface3dParams,
   };
 
   return { layer, operation, passCount: result.passCount };
+}
+
+/**
+ * Regenerates the 3D Drop-Cutter / Waterline segments for an existing `surface3d` `CamOperation`
+ * whenever the user edits any parameter (`stepOverMm`, `stepDownMm`, `angleDeg`, `crossPass`, etc.)
+ * in the CAM inspector.
+ */
+export function regenerateSurface3dSegments(
+  mesh: Surface3dMeshInput,
+  params: CamOperationSurface3dParams,
+  layerId: string,
+  stockTopZ: number,
+  clearanceZ: number,
+): IgmSegment[] {
+  const result = generateSurface3dIgm(mesh, {
+    strategy: params.strategy,
+    toolShape: params.toolShape,
+    toolDiameterMm: Math.max(0.5, params.toolDiameter || 6),
+    cornerRadiusMm: params.cornerRadius,
+    stepOverMm: Math.max(0.1, params.stepOverMm || 1.2),
+    sampleStepMm: Math.max(0.15, params.sampleStepMm || 0.8),
+    stepDownMm: Math.max(0.25, params.stepDownMm || 2.0),
+    finishAllowanceMm: Math.max(0, params.finishAllowanceMm ?? 0),
+    angleDeg: params.angleDeg ?? 0,
+    crossPass: Boolean(params.crossPass),
+    stockTopZ,
+    clearanceZ,
+    faceIds: params.faceIds,
+    layerId,
+    toolNumber: params.toolNumber,
+    feedRate: params.feedRate ?? 800,
+    plungeFeedRate: params.plungeFeed ?? 200,
+  });
+  return result.segments;
 }

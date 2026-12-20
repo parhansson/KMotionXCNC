@@ -23,6 +23,7 @@ import type {
   IgmDocument,
   IgmTool,
 } from '@kmxcnc/igm';
+import { Surface3dOperationEditor } from './Surface3dOperationEditor';
 import {
   chainContourSegments,
   extractDrillCenters,
@@ -195,28 +196,36 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 ? op.pocket?.toolNumber
                 : op.kind === 'drill'
                   ? op.drill?.toolNumber
-                  : op.kind === 'contour'
-                    ? op.contour?.toolNumber
-                    : undefined;
+                  : op.kind === 'surface3d'
+                    ? op.surface3d?.toolNumber
+                    : op.kind === 'contour'
+                      ? op.contour?.toolNumber
+                      : undefined;
             const toolDia =
               op.kind === 'pocket'
                 ? op.pocket?.toolDiameter
                 : op.kind === 'drill'
                   ? op.drill?.toolDiameter
-                  : op.kind === 'contour'
-                    ? op.contour?.toolDiameter
-                    : undefined;
+                  : op.kind === 'surface3d'
+                    ? op.surface3d?.toolDiameter
+                    : op.kind === 'contour'
+                      ? op.contour?.toolDiameter
+                      : undefined;
             const movePts = op.move?.waypoints ?? [];
             const depthBadge =
               op.kind === 'move'
                 ? `${movePts.length}pt`
-                : op.kind === 'pocket'
-                  ? `Z-${op.pocket?.depth ?? 4}`
-                  : op.kind === 'drill'
-                    ? `Z-${op.drill?.depth ?? 6}`
-                    : op.contour?.cutZ !== undefined
-                      ? `Z${op.contour.cutZ}`
-                      : `Z${jobDefaults.cutZ}`;
+                : op.kind === 'surface3d'
+                  ? op.surface3d?.strategy === 'waterline'
+                    ? 'RGH'
+                    : 'FIN'
+                  : op.kind === 'pocket'
+                    ? `Z-${op.pocket?.depth ?? 4}`
+                    : op.kind === 'drill'
+                      ? `Z-${op.drill?.depth ?? 6}`
+                      : op.contour?.cutZ !== undefined
+                        ? `Z${op.contour.cutZ}`
+                        : `Z${jobDefaults.cutZ}`;
 
             return (
               <div
@@ -259,7 +268,11 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                           ? 'bg-violet-500/20 text-violet-300'
                           : op.kind === 'move'
                             ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-amber-500/20 text-amber-300'
+                            : op.kind === 'surface3d'
+                              ? op.surface3d?.strategy === 'waterline'
+                                ? 'bg-orange-500/20 text-orange-300'
+                                : 'bg-teal-500/20 text-teal-300'
+                              : 'bg-amber-500/20 text-amber-300'
                     }`}
                   >
                     {op.kind === 'pocket'
@@ -268,7 +281,9 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                         ? 'DRL'
                         : op.kind === 'move'
                           ? 'MOV'
-                          : 'CNT'}
+                          : op.kind === 'surface3d'
+                            ? '3D'
+                            : 'CNT'}
                   </span>
                   <span
                     className={`min-w-0 flex-1 truncate ${
@@ -1807,6 +1822,19 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 </div>
               );
             })()}
+
+            {op.kind === 'surface3d' && op.surface3d && (
+              <Surface3dOperationEditor
+                params={op.surface3d}
+                toolTable={toolTable}
+                onChange={(patch) =>
+                  onUpdateOperation(op.id, (cur) => ({
+                    ...cur,
+                    surface3d: cur.surface3d ? { ...cur.surface3d, ...patch } : undefined,
+                  }))
+                }
+              />
+            )}
 
             {opWarnings.map((w, idx) => (
               <div key={idx} className="flex items-start gap-1.5 text-[11px] text-amber-300">

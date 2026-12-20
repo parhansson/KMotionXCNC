@@ -143,7 +143,38 @@ export interface CamOperationDrillParams {
   maxHoleDiameter?: number;
 }
 
-export type CamOperationKind = 'contour' | 'pocket' | 'drill' | 'move';
+export interface CamOperationSurface3dParams {
+  /** `'waterline'` = Z-Level Pocket Roughing; `'parallel'` = 3D Parallel Drop-Cutter Finishing. */
+  strategy: 'waterline' | 'parallel';
+  /** Cutter tip profile used by Drop-Cutter. */
+  toolShape: 'ball' | 'flat' | 'bullnose';
+  /** Cutter diameter in mm. */
+  toolDiameter: number;
+  /** Optional tool number from the tool table. */
+  toolNumber?: number;
+  /** Corner radius for `bullnose` tools (mm). */
+  cornerRadius?: number;
+  /** Stepover between parallel passes in mm. */
+  stepOverMm: number;
+  /** Z step-down per layer for `waterline` roughing in mm. */
+  stepDownMm: number;
+  /** Sample spacing along each pass in mm. */
+  sampleStepMm: number;
+  /** Raster angle in degrees (`0`, `45`, `90`, etc.). */
+  angleDeg: number;
+  /** Optional perpendicular second pass (`angleDeg + 90°`) for `parallel` finishing. */
+  crossPass?: boolean;
+  /** Stock/finish allowance left on the 3D surface in mm (`0.3` rough, `0` finish). */
+  finishAllowanceMm: number;
+  /** Cutting feed rate in mm/min. */
+  feedRate?: number;
+  /** Plunge feed rate in mm/min. */
+  plungeFeed?: number;
+  /** Optional subset of STEP B-Rep face IDs (`undefined` = whole model). */
+  faceIds?: number[];
+}
+
+export type CamOperationKind = 'contour' | 'pocket' | 'drill' | 'move' | 'surface3d';
 export type CamCoolantMode = 'off' | 'flood' | 'mist';
 
 export interface CamOperation {
@@ -161,6 +192,7 @@ export interface CamOperation {
   pocket?: CamOperationPocketParams;
   drill?: CamOperationDrillParams;
   move?: CamOperationMoveParams;
+  surface3d?: CamOperationSurface3dParams;
 }
 
 export interface IgmProjectJobDefaults {

@@ -43,6 +43,8 @@ export interface Surface3dParams {
   toolNumber?: number;
   /** Cutting feed rate in mm/min. */
   feedRate?: number;
+  /** Plunge feed rate in mm/min for vertical Z entries (default: `min(feedRate * 0.4, 240)`). */
+  plungeFeedRate?: number;
   /** Chord simplification tolerance in mm (default: 0.015). */
   simplifyTolMm?: number;
 }
@@ -446,11 +448,12 @@ export function generateSurface3dIgm(
   const visitedStamp = new Int32Array(grid.tris.length);
   let stamp = 0;
 
+  const plungeFeedRate = params.plungeFeedRate ?? Math.min(feedRate * 0.4, 240);
   const segments: IgmSegment[] = [];
   let segCounter = 1;
   let totalPasses = 0;
 
-  const pushSeg = (kind: 'rapid' | 'cut', start: Vec3, end: Vec3) => {
+  const pushSeg = (kind: 'rapid' | 'cut', start: Vec3, end: Vec3, customFeed?: number) => {
     if (
       Math.abs(start.x - end.x) < 1e-5 &&
       Math.abs(start.y - end.y) < 1e-5 &&
@@ -473,29 +476,48 @@ export function generateSurface3dIgm(
         y: Number(end.y.toFixed(4)),
         z: Number(end.z.toFixed(4)),
       },
-      ...(kind === 'cut' ? { feedRate } : {}),
+      ...(kind === 'cut' ? { feedRate: customFeed ?? feedRate } : {}),
       ...(params.toolNumber !== undefined ? { toolNumber: params.toolNumber } : {}),
     });
   };
 
   let curPos: Vec3 | null = null;
 
-  const emitPolyline = (rawPts: Vec3[]) => {
+  const emitRetractAndPlunge = (first: Vec3, _prevLevelZ?: number) => {
+    const safeTopZ = Math.max(stockTopZ + 1.0, first.z + 1.5);
+    const retractZ = Math.min(clearanceZ, Math.max(safeTopZ, (curPos?.z ?? stockTopZ) + 2.0));
+    const plungeStartZ = Math.min(retractZ, Math.max(stockTopZ + 0.5, first.z + 1.0));
+    if (!curPos) {
+      pushSeg('rapid', { x: first.x, y: first.y, z: clearanceZ }, { x: first.x, y: first.y, z: plungeStartZ });
+      pushSeg('cut', { x: first.x, y: first.y, z: plungeStartZ }, first, plungeFeedRate);
+      return;
+    }
+    pushSeg('rapid', curPos, { x: curPos.x, y: curPos.y, z: retractZ });
+    pushSeg('rapid', { x: curPos.x, y: curPos.y, z: retractZ }, { x: first.x, y: first.y, z: retractZ });
+    if (retractZ > plungeStartZ + 0.05) {
+      pushSeg('rapid', { x: first.x, y: first.y, z: retractZ }, { x: first.x, y: first.y, z: plungeStartZ });
+    }
+    // Always feed-plunge (G1) into material — never G0 rapid plunge!
+    pushSeg('cut', { x: first.x, y: first.y, z: plungeStartZ }, first, plungeFeedRate);
+  };
+
+  const emitPolyline = (rawPts: Vec3[], prevLevelZ?: number, forceDirectLink = false) => {
     if (rawPts.length < 2) return;
     const pts = simplifyPolyline3D(rawPts, simplifyTol);
     const first = pts[0]!;
 
     if (!curPos) {
-      pushSeg('rapid', { x: first.x, y: first.y, z: clearanceZ }, first);
+      emitRetractAndPlunge(first, prevLevelZ);
     } else {
       const distXY = Math.hypot(first.x - curPos.x, first.y - curPos.y);
-      if (distXY <= stepOver * 1.6 && Math.abs(first.z - curPos.z) <= stepOver * 2) {
-        // Short stepover transition directly between adjacent zig-zag passes
+      const canDirectLink =
+        (forceDirectLink && distXY <= stepOver * 3.0) ||
+        (distXY <= stepOver * 1.6 && Math.abs(first.z - curPos.z) <= stepOver * 2);
+      if (canDirectLink) {
+        // Short stepover transition directly between adjacent zig-zag passes (pocket style)
         pushSeg('cut', curPos, first);
       } else {
-        pushSeg('rapid', curPos, { x: curPos.x, y: curPos.y, z: clearanceZ });
-        pushSeg('rapid', { x: curPos.x, y: curPos.y, z: clearanceZ }, { x: first.x, y: first.y, z: clearanceZ });
-        pushSeg('rapid', { x: first.x, y: first.y, z: clearanceZ }, first);
+        emitRetractAndPlunge(first, prevLevelZ);
       }
     }
 
@@ -506,7 +528,7 @@ export function generateSurface3dIgm(
     totalPasses++;
   };
 
-  const runRasterAtAngle = (angleDeg: number, zCap?: number) => {
+  const runRasterAtAngle = (angleDeg: number, zCap?: number, prevLevelZ?: number) => {
     const rad = (angleDeg * Math.PI) / 180;
     const cosA = Math.cos(rad);
     const sinA = Math.sin(rad);
@@ -531,6 +553,130 @@ export function generateSurface3dIgm(
     const numLines = Math.max(1, Math.ceil((vMax - vMin) / stepOver) + 1);
     const numSamples = Math.max(2, Math.ceil((uMax - uMin) / sampleStep) + 1);
 
+    if (zCap !== undefined) {
+      // Z-Level Waterline Pocket Roughing: collect runs per scanline and group into contiguous
+      // pocket regions so each region is cleared continuously with short G1 stepovers (minimal retracts!).
+      interface ScanRun {
+        lineIdx: number;
+        u0: number;
+        u1: number;
+        pts: Vec3[];
+        used: boolean;
+      }
+      const runsByLine: ScanRun[][] = [];
+
+      for (let li = 0; li < numLines; li++) {
+        const v = vMin + Math.min(vMax - vMin, li * stepOver);
+        const lineRuns: ScanRun[] = [];
+        let runPts: Vec3[] = [];
+        let runU0 = 0;
+        let runU1 = 0;
+
+        const flushRun = () => {
+          if (runPts.length >= 2) {
+            lineRuns.push({
+              lineIdx: li,
+              u0: Math.min(runU0, runU1),
+              u1: Math.max(runU0, runU1),
+              pts: runPts,
+              used: false,
+            });
+          }
+          runPts = [];
+        };
+
+        for (let si = 0; si < numSamples; si++) {
+          const u = uMin + ((uMax - uMin) * si) / (numSamples - 1);
+          const x = cx + u * cosA - v * sinA;
+          const y = cy + u * sinA + v * cosA;
+
+          if (x < minX - 1e-4 || x > maxX + 1e-4 || y < minY - 1e-4 || y > maxY + 1e-4) {
+            flushRun();
+            continue;
+          }
+
+          stamp++;
+          const rawZ = computeDropCutterZ(
+            grid,
+            x,
+            y,
+            params.toolShape,
+            radius,
+            cornerRadius,
+            allowance,
+            visitedStamp,
+            stamp,
+          );
+          if (!Number.isFinite(rawZ)) {
+            flushRun();
+            continue;
+          }
+          const clampedZ = Math.max(floorZ, rawZ);
+          if (clampedZ < zCap - 0.02) {
+            if (runPts.length === 0) runU0 = u;
+            runU1 = u;
+            runPts.push({ x, y, z: Math.max(clampedZ, zCap) });
+          } else {
+            flushRun();
+          }
+        }
+        flushRun();
+        runsByLine.push(lineRuns);
+      }
+
+      // Clear one contiguous pocket region completely before hopping to the next
+      const overlapPad = stepOver * 0.75;
+      for (let startLi = 0; startLi < runsByLine.length; startLi++) {
+        for (const seed of runsByLine[startLi]!) {
+          if (seed.used) continue;
+          let active: ScanRun | null = seed;
+          let linkedInsideRegion = false;
+
+          while (active) {
+            active.used = true;
+            // Orient run so its start is closest to current tool position (zig-zag!)
+            let pts = active.pts;
+            if (curPos) {
+              const pStart = pts[0]!;
+              const pEnd = pts[pts.length - 1]!;
+              const dStart = Math.hypot(pStart.x - curPos.x, pStart.y - curPos.y);
+              const dEnd = Math.hypot(pEnd.x - curPos.x, pEnd.y - curPos.y);
+              if (dEnd < dStart) {
+                pts = [...pts].reverse();
+              }
+            }
+            emitPolyline(pts, prevLevelZ, linkedInsideRegion);
+
+            // Find closest overlapping unvisited run on the next scanline
+            const nextLine: ScanRun[] | undefined = runsByLine[active.lineIdx + 1];
+            let bestNext: ScanRun | null = null;
+            let bestDist = Infinity;
+            if (nextLine && curPos) {
+              for (const cand of nextLine) {
+                if (cand.used) continue;
+                if (cand.u1 + overlapPad < active.u0 || cand.u0 - overlapPad > active.u1) {
+                  continue;
+                }
+                const c0 = cand.pts[0]!;
+                const c1 = cand.pts[cand.pts.length - 1]!;
+                const d = Math.min(
+                  Math.hypot(c0.x - curPos.x, c0.y - curPos.y),
+                  Math.hypot(c1.x - curPos.x, c1.y - curPos.y),
+                );
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestNext = cand;
+                }
+              }
+            }
+            active = bestNext;
+            linkedInsideRegion = bestNext !== null;
+          }
+        }
+      }
+      return;
+    }
+
     for (let li = 0; li < numLines; li++) {
       const v = vMin + Math.min(vMax - vMin, li * stepOver);
       const reverse = li % 2 === 1;
@@ -543,7 +689,7 @@ export function generateSurface3dIgm(
         const y = cy + u * sinA + v * cosA;
 
         if (x < minX - 1e-4 || x > maxX + 1e-4 || y < minY - 1e-4 || y > maxY + 1e-4) {
-          if (run.length >= 2) emitPolyline(run);
+          if (run.length >= 2) emitPolyline(run, prevLevelZ);
           run = [];
           continue;
         }
@@ -562,26 +708,16 @@ export function generateSurface3dIgm(
         );
 
         if (!Number.isFinite(rawZ)) {
-          if (run.length >= 2) emitPolyline(run);
+          if (run.length >= 2) emitPolyline(run, prevLevelZ);
           run = [];
           continue;
         }
 
         const clampedZ = Math.max(floorZ, rawZ);
-        if (zCap !== undefined) {
-          // Z-Level Waterline Roughing: only machine regions where the target surface is below zCap
-          if (clampedZ < zCap - 0.02) {
-            run.push({ x, y, z: Math.max(clampedZ, zCap) });
-          } else {
-            if (run.length >= 2) emitPolyline(run);
-            run = [];
-          }
-        } else {
-          run.push({ x, y, z: clampedZ });
-        }
+        run.push({ x, y, z: clampedZ });
       }
 
-      if (run.length >= 2) emitPolyline(run);
+      if (run.length >= 2) emitPolyline(run, prevLevelZ);
     }
   };
 
@@ -594,9 +730,11 @@ export function generateSurface3dIgm(
     levels.push(Number(floorZ.toFixed(4)));
 
     const baseAngle = params.angleDeg ?? 0;
+    let prevZ = stockTopZ;
     for (let i = 0; i < levels.length; i++) {
       // Alternate 0° and 90° across Z-levels for clean chip evacuation
-      runRasterAtAngle(i % 2 === 0 ? baseAngle : baseAngle + 90, levels[i]);
+      runRasterAtAngle(i % 2 === 0 ? baseAngle : baseAngle + 90, levels[i], prevZ);
+      prevZ = levels[i]!;
     }
   } else {
     const baseAngle = params.angleDeg ?? 0;

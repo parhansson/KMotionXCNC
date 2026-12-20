@@ -132,8 +132,10 @@ import {
   buildStepDrillCamFeature,
   buildStepPlanarCamFeature,
   buildStepSurface3dCamFeature,
+  regenerateSurface3dSegments,
   type StepFaceCamRequest,
 } from '../lib/step-to-cam';
+import type { Surface3dMeshInput } from '@kmxcnc/cam-engine';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
 import {
   loadCamWorkspaceSnapshot,
@@ -1079,8 +1081,41 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     }
   };
 
+  const surface3dMeshByLayerRef = useRef<Map<string, Surface3dMeshInput>>(new Map());
+
   const handleUpdateOperation = (opId: string, updater: (op: CamOperation) => CamOperation) => {
+    const prevOp = operations.find((op) => op.id === opId);
+    const nextOp = prevOp ? updater(prevOp) : null;
     setOperations((prev) => prev.map((op) => (op.id === opId ? updater(op) : op)));
+
+    if (
+      prevOp &&
+      nextOp &&
+      nextOp.kind === 'surface3d' &&
+      nextOp.surface3d &&
+      nextOp.surface3d !== prevOp.surface3d &&
+      nextOp.target.type === 'layer'
+    ) {
+      const layerId = nextOp.target.layerId;
+      const mesh = surface3dMeshByLayerRef.current.get(layerId);
+      if (mesh) {
+        const stockTopZ =
+          workingIgm.stock?.type === 'box'
+            ? Math.max(workingIgm.stock.min.z, workingIgm.stock.max.z)
+            : 0;
+        const segments = regenerateSurface3dSegments(
+          mesh,
+          nextOp.surface3d,
+          layerId,
+          stockTopZ,
+          jobDefaults.clearanceZ,
+        );
+        const nextLayers = workingIgm.layers.map((l) =>
+          l.id === layerId ? { ...l, segments } : l,
+        );
+        commitDoc({ ...workingIgm, layers: nextLayers, bounds: computeBounds(nextLayers) });
+      }
+    }
   };
 
   const handleMoveOperation = (opId: string, direction: 'up' | 'down') => {
@@ -1329,6 +1364,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         clearanceZ: jobDefaults.clearanceZ,
       });
       if (layer.segments.length === 0) return;
+      surface3dMeshByLayerRef.current.set(layerId, request.mesh);
       const nextLayers = [...workingIgm.layers, layer];
       commitDoc({ ...workingIgm, layers: nextLayers, bounds: computeBounds(nextLayers) });
       setOperations((prev) => [...prev, operation]);

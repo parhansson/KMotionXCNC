@@ -56,9 +56,12 @@ describe('surface-3d Drop-Cutter & Waterline Roughing', () => {
     const cuts = res.segments.filter((s) => s.kind === 'cut');
     expect(cuts.length).toBeGreaterThan(50);
 
-    // Peak of dome is at z = -2, edges at z = -10; cutter tip must climb up to ~ -2
-    const maxCutZ = Math.max(...cuts.map((s) => Math.max(s.start.z, s.end.z)));
-    const minCutZ = Math.min(...cuts.map((s) => Math.min(s.start.z, s.end.z)));
+    // Peak of dome is at z = -2, edges at z = -10; horizontal surface cuts climb up to ~ -2
+    const surfaceCuts = cuts.filter(
+      (s) => Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y) > 1e-4,
+    );
+    const maxCutZ = Math.max(...surfaceCuts.map((s) => Math.max(s.start.z, s.end.z)));
+    const minCutZ = Math.min(...surfaceCuts.map((s) => Math.min(s.start.z, s.end.z)));
     expect(maxCutZ).toBeCloseTo(-2, 0);
     expect(minCutZ).toBeLessThan(-8);
   });
@@ -83,5 +86,10 @@ describe('surface-3d Drop-Cutter & Waterline Roughing', () => {
     // Roughing stays above the dome floor with allowance
     const distinctZ = new Set(cuts.map((s) => Number(s.end.z.toFixed(2))));
     expect(distinctZ.size).toBeGreaterThanOrEqual(3);
+    // Never G0 rapid plunge below stockTopZ on downward moves!
+    const downwardRapidsIntoStock = res.segments.filter(
+      (s) => s.kind === 'rapid' && s.end.z < s.start.z && s.end.z < -0.05,
+    );
+    expect(downwardRapidsIntoStock).toHaveLength(0);
   });
 });
