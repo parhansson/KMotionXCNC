@@ -11,6 +11,7 @@ const SAFE_UPDATE_STATES = new Set(['idle', 'disconnected', 'offline']);
 export const PwaUpdateBanner: React.FC<PwaUpdateBannerProps> = ({ machineState }) => {
   const [needRefresh, setNeedRefresh] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const [updateFn, setUpdateFn] = useState<((reloadPage?: boolean) => Promise<void>) | null>(null);
 
   useEffect(() => {
@@ -37,8 +38,6 @@ export const PwaUpdateBanner: React.FC<PwaUpdateBannerProps> = ({ machineState }
   if (!needRefresh || dismissed) return null;
 
   const canActivate = SAFE_UPDATE_STATES.has(machineState);
-
-  const [updating, setUpdating] = useState(false);
 
   const handleUpdate = async () => {
     if (!canActivate || !updateFn || updating) return;

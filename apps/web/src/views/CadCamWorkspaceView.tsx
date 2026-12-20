@@ -113,6 +113,7 @@ import {
 } from '@kmxcnc/cad-editor';
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
+import { ProgramToolsCard } from '../components/cam/ProgramToolsCard';
 import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
 import {
   loadCuttingPresets,
@@ -1226,7 +1227,14 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     flashNotice('Removed cutting preset');
   };
 
-  const { optimizedIgm, positionedIgm, warningsByOpId, previewsByOpId } = useMemo(
+  const {
+    optimizedIgm,
+    positionedIgm,
+    warningsByOpId,
+    previewsByOpId,
+    resolvedToolsByOpId,
+    usedToolNumbers,
+  } = useMemo(
     () =>
       evaluateCamGeometry({
         workingIgm,
@@ -1936,23 +1944,19 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 </div>
               </section>
 
-            {/* Project Tools button — opens full Tool Library Modal (Project + Global IndexedDB + 3D models) */}
-            <button
-              type="button"
-              onClick={() => setToolLibraryOpen(true)}
-              className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-left text-xs transition hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-surface)]"
-            >
-              <span className="flex items-center gap-2 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                <Wrench className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                <span>Project Tools</span>
-                <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--text-primary)]">
-                  {projectTools.length}
-                </span>
-              </span>
-              <span className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-cyan)]">
-                Manage…
-              </span>
-            </button>
+            {/* Live Program & Project Tools (collapsible, defaults to Used tools with inline Type editing) */}
+            <ProgramToolsCard
+              projectTools={projectTools}
+              programTools={optimizedIgm.tools ?? []}
+              usedToolNumbers={usedToolNumbers}
+              onOpenLibrary={() => setToolLibraryOpen(true)}
+              onUpsertProjectTool={(tool) => {
+                const next = [...projectTools.filter((t) => t.number !== tool.number), tool].sort(
+                  (a, b) => a.number - b.number,
+                );
+                commitDoc({ ...workingIgm, tools: next });
+              }}
+            />
 
             {/* Ordered CAM Operations (Execution Order + Tool/Preset/Cutting Data) */}
             <CamOperationsPanel
@@ -1961,9 +1965,16 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 selectedOpId={selectedOpId}
                 selectedSegmentIds={selectedIds}
                 warningsByOpId={warningsByOpId}
+                resolvedToolsByOpId={resolvedToolsByOpId}
                 opTimesSec={opTimeEstimate.byOpId}
                 totalTimeSec={opTimeEstimate.totalSec}
                 toolTable={toolTable}
+                onSaveProjectTool={(tool) => {
+                  const next = [...projectTools.filter((t) => t.number !== tool.number), tool].sort(
+                    (a, b) => a.number - b.number,
+                  );
+                  commitDoc({ ...workingIgm, tools: next });
+                }}
                 millPresets={millPresets}
                 postProcessType={selectedPost?.processType}
                 jobDefaults={jobDefaults}

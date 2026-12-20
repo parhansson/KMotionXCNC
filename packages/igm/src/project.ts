@@ -5,6 +5,7 @@ import {
   type IgmLayer,
   type IgmSegment,
   type IgmShapeObject,
+  type IgmToolType,
 } from './types';
 
 export const IGM_PROJECT_FORMAT = 'kmxcnc-igm-project' as const;
@@ -40,6 +41,7 @@ export interface ContourLeadOutParams {
 export interface CamOperationContourParams {
   toolNumber?: number;
   toolDiameter?: number;
+  toolType?: IgmToolType;
   feed?: number;
   plungeFeed?: number;
   clockwise?: boolean;
@@ -89,6 +91,7 @@ export interface CamOperationContourParams {
 export interface CamOperationPocketParams {
   toolDiameter: number;
   toolNumber?: number;
+  toolType?: IgmToolType;
   strategy?: 'offset' | 'zigzag';
   surfaceZ?: number;
   depth: number;
@@ -122,6 +125,7 @@ export interface CamOperationMoveParams {
 export interface CamOperationDrillParams {
   toolNumber?: number;
   toolDiameter?: number;
+  toolType?: IgmToolType;
   /** Top surface Z in mm (default: 0). */
   surfaceZ?: number;
   /** Positive total drill depth below surfaceZ in mm (e.g. 8 drills down to surfaceZ - 8). */

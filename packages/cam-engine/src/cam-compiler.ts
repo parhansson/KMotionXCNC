@@ -34,6 +34,10 @@ export interface CompileCamOperationsResult {
   warnings: string[];
   warningsByOpId: Record<string, string[]>;
   previewsByOpId: Record<string, ContourLeadPreview[]>;
+  /** Resolved tool (explicit or auto-allocated) keyed by operation ID. */
+  resolvedToolsByOpId: Record<string, IgmTool>;
+  /** Sorted list of tool numbers actually referenced by enabled operations. */
+  usedToolNumbers: number[];
 }
 
 /**
@@ -209,7 +213,19 @@ export function compileCamOperations(
   const resolvedToolsMap = new Map<number, IgmTool>();
   const usedToolNums = new Set<number>();
   const explicitSeen = new Map<number, { diameter: number; opName: string }>();
-  const distinctDiaKeys = new Set<string>();
+  const distinctToolKeys = new Set<string>();
+
+  const inferOpToolType = (op: CamOperation): IgmTool['type'] => {
+    if (op.kind === 'drill') return op.drill?.toolType ?? 'drill';
+    if (op.kind === 'pocket') return op.pocket?.toolType ?? 'flat';
+    if (op.kind === 'contour') return op.contour?.toolType ?? 'flat';
+    if (op.kind === 'surface3d') {
+      if (op.surface3d?.toolShape === 'ball') return 'ball';
+      if (op.surface3d?.toolShape === 'bullnose') return 'bullnose';
+      return 'flat';
+    }
+    return 'flat';
+  };
 
   for (const op of operations) {
     if (!op.enabled || op.kind === 'move') continue;
@@ -239,7 +255,8 @@ export function compileCamOperations(
     const effectiveDia = opDia ?? (tableTool && tableTool.diameter > 0 ? tableTool.diameter : undefined);
 
     if (effectiveDia !== undefined) {
-      distinctDiaKeys.add(effectiveDia.toFixed(3));
+      const effType = tableTool?.type ?? inferOpToolType(op);
+      distinctToolKeys.add(`${effType}:${effectiveDia.toFixed(3)}`);
     }
 
     if (explicitNum !== undefined) {
@@ -260,7 +277,7 @@ export function compileCamOperations(
               ? { ...tableTool, number: explicitNum, diameter: effectiveDia }
               : {
                   number: explicitNum,
-                  type: 'flat',
+                  type: inferOpToolType(op),
                   diameter: effectiveDia,
                   length: 0,
                   name: `T${explicitNum}`,
@@ -273,13 +290,14 @@ export function compileCamOperations(
     }
   }
 
-  const hasMultipleDiameters = distinctDiaKeys.size >= 2;
-  const autoToolByDiaKey = new Map<string, number>();
+  const hasMultipleTools = distinctToolKeys.size >= 2;
+  const autoToolByKey = new Map<string, number>();
   const resolvedToolNumByOpId = new Map<string, number>();
 
   const allocateFreeToolNum = (): number => {
     let n = 1;
-    while (usedToolNums.has(n)) n++;
+    // Never collide with either already-used op tool numbers OR saved Project Tools!
+    while (usedToolNums.has(n) || tableByNum.has(n)) n++;
     usedToolNums.add(n);
     return n;
   };
@@ -315,19 +333,33 @@ export function compileCamOperations(
       (op.contour?.cutSide ?? 'on') !== 'on' &&
       (op.contour?.compMode ?? 'cam') === 'controller';
 
-    if (opDia !== undefined && (isControllerComp || hasMultipleDiameters)) {
-      const key = opDia.toFixed(3);
-      let assigned = autoToolByDiaKey.get(key);
+    if (opDia !== undefined && (isControllerComp || hasMultipleTools || usedToolNums.size > 0)) {
+      const opType = inferOpToolType(op);
+      const key = `${opType}:${opDia.toFixed(3)}`;
+      let assigned = autoToolByKey.get(key);
       if (assigned === undefined) {
-        assigned = allocateFreeToolNum();
-        autoToolByDiaKey.set(key, assigned);
-        resolvedToolsMap.set(assigned, {
-          number: assigned,
-          type: 'flat',
-          diameter: opDia,
-          length: 0,
-          name: `T${assigned}`,
-        });
+        const matchedTable = toolTable?.find(
+          (t) =>
+            !explicitSeen.has(t.number) &&
+            !usedToolNums.has(t.number) &&
+            Math.abs(t.diameter - opDia) <= 0.05 &&
+            t.type === opType,
+        );
+        assigned = matchedTable ? matchedTable.number : allocateFreeToolNum();
+        usedToolNums.add(assigned);
+        autoToolByKey.set(key, assigned);
+        resolvedToolsMap.set(
+          assigned,
+          matchedTable
+            ? { ...matchedTable, number: assigned, diameter: opDia }
+            : {
+                number: assigned,
+                type: opType,
+                diameter: opDia,
+                length: 0,
+                name: `T${assigned}`,
+              },
+        );
       }
       resolvedToolNumByOpId.set(op.id, assigned);
     }
@@ -608,10 +640,35 @@ export function compileCamOperations(
     ...(compiledTools.length > 0 ? { tools: compiledTools } : {}),
   };
 
+  const resolvedToolsByOpId: Record<string, IgmTool> = {};
+  const activeUsedNums = new Set<number>();
+  for (const op of operations) {
+    if (!op.enabled || op.kind === 'move') continue;
+    const rawNum =
+      op.kind === 'pocket'
+        ? op.pocket?.toolNumber
+        : op.kind === 'drill'
+          ? op.drill?.toolNumber
+          : op.kind === 'surface3d'
+            ? op.surface3d?.toolNumber
+            : op.contour?.toolNumber;
+    const num =
+      (rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
+        ? Math.floor(rawNum)
+        : undefined) ?? resolvedToolNumByOpId.get(op.id);
+    if (num !== undefined) {
+      activeUsedNums.add(num);
+      const t = resolvedToolsMap.get(num) ?? tableByNum.get(num);
+      if (t) resolvedToolsByOpId[op.id] = t;
+    }
+  }
+
   return {
     document: ensureSegmentIds(nextDoc),
     warnings,
     warningsByOpId,
     previewsByOpId,
+    resolvedToolsByOpId,
+    usedToolNumbers: Array.from(activeUsedNums).sort((a, b) => a - b),
   };
 }

@@ -1,15 +1,20 @@
 import type { CamOperationSurface3dParams, IgmTool } from '@kmxcnc/igm';
 import { NumberInput } from '../ui/NumberInput';
+import { resolveToolNumberForSpec } from '../../lib/tool-match';
 
 export interface Surface3dOperationEditorProps {
   params: CamOperationSurface3dParams;
   toolTable: readonly IgmTool[];
+  resolvedTool?: IgmTool;
+  onSaveAutoTool?: (tool: IgmTool) => void;
   onChange: (patch: Partial<CamOperationSurface3dParams>) => void;
 }
 
 export function Surface3dOperationEditor({
   params,
   toolTable,
+  resolvedTool,
+  onSaveAutoTool,
   onChange,
 }: Surface3dOperationEditorProps) {
   const isRough = params.strategy === 'waterline';
@@ -67,14 +72,20 @@ export function Surface3dOperationEditor({
             <button
               key={shape}
               type="button"
-              onClick={() =>
+              onClick={() => {
                 onChange({
                   toolShape: shape,
+                  toolNumber: resolveToolNumberForSpec(
+                    params.toolNumber,
+                    params.toolDiameter,
+                    shape,
+                    toolTable,
+                  ),
                   ...(shape === 'bullnose' && !params.cornerRadius
                     ? { cornerRadius: Number((params.toolDiameter * 0.15).toFixed(2)) }
                     : {}),
-                })
-              }
+                });
+              }}
               className={`rounded border px-2 py-0.5 text-[10px] font-semibold capitalize transition ${
                 params.toolShape === shape
                   ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
@@ -108,10 +119,12 @@ export function Surface3dOperationEditor({
             }}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 text-[11px]"
           >
-            <option value="">Auto</option>
+            <option value="">
+              {resolvedTool ? `Auto (T${resolvedTool.number})` : 'Auto'}
+            </option>
             {toolTable.map((t) => (
               <option key={t.number} value={t.number}>
-                T{t.number} Ø{t.diameter} {t.name ?? t.type}
+                T{t.number} · {t.type} Ø{t.diameter} {t.name ? `(${t.name})` : ''}
               </option>
             ))}
           </select>
@@ -123,11 +136,42 @@ export function Surface3dOperationEditor({
             max={100}
             step={0.5}
             value={params.toolDiameter}
-            onChange={(v) => onChange({ toolDiameter: v })}
+            onChange={(v) => {
+              onChange({
+                toolDiameter: v,
+                toolNumber: resolveToolNumberForSpec(
+                  params.toolNumber,
+                  v,
+                  params.toolShape,
+                  toolTable,
+                ),
+              });
+            }}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular text-[11px]"
           />
         </label>
       </div>
+
+      {params.toolNumber === undefined && resolvedTool && onSaveAutoTool && (
+        <div className="flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
+          <span className="font-mono-tabular text-amber-200">
+            Auto → T{resolvedTool.number} ({resolvedTool.type} Ø{Number(resolvedTool.diameter.toFixed(2))})
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              onSaveAutoTool({
+                ...resolvedTool,
+                length: resolvedTool.length > 0 ? resolvedTool.length : 40,
+              });
+              onChange({ toolNumber: resolvedTool.number });
+            }}
+            className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200 hover:bg-amber-500/30"
+          >
+            Save to Tools
+          </button>
+        </div>
+      )}
 
       {params.toolShape === 'bullnose' && (
         <label className="flex items-center justify-between gap-2">

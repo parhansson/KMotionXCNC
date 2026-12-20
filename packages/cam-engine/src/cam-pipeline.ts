@@ -74,6 +74,8 @@ export interface EvaluateCamGeometryResult {
   positionedIgm: IgmDocument;
   warningsByOpId: Record<string, string[]>;
   previewsByOpId: Record<string, ContourLeadPreview[]>;
+  resolvedToolsByOpId: Record<string, IgmTool>;
+  usedToolNumbers: number[];
 }
 
 /**
@@ -140,6 +142,8 @@ export function evaluateCamGeometry(
       positionedIgm: positionedAll,
       warningsByOpId: {},
       previewsByOpId: {},
+      resolvedToolsByOpId: {},
+      usedToolNumbers: [],
     };
   }
 
@@ -167,6 +171,8 @@ export function evaluateCamGeometry(
     positionedIgm: positioned,
     warningsByOpId: res.warningsByOpId,
     previewsByOpId: res.previewsByOpId,
+    resolvedToolsByOpId: res.resolvedToolsByOpId,
+    usedToolNumbers: res.usedToolNumbers,
   };
 }
 

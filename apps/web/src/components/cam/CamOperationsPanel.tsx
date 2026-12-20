@@ -22,9 +22,11 @@ import type {
   ContourLeadOutMode,
   IgmDocument,
   IgmTool,
+  IgmToolType,
 } from '@kmxcnc/igm';
 import { Surface3dOperationEditor } from './Surface3dOperationEditor';
 import { NumberInput } from '../ui/NumberInput';
+import { resolveToolNumberForSpec } from '../../lib/tool-match';
 import {
   chainContourSegments,
   extractDrillCenters,
@@ -42,9 +44,11 @@ export interface CamOperationsPanelProps {
   selectedOpId: string | null;
   selectedSegmentIds: ReadonlySet<string>;
   warningsByOpId: Record<string, string[]>;
+  resolvedToolsByOpId?: Record<string, IgmTool>;
   opTimesSec?: Record<string, number>;
   totalTimeSec?: number;
   toolTable: readonly IgmTool[];
+  onSaveProjectTool?: (tool: IgmTool) => void;
   millPresets: readonly CuttingPreset[];
   postProcessType?: CuttingPresetProcessType;
   jobDefaults: {
@@ -106,9 +110,11 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
   selectedOpId,
   selectedSegmentIds,
   warningsByOpId,
+  resolvedToolsByOpId,
   opTimesSec,
   totalTimeSec,
   toolTable,
+  onSaveProjectTool,
   millPresets,
   postProcessType = 'mill',
   jobDefaults,
@@ -708,7 +714,15 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             })()}
 
             {/* Contour Parameters */}
-            {op.kind === 'contour' && (
+            {op.kind === 'contour' && (() => {
+              const resolvedOpTool = resolvedToolsByOpId?.[op.id];
+              const effectiveToolType: IgmToolType =
+                c.toolType ??
+                (c.toolNumber !== undefined
+                  ? toolTable.find((t) => t.number === c.toolNumber)?.type
+                  : resolvedOpTool?.type) ??
+                'flat';
+              return (
               <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                 {toolTable.length > 0 && (
                   <label className="col-span-2 flex flex-col gap-0.5">
@@ -724,20 +738,74 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             ...c,
                             toolNumber: num,
                             ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
+                            ...(found ? { toolType: found.type } : {}),
                           },
                         }));
                       }}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
                     >
-                      <option value="">Default tool</option>
+                      <option value="">
+                        {resolvedOpTool ? `Auto (T${resolvedOpTool.number})` : 'Auto'}
+                      </option>
                       {toolTable.map((t) => (
                         <option key={t.number} value={t.number}>
-                          T{t.number} · Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
+                          T{t.number} · {t.type} Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
                         </option>
                       ))}
                     </select>
                   </label>
                 )}
+
+                {c.toolNumber === undefined && resolvedOpTool && onSaveProjectTool && (
+                  <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
+                    <span className="font-mono-tabular text-amber-200">
+                      Auto → T{resolvedOpTool.number} ({resolvedOpTool.type} Ø{Number(resolvedOpTool.diameter.toFixed(2))})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSaveProjectTool({
+                          ...resolvedOpTool,
+                          length: resolvedOpTool.length > 0 ? resolvedOpTool.length : 40,
+                        });
+                        onUpdateOperation(op.id, (cur) => ({
+                          ...cur,
+                          contour: { ...c, toolNumber: resolvedOpTool.number },
+                        }));
+                      }}
+                      className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200 hover:bg-amber-500/30"
+                    >
+                      Save to Tools
+                    </button>
+                  </div>
+                )}
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Tool Type</span>
+                  <select
+                    value={effectiveToolType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as IgmToolType;
+                      const dia = c.toolDiameter ?? defaultToolDia;
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        contour: {
+                          ...c,
+                          toolType: nextType,
+                          toolNumber: resolveToolNumberForSpec(c.toolNumber, dia, nextType, toolTable),
+                        },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                  >
+                    <option value="flat">Flat</option>
+                    <option value="ball">Ball</option>
+                    <option value="bullnose">Bullnose</option>
+                    <option value="vbit">V-Bit</option>
+                    <option value="drill">Drill</option>
+                    <option value="laser">Laser</option>
+                  </select>
+                </label>
 
                 {(() => {
                   const targetSegs = resolveOperationSegments(doc, op.target);
@@ -880,7 +948,11 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        contour: { ...c, toolDiameter: v },
+                        contour: {
+                          ...c,
+                          toolDiameter: v,
+                          toolNumber: resolveToolNumberForSpec(c.toolNumber, v, undefined, toolTable),
+                        },
                       }))
                     }
                     onClear={() =>
@@ -1407,10 +1479,19 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   );
                 })()}
               </div>
-            )}
+              );
+            })()}
 
             {/* Pocket Parameters */}
-            {op.kind === 'pocket' && (
+            {op.kind === 'pocket' && (() => {
+              const resolvedOpTool = resolvedToolsByOpId?.[op.id];
+              const effectiveToolType: IgmToolType =
+                p.toolType ??
+                (p.toolNumber !== undefined
+                  ? toolTable.find((t) => t.number === p.toolNumber)?.type
+                  : resolvedOpTool?.type) ??
+                'flat';
+              return (
               <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                 {toolTable.length > 0 && (
                   <label className="col-span-2 flex flex-col gap-0.5">
@@ -1426,20 +1507,75 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             ...p,
                             toolNumber: num,
                             ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
+                            ...(found ? { toolType: found.type } : {}),
                           },
                         }));
                       }}
                       className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
                     >
-                      <option value="">Custom tool diameter</option>
+                      <option value="">
+                        {resolvedOpTool ? `Auto (T${resolvedOpTool.number})` : 'Auto'}
+                      </option>
                       {toolTable.map((t) => (
                         <option key={t.number} value={t.number}>
-                          T{t.number} · Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
+                          T{t.number} · {t.type} Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
                         </option>
                       ))}
                     </select>
                   </label>
                 )}
+
+                {p.toolNumber === undefined && resolvedOpTool && onSaveProjectTool && (
+                  <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
+                    <span className="font-mono-tabular text-amber-200">
+                      Auto → T{resolvedOpTool.number} ({resolvedOpTool.type} Ø{Number(resolvedOpTool.diameter.toFixed(2))})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSaveProjectTool({
+                          ...resolvedOpTool,
+                          length: resolvedOpTool.length > 0 ? resolvedOpTool.length : 40,
+                        });
+                        onUpdateOperation(op.id, (cur) => ({
+                          ...cur,
+                          pocket: { ...p, toolNumber: resolvedOpTool.number },
+                        }));
+                      }}
+                      className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200 hover:bg-amber-500/30"
+                    >
+                      Save to Tools
+                    </button>
+                  </div>
+                )}
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[var(--text-muted)]">Tool Type</span>
+                  <select
+                    value={effectiveToolType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as IgmToolType;
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        pocket: {
+                          ...p,
+                          toolType: nextType,
+                          toolNumber: resolveToolNumberForSpec(
+                            p.toolNumber,
+                            p.toolDiameter,
+                            nextType,
+                            toolTable,
+                          ),
+                        },
+                      }));
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                  >
+                    <option value="flat">Flat</option>
+                    <option value="bullnose">Bullnose</option>
+                    <option value="ball">Ball</option>
+                  </select>
+                </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Strategy</span>
@@ -1485,7 +1621,11 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     onChange={(v) =>
                       onUpdateOperation(op.id, (cur) => ({
                         ...cur,
-                        pocket: { ...p, toolDiameter: v },
+                        pocket: {
+                          ...p,
+                          toolDiameter: v,
+                          toolNumber: resolveToolNumberForSpec(p.toolNumber, v, 'flat', toolTable),
+                        },
                       }))
                     }
                     className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1647,7 +1787,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   />
                 </label>
               </div>
-            )}
+              );
+            })()}
 
             {/* Drill Parameters */}
             {op.kind === 'drill' && (() => {
@@ -1673,51 +1814,84 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Tool</span>
-                      <select
-                        value={d.toolNumber ?? ''}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          const num = raw ? Number(raw) : undefined;
-                          const chosen = toolTable.find((t) => t.number === num);
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: {
-                              ...d,
-                              toolNumber: num,
-                              ...(chosen && chosen.diameter > 0
-                                ? { toolDiameter: chosen.diameter }
-                                : {}),
-                            },
-                          }));
-                        }}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                      >
-                        <option value="">Default tool</option>
-                        {toolTable.map((t) => (
-                          <option key={t.number} value={t.number}>
-                            T{t.number} · Ø{t.diameter}mm
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Cycle</span>
-                      <select
-                        value={d.cycle ?? 'peck'}
-                        onChange={(e) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, cycle: e.target.value as 'simple' | 'peck' },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                      >
-                        <option value="peck">Peck Drill (chip break)</option>
-                        <option value="simple">Simple Drill (single plunge)</option>
-                      </select>
-                    </label>
+                    {(() => {
+                      const resolvedOpTool = resolvedToolsByOpId?.[op.id];
+                      return (
+                        <>
+                          <label className="flex flex-col gap-0.5">
+                            <span className="text-[var(--text-muted)]">Tool</span>
+                            <select
+                              value={d.toolNumber ?? ''}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const num = raw ? Number(raw) : undefined;
+                                const chosen = toolTable.find((t) => t.number === num);
+                                onUpdateOperation(op.id, (cur) => ({
+                                  ...cur,
+                                  drill: {
+                                    ...d,
+                                    toolNumber: num,
+                                    ...(chosen && chosen.diameter > 0
+                                      ? { toolDiameter: chosen.diameter }
+                                      : {}),
+                                    ...(chosen ? { toolType: chosen.type } : {}),
+                                  },
+                                }));
+                              }}
+                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="">
+                                {resolvedOpTool ? `Auto (T${resolvedOpTool.number})` : 'Auto'}
+                              </option>
+                              {toolTable.map((t) => (
+                                <option key={t.number} value={t.number}>
+                                  T{t.number} · {t.type} Ø{t.diameter}mm
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="flex flex-col gap-0.5">
+                            <span className="text-[var(--text-muted)]">Cycle</span>
+                            <select
+                              value={d.cycle ?? 'peck'}
+                              onChange={(e) =>
+                                onUpdateOperation(op.id, (cur) => ({
+                                  ...cur,
+                                  drill: { ...d, cycle: e.target.value as 'simple' | 'peck' },
+                                }))
+                              }
+                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="peck">Peck Drill (chip break)</option>
+                              <option value="simple">Simple Drill (single plunge)</option>
+                            </select>
+                          </label>
+                          {d.toolNumber === undefined && resolvedOpTool && onSaveProjectTool && (
+                            <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
+                              <span className="font-mono-tabular text-amber-200">
+                                Auto → T{resolvedOpTool.number} ({resolvedOpTool.type} Ø{Number(resolvedOpTool.diameter.toFixed(2))})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSaveProjectTool({
+                                    ...resolvedOpTool,
+                                    length: resolvedOpTool.length > 0 ? resolvedOpTool.length : 40,
+                                  });
+                                  onUpdateOperation(op.id, (cur) => ({
+                                    ...cur,
+                                    drill: { ...d, toolNumber: resolvedOpTool.number },
+                                  }));
+                                }}
+                                className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200 hover:bg-amber-500/30"
+                              >
+                                Save to Tools
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Drill Depth (mm)</span>
                       <NumberInput
@@ -1829,7 +2003,11 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                         onChange={(v) =>
                           onUpdateOperation(op.id, (cur) => ({
                             ...cur,
-                            drill: { ...d, toolDiameter: v },
+                            drill: {
+                              ...d,
+                              toolDiameter: v,
+                              toolNumber: resolveToolNumberForSpec(d.toolNumber, v, 'drill', toolTable),
+                            },
                           }))
                         }
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
@@ -1888,6 +2066,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               <Surface3dOperationEditor
                 params={op.surface3d}
                 toolTable={toolTable}
+                resolvedTool={resolvedToolsByOpId?.[op.id]}
+                onSaveAutoTool={onSaveProjectTool}
                 onChange={(patch) =>
                   onUpdateOperation(op.id, (cur) => ({
                     ...cur,
