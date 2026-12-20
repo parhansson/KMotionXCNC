@@ -474,6 +474,8 @@ function validateIgmDocument(raw: unknown): IgmDocument {
     layers,
     bounds: computeBounds(layers),
     ...(isRecord(raw.stock) ? { stock: raw.stock as IgmDocument['stock'] } : {}),
+    ...(Array.isArray(raw.solids) ? { solids: raw.solids as IgmDocument['solids'] } : {}),
+    ...(Array.isArray(raw.fixtures) ? { fixtures: raw.fixtures as IgmDocument['fixtures'] } : {}),
     ...(Array.isArray(raw.tools) ? { tools: raw.tools as IgmDocument['tools'] } : {}),
     ...(isRecord(raw.metadata) ? { metadata: raw.metadata } : {}),
   };

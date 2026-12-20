@@ -1082,6 +1082,21 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   };
 
   const surface3dMeshByLayerRef = useRef<Map<string, Surface3dMeshInput>>(new Map());
+  const activeModelMeshRef = useRef<Surface3dMeshInput | null>(null);
+
+  const handleSolidsChange = useCallback(
+    (solids: NonNullable<IgmDocument['solids']>) => {
+      commitDoc({
+        ...workingIgm,
+        ...(solids.length > 0 ? { solids } : { solids: undefined }),
+      });
+    },
+    [workingIgm, commitDoc],
+  );
+
+  const handleActiveModelMeshChange = useCallback((mesh: Surface3dMeshInput | null) => {
+    activeModelMeshRef.current = mesh;
+  }, []);
 
   const handleUpdateOperation = (opId: string, updater: (op: CamOperation) => CamOperation) => {
     const prevOp = operations.find((op) => op.id === opId);
@@ -1097,7 +1112,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       nextOp.target.type === 'layer'
     ) {
       const layerId = nextOp.target.layerId;
-      const mesh = surface3dMeshByLayerRef.current.get(layerId);
+      const mesh =
+        surface3dMeshByLayerRef.current.get(layerId) ?? activeModelMeshRef.current;
       if (mesh) {
         const stockTopZ =
           workingIgm.stock?.type === 'box'
@@ -2379,6 +2395,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               onApplyStockToProgram={handleApplyStockToModel}
               onClearStockFromProgram={handleClearStockFromModel}
               onCreateCamFromStepFace={handleCreateCamFromStepFace}
+              persistedSolids={workingIgm.solids}
+              onSolidsChange={handleSolidsChange}
+              onActiveModelMeshChange={handleActiveModelMeshChange}
             />
           )}
           </div>

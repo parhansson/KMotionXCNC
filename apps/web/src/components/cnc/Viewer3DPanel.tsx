@@ -13,7 +13,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { formatSourceRefLabel, type IgmDocument, type IgmStock, type IgmTool, type SourceRef } from '@kmxcnc/igm';
+import {
+  formatSourceRefLabel,
+  type IgmDocument,
+  type IgmSolidRef,
+  type IgmStock,
+  type IgmTool,
+  type SourceRef,
+} from '@kmxcnc/igm';
 import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
 import { PROGRAMMED_CONTOUR_LAYER_ID } from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
@@ -104,6 +111,9 @@ export interface Viewer3DPanelProps {
   onApplyStockToProgram?: (stock: Extract<IgmStock, { type: 'box' | 'cylinder' }>) => void;
   onClearStockFromProgram?: () => void;
   onCreateCamFromStepFace?: (request: StepFaceCamRequest) => void;
+  persistedSolids?: readonly IgmSolidRef[];
+  onSolidsChange?: (solids: IgmSolidRef[]) => void;
+  onActiveModelMeshChange?: (mesh: MeshGeometryData | null) => void;
   onToggleRotary?: () => void;
   onSelectSource?: (source: SourceRef | null) => void;
   onHoverSource?: (source: SourceRef | null) => void;
@@ -149,6 +159,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   onApplyStockToProgram,
   onClearStockFromProgram,
   onCreateCamFromStepFace,
+  persistedSolids,
+  onSolidsChange,
+  onActiveModelMeshChange,
   onToggleRotary,
   onSelectSource,
   onHoverSource,
@@ -813,7 +826,13 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   } = use3dModelLoader({
     enabled: mode === 'cam',
     pluginRegistry,
+    persistedSolids: persistedSolids ?? igm?.solids,
+    onSolidsChange,
   });
+
+  useEffect(() => {
+    onActiveModelMeshChange?.(loadedModel?.geometry ?? null);
+  }, [loadedModel?.geometry, onActiveModelMeshChange]);
 
   useEffect(() => {
     rendererRef.current?.setTool?.(displayedTool, displayedToolMesh);

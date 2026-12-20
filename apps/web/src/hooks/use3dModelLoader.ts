@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
-import type { IgmSegment, IgmStock, Vec3 } from '@kmxcnc/igm';
+import type { IgmSegment, IgmSolidRef, IgmStock, Vec3 } from '@kmxcnc/igm';
 import type { BRepFaceInfo, CadKernelService, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { computeMeshBounds, load3dMeshFile, type MeshGeometryData } from '@kmxcnc/viewer-3d';
 import {
@@ -17,6 +17,7 @@ import {
   type ModelDatumPreset,
   type ModelRigidTransform,
 } from '../lib/model-setup-transform';
+import { deleteSolidBlob, loadSolidBlob, saveSolidBlob } from '../lib/solid-blob-storage';
 import { findMatchingCylinderHoles } from '../lib/step-to-cam';
 
 export interface Loaded3dModel {
@@ -27,11 +28,26 @@ export interface Loaded3dModel {
   faces?: BRepFaceInfo[];
   /** Optional live `cad-kernel` solid handle (disposed on replace/clear/unmount). */
   solidId?: string;
+  /** Optional IndexedDB blob key backing this solid reference. */
+  blobId?: string;
 }
 
 export interface Use3dModelLoaderOptions {
   enabled: boolean;
   pluginRegistry: PluginRegistry;
+  /** Persisted `IgmDocument.solids` references to auto-restore from IndexedDB across reloads. */
+  persistedSolids?: readonly IgmSolidRef[];
+  /** Called whenever the loaded 3D solid or its Setup transform changes so `doc.solids` persists. */
+  onSolidsChange?: (solids: IgmSolidRef[]) => void;
+}
+
+function detectSolidFormat(filename: string): IgmSolidRef['format'] {
+  if (/\.(step|stp)$/i.test(filename)) return 'step';
+  if (/\.stl$/i.test(filename)) return 'stl';
+  if (/\.3mf$/i.test(filename)) return '3mf';
+  if (/\.obj$/i.test(filename)) return 'obj';
+  if (/\.(wrl|vrml)$/i.test(filename)) return 'wrl';
+  return 'stl';
 }
 
 const SUPPORTED_3D_FILE_RE = /\.(step|stp|stl|3mf|wrl|vrml|obj)$/i;
@@ -82,7 +98,12 @@ export function formatBRepFaceSummary(face: BRepFaceInfo): string {
  * and `.stl`/`.3mf`/`.wrl`/`.obj` via `@kmxcnc/viewer-3d`), B-Rep face selection, Auto-Stock
  * generation, and viewport drag-and-drop.
  */
-export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOptions) {
+export function use3dModelLoader({
+  enabled,
+  pluginRegistry,
+  persistedSolids,
+  onSolidsChange,
+}: Use3dModelLoaderOptions) {
   const [rawModel, setRawModel] = useState<Loaded3dModel | null>(null);
   const [setupTransform, setSetupTransform] = useState<ModelRigidTransform>(
     IDENTITY_MODEL_TRANSFORM,
@@ -90,6 +111,12 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
   const [selectedFaceId, setSelectedFaceId] = useState<number | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [isDragOverModel, setIsDragOverModel] = useState(false);
+
+  const activeSolidRef = useRef<string | null>(null);
+  const activeBlobIdRef = useRef<string | null>(null);
+  const restoringBlobIdRef = useRef<string | null>(null);
+  const onSolidsChangeRef = useRef(onSolidsChange);
+  onSolidsChangeRef.current = onSolidsChange;
 
   const loadedModel = useMemo<Loaded3dModel | null>(() => {
     if (!rawModel) return null;
@@ -105,8 +132,6 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
     };
   }, [rawModel, setupTransform]);
 
-  const activeSolidRef = useRef<string | null>(null);
-
   const disposeActiveSolid = useCallback(() => {
     const id = activeSolidRef.current;
     if (!id) return;
@@ -121,47 +146,124 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
     };
   }, [disposeActiveSolid]);
 
+  const importBufferAsModel = useCallback(
+    async (
+      buffer: ArrayBuffer,
+      filename: string,
+      blobId: string,
+      initialTransform: ModelRigidTransform = IDENTITY_MODEL_TRANSFORM,
+    ): Promise<Loaded3dModel> => {
+      if (/\.(step|stp)$/i.test(filename)) {
+        const kernel = await pluginRegistry.loadService<CadKernelService>('cad-kernel');
+        if (!kernel) {
+          throw new Error(
+            'STEP support requires the OpenCASCADE B-Rep Kernel plugin ("cad-kernel" service).',
+          );
+        }
+        const imported = await kernel.importStep(buffer, {
+          linearDeflectionMm: 0.1,
+        });
+        disposeActiveSolid();
+        activeSolidRef.current = imported.solidId;
+        activeBlobIdRef.current = blobId;
+        const model: Loaded3dModel = {
+          filename,
+          geometry: imported.mesh,
+          bounds: imported.bounds,
+          faces: imported.faces,
+          solidId: imported.solidId,
+          blobId,
+        };
+        setSetupTransform(initialTransform);
+        setRawModel(model);
+        return model;
+      }
+
+      disposeActiveSolid();
+      const geometry = await load3dMeshFile(buffer, filename);
+      activeBlobIdRef.current = blobId;
+      const model: Loaded3dModel = {
+        filename,
+        geometry,
+        bounds: computeMeshBounds(geometry),
+        blobId,
+      };
+      setSetupTransform(initialTransform);
+      setRawModel(model);
+      return model;
+    },
+    [pluginRegistry, disposeActiveSolid],
+  );
+
+  // Auto-restore persisted 3D solid from IndexedDB when opening/reloading a workspace
+  const firstPersistedSolid = persistedSolids?.[0];
+  useEffect(() => {
+    if (!enabled || !firstPersistedSolid?.blobId) return;
+    const targetBlobId = firstPersistedSolid.blobId;
+    if (
+      activeBlobIdRef.current === targetBlobId ||
+      restoringBlobIdRef.current === targetBlobId
+    ) {
+      return;
+    }
+    let cancelled = false;
+    restoringBlobIdRef.current = targetBlobId;
+    void loadSolidBlob(targetBlobId)
+      .then(async (stored) => {
+        if (cancelled || !stored) return;
+        const tr: ModelRigidTransform = firstPersistedSolid.transform
+          ? {
+              rot: firstPersistedSolid.transform.rot,
+              trans: { ...firstPersistedSolid.transform.trans },
+            }
+          : IDENTITY_MODEL_TRANSFORM;
+        await importBufferAsModel(stored.buffer, stored.filename || firstPersistedSolid.name, targetBlobId, tr);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn('[use3dModelLoader] Failed to restore persisted 3D solid:', err);
+        }
+      })
+      .finally(() => {
+        if (restoringBlobIdRef.current === targetBlobId) {
+          restoringBlobIdRef.current = null;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, firstPersistedSolid, importBufferAsModel]);
+
+  const emitSolidRef = useCallback((filename: string, blobId: string, tr: ModelRigidTransform) => {
+    const ref: IgmSolidRef = {
+      id: blobId,
+      name: filename,
+      format: detectSolidFormat(filename),
+      blobId,
+      ...(!isIdentityTransform(tr) ? { transform: { rot: tr.rot, trans: { ...tr.trans } } } : {}),
+    };
+    onSolidsChangeRef.current?.([ref]);
+  }, []);
+
   const loadModelFromFile = useCallback(
     async (file: File) => {
       try {
         setModelError(null);
         setSelectedFaceId(null);
         const buffer = await file.arrayBuffer();
-        if (/\.(step|stp)$/i.test(file.name)) {
-          const kernel = await pluginRegistry.loadService<CadKernelService>('cad-kernel');
-          if (!kernel) {
-            throw new Error(
-              'STEP support requires the OpenCASCADE B-Rep Kernel plugin ("cad-kernel" service).',
-            );
-          }
-          const imported = await kernel.importStep(buffer, {
-            linearDeflectionMm: 0.1,
-          });
-          disposeActiveSolid();
-          activeSolidRef.current = imported.solidId;
-          setSetupTransform(IDENTITY_MODEL_TRANSFORM);
-          setRawModel({
-            filename: file.name,
-            geometry: imported.mesh,
-            bounds: imported.bounds,
-            faces: imported.faces,
-            solidId: imported.solidId,
-          });
-        } else {
-          disposeActiveSolid();
-          const geometry = await load3dMeshFile(buffer, file.name);
-          setSetupTransform(IDENTITY_MODEL_TRANSFORM);
-          setRawModel({
-            filename: file.name,
-            geometry,
-            bounds: computeMeshBounds(geometry),
-          });
+        const prevBlobId = activeBlobIdRef.current;
+        const blobId = `solid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        await saveSolidBlob(blobId, file.name, buffer);
+        await importBufferAsModel(buffer, file.name, blobId, IDENTITY_MODEL_TRANSFORM);
+        emitSolidRef(file.name, blobId, IDENTITY_MODEL_TRANSFORM);
+        if (prevBlobId && prevBlobId !== blobId) {
+          void deleteSolidBlob(prevBlobId);
         }
       } catch (err) {
         setModelError(err instanceof Error ? err.message : 'Failed to load 3D model');
       }
     },
-    [pluginRegistry, disposeActiveSolid],
+    [importBufferAsModel, emitSolidRef],
   );
 
   const handleFileInputChange = useCallback(
@@ -207,6 +309,12 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
 
   const clearLoadedModel = useCallback(() => {
     disposeActiveSolid();
+    const prevBlobId = activeBlobIdRef.current;
+    activeBlobIdRef.current = null;
+    if (prevBlobId) {
+      void deleteSolidBlob(prevBlobId);
+    }
+    onSolidsChangeRef.current?.([]);
     setRawModel(null);
     setSetupTransform(IDENTITY_MODEL_TRANSFORM);
     setSelectedFaceId(null);
@@ -238,34 +346,47 @@ export function use3dModelLoader({ enabled, pluginRegistry }: Use3dModelLoaderOp
     return transformIgmSegments(rawSegs, setupTransform);
   }, [loadedModel?.solidId, selectedFaceId, pluginRegistry, setupTransform]);
 
+  const updateSetupTransform = useCallback(
+    (updater: (prev: ModelRigidTransform) => ModelRigidTransform) => {
+      setSetupTransform((prev) => {
+        const next = updater(prev);
+        if (rawModel?.blobId) {
+          emitSolidRef(rawModel.filename, rawModel.blobId, next);
+        }
+        return next;
+      });
+    },
+    [rawModel, emitSolidRef],
+  );
+
   const alignSelectedFaceAsTop = useCallback(() => {
     if (!rawModel || !selectedFaceInfo || selectedFaceInfo.surfaceType !== 'plane' || !selectedFaceInfo.normal) {
       return;
     }
     const rotDelta = rotationAlignVectorToPlusZ(selectedFaceInfo.normal);
-    setSetupTransform((prev) => applyRotationAroundBounds(prev, rawModel.geometry, rotDelta));
-  }, [rawModel, selectedFaceInfo]);
+    updateSetupTransform((prev) => applyRotationAroundBounds(prev, rawModel.geometry, rotDelta));
+  }, [rawModel, selectedFaceInfo, updateSetupTransform]);
 
   const rotateModelAxis = useCallback(
     (axis: 'X' | 'Y' | 'Z', angleDeg: number) => {
       if (!rawModel) return;
       const rotDelta = rotationMatrixAxisDeg(axis, angleDeg);
-      setSetupTransform((prev) => applyRotationAroundBounds(prev, rawModel.geometry, rotDelta));
+      updateSetupTransform((prev) => applyRotationAroundBounds(prev, rawModel.geometry, rotDelta));
     },
-    [rawModel],
+    [rawModel, updateSetupTransform],
   );
 
   const applyModelDatum = useCallback(
     (preset: ModelDatumPreset) => {
       if (!rawModel) return;
-      setSetupTransform((prev) => applyDatumPreset(prev, rawModel.geometry, preset));
+      updateSetupTransform((prev) => applyDatumPreset(prev, rawModel.geometry, preset));
     },
-    [rawModel],
+    [rawModel, updateSetupTransform],
   );
 
   const resetModelSetup = useCallback(() => {
-    setSetupTransform(IDENTITY_MODEL_TRANSFORM);
-  }, []);
+    updateSetupTransform(() => IDENTITY_MODEL_TRANSFORM);
+  }, [updateSetupTransform]);
 
   const hasSetupTransform = useMemo(() => !isIdentityTransform(setupTransform), [setupTransform]);
 

@@ -436,18 +436,27 @@ export interface Bounds8 {
   empty: boolean;
 }
 
+export interface IgmSolidTransform {
+  /** Row-major 3×3 orthonormal rotation matrix (`det = +1`). */
+  rot: readonly [number, number, number, number, number, number, number, number, number];
+  /** Translation vector in work coordinates (mm). */
+  trans: Vec3;
+}
+
 /**
- * Lightweight hybrid reference to an external 3D solid (STEP / STL / B-Rep) stored
- * as a binary blob in IndexedDB or project storage, keeping `IgmDocument` JSON compact.
+ * Lightweight hybrid reference to an external 3D solid (STEP / STL / 3MF / OBJ / WRL / B-Rep)
+ * stored as a binary blob in IndexedDB or project storage, keeping `IgmDocument` JSON compact.
  */
 export interface IgmSolidRef {
   id: string;
   name: string;
-  format: 'step' | 'stl' | 'brep';
+  format: 'step' | 'stl' | '3mf' | 'obj' | 'wrl' | 'brep';
   /** Storage key referencing the raw binary file in the project/IndexedDB blob store. */
   blobId: string;
   /** Optional placement offset in work coordinates (mm). */
   offset?: Vec3;
+  /** Optional rigid Setup orientation & work-origin transform (`p' = rot · p + trans`). */
+  transform?: IgmSolidTransform;
 }
 
 /**
