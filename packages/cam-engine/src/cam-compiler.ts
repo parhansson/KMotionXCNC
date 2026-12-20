@@ -627,19 +627,6 @@ export function compileCamOperations(
     outLayers.push(finalLayer);
   }
 
-  const finalToolsMap = new Map<number, IgmTool>();
-  for (const t of doc.tools ?? []) finalToolsMap.set(t.number, t);
-  for (const [num, tool] of resolvedToolsMap) finalToolsMap.set(num, tool);
-  const compiledTools = Array.from(finalToolsMap.values()).sort((a, b) => a.number - b.number);
-
-  const nextDoc: IgmDocument = {
-    ...doc,
-    executable: doc.executable || anyExecutable,
-    layers: outLayers,
-    bounds: computeBounds(outLayers),
-    ...(compiledTools.length > 0 ? { tools: compiledTools } : {}),
-  };
-
   const resolvedToolsByOpId: Record<string, IgmTool> = {};
   const activeUsedNums = new Set<number>();
   for (const op of operations) {
@@ -662,6 +649,31 @@ export function compileCamOperations(
       if (t) resolvedToolsByOpId[op.id] = t;
     }
   }
+
+  // Only include tools actually referenced by enabled operations or emitted segments in the
+  // compiled document so postprocessors never emit unused TOOL DEFs from the project library.
+  const compiledToolNums = new Set<number>(activeUsedNums);
+  for (const layer of outLayers) {
+    for (const seg of layer.segments) {
+      if (seg.toolNumber !== undefined && seg.toolNumber > 0) {
+        compiledToolNums.add(seg.toolNumber);
+      }
+    }
+  }
+  const compiledTools: IgmTool[] = [];
+  for (const num of Array.from(compiledToolNums).sort((a, b) => a - b)) {
+    const tool = resolvedToolsMap.get(num) ?? tableByNum.get(num);
+    if (tool) compiledTools.push(tool);
+  }
+
+  const { tools: _projectTools, ...docWithoutTools } = doc;
+  const nextDoc: IgmDocument = {
+    ...docWithoutTools,
+    executable: doc.executable || anyExecutable,
+    layers: outLayers,
+    bounds: computeBounds(outLayers),
+    ...(compiledTools.length > 0 ? { tools: compiledTools } : {}),
+  };
 
   return {
     document: ensureSegmentIds(nextDoc),

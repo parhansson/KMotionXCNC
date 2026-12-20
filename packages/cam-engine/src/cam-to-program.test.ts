@@ -210,4 +210,46 @@ describe('compileCamOperationsToProgram', () => {
     expect(lowered.program.main.filter((op) => op.type === 'cycle')).toHaveLength(0);
     expect(lowered.program.main.some((op) => op.type === 'linear')).toBe(true);
   });
+
+  it('excludes unused project tools and tools from disabled operations from compiled doc and IgmProgram', () => {
+    const doc = makeBracketCadDoc();
+    doc.tools = [
+      { number: 1, type: 'flat', diameter: 4, length: 20, name: 'Unused Ø4' },
+      { number: 2, type: 'flat', diameter: 6, length: 30, name: 'Active Ø6' },
+      { number: 3, type: 'drill', diameter: 5, length: 40, name: 'Disabled Ø5' },
+      { number: 4, type: 'ball', diameter: 10, length: 50, name: 'Unused Ø10' },
+    ];
+
+    const ops: CamOperation[] = [
+      {
+        id: 'op-active',
+        name: 'Active Contour',
+        kind: 'contour',
+        enabled: true,
+        target: { type: 'layer', layerId: 'profile' },
+        contour: { toolNumber: 2, toolDiameter: 6, cutZ: -2, passCount: 1 },
+      },
+      {
+        id: 'op-disabled',
+        name: 'Disabled Drill',
+        kind: 'drill',
+        enabled: false,
+        target: { type: 'layer', layerId: 'holes' },
+        drill: { toolNumber: 3, toolDiameter: 5, depth: -10 },
+      },
+    ];
+
+    const res = compileCamOperationsToProgram(doc, ops, {
+      clearanceZ: 5,
+      cutZ: -2,
+      passCount: 1,
+      feedRate: 600,
+      plungeFeedRate: 150,
+    });
+
+    expect(res.compiledDocument.tools?.map((t) => t.number)).toEqual([2]);
+    expect(res.program.tools?.map((t) => t.number)).toEqual([2]);
+    // Source project tool library remains intact for the UI
+    expect(doc.tools.map((t) => t.number)).toEqual([1, 2, 3, 4]);
+  });
 });

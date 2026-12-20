@@ -515,13 +515,33 @@ export function compiledDocumentToProgram(
   }
   main.push({ type: 'm_code', code: 30 });
 
+  const usedProgramToolNums = new Set<number>();
+  const usedProgramToolNames = new Set<string>();
+  for (const stmt of main) {
+    if (stmt.type === 'tool_change') {
+      if (typeof stmt.tool === 'number' && stmt.tool > 0) {
+        usedProgramToolNums.add(stmt.tool);
+      } else if (typeof stmt.tool === 'string' && stmt.tool.trim()) {
+        usedProgramToolNames.add(stmt.tool.trim());
+      }
+    }
+  }
+  const usedProgramTools =
+    doc.tools && doc.tools.length > 0 && (usedProgramToolNums.size > 0 || usedProgramToolNames.size > 0)
+      ? doc.tools.filter(
+          (t) =>
+            usedProgramToolNums.has(t.number) ||
+            (t.name !== undefined && usedProgramToolNames.has(t.name)),
+        )
+      : [];
+
   return {
     version: 1,
     ...(options.programName ? { name: options.programName } : {}),
     units: doc.units,
     sourceDialect: 'cam',
     ...(doc.stock ? { stock: doc.stock } : {}),
-    ...(doc.tools && doc.tools.length > 0 ? { tools: doc.tools } : {}),
+    ...(usedProgramTools.length > 0 ? { tools: usedProgramTools } : {}),
     main,
     subroutines: [],
   };
