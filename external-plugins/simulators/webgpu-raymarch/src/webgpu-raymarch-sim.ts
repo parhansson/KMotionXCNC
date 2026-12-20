@@ -25,11 +25,12 @@ export interface WebGpuRaymarchDeps {
 }
 import {
   ALLOC_BRICKS_WGSL,
+  BIN_CHECKS_WGSL,
   BIN_SEGMENTS_WGSL,
-  CHECK_COLLISIONS_SPARSE_WGSL,
   CLEAR_BRICK_HEADS_WGSL,
   CLEAR_INDIRECTION_WGSL,
   GATHER_CARVE_SPARSE_SDF_WGSL,
+  GATHER_CHECK_COLLISIONS_WGSL,
   INIT_SPARSE_BRICKS_WGSL,
   MARK_CHECK_BRICKS_WGSL,
   MARK_CUT_BRICKS_WGSL,
@@ -127,7 +128,8 @@ interface DevicePipelines {
   clearHeadsPipeline: GpuPipelineLike;
   binSegmentsPipeline: GpuPipelineLike;
   gatherCarvePipeline: GpuPipelineLike;
-  collisionPipeline: GpuPipelineLike;
+  binChecksPipeline: GpuPipelineLike;
+  gatherCollisionPipeline: GpuPipelineLike;
   uniformBuf: GpuBufferLike;
   checkCountBuf: GpuBufferLike;
   brickCounterBuf: GpuBufferLike;
@@ -356,12 +358,24 @@ function getOrCreatePipelines(device: GpuDeviceLike): DevicePipelines {
       entryPoint: 'cs_gather_carve',
     },
   });
-  const collisionPipeline = device.createComputePipeline({
-    label: 'sparse-check-collisions',
+  const binChecksPipeline = device.createComputePipeline({
+    label: 'sparse-bin-checks',
     layout: 'auto',
     compute: {
-      module: createLoggedShader(device, 'CHECK_COLLISIONS_SPARSE_WGSL', CHECK_COLLISIONS_SPARSE_WGSL),
-      entryPoint: 'cs_check_collisions',
+      module: createLoggedShader(device, 'BIN_CHECKS_WGSL', BIN_CHECKS_WGSL),
+      entryPoint: 'cs_bin_checks',
+    },
+  });
+  const gatherCollisionPipeline = device.createComputePipeline({
+    label: 'sparse-gather-check-collisions',
+    layout: 'auto',
+    compute: {
+      module: createLoggedShader(
+        device,
+        'GATHER_CHECK_COLLISIONS_WGSL',
+        GATHER_CHECK_COLLISIONS_WGSL,
+      ),
+      entryPoint: 'cs_gather_check_collisions',
     },
   });
   const uniformBuf = device.createBuffer({
@@ -390,7 +404,8 @@ function getOrCreatePipelines(device: GpuDeviceLike): DevicePipelines {
     clearHeadsPipeline,
     binSegmentsPipeline,
     gatherCarvePipeline,
-    collisionPipeline,
+    binChecksPipeline,
+    gatherCollisionPipeline,
     uniformBuf,
     checkCountBuf,
     brickCounterBuf,
@@ -1243,19 +1258,21 @@ async function simulateWebGpuRaymarchVolumeInner(
     cu[o + 13] = c.checkKind;
   }
 
-  // Sub-chunk large carve/check steps so no single WebGPU/Metal command buffer ever exceeds
-  // the OS GPU watchdog timeout (TDR) on dense 3D surface toolpaths (thousands of G1 segments).
+  // Sub-chunk large carve/check steps so nodePoolBuf (1M nodes) NEVER overflows even for wide
+  // Ø63 mm ER32 holders at 512³ (~9,000 bricks per check × 32 = 288K << 1M nodes).
   const maxPerSubmit = getMaxSegsPerGpuSubmit(res);
+  const maxCheckPerSubmit = res > 384 ? 32 : res > 256 ? 64 : 128;
   const chunkedSteps: ChronoStep[] = [];
   for (const st of steps) {
-    if (st.count <= maxPerSubmit) {
+    const limit = st.kind === 'check' ? maxCheckPerSubmit : maxPerSubmit;
+    if (st.count <= limit) {
       chunkedSteps.push(st);
     } else {
-      for (let off = 0; off < st.count; off += maxPerSubmit) {
+      for (let off = 0; off < st.count; off += limit) {
         chunkedSteps.push({
           kind: st.kind,
           startIdx: st.startIdx + off,
-          count: Math.min(maxPerSubmit, st.count - off),
+          count: Math.min(limit, st.count - off),
         });
       }
     }
@@ -1440,8 +1457,20 @@ async function simulateWebGpuRaymarchVolumeInner(
       { binding: 6, resource: { buffer: volBufs.nodePoolBuf } },
     ],
   });
+  const gatherCollisionBG = device.createBindGroup({
+    layout: pipes.gatherCollisionPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: pipes.uniformBuf } },
+      { binding: 1, resource: { buffer: volBufs.checkBuf } },
+      { binding: 2, resource: { buffer: volBufs.indirectionBuf } },
+      { binding: 3, resource: { buffer: volBufs.brickPoolBuf } },
+      { binding: 4, resource: { buffer: volBufs.collisionFlagBuf } },
+      { binding: 5, resource: { buffer: volBufs.brickHeadsBuf } },
+      { binding: 6, resource: { buffer: volBufs.nodePoolBuf } },
+    ],
+  });
   const binLayout = pipes.binSegmentsPipeline.getBindGroupLayout(0);
-  const collisionLayout = pipes.collisionPipeline.getBindGroupLayout(0);
+  const binChecksLayout = pipes.binChecksPipeline.getBindGroupLayout(0);
   const totalChunkWork = Math.max(
     1,
     chunkedSteps.reduce((acc, s) => acc + s.count, 0),
@@ -1512,26 +1541,41 @@ async function simulateWebGpuRaymarchVolumeInner(
       gatherPass.dispatchWorkgroups(gx, gy, gz);
       gatherPass.end();
     } else {
-      const bg = device.createBindGroup({
-        layout: collisionLayout,
+      // 4d. Brick-centric gather collision check (0 atomics on brickPool, 8 voxels/thread!)
+      const clearHPass = chunkEnc.beginComputePass();
+      clearHPass.setPipeline(pipes.clearHeadsPipeline);
+      clearHPass.setBindGroup(0, clearHeadsBG);
+      clearHPass.dispatchWorkgroups(Math.ceil(volBufs.brickPoolCapacity / 64));
+      clearHPass.end();
+
+      const binCheckBG = device.createBindGroup({
+        layout: binChecksLayout,
         entries: [
           { binding: 0, resource: { buffer: pipes.uniformBuf } },
           { binding: 1, resource: { buffer: volBufs.checkBuf } },
           { binding: 2, resource: { buffer: volBufs.indirectionBuf } },
-          { binding: 3, resource: { buffer: volBufs.brickPoolBuf } },
-          { binding: 4, resource: { buffer: volBufs.collisionFlagBuf } },
-          { binding: 5, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
+          { binding: 3, resource: { buffer: volBufs.brickHeadsBuf } },
+          { binding: 4, resource: { buffer: volBufs.nodePoolBuf } },
+          { binding: 5, resource: { buffer: pipes.nodeCounterBuf } },
+          { binding: 6, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
         ],
       });
-      const pass = chunkEnc.beginComputePass();
-      pass.setPipeline(pipes.collisionPipeline);
-      pass.setBindGroup(0, bg);
-      pass.dispatchWorkgroups(Math.ceil(st.count / 64));
-      pass.end();
+      const binCheckPass = chunkEnc.beginComputePass();
+      binCheckPass.setPipeline(pipes.binChecksPipeline);
+      binCheckPass.setBindGroup(0, binCheckBG);
+      binCheckPass.dispatchWorkgroups(Math.ceil(st.count / 64));
+      binCheckPass.end();
+
+      const gatherColPass = chunkEnc.beginComputePass();
+      gatherColPass.setPipeline(pipes.gatherCollisionPipeline);
+      gatherColPass.setBindGroup(0, gatherCollisionBG);
+      gatherColPass.dispatchWorkgroups(gx, gy, gz);
+      gatherColPass.end();
     }
     doneChunkWork += st.count;
     pendingWork += st.count;
-    if (pendingWork >= maxPerSubmit) {
+    const flushThreshold = st.kind === 'check' ? maxCheckPerSubmit : maxPerSubmit;
+    if (pendingWork >= flushThreshold) {
       await flushChunkEncoder(i === chunkedSteps.length - 1);
     }
   }
