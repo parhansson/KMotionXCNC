@@ -137,7 +137,7 @@ fn cs_mark_cuts(@builtin(global_invocation_id) gid : vec3<u32>) {
     for (var by = brickMin.y; by <= brickMax.y; by = by + 1u) {
       let yzOff = zOff + by * gdx;
       for (var bx = brickMin.x; bx <= brickMax.x; bx = bx + 1u) {
-        atomicMax(&brickIndirection[yzOff + bx], 1u);
+        atomicCompareExchangeWeak(&brickIndirection[yzOff + bx], 0u, 0x80000000u);
       }
     }
   }
@@ -209,7 +209,7 @@ fn cs_mark_checks(@builtin(global_invocation_id) gid : vec3<u32>) {
     for (var by = brickMin.y; by <= brickMax.y; by = by + 1u) {
       let yzOff = zOff + by * gdx;
       for (var bx = brickMin.x; bx <= brickMax.x; bx = bx + 1u) {
-        atomicMax(&brickIndirection[yzOff + bx], 1u);
+        atomicCompareExchangeWeak(&brickIndirection[yzOff + bx], 0u, 0x80000000u);
       }
     }
   }
@@ -229,10 +229,11 @@ fn cs_alloc(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (gid.x >= totalBricks) {
     return;
   }
-  if (brickIndirection[gid.x] != 0u) {
+  if (brickIndirection[gid.x] == 0x80000000u) {
     let slot = atomicAdd(&brickCounter[0], 1u);
     if (slot < g.maxBricks) {
-      brickIndirection[gid.x] = slot + 1u;
+      // High bit marks this newly allocated brick for initialization in cs_init_bricks
+      brickIndirection[gid.x] = (slot + 1u) | 0x80000000u;
     } else {
       brickIndirection[gid.x] = 0u;
     }
@@ -245,7 +246,7 @@ ${SPARSE_GRID_UNIFORMS_WGSL}
 ${SD_STOCK_HELPERS_WGSL}
 
 @group(0) @binding(0) var<uniform> g : SparseGridUniforms;
-@group(0) @binding(1) var<storage, read> brickIndirection : array<u32>;
+@group(0) @binding(1) var<storage, read_write> brickIndirection : array<u32>;
 @group(0) @binding(2) var<storage, read_write> brickPool : array<i32>;
 
 @compute @workgroup_size(4, 4, 4)
@@ -253,15 +254,17 @@ fn cs_init_bricks(
   @builtin(workgroup_id) wgid : vec3<u32>,
   @builtin(local_invocation_id) lid : vec3<u32>,
 ) {
-  // 1 workgroup per 8×8×8 brick: empty bricks exit in 1 read for all 64 threads!
+  // 1 workgroup per 8×8×8 brick: untouched & already-initialized bricks exit on 1st read!
   if (wgid.x >= g.gridDims.x || wgid.y >= g.gridDims.y || wgid.z >= g.gridDims.z) {
     return;
   }
-  let bVal = brickIndirection[wgid.x + wgid.y * g.gridDims.x + wgid.z * g.gridDims.x * g.gridDims.y];
-  if (bVal == 0u) {
+  let indirIdx = wgid.x + wgid.y * g.gridDims.x + wgid.z * g.gridDims.x * g.gridDims.y;
+  let bVal = brickIndirection[indirIdx];
+  if ((bVal & 0x80000000u) == 0u) {
     return;
   }
-  let brickId = bVal - 1u;
+  let cleanVal = bVal & 0x7FFFFFFFu;
+  let brickId = cleanVal - 1u;
   let baseCoord = wgid << vec3<u32>(3u, 3u, 3u);
   let poolBase = brickId << 9u;
 
@@ -286,6 +289,348 @@ fn cs_init_bricks(
         }
         let q = i32(round(clamp(d, -16000.0, 16000.0) * g.sdfScale));
         brickPool[poolBase | (lz << 6u) | (ly << 3u) | lx] = q * 256;
+      }
+    }
+  }
+  if (lid.x == 0u && lid.y == 0u && lid.z == 0u) {
+    brickIndirection[indirIdx] = cleanVal;
+  }
+}
+`;
+
+export const CLEAR_BRICK_HEADS_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
+
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
+@group(0) @binding(1) var<storage, read_write> brickHeads : array<u32>;
+@group(0) @binding(2) var<storage, read_write> nodeCounter : array<u32>;
+
+@compute @workgroup_size(64)
+fn cs_clear_heads(@builtin(global_invocation_id) gid : vec3<u32>) {
+  if (gid.x == 0u) {
+    nodeCounter[0] = 0u;
+  }
+  if (gid.x < g.maxBricks) {
+    brickHeads[gid.x] = 0xFFFFFFFFu;
+  }
+}
+`;
+
+export const BIN_SEGMENTS_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
+
+struct BatchUniforms {
+  startIdx : u32,
+  count : u32,
+  maxNodes : u32,
+  _pad1 : u32,
+};
+
+struct VoxelCutSeg {
+  p0 : vec3<f32>,
+  radius : f32,
+  p1 : vec3<f32>,
+  fluteLen : f32,
+  axis : vec3<f32>,
+  toolMeta : u32,
+};
+
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
+@group(0) @binding(1) var<storage, read> segs : array<VoxelCutSeg>;
+@group(0) @binding(2) var<storage, read> brickIndirection : array<u32>;
+@group(0) @binding(3) var<storage, read_write> brickHeads : array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> nodePool : array<u32>;
+@group(0) @binding(5) var<storage, read_write> nodeCounter : array<atomic<u32>>;
+@group(0) @binding(6) var<uniform> batch : BatchUniforms;
+
+@compute @workgroup_size(64)
+fn cs_bin_segments(@builtin(global_invocation_id) gid : vec3<u32>) {
+  if (gid.x >= batch.count) {
+    return;
+  }
+  let idx = batch.startIdx + gid.x;
+  if (idx >= g.segCount) {
+    return;
+  }
+  let s = segs[idx];
+  let r = max(s.radius, 0.05);
+  let h = max(s.fluteLen, r * 2.0);
+  let axis = normalize(s.axis);
+  let top0 = s.p0 + axis * h;
+  let top1 = s.p1 + axis * h;
+
+  let pad = r + g.voxelSize * 3.0;
+  let bMin = min(min(s.p0, s.p1), min(top0, top1)) - vec3<f32>(pad);
+  let bMax = max(max(s.p0, s.p1), max(top0, top1)) + vec3<f32>(pad);
+
+  let iMin = vec3<i32>(floor((bMin - g.origin) / g.voxelSize));
+  let iMax = vec3<i32>(ceil((bMax - g.origin) / g.voxelSize));
+  let maxIdx = vec3<i32>(g.dims) - vec3<i32>(1, 1, 1);
+
+  if (iMax.x < 0 || iMin.x > maxIdx.x || iMax.y < 0 || iMin.y > maxIdx.y || iMax.z < 0 || iMin.z > maxIdx.z) {
+    return;
+  }
+
+  let cMin = vec3<u32>(clamp(iMin, vec3<i32>(0, 0, 0), maxIdx));
+  let cMax = vec3<u32>(clamp(iMax, vec3<i32>(0, 0, 0), maxIdx));
+  let brickMin = cMin >> vec3<u32>(3u, 3u, 3u);
+  let brickMax = cMax >> vec3<u32>(3u, 3u, 3u);
+  let gdx = g.gridDims.x;
+  let gdxy = g.gridDims.x * g.gridDims.y;
+
+  for (var bz = brickMin.z; bz <= brickMax.z; bz = bz + 1u) {
+    let zOff = bz * gdxy;
+    for (var by = brickMin.y; by <= brickMax.y; by = by + 1u) {
+      let yzOff = zOff + by * gdx;
+      for (var bx = brickMin.x; bx <= brickMax.x; bx = bx + 1u) {
+        let bVal = brickIndirection[yzOff + bx];
+        if (bVal == 0u) {
+          continue;
+        }
+        let brickId = bVal - 1u;
+        let nodeIdx = atomicAdd(&nodeCounter[0], 1u);
+        if (nodeIdx < batch.maxNodes) {
+          let prevHead = atomicExchange(&brickHeads[brickId], nodeIdx);
+          let base = nodeIdx * 2u;
+          nodePool[base] = idx;
+          nodePool[base + 1u] = prevHead;
+        }
+      }
+    }
+  }
+}
+`;
+
+export const GATHER_CARVE_SPARSE_SDF_WGSL = /* wgsl */ `
+${SPARSE_GRID_UNIFORMS_WGSL}
+
+struct VoxelCutSeg {
+  p0 : vec3<f32>,
+  radius : f32,
+  p1 : vec3<f32>,
+  fluteLen : f32,
+  axis : vec3<f32>,
+  toolMeta : u32,
+};
+
+@group(0) @binding(0) var<uniform> g : SparseGridUniforms;
+@group(0) @binding(1) var<storage, read> segs : array<VoxelCutSeg>;
+@group(0) @binding(2) var<storage, read> brickIndirection : array<u32>;
+@group(0) @binding(3) var<storage, read_write> brickPool : array<i32>;
+@group(0) @binding(4) var<storage, read> profileRadii : array<f32>;
+@group(0) @binding(5) var<storage, read> brickHeads : array<u32>;
+@group(0) @binding(6) var<storage, read> nodePool : array<u32>;
+
+var<workgroup> sharedBrickVal : u32;
+var<workgroup> sharedHead : u32;
+var<workgroup> sharedCount : u32;
+var<workgroup> sharedNext : u32;
+var<workgroup> sharedSegIds : array<u32, 64>;
+var<workgroup> sharedSegs : array<VoxelCutSeg, 64>;
+
+fn sampleAxialRadius(kind : u32, axial : f32, h : f32) -> f32 {
+  let pBase = (kind - 2u) * 64u;
+  let clampedAx = clamp(axial, 0.0, h);
+  let u = (clampedAx / max(h, 1e-4)) * 63.0;
+  let i0 = min(u32(floor(u)), 63u);
+  let i1 = min(i0 + 1u, 63u);
+  let frac = u - f32(i0);
+  return mix(profileRadii[pBase + i0], profileRadii[pBase + i1], frac);
+}
+
+fn sampleMaxAxialRadius(kind : u32, aLo : f32, aHi : f32, r : f32, h : f32) -> f32 {
+  if (kind == 0u) { return r; }
+  if (kind == 1u) {
+    let hi = clamp(aHi, 0.0, h);
+    if (hi >= r) { return r; }
+    let d = r - hi;
+    return sqrt(max(0.0, r * r - d * d));
+  }
+  let lo = clamp(aLo, 0.0, h);
+  let hi = clamp(aHi, lo, h);
+  var maxR = max(sampleAxialRadius(kind, lo, h), sampleAxialRadius(kind, hi, h));
+  let pBase = (kind - 2u) * 64u;
+  let invH = 63.0 / max(h, 1e-4);
+  let iStart = min(u32(ceil(lo * invH)), 63u);
+  let iEnd = min(u32(floor(hi * invH)), 63u);
+  for (var bi : u32 = iStart; bi <= iEnd; bi = bi + 1u) {
+    maxR = max(maxR, profileRadii[pBase + bi]);
+  }
+  return maxR;
+}
+
+fn sdToolAtPoint(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, h : f32, kind : u32) -> f32 {
+  let rel = p - tip;
+  let axial = dot(rel, axis);
+  let radial = length(rel - axis * axial);
+
+  if (kind >= 2u) {
+    let rAtZ = sampleAxialRadius(kind, axial, h);
+    let dRad = radial - rAtZ;
+    let dAx = max(-axial, axial - h);
+    return length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
+  }
+
+  if (kind == 1u) {
+    let clampedH = clamp(axial, r, max(r, h));
+    let closestOnShaft = tip + axis * clampedH;
+    return length(p - closestOnShaft) - r;
+  }
+
+  let dRad = radial - r;
+  let dAx = max(-axial, axial - h);
+  return length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn cs_gather_carve(
+  @builtin(workgroup_id) wgid : vec3<u32>,
+  @builtin(local_invocation_id) lid : vec3<u32>,
+  @builtin(local_invocation_index) tid : u32,
+) {
+  if (wgid.x >= g.gridDims.x || wgid.y >= g.gridDims.y || wgid.z >= g.gridDims.z) {
+    return;
+  }
+  if (tid == 0u) {
+    let bVal = brickIndirection[wgid.x + wgid.y * g.gridDims.x + wgid.z * g.gridDims.x * g.gridDims.y];
+    sharedBrickVal = bVal;
+    if (bVal != 0u) {
+      sharedHead = brickHeads[bVal - 1u];
+    } else {
+      sharedHead = 0xFFFFFFFFu;
+    }
+  }
+  let uBrickVal = workgroupUniformLoad(&sharedBrickVal);
+  if (uBrickVal == 0u) {
+    return;
+  }
+  var curNode = workgroupUniformLoad(&sharedHead);
+  if (curNode == 0xFFFFFFFFu) {
+    return;
+  }
+
+  let brickId = uBrickVal - 1u;
+  let baseCoord = wgid << vec3<u32>(3u, 3u, 3u);
+  let poolBase = brickId << 9u;
+
+  // Load this thread's 8 voxels into private registers ONCE (zero atomics!)
+  var localVoxels : array<i32, 8>;
+  var localPos : array<vec3<f32>, 8>;
+  var localValid : array<bool, 8>;
+  var vi : u32 = 0u;
+  for (var oz : u32 = 0u; oz < 8u; oz = oz + 4u) {
+    let lz = lid.z + oz;
+    let gz = baseCoord.z + lz;
+    for (var oy : u32 = 0u; oy < 8u; oy = oy + 4u) {
+      let ly = lid.y + oy;
+      let gy = baseCoord.y + ly;
+      for (var ox : u32 = 0u; ox < 8u; ox = ox + 4u) {
+        let lx = lid.x + ox;
+        let gx = baseCoord.x + lx;
+        let ok = gx < g.dims.x && gy < g.dims.y && gz < g.dims.z;
+        localValid[vi] = ok;
+        if (ok) {
+          localVoxels[vi] = brickPool[poolBase | (lz << 6u) | (ly << 3u) | lx];
+          localPos[vi] = g.origin + vec3<f32>(f32(gx), f32(gy), f32(gz)) * g.voxelSize;
+        }
+        vi = vi + 1u;
+      }
+    }
+  }
+
+  let maxBand = g.voxelSize * 3.0;
+
+  // Process brick's binned segment list in 64-segment shared-memory tiles
+  loop {
+    if (curNode == 0xFFFFFFFFu) {
+      break;
+    }
+    if (tid == 0u) {
+      var cnt : u32 = 0u;
+      var n = curNode;
+      while (n != 0xFFFFFFFFu && cnt < 64u) {
+        sharedSegIds[cnt] = nodePool[n * 2u];
+        n = nodePool[n * 2u + 1u];
+        cnt = cnt + 1u;
+      }
+      sharedCount = cnt;
+      sharedNext = n;
+    }
+    let tileCount = workgroupUniformLoad(&sharedCount);
+    if (tid < tileCount) {
+      sharedSegs[tid] = segs[sharedSegIds[tid]];
+    }
+    workgroupBarrier();
+
+    for (var si : u32 = 0u; si < tileCount; si = si + 1u) {
+      let s = sharedSegs[si];
+      let toolKind = s.toolMeta & 0xFFFFu;
+      let toolSlot = clamp((s.toolMeta >> 16u) & 0xFFu, 1u, 254u);
+      let r = max(s.radius, 0.05);
+      let h = max(s.fluteLen, r * 2.0);
+      let axis = normalize(s.axis);
+      let segVec = s.p1 - s.p0;
+      let segLenSq = dot(segVec, segVec);
+      let segDotAxis = dot(segVec, axis);
+      let isAxialPlunge = segLenSq > 1e-8 && abs(segDotAxis) >= 0.999 * sqrt(segLenSq);
+      let pBot = select(s.p0, s.p1, segDotAxis < 0.0);
+      let pTop = select(s.p1, s.p0, segDotAxis < 0.0);
+
+      for (var k : u32 = 0u; k < 8u; k = k + 1u) {
+        if (!localValid[k]) {
+          continue;
+        }
+        let wp = localPos[k];
+        var dTool : f32 = 0.0;
+        if (isAxialPlunge) {
+          let relBot = wp - pBot;
+          let aHi = dot(relBot, axis);
+          let aLo = dot(wp - pTop, axis);
+          if (aHi < 0.0) {
+            dTool = sdToolAtPoint(wp, pBot, axis, r, h, toolKind);
+          } else if (aLo > h) {
+            dTool = sdToolAtPoint(wp, pTop, axis, r, h, toolKind);
+          } else {
+            let radial = length(relBot - axis * aHi);
+            let rSwept = sampleMaxAxialRadius(toolKind, max(0.0, aLo), min(h, aHi), r, h);
+            let dRad = radial - rSwept;
+            let dAx = max(-aHi, aLo - h);
+            dTool = length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
+          }
+        } else {
+          var t : f32 = 0.0;
+          if (segLenSq > 1e-8) {
+            t = clamp(dot(wp - s.p0, segVec) / segLenSq, 0.0, 1.0);
+          }
+          let tip = s.p0 + segVec * t;
+          dTool = sdToolAtPoint(wp, tip, axis, r, h, toolKind);
+        }
+
+        if (dTool < maxBand) {
+          let qCut = i32(round(clamp(-dTool, -16000.0, 16000.0) * g.sdfScale));
+          let packed = qCut * 256 + i32(toolSlot);
+          if (packed > localVoxels[k]) {
+            localVoxels[k] = packed;
+          }
+        }
+      }
+    }
+
+    curNode = workgroupUniformLoad(&sharedNext);
+  }
+
+  // Write final register results back to VRAM ONCE (race-free, non-atomic!)
+  vi = 0u;
+  for (var oz : u32 = 0u; oz < 8u; oz = oz + 4u) {
+    let lz = lid.z + oz;
+    for (var oy : u32 = 0u; oy < 8u; oy = oy + 4u) {
+      let ly = lid.y + oy;
+      for (var ox : u32 = 0u; ox < 8u; ox = ox + 4u) {
+        let lx = lid.x + ox;
+        if (localValid[vi]) {
+          brickPool[poolBase | (lz << 6u) | (ly << 3u) | lx] = localVoxels[vi];
+        }
+        vi = vi + 1u;
       }
     }
   }

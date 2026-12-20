@@ -25,9 +25,11 @@ export interface WebGpuRaymarchDeps {
 }
 import {
   ALLOC_BRICKS_WGSL,
-  CARVE_SPARSE_SDF_WGSL,
+  BIN_SEGMENTS_WGSL,
   CHECK_COLLISIONS_SPARSE_WGSL,
+  CLEAR_BRICK_HEADS_WGSL,
   CLEAR_INDIRECTION_WGSL,
+  GATHER_CARVE_SPARSE_SDF_WGSL,
   INIT_SPARSE_BRICKS_WGSL,
   MARK_CHECK_BRICKS_WGSL,
   MARK_CUT_BRICKS_WGSL,
@@ -56,6 +58,7 @@ const SDF_SCALE = 512;
 const BRICK_VOXELS = 512; // 8 × 8 × 8
 const DEFAULT_MAX_SPARSE_BRICKS = 60_000; // 60,000 × 2 KB = 117.2 MiB (< 128 MiB WebGPU baseline)
 const HARD_MAX_SPARSE_BRICKS = 120_000; // 120,000 × 2 KB = 234.4 MiB (when GPU grants 256 MiB storage)
+const MAX_BIN_NODES = 1_048_576; // 1M linked-list nodes × 8 B = 8 MiB per-chunk binning pool
 
 function getMaxSparseBricksForDevice(device: GpuDeviceLike): number {
   const storageLimit = device?.limits?.maxStorageBufferBindingSize;
@@ -121,11 +124,30 @@ interface DevicePipelines {
   markCheckPipeline: GpuPipelineLike;
   allocPipeline: GpuPipelineLike;
   initBricksPipeline: GpuPipelineLike;
-  carvePipeline: GpuPipelineLike;
+  clearHeadsPipeline: GpuPipelineLike;
+  binSegmentsPipeline: GpuPipelineLike;
+  gatherCarvePipeline: GpuPipelineLike;
   collisionPipeline: GpuPipelineLike;
   uniformBuf: GpuBufferLike;
   checkCountBuf: GpuBufferLike;
   brickCounterBuf: GpuBufferLike;
+  nodeCounterBuf: GpuBufferLike;
+}
+
+interface IncrementalSimState {
+  doc: IgmDocument;
+  res: number;
+  stockKey: string;
+  toolsRef: IgmTool[] | undefined;
+  defaultToolRef: IgmTool | undefined;
+  toolProfilesRef: Record<number, RadialToolProfile> | undefined;
+  defaultToolProfileRef: RadialToolProfile | undefined;
+  detectCollisions: boolean;
+  fullCutCount: number;
+  partial: number;
+  checkedUpToCutCount: number;
+  toolLegend: Array<{ slot: number; toolNumber: number }>;
+  collisions: StockSimCollision[];
 }
 
 interface CachedSparseBuffers {
@@ -134,6 +156,9 @@ interface CachedSparseBuffers {
   indirectionBytes: number;
   brickPoolBuf: GpuBufferLike | null;
   brickPoolCapacity: number; // number of bricks
+  brickHeadsBuf: GpuBufferLike | null;
+  brickHeadsBytes: number;
+  nodePoolBuf: GpuBufferLike | null;
   segBuf: GpuBufferLike | null;
   segBufBytes: number;
   profileBuf: GpuBufferLike | null;
@@ -144,6 +169,7 @@ interface CachedSparseBuffers {
   collisionBufBytes: number;
   batchUniformBuf: GpuBufferLike | null;
   batchUniformBytes: number;
+  incremental: IncrementalSimState | null;
 }
 
 const pipelineCache = new WeakMap<object, DevicePipelines>();
@@ -153,10 +179,27 @@ const pendingSwapBuffers = new Set<GpuBufferLike>();
 let activeSimTail: Promise<void> = Promise.resolve();
 
 function getMaxSegsPerGpuSubmit(res: number): number {
-  if (res <= 160) return 512;
-  if (res <= 256) return 256;
-  if (res <= 384) return 128;
-  return 64;
+  if (res <= 256) return 1024;
+  if (res <= 384) return 384;
+  return 192;
+}
+
+function yieldToBrowserFrame(): Promise<void> {
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      };
+      // rAF lets Chrome paint camera rotation & UI; 32 ms fallback prevents stalling in background tabs
+      globalThis.requestAnimationFrame(finish);
+      globalThis.setTimeout(finish, 32);
+    });
+  }
+  return new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
 }
 
 function deferBufferUntilRendererSwap(buf: GpuBufferLike | null | undefined): void {
@@ -214,6 +257,8 @@ export function disposeWebGpuRaymarchResources(): void {
   if (cachedSparse) {
     cachedSparse.indirectionBuf?.destroy?.();
     cachedSparse.brickPoolBuf?.destroy?.();
+    cachedSparse.brickHeadsBuf?.destroy?.();
+    cachedSparse.nodePoolBuf?.destroy?.();
     cachedSparse.segBuf?.destroy?.();
     cachedSparse.profileBuf?.destroy?.();
     cachedSparse.checkBuf?.destroy?.();
@@ -283,12 +328,32 @@ function getOrCreatePipelines(device: GpuDeviceLike): DevicePipelines {
       entryPoint: 'cs_init_bricks',
     },
   });
-  const carvePipeline = device.createComputePipeline({
-    label: 'sparse-carve-sdf',
+  const clearHeadsPipeline = device.createComputePipeline({
+    label: 'sparse-clear-brick-heads',
     layout: 'auto',
     compute: {
-      module: createLoggedShader(device, 'CARVE_SPARSE_SDF_WGSL', CARVE_SPARSE_SDF_WGSL),
-      entryPoint: 'cs_carve',
+      module: createLoggedShader(device, 'CLEAR_BRICK_HEADS_WGSL', CLEAR_BRICK_HEADS_WGSL),
+      entryPoint: 'cs_clear_heads',
+    },
+  });
+  const binSegmentsPipeline = device.createComputePipeline({
+    label: 'sparse-bin-segments',
+    layout: 'auto',
+    compute: {
+      module: createLoggedShader(device, 'BIN_SEGMENTS_WGSL', BIN_SEGMENTS_WGSL),
+      entryPoint: 'cs_bin_segments',
+    },
+  });
+  const gatherCarvePipeline = device.createComputePipeline({
+    label: 'sparse-gather-carve-sdf',
+    layout: 'auto',
+    compute: {
+      module: createLoggedShader(
+        device,
+        'GATHER_CARVE_SPARSE_SDF_WGSL',
+        GATHER_CARVE_SPARSE_SDF_WGSL,
+      ),
+      entryPoint: 'cs_gather_carve',
     },
   });
   const collisionPipeline = device.createComputePipeline({
@@ -311,6 +376,10 @@ function getOrCreatePipelines(device: GpuDeviceLike): DevicePipelines {
     size: 16,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
   });
+  const nodeCounterBuf = device.createBuffer({
+    size: 16,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+  });
 
   const created: DevicePipelines = {
     clearPipeline,
@@ -318,11 +387,14 @@ function getOrCreatePipelines(device: GpuDeviceLike): DevicePipelines {
     markCheckPipeline,
     allocPipeline,
     initBricksPipeline,
-    carvePipeline,
+    clearHeadsPipeline,
+    binSegmentsPipeline,
+    gatherCarvePipeline,
     collisionPipeline,
     uniformBuf,
     checkCountBuf,
     brickCounterBuf,
+    nodeCounterBuf,
   };
   pipelineCache.set(device, created);
   return created;
@@ -341,6 +413,9 @@ function getOrCreateSparseBuffers(
       indirectionBytes: 0,
       brickPoolBuf: null,
       brickPoolCapacity: 0,
+      brickHeadsBuf: null,
+      brickHeadsBytes: 0,
+      nodePoolBuf: null,
       segBuf: null,
       segBufBytes: 0,
       profileBuf: null,
@@ -351,6 +426,7 @@ function getOrCreateSparseBuffers(
       collisionBufBytes: 0,
       batchUniformBuf: null,
       batchUniformBytes: 0,
+      incremental: null,
     };
   }
 
@@ -362,6 +438,7 @@ function getOrCreateSparseBuffers(
       size: cachedSparse.indirectionBytes,
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
     });
+    cachedSparse.incremental = null;
   }
 
   if (!cachedSparse.brickPoolBuf || cachedSparse.brickPoolCapacity < targetPoolBricks) {
@@ -370,6 +447,24 @@ function getOrCreateSparseBuffers(
     cachedSparse.brickPoolBuf = device.createBuffer({
       size: cachedSparse.brickPoolCapacity * BRICK_VOXELS * 4,
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
+    });
+    cachedSparse.incremental = null;
+  }
+
+  const neededHeadsBytes = Math.max(256, cachedSparse.brickPoolCapacity * 4);
+  if (!cachedSparse.brickHeadsBuf || cachedSparse.brickHeadsBytes < neededHeadsBytes) {
+    retireBufferAfterGpuDone(device, cachedSparse.brickHeadsBuf);
+    cachedSparse.brickHeadsBytes = neededHeadsBytes;
+    cachedSparse.brickHeadsBuf = device.createBuffer({
+      size: cachedSparse.brickHeadsBytes,
+      usage: GPU_BUFFER_USAGE.STORAGE,
+    });
+  }
+
+  if (!cachedSparse.nodePoolBuf) {
+    cachedSparse.nodePoolBuf = device.createBuffer({
+      size: MAX_BIN_NODES * 8,
+      usage: GPU_BUFFER_USAGE.STORAGE,
     });
   }
 
@@ -528,12 +623,16 @@ function collectSimulationWork(
   voxelSize: number,
   options?: StockSimOptions,
   deps?: WebGpuRaymarchDeps,
+  startCutIdx = 0,
+  initialToolLegend?: ReadonlyArray<{ slot: number; toolNumber: number }>,
 ): {
   segs: EncodedSeg[];
   checks: CollisionCandidate[];
   steps: ChronoStep[];
   profileRadii: Float32Array;
   toolLegend: Array<{ slot: number; toolNumber: number }>;
+  fullCount: number;
+  partial: number;
 } {
   const toolMap = new Map<number, IgmTool>();
   for (const t of options?.tools ?? doc.tools ?? []) toolMap.set(t.number, t);
@@ -565,6 +664,12 @@ function collectSimulationWork(
   // Deterministic 1-based tool slots (1..254) for per-tool surface coloring
   const toolSlotMap = new Map<number, number>();
   const toolLegend: Array<{ slot: number; toolNumber: number }> = [];
+  if (initialToolLegend) {
+    for (const entry of initialToolLegend) {
+      toolSlotMap.set(entry.toolNumber, entry.slot);
+      toolLegend.push({ ...entry });
+    }
+  }
   const getToolSlot = (toolNumber: number): number => {
     const existing = toolSlotMap.get(toolNumber);
     if (existing !== undefined) return existing;
@@ -618,6 +723,7 @@ function collectSimulationWork(
   const deferredShankChecks: CollisionCandidate[] = [];
   const steps: ChronoStep[] = [];
   const detectCollisions = options?.detectCollisions !== false;
+  let lastShankCheckPos: Vec3 | null = null;
   let lastHolderCheckPos: Vec3 | null = null;
   let cutBatchStart = 0;
   let chronoSplits = 0;
@@ -691,21 +797,38 @@ function collectSimulationWork(
     // Skip non-cutting shank & holder checks during live scrubbing / preview passes (`detectCollisions: false`)
     if (!detectCollisions) return;
 
-    // Check non-cutting shank above fluteLen if it dips into the stock Z range.
-    // Inset radius slightly (0.88x) so sliding along an already-milled vertical wall never false-positives.
+    const hasHolder = Boolean(tool.holder && tool.holder.segments.length > 0);
+    const holderStartZ =
+      holderStickout !== undefined ? holderStickout : Math.max(fluteLen, tool.length || fluteLen);
+
+    // Check non-cutting shank above fluteLen (up to holderStartZ if a holder is mounted, else +25mm).
+    // Spatially thin checks on dense 3D toolpaths so we don't dispatch thousands of redundant checks.
+    const shankTopZ = hasHolder ? holderStartZ : fluteLen + 25.0;
     const shankBotZ = Math.min(p0.z, p1.z) + fluteLen * Math.max(0.1, axis.z);
-    if (shankBotZ < stock.maxZ - 0.25 && overlapsStockXY(p0, p1, radius, stock)) {
-      deferredShankChecks.push({
-        p0,
-        p1,
-        axis,
-        radius: Math.max(0.05, radius * 0.88),
-        axialStart: fluteLen + 0.5,
-        axialEnd: fluteLen + 25.0,
-        checkKind: 2,
-        source,
-        toolNumber: tool.number,
-      });
+    if (
+      shankTopZ > fluteLen + 0.75 &&
+      shankBotZ < stock.maxZ - 0.25 &&
+      overlapsStockXY(p0, p1, radius, stock)
+    ) {
+      const minShankStepXY = Math.max(1.0, radius * 0.45);
+      const shankMoved =
+        !lastShankCheckPos ||
+        Math.hypot(p1.x - lastShankCheckPos.x, p1.y - lastShankCheckPos.y) >= minShankStepXY ||
+        Math.abs(p1.z - lastShankCheckPos.z) >= 0.5;
+      if (shankMoved) {
+        deferredShankChecks.push({
+          p0,
+          p1,
+          axis,
+          radius: Math.max(0.05, radius * 0.88),
+          axialStart: fluteLen + 0.5,
+          axialEnd: shankTopZ,
+          checkKind: 2,
+          source,
+          toolNumber: tool.number,
+        });
+        lastShankCheckPos = p1;
+      }
     }
 
     // Check parametric tool holder sections (e.g. ER16/ER25 collet nut & chuck) against stock SDF.
@@ -774,6 +897,7 @@ function collectSimulationWork(
     const usedFallbackTool = mappedTool === undefined;
 
     if (move.kind === 'rapid') {
+      if (cutsSeen < startCutIdx) continue;
       if (move.type !== 'line') continue;
       const radius = Math.max(0.05, (tool.diameter || 6) / 2);
       const fluteLen = Math.max(radius * 2, tool.length || 40);
@@ -832,6 +956,10 @@ function collectSimulationWork(
     }
 
     // Cut segment
+    if (cutsSeen < startCutIdx) {
+      cutsSeen++;
+      continue;
+    }
     const segFrac = cutsSeen === fullCount && partial > 1e-6 && partial < 1 ? partial : 1;
     if (move.type === 'line') {
       pushCutPair(
@@ -876,7 +1004,7 @@ function collectSimulationWork(
   for (let i = 0; i < packedProfiles.length; i++) {
     profileRadii.set(packedProfiles[i]!, i * AXIAL_PROFILE_BINS);
   }
-  return { segs, checks, steps, profileRadii, toolLegend };
+  return { segs, checks, steps, profileRadii, toolLegend, fullCount, partial };
 }
 
 /**
@@ -943,15 +1071,108 @@ async function simulateWebGpuRaymarchVolumeInner(
   if (options?.signal?.aborted) throw new Error('Simulation aborted');
   options?.onProgress?.(0.15);
 
-  const { segs, checks, steps, profileRadii, toolLegend } = collectSimulationWork(
+  const pipes = getOrCreatePipelines(device);
+  const volBufs = getOrCreateSparseBuffers(device, totalBricks, maxBricks);
+
+  // Check if we can use the 0-VRAM forward-incremental fast path (forward scrubbing & live run)
+  const stockKey = `${stock.minX},${stock.minY},${stock.minZ},${stock.maxX},${stock.maxY},${stock.maxZ},${stock.stockKind}`;
+  const detectCollisions = options?.detectCollisions !== false;
+  const inc = volBufs.incremental;
+  const incMatches =
+    inc !== null &&
+    inc.doc === doc &&
+    inc.res === res &&
+    inc.stockKey === stockKey &&
+    inc.toolsRef === options?.tools &&
+    inc.defaultToolRef === options?.defaultTool &&
+    inc.toolProfilesRef === options?.toolProfiles &&
+    inc.defaultToolProfileRef === options?.defaultToolProfile;
+
+  let isIncremental = false;
+  let collisionsOnly = false;
+  let startCutIdx = 0;
+  if (incMatches && inc) {
+    // Count total visible cuts to compare target cut position against cached progress
+    let totalVisibleCuts = 0;
+    for (const layer of doc.layers) {
+      if (!layer.visible) continue;
+      for (const s of layer.segments) {
+        if (s.kind === 'cut') totalVisibleCuts++;
+      }
+    }
+    const progress = Math.max(0, Math.min(1, options?.progress ?? 1));
+    const exact = totalVisibleCuts * progress;
+    const targetFull = Math.floor(exact);
+    const targetPartial = exact - targetFull;
+    const sameProgress =
+      targetFull === inc.fullCutCount && Math.abs(targetPartial - inc.partial) < 1e-6;
+
+    if (sameProgress && (inc.detectCollisions || !detectCollisions)) {
+      // Exact same progress already in GPU VRAM — 0 GPU work!
+      options?.onProgress?.(1);
+      return {
+        sparse: {
+          indirectionBuffer: volBufs.indirectionBuf,
+          brickPoolBuffer: volBufs.brickPoolBuf,
+          volDims: { x: nx, y: ny, z: nz },
+          gridDims: { x: gx, y: gy, z: gz },
+          sdfScale: SDF_SCALE,
+        },
+        toolLegend: inc.toolLegend,
+        collisions: inc.collisions,
+        origin,
+        extent: {
+          x: (nx - 1) * voxelSize,
+          y: (ny - 1) * voxelSize,
+          z: (nz - 1) * voxelSize,
+        },
+        voxelSize,
+        stockMin: { x: stock.minX, y: stock.minY, z: stock.minZ },
+        stockMax: { x: stock.maxX, y: stock.maxY, z: stock.maxZ },
+        stockKind: stock.stockKind,
+        onBindSwapped: () => {
+          flushPendingSwapBuffers(device, volBufs.indirectionBuf, volBufs.brickPoolBuf);
+        },
+      };
+    }
+
+    if (sameProgress && !inc.detectCollisions && detectCollisions) {
+      // Mouse-up after forward scrubbing: keep the carved 512³ volume intact and run ONLY
+      // collision checks for the newly carved range [checkedUpToCutCount .. fullCutCount]!
+      isIncremental = true;
+      collisionsOnly = true;
+      startCutIdx = inc.checkedUpToCutCount;
+    } else if (
+      (inc.detectCollisions === detectCollisions || !detectCollisions) &&
+      (targetFull > inc.fullCutCount ||
+        (targetFull === inc.fullCutCount && targetPartial > inc.partial))
+    ) {
+      isIncremental = true;
+      startCutIdx = inc.fullCutCount;
+    }
+  }
+
+  // Invalidate incremental state until this run finishes cleanly (protects against mid-run aborts)
+  const prevCollisions = isIncremental && inc ? inc.collisions : [];
+  const prevCheckedUpTo = isIncremental && inc ? inc.checkedUpToCutCount : 0;
+  const prevLegend = isIncremental && inc ? inc.toolLegend : undefined;
+  volBufs.incremental = null;
+
+  const collected = collectSimulationWork(
     doc,
     stock,
     voxelSize,
     options,
     deps,
+    startCutIdx,
+    prevLegend,
   );
-  const pipes = getOrCreatePipelines(device);
-  const volBufs = getOrCreateSparseBuffers(device, totalBricks, maxBricks);
+  const segs = collisionsOnly ? [] : collected.segs;
+  const checks = collected.checks;
+  const steps = collisionsOnly
+    ? collected.steps.filter((s) => s.kind === 'check')
+    : collected.steps;
+  const { profileRadii, toolLegend, fullCount, partial } = collected;
 
   // SparseGridUniforms: 80 bytes
   const uBuf = new ArrayBuffer(80);
@@ -1048,6 +1269,7 @@ async function simulateWebGpuRaymarchVolumeInner(
     const o = (i * BATCH_UNIFORM_STRIDE) / 4;
     batchData[o + 0] = st.startIdx;
     batchData[o + 1] = st.count;
+    batchData[o + 2] = MAX_BIN_NODES;
   }
 
   // Reuse/grow storage & uniform buffers safely (retire old buffers only after GPU finishes)
@@ -1132,12 +1354,14 @@ async function simulateWebGpuRaymarchVolumeInner(
 
   const encoder = device.createCommandEncoder();
 
-  // 1. Clear indirection grid & reset brick allocator counter
-  const clearPass = encoder.beginComputePass();
-  clearPass.setPipeline(pipes.clearPipeline);
-  clearPass.setBindGroup(0, clearBG);
-  clearPass.dispatchWorkgroups(Math.ceil(totalBricks / 64));
-  clearPass.end();
+  // 1. Clear indirection grid & reset brick allocator counter (skipped on forward-incremental runs!)
+  if (!isIncremental) {
+    const clearPass = encoder.beginComputePass();
+    clearPass.setPipeline(pipes.clearPipeline);
+    clearPass.setBindGroup(0, clearBG);
+    clearPass.dispatchWorkgroups(Math.ceil(totalBricks / 64));
+    clearPass.end();
+  }
 
   // 2. Mark active 8×8×8 bricks touched by cuts and collision checks
   if (segs.length > 0) {
@@ -1195,37 +1419,98 @@ async function simulateWebGpuRaymarchVolumeInner(
     if (options?.signal?.aborted) throw new Error('Simulation aborted');
   }
 
-  // 4. Execute chronological cut chunks & G0 rapid / shank collision checks in TDR-safe submits
-  const carveLayout = pipes.carvePipeline.getBindGroupLayout(0);
+  // 4. Execute chronological cut chunks (Brick-Centric Gather: 0 atomics in voxel loop!) & collision checks
+  const clearHeadsBG = device.createBindGroup({
+    layout: pipes.clearHeadsPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: pipes.uniformBuf } },
+      { binding: 1, resource: { buffer: volBufs.brickHeadsBuf } },
+      { binding: 2, resource: { buffer: pipes.nodeCounterBuf } },
+    ],
+  });
+  const gatherCarveBG = device.createBindGroup({
+    layout: pipes.gatherCarvePipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: pipes.uniformBuf } },
+      { binding: 1, resource: { buffer: volBufs.segBuf } },
+      { binding: 2, resource: { buffer: volBufs.indirectionBuf } },
+      { binding: 3, resource: { buffer: volBufs.brickPoolBuf } },
+      { binding: 4, resource: { buffer: volBufs.profileBuf } },
+      { binding: 5, resource: { buffer: volBufs.brickHeadsBuf } },
+      { binding: 6, resource: { buffer: volBufs.nodePoolBuf } },
+    ],
+  });
+  const binLayout = pipes.binSegmentsPipeline.getBindGroupLayout(0);
   const collisionLayout = pipes.collisionPipeline.getBindGroupLayout(0);
   const totalChunkWork = Math.max(
     1,
     chunkedSteps.reduce((acc, s) => acc + s.count, 0),
   );
   let doneChunkWork = 0;
+  let pendingWork = 0;
+  let lastYieldMs = typeof performance !== 'undefined' ? performance.now() : 0;
+  let chunkEnc = device.createCommandEncoder();
+
+  const flushChunkEncoder = async (isFinal: boolean) => {
+    if (pendingWork === 0 && !isFinal) return;
+    if (pendingWork > 0) {
+      device.queue.submit([chunkEnc.finish()]);
+      pendingWork = 0;
+      if (!isFinal) {
+        chunkEnc = device.createCommandEncoder();
+      }
+      if (chunkedSteps.length > 1 && typeof device.queue.onSubmittedWorkDone === 'function') {
+        await device.queue.onSubmittedWorkDone();
+        options?.onProgress?.(0.2 + 0.78 * (doneChunkWork / totalChunkWork));
+        // Hand control back to Chrome every ~16 ms so 3D camera orbit & UI stay responsive!
+        if (!isFinal && typeof performance !== 'undefined') {
+          const now = performance.now();
+          if (now - lastYieldMs >= 16) {
+            await yieldToBrowserFrame();
+            lastYieldMs = performance.now();
+          }
+        }
+      }
+    }
+  };
 
   for (let i = 0; i < chunkedSteps.length; i++) {
     if (options?.signal?.aborted) throw new Error('Simulation aborted');
     const st = chunkedSteps[i]!;
     const offset = i * BATCH_UNIFORM_STRIDE;
-    const chunkEnc = device.createCommandEncoder();
     if (st.kind === 'carve') {
-      const bg = device.createBindGroup({
-        layout: carveLayout,
+      // 4a. Clear per-brick linked-list heads & reset node counter
+      const clearHPass = chunkEnc.beginComputePass();
+      clearHPass.setPipeline(pipes.clearHeadsPipeline);
+      clearHPass.setBindGroup(0, clearHeadsBG);
+      clearHPass.dispatchWorkgroups(Math.ceil(volBufs.brickPoolCapacity / 64));
+      clearHPass.end();
+
+      // 4b. Bin chunk segments into per-brick linked lists (only iterates bricks, not voxels!)
+      const binBG = device.createBindGroup({
+        layout: binLayout,
         entries: [
           { binding: 0, resource: { buffer: pipes.uniformBuf } },
           { binding: 1, resource: { buffer: volBufs.segBuf } },
           { binding: 2, resource: { buffer: volBufs.indirectionBuf } },
-          { binding: 3, resource: { buffer: volBufs.brickPoolBuf } },
-          { binding: 4, resource: { buffer: volBufs.profileBuf } },
-          { binding: 5, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
+          { binding: 3, resource: { buffer: volBufs.brickHeadsBuf } },
+          { binding: 4, resource: { buffer: volBufs.nodePoolBuf } },
+          { binding: 5, resource: { buffer: pipes.nodeCounterBuf } },
+          { binding: 6, resource: { buffer: volBufs.batchUniformBuf, offset, size: 16 } },
         ],
       });
-      const pass = chunkEnc.beginComputePass();
-      pass.setPipeline(pipes.carvePipeline);
-      pass.setBindGroup(0, bg);
-      pass.dispatchWorkgroups(Math.ceil(st.count / 64));
-      pass.end();
+      const binPass = chunkEnc.beginComputePass();
+      binPass.setPipeline(pipes.binSegmentsPipeline);
+      binPass.setBindGroup(0, binBG);
+      binPass.dispatchWorkgroups(Math.ceil(st.count / 64));
+      binPass.end();
+
+      // 4c. Brick-centric gather carve: 1 workgroup per 8×8×8 brick, register-local SDF, 0 atomics!
+      const gatherPass = chunkEnc.beginComputePass();
+      gatherPass.setPipeline(pipes.gatherCarvePipeline);
+      gatherPass.setBindGroup(0, gatherCarveBG);
+      gatherPass.dispatchWorkgroups(gx, gy, gz);
+      gatherPass.end();
     } else {
       const bg = device.createBindGroup({
         layout: collisionLayout,
@@ -1244,13 +1529,13 @@ async function simulateWebGpuRaymarchVolumeInner(
       pass.dispatchWorkgroups(Math.ceil(st.count / 64));
       pass.end();
     }
-    device.queue.submit([chunkEnc.finish()]);
     doneChunkWork += st.count;
-    if (chunkedSteps.length > 1 && typeof device.queue.onSubmittedWorkDone === 'function') {
-      await device.queue.onSubmittedWorkDone();
-      options?.onProgress?.(0.2 + 0.78 * (doneChunkWork / totalChunkWork));
+    pendingWork += st.count;
+    if (pendingWork >= maxPerSubmit) {
+      await flushChunkEncoder(i === chunkedSteps.length - 1);
     }
   }
+  await flushChunkEncoder(true);
 
   const shouldReadCollisions = checks.length > 0 && options?.detectCollisions !== false;
   // Dedicated per-call tiny staging buffer so concurrent calls never hit "used in submit while mapped"
@@ -1272,7 +1557,7 @@ async function simulateWebGpuRaymarchVolumeInner(
     device.queue.submit([copyEnc.finish()]);
   }
 
-  const collisions: StockSimCollision[] = [];
+  const collisions: StockSimCollision[] = isIncremental ? [...prevCollisions] : [];
   if (collisionReadBuf?.mapAsync) {
     try {
       await collisionReadBuf.mapAsync(GPU_MAP_MODE_READ, 0, checks.length * 4);
@@ -1281,7 +1566,9 @@ async function simulateWebGpuRaymarchVolumeInner(
       );
       collisionReadBuf.unmap();
 
-      const seen = new Set<string>();
+      const seen = new Set<string>(
+        collisions.map((col, idx) => `${col.kind}:${col.source?.line ?? idx}`),
+      );
       for (let i = 0; i < checks.length; i++) {
         const flag = flags[i] ?? 0;
         if (flag === 0) continue;
@@ -1309,6 +1596,22 @@ async function simulateWebGpuRaymarchVolumeInner(
       collisionReadBuf.destroy?.();
     }
   }
+
+  volBufs.incremental = {
+    doc,
+    res,
+    stockKey,
+    toolsRef: options?.tools,
+    defaultToolRef: options?.defaultTool,
+    toolProfilesRef: options?.toolProfiles,
+    defaultToolProfileRef: options?.defaultToolProfile,
+    detectCollisions,
+    fullCutCount: fullCount,
+    partial,
+    checkedUpToCutCount: detectCollisions ? fullCount : prevCheckedUpTo,
+    toolLegend,
+    collisions,
+  };
 
   options?.onProgress?.(1);
 

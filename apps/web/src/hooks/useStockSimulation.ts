@@ -76,6 +76,13 @@ export function useStockSimulation({
   rendererEpoch,
 }: UseStockSimulationOptions) {
   const simSeqRef = useRef(0);
+  const lastGpuSimRef = useRef<{
+    igm: IgmDocument;
+    stock: IgmStock | null;
+    engineId: string;
+    resolution: number;
+    progress: number;
+  } | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
   const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
@@ -92,6 +99,7 @@ export function useStockSimulation({
       setSimCollisions([]);
       setSimToolLegend([]);
       rendererRef.current?.setSdfVolume?.(null);
+      lastGpuSimRef.current = null;
       setSimulating(false);
       return;
     }
@@ -111,7 +119,17 @@ export function useStockSimulation({
     setSimulating(true);
 
     const presets = resolvedSimEngine.qualityResolutions;
-    const targetResolution = isScrubbing ? presets.scrub : presets[simQuality];
+    const fullRes = presets[simQuality];
+    const prevGpu = lastGpuSimRef.current;
+    const canStayFullResForward =
+      hasGpuDirectRenderer &&
+      prevGpu !== null &&
+      prevGpu.igm === igm &&
+      prevGpu.stock === effectiveStock &&
+      prevGpu.engineId === targetEngineId &&
+      prevGpu.resolution === fullRes &&
+      effectiveProgress >= prevGpu.progress;
+    const targetResolution = isScrubbing && !canStayFullResForward ? presets.scrub : fullRes;
     const debounceMs = hasGpuDirectRenderer ? (isScrubbing ? 0 : 16) : isScrubbing ? 25 : 60;
 
     const baseOpts = {
@@ -144,7 +162,9 @@ export function useStockSimulation({
     const timer = window.setTimeout(() => {
       setSimProgressPct(null);
       if (hasGpuDirectRenderer) {
-        const useGpuProgressive = !isScrubbing && targetResolution >= 300;
+        // Skip the 128³ progressive preview pass when advancing forward in the same simulation,
+        // otherwise the 128³ pass would overwrite the 384³/512³ GPU incremental cache!
+        const useGpuProgressive = !isScrubbing && targetResolution >= 300 && !canStayFullResForward;
         void Promise.all([
           Promise.resolve(rendererRef.current?.getGpuDevice?.() ?? null),
           pluginRegistry.loadStockSimEngine(targetEngineId),
@@ -176,6 +196,15 @@ export function useStockSimulation({
           })
           .then((vol) => {
             if (simSeqRef.current !== seq) return;
+            if (vol) {
+              lastGpuSimRef.current = {
+                igm,
+                stock: effectiveStock,
+                engineId: targetEngineId,
+                resolution: targetResolution,
+                progress: effectiveProgress,
+              };
+            }
             setSimMesh(null);
             rendererRef.current?.setSdfVolume?.(vol);
             setSimToolLegend(vol?.toolLegend ?? []);
