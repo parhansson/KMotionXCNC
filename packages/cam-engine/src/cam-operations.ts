@@ -266,6 +266,31 @@ export function applyPresetToCamOperation(
       },
     };
   }
+  if (op.kind === 'surface3d' && op.surface3d) {
+    const dia = preset.toolDiameter > 0 ? preset.toolDiameter : op.surface3d.toolDiameter;
+    const stepOver =
+      preset.stepOverPct > 0
+        ? Number(Math.max(0.15, (dia * preset.stepOverPct) / 100).toFixed(2))
+        : op.surface3d.stepOverMm;
+    return {
+      ...op,
+      presetId: preset.id,
+      ...spindlePatch,
+      ...coolantPatch,
+      surface3d: {
+        ...op.surface3d,
+        toolDiameter: dia,
+        ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
+        feedRate: preset.feedRate,
+        plungeFeed: preset.plungeFeed,
+        stepDownMm: Math.max(0.25, preset.stepDown),
+        stepOverMm: stepOver,
+        ...(preset.finishAllowance !== undefined
+          ? { finishAllowanceMm: preset.finishAllowance }
+          : {}),
+      },
+    };
+  }
   if (op.kind === 'drill') {
     const baseDrill = op.drill ?? { depth: 6 };
     return {
@@ -450,6 +475,7 @@ export function createPresetFromCamOperation(
   const p = op.pocket;
   const c = op.contour;
   const d = op.drill;
+  const s3d = op.surface3d;
   const toolDiameter =
     options.tool?.diameter && options.tool.diameter > 0
       ? options.tool.diameter
@@ -457,15 +483,25 @@ export function createPresetFromCamOperation(
         ? (p?.toolDiameter ?? defaultDia)
         : op.kind === 'drill'
           ? (d?.toolDiameter ?? defaultDia)
-          : (c?.toolDiameter ?? defaultDia);
+          : op.kind === 'surface3d'
+            ? (s3d?.toolDiameter ?? defaultDia)
+            : (c?.toolDiameter ?? defaultDia);
   const toolNumber =
-    op.kind === 'pocket' ? p?.toolNumber : op.kind === 'drill' ? d?.toolNumber : c?.toolNumber;
+    op.kind === 'pocket'
+      ? p?.toolNumber
+      : op.kind === 'drill'
+        ? d?.toolNumber
+        : op.kind === 'surface3d'
+          ? s3d?.toolNumber
+          : c?.toolNumber;
   const feedRate =
     op.kind === 'pocket'
       ? (p?.feed ?? options.jobDefaults.feedRate ?? 400)
       : op.kind === 'drill'
         ? (d?.plungeFeed ?? options.jobDefaults.plungeFeedRate ?? 120)
-        : (c?.feed ?? options.jobDefaults.feedRate ?? 400);
+        : op.kind === 'surface3d'
+          ? (s3d?.feedRate ?? options.jobDefaults.feedRate ?? 600)
+          : (c?.feed ?? options.jobDefaults.feedRate ?? 400);
 
   if (processType === 'laser') {
     return {
@@ -506,12 +542,24 @@ export function createPresetFromCamOperation(
     feedRate: Math.max(1, feedRate),
     plungeFeed: Math.max(
       1,
-      p?.plungeFeed ?? c?.plungeFeed ?? d?.plungeFeed ?? options.jobDefaults.plungeFeedRate ?? 120,
+      p?.plungeFeed ??
+        c?.plungeFeed ??
+        d?.plungeFeed ??
+        s3d?.plungeFeed ??
+        options.jobDefaults.plungeFeedRate ??
+        120,
     ),
-    stepDown: Math.max(0.05, p?.stepDown ?? 2),
-    stepOverPct: Math.min(95, Math.max(5, p?.stepOverPct ?? 50)),
+    stepDown: Math.max(0.05, p?.stepDown ?? s3d?.stepDownMm ?? 2),
+    stepOverPct: Math.min(
+      95,
+      Math.max(
+        5,
+        p?.stepOverPct ??
+          (s3d && toolDiameter > 0 ? Math.round((s3d.stepOverMm / toolDiameter) * 100) : 50),
+      ),
+    ),
     clockwise: op.kind === 'pocket' ? Boolean(p?.clockwise) : Boolean(c?.clockwise),
-    finishAllowance: Math.max(0, p?.finishAllowance ?? c?.finishAllowance ?? 0),
+    finishAllowance: Math.max(0, p?.finishAllowance ?? c?.finishAllowance ?? s3d?.finishAllowanceMm ?? 0),
     ...(p?.entry !== undefined ? { entry: p.entry } : {}),
     ...(d?.peckDepth !== undefined && d.peckDepth > 0 ? { peckDepth: d.peckDepth } : {}),
   };

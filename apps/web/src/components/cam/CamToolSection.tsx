@@ -1,0 +1,320 @@
+import React from 'react';
+import { Save, Trash2 } from 'lucide-react';
+import type { CamCoolantMode, IgmTool, IgmToolType } from '@kmxcnc/igm';
+import type { CuttingPreset, CuttingPresetProcessType } from '@kmxcnc/cam-engine';
+import { NumberInput } from '../ui/NumberInput';
+import { resolveToolNumberForSpec } from '../../lib/tool-match';
+
+const ALL_TOOL_TYPES: ReadonlyArray<{ value: IgmToolType; label: string }> = [
+  { value: 'flat', label: 'Flat' },
+  { value: 'ball', label: 'Ball' },
+  { value: 'bullnose', label: 'Bullnose' },
+  { value: 'drill', label: 'Drill' },
+  { value: 'vbit', label: 'V-Bit' },
+  { value: 'laser', label: 'Laser' },
+];
+
+export const CamSection: React.FC<{
+  title: string;
+  children: React.ReactNode;
+}> = ({ title, children }) => (
+  <div className="space-y-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 p-2 text-[10px]">
+    <div className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+      {title}
+    </div>
+    {children}
+  </div>
+);
+
+export interface CamToolSectionProps {
+  toolNumber: number | undefined;
+  toolDiameter: number | undefined;
+  defaultDiameter: number;
+  toolType: IgmToolType;
+  allowedTypes?: readonly IgmToolType[];
+  toolTable: readonly IgmTool[];
+  resolvedTool?: IgmTool;
+  allowClearDiameter?: boolean;
+  minDiameter?: number;
+  cornerRadius?: number;
+  onCornerRadiusChange?: (r: number) => void;
+  onSelectTool: (toolNumber: number | undefined, matched: IgmTool | undefined) => void;
+  onChangeDiameter: (diameter: number, nextToolNumber: number | undefined) => void;
+  onClearDiameter?: () => void;
+  onChangeType: (toolType: IgmToolType, nextToolNumber: number | undefined) => void;
+  onSaveAutoTool?: (tool: IgmTool) => void;
+}
+
+export const CamToolSection: React.FC<CamToolSectionProps> = ({
+  toolNumber,
+  toolDiameter,
+  defaultDiameter,
+  toolType,
+  allowedTypes,
+  toolTable,
+  resolvedTool,
+  allowClearDiameter = false,
+  minDiameter = 0.1,
+  cornerRadius,
+  onCornerRadiusChange,
+  onSelectTool,
+  onChangeDiameter,
+  onClearDiameter,
+  onChangeType,
+  onSaveAutoTool,
+}) => {
+  const typeOptions = allowedTypes
+    ? ALL_TOOL_TYPES.filter((o) => allowedTypes.includes(o.value))
+    : ALL_TOOL_TYPES;
+
+  return (
+    <CamSection title="Tool">
+      <div className="grid grid-cols-2 gap-1.5">
+        {toolTable.length > 0 && (
+          <label className="col-span-2 flex flex-col gap-0.5">
+            <span className="text-[var(--text-muted)]">Tool</span>
+            <select
+              value={toolNumber ?? ''}
+              onChange={(e) => {
+                const num = e.target.value ? Number(e.target.value) : undefined;
+                const found = num !== undefined ? toolTable.find((t) => t.number === num) : undefined;
+                onSelectTool(num, found);
+              }}
+              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+            >
+              <option value="">
+                {resolvedTool ? `Auto (T${resolvedTool.number})` : 'Auto'}
+              </option>
+              {toolTable.map((t) => (
+                <option key={t.number} value={t.number}>
+                  T{t.number} · {t.type} Ø{Number(t.diameter.toFixed(2))} mm{' '}
+                  {t.name ? `(${t.name})` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[var(--text-muted)]">Tool Type</span>
+          <select
+            value={toolType}
+            onChange={(e) => {
+              const nextType = e.target.value as IgmToolType;
+              const dia = toolDiameter ?? defaultDiameter;
+              onChangeType(
+                nextType,
+                resolveToolNumberForSpec(toolNumber, dia, nextType, toolTable),
+              );
+            }}
+            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+          >
+            {typeOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[var(--text-muted)]">Diameter (mm)</span>
+          <NumberInput
+            step={0.5}
+            min={minDiameter}
+            placeholder={String(defaultDiameter)}
+            value={toolDiameter ?? ''}
+            onChange={(v) =>
+              onChangeDiameter(v, resolveToolNumberForSpec(toolNumber, v, toolType, toolTable))
+            }
+            onClear={allowClearDiameter ? onClearDiameter : undefined}
+            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+          />
+        </label>
+
+        {toolType === 'bullnose' && onCornerRadiusChange && (
+          <label className="col-span-2 flex items-center justify-between gap-2">
+            <span className="text-[var(--text-muted)]">Corner Radius (mm)</span>
+            <NumberInput
+              min={0.1}
+              max={(toolDiameter ?? defaultDiameter) * 0.49}
+              step={0.1}
+              value={cornerRadius ?? 0.5}
+              onChange={onCornerRadiusChange}
+              className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-right font-mono-tabular text-[11px]"
+            />
+          </label>
+        )}
+
+        {toolNumber === undefined && resolvedTool && onSaveAutoTool && (
+          <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
+            <span className="font-mono-tabular text-amber-200">
+              Auto → T{resolvedTool.number} ({resolvedTool.type} Ø
+              {Number(resolvedTool.diameter.toFixed(2))})
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onSaveAutoTool({
+                  ...resolvedTool,
+                  length: resolvedTool.length > 0 ? resolvedTool.length : 40,
+                });
+                onSelectTool(resolvedTool.number, resolvedTool);
+              }}
+              className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200 hover:bg-amber-500/30"
+            >
+              Save to Tools
+            </button>
+          </div>
+        )}
+      </div>
+    </CamSection>
+  );
+};
+
+export interface CamFeedsSectionProps {
+  presetId?: string;
+  millPresets: readonly CuttingPreset[];
+  postProcessType: CuttingPresetProcessType;
+  onApplyPreset: (presetId: string) => void;
+  onSavePreset: () => void;
+  onDeletePreset?: (presetId: string) => void;
+  showFeed?: boolean;
+  feed?: number;
+  feedPlaceholder?: string;
+  onFeedChange?: (v: number) => void;
+  onFeedClear?: () => void;
+  plungeFeed?: number;
+  plungePlaceholder?: string;
+  onPlungeChange: (v: number) => void;
+  onPlungeClear?: () => void;
+  spindleSpeed?: number;
+  onSpindleChange: (v: number) => void;
+  onSpindleClear: () => void;
+  coolant?: CamCoolantMode;
+  onCoolantChange: (c: CamCoolantMode) => void;
+}
+
+export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
+  presetId,
+  millPresets,
+  postProcessType,
+  onApplyPreset,
+  onSavePreset,
+  onDeletePreset,
+  showFeed = true,
+  feed,
+  feedPlaceholder,
+  onFeedChange,
+  onFeedClear,
+  plungeFeed,
+  plungePlaceholder,
+  onPlungeChange,
+  onPlungeClear,
+  spindleSpeed,
+  onSpindleChange,
+  onSpindleClear,
+  coolant,
+  onCoolantChange,
+}) => {
+  const activePreset = presetId ? millPresets.find((pr) => pr.id === presetId) : undefined;
+  return (
+    <CamSection title="Feeds, Speeds & Preset">
+      <div className="flex items-center gap-1.5">
+        <select
+          value={presetId ?? ''}
+          onChange={(e) => {
+            if (e.target.value) onApplyPreset(e.target.value);
+          }}
+          title="Apply Cutting Preset to this operation"
+          className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+        >
+          <option value="">Cutting Preset…</option>
+          {millPresets
+            .filter((pr) => (pr.processType ?? 'mill') === postProcessType)
+            .map((pr) => (
+              <option key={pr.id} value={pr.id}>
+                {pr.processType === 'laser'
+                  ? `${pr.name} · P${pr.laserPpi ?? 0} Q${pr.laserPowerPct ?? 100}% · F${pr.feedRate}${
+                      pr.passes && pr.passes > 1 ? ` · ${pr.passes}p` : ''
+                    }`
+                  : `${pr.name} · Ø${pr.toolDiameter} · F${pr.feedRate}`}
+              </option>
+            ))}
+        </select>
+        <button
+          type="button"
+          onClick={onSavePreset}
+          title="Save current settings as a custom Cutting Preset"
+          className="btn-workshop !min-h-6 !px-1.5 !text-[10px]"
+        >
+          <Save className="h-3 w-3" />
+        </button>
+        {activePreset && activePreset.id.startsWith('custom-') && onDeletePreset && (
+          <button
+            type="button"
+            onClick={() => onDeletePreset(activePreset.id)}
+            title="Delete selected custom preset"
+            className="btn-workshop !min-h-6 !px-1.5 !text-[10px] text-red-400"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5">
+        {showFeed && onFeedChange && (
+          <label className="flex flex-col gap-0.5">
+            <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
+            <NumberInput
+              min={1}
+              step={50}
+              placeholder={feedPlaceholder}
+              value={feed ?? ''}
+              onChange={onFeedChange}
+              onClear={onFeedClear}
+              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+            />
+          </label>
+        )}
+        <label className={`flex flex-col gap-0.5 ${showFeed ? '' : 'col-span-2'}`}>
+          <span className="text-[var(--text-muted)]">Plunge (mm/min)</span>
+          <NumberInput
+            min={1}
+            step={25}
+            placeholder={plungePlaceholder}
+            value={plungeFeed ?? ''}
+            onChange={onPlungeChange}
+            onClear={onPlungeClear}
+            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+          />
+        </label>
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[var(--text-muted)]">Spindle RPM</span>
+          <NumberInput
+            min={0}
+            step={500}
+            integer
+            placeholder="Job default"
+            value={spindleSpeed ?? ''}
+            onChange={onSpindleChange}
+            onClear={onSpindleClear}
+            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+          />
+        </label>
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[var(--text-muted)]">Coolant</span>
+          <select
+            value={coolant ?? 'off'}
+            onChange={(e) => onCoolantChange(e.target.value as CamCoolantMode)}
+            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+          >
+            <option value="off">Off</option>
+            <option value="flood">Flood (M8)</option>
+            <option value="mist">Mist (M7)</option>
+          </select>
+        </label>
+      </div>
+    </CamSection>
+  );
+};

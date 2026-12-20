@@ -25,8 +25,8 @@ import type {
   IgmToolType,
 } from '@kmxcnc/igm';
 import { Surface3dOperationEditor } from './Surface3dOperationEditor';
+import { CamFeedsSection, CamSection, CamToolSection } from './CamToolSection';
 import { NumberInput } from '../ui/NumberInput';
-import { resolveToolNumberForSpec } from '../../lib/tool-match';
 import {
   chainContourSegments,
   extractDrillCenters,
@@ -407,9 +407,9 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
 
         return (
           <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5 text-[11px]">
-            {/* Name & Kind */}
-            <div className="grid grid-cols-3 gap-1.5">
-              <label className="col-span-2 flex flex-col gap-0.5">
+            {/* Name & Fixed Type Badge */}
+            <div className="flex items-end gap-2">
+              <label className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-muted)]">Operation Name</span>
                 <input
                   type="text"
@@ -420,185 +420,74 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
                 />
               </label>
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10px] text-[var(--text-muted)]">Type</span>
-                <select
-                  value={op.kind}
-                  onChange={(e) => {
-                    const nextKind = e.target.value as CamOperationKind;
-                    onUpdateOperation(op.id, (cur) => ({
-                      ...cur,
-                      kind: nextKind,
-                      ...(nextKind === 'pocket' && !cur.pocket ? { pocket: p } : {}),
-                      ...(nextKind === 'contour' && !cur.contour ? { contour: c } : {}),
-                      ...(nextKind === 'drill' && !cur.drill
-                        ? {
-                            drill: {
-                              toolDiameter: defaultToolDia,
-                              toolNumber: toolTable[0]?.number,
-                              depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
-                              cycle: 'peck',
-                              peckDepth: 2,
-                              plungeFeed: jobDefaults.plungeFeedRate,
-                            },
-                          }
-                        : {}),
-                      ...(nextKind === 'move' && !cur.move
-                        ? { move: { waypoints: [{ z: Math.max(jobDefaults.clearanceZ, 15), rapid: true }] } }
-                        : {}),
-                    }));
-                  }}
-                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                >
-                  <option value="pocket">Pocket</option>
-                  <option value="contour">Contour</option>
-                  <option value="drill">Drill</option>
-                  <option value="move">Move / Transfer</option>
-                </select>
-              </label>
+              <span
+                title="Operation type (create a new operation to use a different strategy)"
+                className="shrink-0 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-mono-tabular text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]"
+              >
+                {op.kind === 'surface3d'
+                  ? op.surface3d?.strategy === 'waterline'
+                    ? '3D Rough'
+                    : '3D Finish'
+                  : op.kind === 'move'
+                    ? 'Move'
+                    : op.kind}
+              </span>
             </div>
 
-            {/* Target Geometry & Cutting Preset (not needed for Move ops) */}
+            {/* Target Geometry (2D operations only) */}
             {op.kind !== 'move' && op.kind !== 'surface3d' && (
-              <>
-                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Spindle RPM (optional)</span>
-                    <NumberInput
-                      min={0}
-                      step={500}
-                      placeholder="Job default"
-                      value={op.spindleSpeed ?? ''}
-                      onChange={(v) =>
-                        onUpdateOperation(op.id, (cur) => ({
-                          ...cur,
-                          spindleSpeed: v,
-                        }))
+              <div className="flex items-end gap-1.5">
+                <label className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-[10px] text-[var(--text-muted)]">
+                    Target ({formatTargetSummary(doc, op.target)})
+                  </span>
+                  <select
+                    value={targetSelectValue}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      const nextTarget: CamOperationTarget | null = v.startsWith('layer:')
+                        ? { type: 'layer', layerId: v.slice(6) }
+                        : v.startsWith('shape:')
+                          ? { type: 'shapes', shapeIds: [v.slice(6)] }
+                          : null;
+                      if (nextTarget) {
+                        onUpdateOperation(op.id, (cur) => updateCamOperationTarget(cur, nextTarget));
                       }
-                      onClear={() =>
-                        onUpdateOperation(op.id, (cur) => ({
-                          ...cur,
-                          spindleSpeed: undefined,
-                        }))
-                      }
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Coolant</span>
-                    <select
-                      value={op.coolant ?? 'off'}
-                      onChange={(e) =>
-                        onUpdateOperation(op.id, (cur) => ({
-                          ...cur,
-                          coolant: e.target.value as CamCoolantMode,
-                        }))
-                      }
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                    >
-                      <option value="off">Off</option>
-                      <option value="flood">Flood (M8)</option>
-                      <option value="mist">Mist (M7)</option>
-                    </select>
-                  </label>
-                </div>
-
-                <div className="flex items-end gap-1.5">
-              <label className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="text-[10px] text-[var(--text-muted)]">
-                  Target ({formatTargetSummary(doc, op.target)})
-                </span>
-                <select
-                  value={targetSelectValue}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    const nextTarget: CamOperationTarget | null = v.startsWith('layer:')
-                      ? { type: 'layer', layerId: v.slice(6) }
-                      : v.startsWith('shape:')
-                        ? { type: 'shapes', shapeIds: [v.slice(6)] }
-                        : null;
-                    if (nextTarget) {
-                      onUpdateOperation(op.id, (cur) => updateCamOperationTarget(cur, nextTarget));
-                    }
-                  }}
-                  className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                >
-                  {targetSelectValue === '__custom__' && (
-                    <option value="__custom__">{formatTargetSummary(doc, op.target)}</option>
-                  )}
-                  <optgroup label="CAD Layers">
-                    {doc.layers.map((l) => (
-                      <option key={l.id} value={`layer:${l.id}`}>
-                        Layer: {l.name || l.id} ({l.segments.length})
-                      </option>
-                    ))}
-                  </optgroup>
-                  {allShapes.length > 0 && (
-                    <optgroup label="Editable Shapes">
-                      {allShapes.map(({ shape, layerName }) => (
-                        <option key={shape.id} value={`shape:${shape.id}`}>
-                          Shape: {shape.name} ({layerName})
+                    }}
+                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                  >
+                    {targetSelectValue === '__custom__' && (
+                      <option value="__custom__">{formatTargetSummary(doc, op.target)}</option>
+                    )}
+                    <optgroup label="CAD Layers">
+                      {doc.layers.map((l) => (
+                        <option key={l.id} value={`layer:${l.id}`}>
+                          Layer: {l.name || l.id} ({l.segments.length})
                         </option>
                       ))}
                     </optgroup>
-                  )}
-                </select>
-              </label>
-              {selectedSegmentIds.size > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onAssignSelectionAsTarget(op.id)}
-                  title="Assign current 2D selection as this operation's target"
-                  className="btn-workshop !min-h-6 shrink-0 !px-1.5 !text-[10px]"
-                >
-                  Use Sel
-                </button>
-              )}
-            </div>
-
-            {/* Cutting Preset (filtered by active postprocessor processType) */}
-            <div className="flex items-center gap-1.5">
-              <select
-                value={op.presetId ?? ''}
-                onChange={(e) => {
-                  if (e.target.value) onApplyPresetToOp(op.id, e.target.value);
-                }}
-                title="Apply Cutting Preset to this operation"
-                className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-              >
-                <option value="">Cutting Preset…</option>
-                {millPresets
-                  .filter((pr) => (pr.processType ?? 'mill') === postProcessType)
-                  .map((pr) => (
-                    <option key={pr.id} value={pr.id}>
-                      {pr.processType === 'laser'
-                        ? `${pr.name} · P${pr.laserPpi ?? 0} Q${pr.laserPowerPct ?? 100}% · F${pr.feedRate}${
-                            pr.passes && pr.passes > 1 ? ` · ${pr.passes}p` : ''
-                          }`
-                        : `${pr.name} · Ø${pr.toolDiameter} · F${pr.feedRate}`}
-                    </option>
-                  ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => onSavePresetFromOp(op.id)}
-                title="Save current settings as a custom Cutting Preset"
-                className="btn-workshop !min-h-6 !px-1.5 !text-[10px]"
-              >
-                <Save className="h-3 w-3" />
-              </button>
-              {activePreset && activePreset.id.startsWith('custom-') && (
-                <button
-                  type="button"
-                  onClick={() => onDeletePreset(activePreset.id)}
-                  title="Delete selected custom preset"
-                  className="btn-workshop !min-h-6 !px-1.5 !text-[10px] text-red-400"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-              </>
+                    {allShapes.length > 0 && (
+                      <optgroup label="Editable Shapes">
+                        {allShapes.map(({ shape, layerName }) => (
+                          <option key={shape.id} value={`shape:${shape.id}`}>
+                            Shape: {shape.name} ({layerName})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </label>
+                {selectedSegmentIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onAssignSelectionAsTarget(op.id)}
+                    title="Assign current 2D selection as this operation's target"
+                    className="btn-workshop !min-h-6 shrink-0 !px-1.5 !text-[10px]"
+                  >
+                    Use Sel
+                  </button>
+                )}
+              </div>
             )}
 
             {/* Move / Safe Transfer Waypoints */}
@@ -723,89 +612,49 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   : resolvedOpTool?.type) ??
                 'flat';
               return (
-              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                {toolTable.length > 0 && (
-                  <label className="col-span-2 flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Tool</span>
-                    <select
-                      value={c.toolNumber ?? ''}
-                      onChange={(e) => {
-                        const num = e.target.value ? Number(e.target.value) : undefined;
-                        const found = num !== undefined ? toolTable.find((t) => t.number === num) : undefined;
-                        onUpdateOperation(op.id, (cur) => ({
-                          ...cur,
-                          contour: {
-                            ...c,
-                            toolNumber: num,
-                            ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
-                            ...(found ? { toolType: found.type } : {}),
-                          },
-                        }));
-                      }}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                    >
-                      <option value="">
-                        {resolvedOpTool ? `Auto (T${resolvedOpTool.number})` : 'Auto'}
-                      </option>
-                      {toolTable.map((t) => (
-                        <option key={t.number} value={t.number}>
-                          T{t.number} · {t.type} Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+              <div className="space-y-2">
+                <CamToolSection
+                  toolNumber={c.toolNumber}
+                  toolDiameter={c.toolDiameter}
+                  defaultDiameter={defaultToolDia}
+                  toolType={effectiveToolType}
+                  toolTable={toolTable}
+                  resolvedTool={resolvedOpTool}
+                  allowClearDiameter
+                  onSelectTool={(num, found) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      contour: {
+                        ...c,
+                        toolNumber: num,
+                        ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
+                        ...(found ? { toolType: found.type } : {}),
+                      },
+                    }))
+                  }
+                  onChangeDiameter={(v, nextNum) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      contour: { ...c, toolDiameter: v, toolNumber: nextNum },
+                    }))
+                  }
+                  onClearDiameter={() =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      contour: { ...c, toolDiameter: undefined },
+                    }))
+                  }
+                  onChangeType={(nextType, nextNum) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      contour: { ...c, toolType: nextType, toolNumber: nextNum },
+                    }))
+                  }
+                  onSaveAutoTool={onSaveProjectTool}
+                />
 
-                {c.toolNumber === undefined && resolvedOpTool && onSaveProjectTool && (
-                  <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
-                    <span className="font-mono-tabular text-amber-200">
-                      Auto → T{resolvedOpTool.number} ({resolvedOpTool.type} Ø{Number(resolvedOpTool.diameter.toFixed(2))})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSaveProjectTool({
-                          ...resolvedOpTool,
-                          length: resolvedOpTool.length > 0 ? resolvedOpTool.length : 40,
-                        });
-                        onUpdateOperation(op.id, (cur) => ({
-                          ...cur,
-                          contour: { ...c, toolNumber: resolvedOpTool.number },
-                        }));
-                      }}
-                      className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200 hover:bg-amber-500/30"
-                    >
-                      Save to Tools
-                    </button>
-                  </div>
-                )}
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Tool Type</span>
-                  <select
-                    value={effectiveToolType}
-                    onChange={(e) => {
-                      const nextType = e.target.value as IgmToolType;
-                      const dia = c.toolDiameter ?? defaultToolDia;
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: {
-                          ...c,
-                          toolType: nextType,
-                          toolNumber: resolveToolNumberForSpec(c.toolNumber, dia, nextType, toolTable),
-                        },
-                      }));
-                    }}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                  >
-                    <option value="flat">Flat</option>
-                    <option value="ball">Ball</option>
-                    <option value="bullnose">Bullnose</option>
-                    <option value="vbit">V-Bit</option>
-                    <option value="drill">Drill</option>
-                    <option value="laser">Laser</option>
-                  </select>
-                </label>
+                <CamSection title="Contour Strategy">
+                  <div className="grid grid-cols-2 gap-1.5">
 
                 {(() => {
                   const targetSegs = resolveOperationSegments(doc, op.target);
@@ -937,143 +786,6 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     </>
                   );
                 })()}
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
-                  <NumberInput
-                    step="any"
-                    min={0.1}
-                    placeholder={String(defaultToolDia)}
-                    value={c.toolDiameter ?? ''}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: {
-                          ...c,
-                          toolDiameter: v,
-                          toolNumber: resolveToolNumberForSpec(c.toolNumber, v, undefined, toolTable),
-                        },
-                      }))
-                    }
-                    onClear={() =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, toolDiameter: undefined },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
-                  <NumberInput
-                    min={1}
-                    placeholder={String(jobDefaults.feedRate)}
-                    value={c.feed ?? ''}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, feed: v },
-                      }))
-                    }
-                    onClear={() =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, feed: undefined },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Top Z (mm)</span>
-                  <NumberInput
-                    step="any"
-                    placeholder="0"
-                    value={c.topZ ?? ''}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, topZ: v },
-                      }))
-                    }
-                    onClear={() =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, topZ: undefined },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Cut Z (mm)</span>
-                  <NumberInput
-                    step="any"
-                    placeholder={String(jobDefaults.cutZ)}
-                    value={c.cutZ ?? ''}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, cutZ: v },
-                      }))
-                    }
-                    onClear={() =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, cutZ: undefined },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
-                  <NumberInput
-                    step="any"
-                    placeholder={`Default (${jobDefaults.clearanceZ})`}
-                    value={c.clearanceZ ?? ''}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, clearanceZ: v },
-                      }))
-                    }
-                    onClear={() =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, clearanceZ: undefined },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
-                  <NumberInput
-                    step="any"
-                    placeholder={`Auto (${(c.topZ ?? 0) + 2})`}
-                    value={c.retractZ ?? ''}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, retractZ: v },
-                      }))
-                    }
-                    onClear={() =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        contour: { ...c, retractZ: undefined },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
 
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[var(--text-muted)]">Passes</span>
@@ -1478,6 +1190,142 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     </details>
                   );
                 })()}
+                  </div>
+                </CamSection>
+
+                <CamSection title="Heights (Z)">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Top Z (mm)</span>
+                      <NumberInput
+                        step="any"
+                        placeholder="0"
+                        value={c.topZ ?? ''}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            contour: { ...c, topZ: v },
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            contour: { ...c, topZ: undefined },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Cut Z (mm)</span>
+                      <NumberInput
+                        step="any"
+                        placeholder={String(jobDefaults.cutZ)}
+                        value={c.cutZ ?? ''}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            contour: { ...c, cutZ: v },
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            contour: { ...c, cutZ: undefined },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
+                      <NumberInput
+                        step="any"
+                        placeholder={`Default (${jobDefaults.clearanceZ})`}
+                        value={c.clearanceZ ?? ''}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            contour: { ...c, clearanceZ: v },
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            contour: { ...c, clearanceZ: undefined },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
+                      <NumberInput
+                        step="any"
+                        placeholder={`Auto (${(c.topZ ?? 0) + 2})`}
+                        value={c.retractZ ?? ''}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            contour: { ...c, retractZ: v },
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            contour: { ...c, retractZ: undefined },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                  </div>
+                </CamSection>
+
+                <CamFeedsSection
+                  presetId={op.presetId}
+                  millPresets={millPresets}
+                  postProcessType={postProcessType}
+                  onApplyPreset={(pid) => onApplyPresetToOp(op.id, pid)}
+                  onSavePreset={() => onSavePresetFromOp(op.id)}
+                  onDeletePreset={onDeletePreset}
+                  feed={c.feed}
+                  feedPlaceholder={String(jobDefaults.feedRate)}
+                  onFeedChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, contour: { ...c, feed: v } }))
+                  }
+                  onFeedClear={() =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      contour: { ...c, feed: undefined },
+                    }))
+                  }
+                  plungeFeed={c.plungeFeed}
+                  plungePlaceholder={String(jobDefaults.plungeFeedRate)}
+                  onPlungeChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      contour: { ...c, plungeFeed: v },
+                    }))
+                  }
+                  onPlungeClear={() =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      contour: { ...c, plungeFeed: undefined },
+                    }))
+                  }
+                  spindleSpeed={op.spindleSpeed}
+                  onSpindleChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, spindleSpeed: v }))
+                  }
+                  onSpindleClear={() =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, spindleSpeed: undefined }))
+                  }
+                  coolant={op.coolant}
+                  onCoolantChange={(coolant) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, coolant }))
+                  }
+                />
               </div>
               );
             })()}
@@ -1492,300 +1340,252 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   : resolvedOpTool?.type) ??
                 'flat';
               return (
-              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                {toolTable.length > 0 && (
-                  <label className="col-span-2 flex flex-col gap-0.5">
-                    <span className="text-[var(--text-muted)]">Tool</span>
-                    <select
-                      value={p.toolNumber ?? ''}
-                      onChange={(e) => {
-                        const num = e.target.value ? Number(e.target.value) : undefined;
-                        const found = num !== undefined ? toolTable.find((t) => t.number === num) : undefined;
-                        onUpdateOperation(op.id, (cur) => ({
-                          ...cur,
-                          pocket: {
-                            ...p,
-                            toolNumber: num,
-                            ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
-                            ...(found ? { toolType: found.type } : {}),
-                          },
-                        }));
-                      }}
-                      className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                    >
-                      <option value="">
-                        {resolvedOpTool ? `Auto (T${resolvedOpTool.number})` : 'Auto'}
-                      </option>
-                      {toolTable.map((t) => (
-                        <option key={t.number} value={t.number}>
-                          T{t.number} · {t.type} Ø{t.diameter.toFixed(2)} mm {t.name ? `(${t.name})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+              <div className="space-y-2">
+                <CamToolSection
+                  toolNumber={p.toolNumber}
+                  toolDiameter={p.toolDiameter}
+                  defaultDiameter={defaultToolDia}
+                  toolType={effectiveToolType}
+                  allowedTypes={['flat', 'bullnose', 'ball']}
+                  toolTable={toolTable}
+                  resolvedTool={resolvedOpTool}
+                  onSelectTool={(num, found) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      pocket: {
+                        ...p,
+                        toolNumber: num,
+                        ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
+                        ...(found ? { toolType: found.type } : {}),
+                      },
+                    }))
+                  }
+                  onChangeDiameter={(v, nextNum) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      pocket: { ...p, toolDiameter: v, toolNumber: nextNum },
+                    }))
+                  }
+                  onChangeType={(nextType, nextNum) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      pocket: { ...p, toolType: nextType, toolNumber: nextNum },
+                    }))
+                  }
+                  onSaveAutoTool={onSaveProjectTool}
+                />
 
-                {p.toolNumber === undefined && resolvedOpTool && onSaveProjectTool && (
-                  <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
-                    <span className="font-mono-tabular text-amber-200">
-                      Auto → T{resolvedOpTool.number} ({resolvedOpTool.type} Ø{Number(resolvedOpTool.diameter.toFixed(2))})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSaveProjectTool({
-                          ...resolvedOpTool,
-                          length: resolvedOpTool.length > 0 ? resolvedOpTool.length : 40,
-                        });
-                        onUpdateOperation(op.id, (cur) => ({
-                          ...cur,
-                          pocket: { ...p, toolNumber: resolvedOpTool.number },
-                        }));
-                      }}
-                      className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200 hover:bg-amber-500/30"
-                    >
-                      Save to Tools
-                    </button>
+                <CamSection title="Pocket Strategy">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Strategy</span>
+                      <select
+                        value={p.strategy ?? 'offset'}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, strategy: e.target.value as 'offset' | 'zigzag' },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                      >
+                        <option value="offset">Offset</option>
+                        <option value="zigzag">Zig-Zag</option>
+                      </select>
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Entry</span>
+                      <select
+                        value={p.entry ?? 'plunge'}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, entry: e.target.value as 'plunge' | 'ramp' | 'helix' },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                      >
+                        <option value="plunge">Plunge</option>
+                        <option value="ramp">Ramp</option>
+                        <option value="helix">Helical Ramp</option>
+                      </select>
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Step Down (mm)</span>
+                      <NumberInput
+                        step="any"
+                        min={0.05}
+                        value={p.stepDown ?? p.depth}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, stepDown: v },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Step Over %</span>
+                      <NumberInput
+                        min={10}
+                        max={95}
+                        value={p.stepOverPct ?? 50}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, stepOverPct: v },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Finish Allow (mm)</span>
+                      <NumberInput
+                        step="any"
+                        min={0}
+                        value={p.finishAllowance ?? 0}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, finishAllowance: v },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Direction</span>
+                      <select
+                        value={p.clockwise ? 'cw' : 'ccw'}
+                        onChange={(e) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, clockwise: e.target.value === 'cw' },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                      >
+                        <option value="ccw">Climb (CCW)</option>
+                        <option value="cw">Conventional (CW)</option>
+                      </select>
+                    </label>
                   </div>
-                )}
+                </CamSection>
 
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Tool Type</span>
-                  <select
-                    value={effectiveToolType}
-                    onChange={(e) => {
-                      const nextType = e.target.value as IgmToolType;
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: {
-                          ...p,
-                          toolType: nextType,
-                          toolNumber: resolveToolNumberForSpec(
-                            p.toolNumber,
-                            p.toolDiameter,
-                            nextType,
-                            toolTable,
-                          ),
-                        },
-                      }));
-                    }}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                  >
-                    <option value="flat">Flat</option>
-                    <option value="bullnose">Bullnose</option>
-                    <option value="ball">Ball</option>
-                  </select>
-                </label>
+                <CamSection title="Heights (Z)">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Surface Z (mm)</span>
+                      <NumberInput
+                        step="any"
+                        placeholder="0"
+                        value={p.surfaceZ ?? 0}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, surfaceZ: v },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Depth (mm)</span>
+                      <NumberInput
+                        step="any"
+                        min={0.05}
+                        value={p.depth}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, depth: v },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
+                      <NumberInput
+                        step="any"
+                        placeholder={`Default (${jobDefaults.clearanceZ})`}
+                        value={p.clearanceZ ?? ''}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, clearanceZ: v },
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, clearanceZ: undefined },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
+                      <NumberInput
+                        step="any"
+                        placeholder={`Auto (${(p.surfaceZ ?? 0) + 2})`}
+                        value={p.retractZ ?? ''}
+                        onChange={(v) =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, retractZ: v },
+                          }))
+                        }
+                        onClear={() =>
+                          onUpdateOperation(op.id, (cur) => ({
+                            ...cur,
+                            pocket: { ...p, retractZ: undefined },
+                          }))
+                        }
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                      />
+                    </label>
+                  </div>
+                </CamSection>
 
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Strategy</span>
-                  <select
-                    value={p.strategy ?? 'offset'}
-                    onChange={(e) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, strategy: e.target.value as 'offset' | 'zigzag' },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                  >
-                    <option value="offset">Offset</option>
-                    <option value="zigzag">Zig-Zag</option>
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Entry</span>
-                  <select
-                    value={p.entry ?? 'plunge'}
-                    onChange={(e) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, entry: e.target.value as 'plunge' | 'ramp' | 'helix' },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                  >
-                    <option value="plunge">Plunge</option>
-                    <option value="ramp">Ramp</option>
-                    <option value="helix">Helical Ramp</option>
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
-                  <NumberInput
-                    step="any"
-                    min={0.1}
-                    value={p.toolDiameter}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: {
-                          ...p,
-                          toolDiameter: v,
-                          toolNumber: resolveToolNumberForSpec(p.toolNumber, v, 'flat', toolTable),
-                        },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Depth (mm)</span>
-                  <NumberInput
-                    step="any"
-                    min={0.05}
-                    value={p.depth}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, depth: v },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
-                  <NumberInput
-                    step="any"
-                    placeholder={`Default (${jobDefaults.clearanceZ})`}
-                    value={p.clearanceZ ?? ''}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, clearanceZ: v },
-                      }))
-                    }
-                    onClear={() =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, clearanceZ: undefined },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
-                  <NumberInput
-                    step="any"
-                    placeholder={`Auto (${(p.surfaceZ ?? 0) + 2})`}
-                    value={p.retractZ ?? ''}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, retractZ: v },
-                      }))
-                    }
-                    onClear={() =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, retractZ: undefined },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Step Down (mm)</span>
-                  <NumberInput
-                    step="any"
-                    min={0.05}
-                    value={p.stepDown ?? p.depth}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, stepDown: v },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Step Over %</span>
-                  <NumberInput
-                    min={10}
-                    max={95}
-                    value={p.stepOverPct ?? 50}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, stepOverPct: v },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Finish Allow (mm)</span>
-                  <NumberInput
-                    step="any"
-                    min={0}
-                    value={p.finishAllowance ?? 0}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, finishAllowance: v },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Direction</span>
-                  <select
-                    value={p.clockwise ? 'cw' : 'ccw'}
-                    onChange={(e) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, clockwise: e.target.value === 'cw' },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                  >
-                    <option value="ccw">Climb (CCW)</option>
-                    <option value="cw">Conventional (CW)</option>
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
-                  <NumberInput
-                    min={1}
-                    value={p.feed ?? jobDefaults.feedRate}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, feed: v },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-muted)]">Plunge (mm/min)</span>
-                  <NumberInput
-                    min={1}
-                    value={p.plungeFeed ?? jobDefaults.plungeFeedRate}
-                    onChange={(v) =>
-                      onUpdateOperation(op.id, (cur) => ({
-                        ...cur,
-                        pocket: { ...p, plungeFeed: v },
-                      }))
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                  />
-                </label>
+                <CamFeedsSection
+                  presetId={op.presetId}
+                  millPresets={millPresets}
+                  postProcessType={postProcessType}
+                  onApplyPreset={(pid) => onApplyPresetToOp(op.id, pid)}
+                  onSavePreset={() => onSavePresetFromOp(op.id)}
+                  onDeletePreset={onDeletePreset}
+                  feed={p.feed ?? jobDefaults.feedRate}
+                  onFeedChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, pocket: { ...p, feed: v } }))
+                  }
+                  plungeFeed={p.plungeFeed ?? jobDefaults.plungeFeedRate}
+                  onPlungeChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      pocket: { ...p, plungeFeed: v },
+                    }))
+                  }
+                  spindleSpeed={op.spindleSpeed}
+                  onSpindleChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, spindleSpeed: v }))
+                  }
+                  onSpindleClear={() =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, spindleSpeed: undefined }))
+                  }
+                  coolant={op.coolant}
+                  onCoolantChange={(coolant) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, coolant }))
+                  }
+                />
               </div>
               );
             })()}
@@ -1800,281 +1600,302 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 peckDepth: 2,
                 plungeFeed: jobDefaults.plungeFeedRate,
               };
+              const resolvedOpTool = resolvedToolsByOpId?.[op.id];
+              const effectiveToolType: IgmToolType =
+                d.toolType ??
+                (d.toolNumber !== undefined
+                  ? toolTable.find((t) => t.number === d.toolNumber)?.type
+                  : resolvedOpTool?.type) ??
+                'drill';
               const targetSegs = resolveOperationSegments(doc, op.target);
               const matchedHoles = extractDrillCenters(targetSegs, {
                 minHoleDiameter: d.minHoleDiameter,
                 maxHoleDiameter: d.maxHoleDiameter,
               });
               return (
-                <div className="space-y-2 text-[10px]">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between rounded bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]">
                     <span>Detected circular holes</span>
                     <span className="font-mono-tabular font-bold text-violet-300">
                       {matchedHoles.length} hole{matchedHoles.length === 1 ? '' : 's'}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(() => {
-                      const resolvedOpTool = resolvedToolsByOpId?.[op.id];
-                      return (
-                        <>
-                          <label className="flex flex-col gap-0.5">
-                            <span className="text-[var(--text-muted)]">Tool</span>
-                            <select
-                              value={d.toolNumber ?? ''}
-                              onChange={(e) => {
-                                const raw = e.target.value;
-                                const num = raw ? Number(raw) : undefined;
-                                const chosen = toolTable.find((t) => t.number === num);
-                                onUpdateOperation(op.id, (cur) => ({
-                                  ...cur,
-                                  drill: {
-                                    ...d,
-                                    toolNumber: num,
-                                    ...(chosen && chosen.diameter > 0
-                                      ? { toolDiameter: chosen.diameter }
-                                      : {}),
-                                    ...(chosen ? { toolType: chosen.type } : {}),
-                                  },
-                                }));
-                              }}
-                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                            >
-                              <option value="">
-                                {resolvedOpTool ? `Auto (T${resolvedOpTool.number})` : 'Auto'}
-                              </option>
-                              {toolTable.map((t) => (
-                                <option key={t.number} value={t.number}>
-                                  T{t.number} · {t.type} Ø{t.diameter}mm
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <label className="flex flex-col gap-0.5">
-                            <span className="text-[var(--text-muted)]">Cycle</span>
-                            <select
-                              value={d.cycle ?? 'peck'}
-                              onChange={(e) =>
-                                onUpdateOperation(op.id, (cur) => ({
-                                  ...cur,
-                                  drill: { ...d, cycle: e.target.value as 'simple' | 'peck' },
-                                }))
-                              }
-                              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-                            >
-                              <option value="peck">Peck Drill (chip break)</option>
-                              <option value="simple">Simple Drill (single plunge)</option>
-                            </select>
-                          </label>
-                          {d.toolNumber === undefined && resolvedOpTool && onSaveProjectTool && (
-                            <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
-                              <span className="font-mono-tabular text-amber-200">
-                                Auto → T{resolvedOpTool.number} ({resolvedOpTool.type} Ø{Number(resolvedOpTool.diameter.toFixed(2))})
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onSaveProjectTool({
-                                    ...resolvedOpTool,
-                                    length: resolvedOpTool.length > 0 ? resolvedOpTool.length : 40,
-                                  });
-                                  onUpdateOperation(op.id, (cur) => ({
-                                    ...cur,
-                                    drill: { ...d, toolNumber: resolvedOpTool.number },
-                                  }));
-                                }}
-                                className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200 hover:bg-amber-500/30"
-                              >
-                                Save to Tools
-                              </button>
-                            </div>
-                          )}
-                        </>
-                      );
-                    })()}
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Drill Depth (mm)</span>
-                      <NumberInput
-                        step={0.5}
-                        min={0.1}
-                        value={d.depth}
-                        onChange={(v) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, depth: v },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    {(d.cycle ?? 'peck') === 'peck' && (
+
+                  <CamToolSection
+                    toolNumber={d.toolNumber}
+                    toolDiameter={d.toolDiameter ?? defaultToolDia}
+                    defaultDiameter={defaultToolDia}
+                    toolType={effectiveToolType}
+                    allowedTypes={['drill', 'flat']}
+                    toolTable={toolTable}
+                    resolvedTool={resolvedOpTool}
+                    onSelectTool={(num, chosen) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        drill: {
+                          ...d,
+                          toolNumber: num,
+                          ...(chosen && chosen.diameter > 0
+                            ? { toolDiameter: chosen.diameter }
+                            : {}),
+                          ...(chosen ? { toolType: chosen.type } : {}),
+                        },
+                      }))
+                    }
+                    onChangeDiameter={(v, nextNum) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        drill: { ...d, toolDiameter: v, toolNumber: nextNum },
+                      }))
+                    }
+                    onChangeType={(nextType, nextNum) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        drill: { ...d, toolType: nextType, toolNumber: nextNum },
+                      }))
+                    }
+                    onSaveAutoTool={onSaveProjectTool}
+                  />
+
+                  <CamSection title="Drill Cycle & Filter">
+                    <div className="grid grid-cols-2 gap-1.5">
                       <label className="flex flex-col gap-0.5">
-                        <span className="text-[var(--text-muted)]">Peck Depth (mm)</span>
+                        <span className="text-[var(--text-muted)]">Cycle</span>
+                        <select
+                          value={d.cycle ?? 'peck'}
+                          onChange={(e) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, cycle: e.target.value as 'simple' | 'peck' },
+                            }))
+                          }
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+                        >
+                          <option value="peck">Peck Drill (chip break)</option>
+                          <option value="simple">Simple Drill (single plunge)</option>
+                        </select>
+                      </label>
+                      {(d.cycle ?? 'peck') === 'peck' && (
+                        <label className="flex flex-col gap-0.5">
+                          <span className="text-[var(--text-muted)]">Peck Depth (mm)</span>
+                          <NumberInput
+                            step={0.5}
+                            min={0.1}
+                            value={d.peckDepth ?? 2}
+                            onChange={(v) =>
+                              onUpdateOperation(op.id, (cur) => ({
+                                ...cur,
+                                drill: { ...d, peckDepth: v },
+                              }))
+                            }
+                            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                          />
+                        </label>
+                      )}
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Min Hole Ø (optional)</span>
                         <NumberInput
                           step={0.5}
-                          min={0.1}
-                          value={d.peckDepth ?? 2}
+                          min={0}
+                          placeholder="Any"
+                          value={d.minHoleDiameter ?? ''}
                           onChange={(v) =>
                             onUpdateOperation(op.id, (cur) => ({
                               ...cur,
-                              drill: { ...d, peckDepth: v },
+                              drill: { ...d, minHoleDiameter: v },
+                            }))
+                          }
+                          onClear={() =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, minHoleDiameter: undefined },
                             }))
                           }
                           className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                         />
                       </label>
-                    )}
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Surface Z (mm)</span>
-                      <NumberInput
-                        step={0.5}
-                        value={d.surfaceZ ?? 0}
-                        onChange={(v) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, surfaceZ: v },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
-                      <NumberInput
-                        step="any"
-                        placeholder={`Default (${jobDefaults.clearanceZ})`}
-                        value={d.clearanceZ ?? ''}
-                        onChange={(v) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, clearanceZ: v },
-                          }))
-                        }
-                        onClear={() =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, clearanceZ: undefined },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
-                      <NumberInput
-                        step="any"
-                        placeholder={`Auto (${(d.surfaceZ ?? 0) + 2})`}
-                        value={d.retractZ ?? ''}
-                        onChange={(v) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, retractZ: v },
-                          }))
-                        }
-                        onClear={() =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, retractZ: undefined },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Plunge Feed (mm/min)</span>
-                      <NumberInput
-                        min={1}
-                        value={d.plungeFeed ?? jobDefaults.plungeFeedRate}
-                        onChange={(v) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, plungeFeed: v },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Tool Ø (mm)</span>
-                      <NumberInput
-                        step={0.5}
-                        min={0.1}
-                        value={d.toolDiameter ?? defaultToolDia}
-                        onChange={(v) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: {
-                              ...d,
-                              toolDiameter: v,
-                              toolNumber: resolveToolNumberForSpec(d.toolNumber, v, 'drill', toolTable),
-                            },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Min Hole Ø (optional)</span>
-                      <NumberInput
-                        step={0.5}
-                        min={0}
-                        placeholder="Any"
-                        value={d.minHoleDiameter ?? ''}
-                        onChange={(v) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, minHoleDiameter: v },
-                          }))
-                        }
-                        onClear={() =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, minHoleDiameter: undefined },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Max Hole Ø (optional)</span>
-                      <NumberInput
-                        step={0.5}
-                        min={0}
-                        placeholder="Any"
-                        value={d.maxHoleDiameter ?? ''}
-                        onChange={(v) =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, maxHoleDiameter: v },
-                          }))
-                        }
-                        onClear={() =>
-                          onUpdateOperation(op.id, (cur) => ({
-                            ...cur,
-                            drill: { ...d, maxHoleDiameter: undefined },
-                          }))
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                  </div>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Max Hole Ø (optional)</span>
+                        <NumberInput
+                          step={0.5}
+                          min={0}
+                          placeholder="Any"
+                          value={d.maxHoleDiameter ?? ''}
+                          onChange={(v) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, maxHoleDiameter: v },
+                            }))
+                          }
+                          onClear={() =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, maxHoleDiameter: undefined },
+                            }))
+                          }
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                        />
+                      </label>
+                    </div>
+                  </CamSection>
+
+                  <CamSection title="Heights (Z)">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Surface Z (mm)</span>
+                        <NumberInput
+                          step={0.5}
+                          value={d.surfaceZ ?? 0}
+                          onChange={(v) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, surfaceZ: v },
+                            }))
+                          }
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Drill Depth (mm)</span>
+                        <NumberInput
+                          step={0.5}
+                          min={0.1}
+                          value={d.depth}
+                          onChange={(v) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, depth: v },
+                            }))
+                          }
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Clearance Z (mm)</span>
+                        <NumberInput
+                          step="any"
+                          placeholder={`Default (${jobDefaults.clearanceZ})`}
+                          value={d.clearanceZ ?? ''}
+                          onChange={(v) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, clearanceZ: v },
+                            }))
+                          }
+                          onClear={() =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, clearanceZ: undefined },
+                            }))
+                          }
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[var(--text-muted)]">Retract Z (mm)</span>
+                        <NumberInput
+                          step="any"
+                          placeholder={`Auto (${(d.surfaceZ ?? 0) + 2})`}
+                          value={d.retractZ ?? ''}
+                          onChange={(v) =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, retractZ: v },
+                            }))
+                          }
+                          onClear={() =>
+                            onUpdateOperation(op.id, (cur) => ({
+                              ...cur,
+                              drill: { ...d, retractZ: undefined },
+                            }))
+                          }
+                          className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+                        />
+                      </label>
+                    </div>
+                  </CamSection>
+
+                  <CamFeedsSection
+                    presetId={op.presetId}
+                    millPresets={millPresets}
+                    postProcessType={postProcessType}
+                    onApplyPreset={(pid) => onApplyPresetToOp(op.id, pid)}
+                    onSavePreset={() => onSavePresetFromOp(op.id)}
+                    onDeletePreset={onDeletePreset}
+                    showFeed={false}
+                    plungeFeed={d.plungeFeed ?? jobDefaults.plungeFeedRate}
+                    onPlungeChange={(v) =>
+                      onUpdateOperation(op.id, (cur) => ({
+                        ...cur,
+                        drill: { ...d, plungeFeed: v },
+                      }))
+                    }
+                    spindleSpeed={op.spindleSpeed}
+                    onSpindleChange={(v) =>
+                      onUpdateOperation(op.id, (cur) => ({ ...cur, spindleSpeed: v }))
+                    }
+                    onSpindleClear={() =>
+                      onUpdateOperation(op.id, (cur) => ({ ...cur, spindleSpeed: undefined }))
+                    }
+                    coolant={op.coolant}
+                    onCoolantChange={(coolant) =>
+                      onUpdateOperation(op.id, (cur) => ({ ...cur, coolant }))
+                    }
+                  />
                 </div>
               );
             })()}
 
             {op.kind === 'surface3d' && op.surface3d && (
-              <Surface3dOperationEditor
-                params={op.surface3d}
-                toolTable={toolTable}
-                resolvedTool={resolvedToolsByOpId?.[op.id]}
-                onSaveAutoTool={onSaveProjectTool}
-                onChange={(patch) =>
-                  onUpdateOperation(op.id, (cur) => ({
-                    ...cur,
-                    surface3d: cur.surface3d ? { ...cur.surface3d, ...patch } : undefined,
-                  }))
-                }
-              />
+              <div className="space-y-2">
+                <Surface3dOperationEditor
+                  params={op.surface3d}
+                  toolTable={toolTable}
+                  resolvedTool={resolvedToolsByOpId?.[op.id]}
+                  onSaveAutoTool={onSaveProjectTool}
+                  onChange={(patch) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      surface3d: cur.surface3d ? { ...cur.surface3d, ...patch } : undefined,
+                    }))
+                  }
+                />
+                <CamFeedsSection
+                  presetId={op.presetId}
+                  millPresets={millPresets}
+                  postProcessType={postProcessType}
+                  onApplyPreset={(pid) => onApplyPresetToOp(op.id, pid)}
+                  onSavePreset={() => onSavePresetFromOp(op.id)}
+                  onDeletePreset={onDeletePreset}
+                  feed={op.surface3d.feedRate ?? jobDefaults.feedRate}
+                  onFeedChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      surface3d: cur.surface3d ? { ...cur.surface3d, feedRate: v } : undefined,
+                    }))
+                  }
+                  plungeFeed={op.surface3d.plungeFeed ?? jobDefaults.plungeFeedRate}
+                  onPlungeChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({
+                      ...cur,
+                      surface3d: cur.surface3d
+                        ? { ...cur.surface3d, plungeFeed: v }
+                        : undefined,
+                    }))
+                  }
+                  spindleSpeed={op.spindleSpeed}
+                  onSpindleChange={(v) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, spindleSpeed: v }))
+                  }
+                  onSpindleClear={() =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, spindleSpeed: undefined }))
+                  }
+                  coolant={op.coolant}
+                  onCoolantChange={(coolant) =>
+                    onUpdateOperation(op.id, (cur) => ({ ...cur, coolant }))
+                  }
+                />
+              </div>
             )}
 
             {opWarnings.map((w, idx) => (
