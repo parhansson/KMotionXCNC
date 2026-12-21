@@ -6,7 +6,8 @@ import {
 const manifest: PluginKinematicsManifest = {
   id: 'Cartesian', category: 'custom', label: 'Fixture', shortLabel: 'F',
   description: 'Synthetic orientation', parameterDefs: [],
-  capabilities: { toolPose: true, links: false },
+  capabilities: { toolPose: true, links: false, input: 'workpiece-tip', simultaneousAxes: 1,
+    axes: [{ name: 'x', kind: 'linear', target: 'tool' }] },
 };
 const model: PluginKinematicsModel = {
   ...manifest, getToolPose: tip => ({ tip, axis: { x: 1, y: 0, z: 0 } }),
@@ -37,7 +38,7 @@ it('keeps matching ids separate and never falls back to another provider', async
   await expect(registry.loadKinematicsModel({ ...ref, pluginId: 'absent' })).rejects.toThrow(/Unknown/);
   expect(() => registry.register({ ...provider, kinematicsModels: [model, model] })).toThrow(/duplicate/);
   expect(() => registry.register({ ...provider, kinematicsModels: [{
-    ...model, capabilities: { toolPose: true, links: true },
+    ...model, capabilities: { ...model.capabilities, links: true },
   }] })).toThrow(/capabilities/);
 });
 
@@ -46,4 +47,13 @@ it('rejects a lazy model missing from the loaded module before registering it', 
   registry.registerLazyPlugin({ ...provider, kinematicsModels: [manifest] }, async () => provider);
   await expect(registry.loadKinematicsModel(ref)).rejects.toThrow(/mismatch/);
   expect(registry.isPluginLoaded(provider.id)).toBe(false);
+});
+
+it('rejects duplicate axes and more simultaneous axes than declared', () => {
+  const registry = new PluginRegistry();
+  for (const patch of [{ axes: [...manifest.capabilities.axes, ...manifest.capabilities.axes] }, { simultaneousAxes: 2 }]) {
+    expect(() => registry.register({ ...provider, kinematicsModels: [{
+      ...model, capabilities: { ...manifest.capabilities, ...patch },
+    }] })).toThrow(/capabilities/);
+  }
 });

@@ -73,6 +73,15 @@ export function formatSourceRefLabel(ref: SourceRef): string {
   return `${ref.source} #${ref.key}`;
 }
 
+/** Client geometry in the workpiece frame, not actuator coordinates. */
+export interface ToolPose {
+  /** Tool tip in mm, supplied by the caller in the model's input frame. */
+  tip: Vec3;
+  /** Unit direction from tip to spindle. */
+  axis: Vec3;
+  tableRotationDeg?: Vec3;
+}
+
 export interface Vec3 {
   x: number;
   y: number;

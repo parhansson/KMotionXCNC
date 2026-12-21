@@ -1,4 +1,5 @@
-import type { Vec3, Vec8 } from '@kmxcnc/igm';
+import type { ToolPose, Vec3, Vec8 } from '@kmxcnc/igm';
+export type { ToolPose } from '@kmxcnc/igm';
 
 /**
  * Exact KMotionX `CoordMotion.cpp` kinematics identifiers (line 1 of `data/Kinematics.txt`),
@@ -42,15 +43,6 @@ export interface KinematicsConfig {
   params: Record<string, number>;
   /** True when loaded from an existing `data/Kinematics.txt` file on the machine. */
   fromFile?: boolean;
-}
-
-export interface ToolPose {
-  /** Tool tip position in workpiece coordinates (mm). */
-  tip: Vec3;
-  /** Unit vector along the tool axis pointing from tool tip up toward the spindle/holder. */
-  axis: Vec3;
-  /** Optional workpiece table rotation in degrees (for Table-Table / Hybrid machines). */
-  tableRotationDeg?: Vec3;
 }
 
 export interface KinematicsModel {

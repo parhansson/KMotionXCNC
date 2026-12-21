@@ -40,7 +40,14 @@ function checkModels(plugin: KmxPluginManifest | KmxPlugin, loaded: boolean) {
     ids.add(model.id);
     const hasPose = 'getToolPose' in model && typeof model.getToolPose === 'function';
     const hasLinks = 'getLinkSegments' in model && typeof model.getLinkSegments === 'function';
-    if (model.capabilities?.toolPose !== true || typeof model.capabilities.links !== 'boolean' ||
+    const caps = model.capabilities;
+    if (!Array.isArray(model.parameterDefs) || model.parameterDefs.some(p => !p?.key || !Number.isFinite(p.defaultValue)) ||
+        caps?.toolPose !== true || typeof caps.links !== 'boolean' || caps.input !== 'workpiece-tip' ||
+        !Array.isArray(caps.axes) || !Number.isInteger(caps.simultaneousAxes) ||
+        caps.simultaneousAxes < 1 || caps.simultaneousAxes > caps.axes.length ||
+        new Set(caps.axes.map(a => a.name)).size !== caps.axes.length ||
+        caps.axes.some(a => !/^[xyzabcuv]$/.test(a.name) || !['linear', 'rotary'].includes(a.kind) ||
+          !['tool', 'head', 'table'].includes(a.target)) ||
         (loaded && (!hasPose || model.capabilities.links !== hasLinks))) {
       throw new Error(`Invalid kinematics capabilities: ${plugin.id}/${model.id}`);
     }
@@ -120,7 +127,12 @@ export class PluginRegistry {
           if (loaded.id !== pluginId) throw new Error(`Unexpected kinematics provider: ${loaded.id}`);
           for (const declared of entry.manifest.kinematicsModels ?? []) {
             const model = loaded.kinematicsModels?.find(m => m.id === declared.id);
-            if (!model || model.capabilities?.links !== declared.capabilities.links) {
+            const caps = model?.capabilities;
+            const expected = declared.capabilities;
+            if (!caps || caps.links !== expected.links || caps.simultaneousAxes !== expected.simultaneousAxes ||
+                caps.axes?.length !== expected.axes.length || expected.axes.some((axis, i) =>
+                  axis.name !== caps.axes[i]?.name || axis.kind !== caps.axes[i]?.kind ||
+                  axis.target !== caps.axes[i]?.target)) {
               throw new Error(`Kinematics manifest mismatch: ${pluginId}/${declared.id}`);
             }
           }

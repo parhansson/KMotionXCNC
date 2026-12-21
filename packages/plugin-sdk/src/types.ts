@@ -8,7 +8,7 @@ import type {
   StockBounds,
 } from '@kmxcnc/igm';
 import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
-import type { KinematicsModel } from '@kmxcnc/cnc-core';
+import type { AxisName, ToolPose, Vec3, Vec8 } from '@kmxcnc/igm';
 import type { FlavourManifest } from './flavour-manifest.js';
 
 export type FormFieldType = 'number' | 'string' | 'boolean' | 'select' | 'textarea';
@@ -390,15 +390,36 @@ export interface PluginRendererProvider extends PluginRendererManifest {
 }
 
 /** Client-side workpiece geometry only. Not a controller identifier or motion permit. */
-export interface PluginKinematicsManifest extends Pick<KinematicsModel,
-  'label' | 'shortLabel' | 'description' | 'parameterDefs'> {
-  id: string;
-  category: KinematicsModel['category'] | 'custom';
-  capabilities: { toolPose: true; links: boolean };
+export interface KinematicsParamDef {
+  key: string;
+  label: string;
+  description: string;
+  defaultValue: number;
+  unit?: 'mm' | 'deg' | '';
 }
 
-export interface PluginKinematicsModel extends PluginKinematicsManifest,
-  Pick<KinematicsModel, 'getToolPose' | 'getLinkSegments'> {}
+export interface PluginKinematicsManifest {
+  id: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+  parameterDefs: readonly KinematicsParamDef[];
+  category: string;
+  capabilities: {
+    /** Programmed axes, not physical joints, motor count or wiring. */
+    axes: readonly { name: AxisName; kind: 'linear' | 'rotary'; target: 'table' | 'head' | 'tool' }[];
+    simultaneousAxes: number;
+    toolPose: true;
+    links: boolean;
+    /** Input XYZ is already resolved. Never apply TCP or a pivot offset again. */
+    input: 'workpiece-tip';
+  };
+}
+
+export interface PluginKinematicsModel extends PluginKinematicsManifest {
+  getToolPose(pos: Vec8, params: Record<string, number>): ToolPose;
+  getLinkSegments?(pos: Vec8, params: Record<string, number>): Array<[Vec3, Vec3]>;
+}
 
 /** Serializable selection. The model id is scoped to the contributing plugin. */
 export interface KinematicsModelRef {

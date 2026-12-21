@@ -1,4 +1,3 @@
-import { KINEMATICS_MODELS } from '@kmxcnc/cnc-core';
 import type { KmxPlugin } from '@kmxcnc/plugin-sdk';
 import { MOTION_PARAMS_AXIS_FIELDS, TPLANNER_FIELDS } from './actions.js';
 
@@ -9,12 +8,6 @@ export const kflopPlugin: KmxPlugin = {
   description:
     'Dynomotion KFLOP & Kogna machine configuration, C-program editor, thread monitor, and digital/analog I/O diagnostics.',
   capabilities: ['kflop'],
-  // Expose the existing client models without changing Kinematics.txt or
-  // introducing any dependency from machine execution to the plugin registry.
-  kinematicsModels: KINEMATICS_MODELS.map(model => ({
-    ...model,
-    capabilities: { toolPose: true, links: !!model.getLinkSegments },
-  })),
   routes: [
     {
       id: 'kflop-settings',
