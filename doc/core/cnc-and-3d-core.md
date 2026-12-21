@@ -315,8 +315,8 @@ Varje `MachineActionSchema`-post kan dessutom ange **`timing: 'before' | 'during
   - `setCoordinateSystem(cs)` skalar scenens `workRoot` med `(xDir, yDir, zDir)` och väljer lämplig standardvy (`front` för `XZ`-svarv, `iso` för `XY`-fräs/laser).
   - `setDatumInfo(datum)` ritar maskinnolla (**G53**) och aktiv arbetsnolla (**WCS**, t.ex. `G54–G59.3`) med högkontrast-sprites (`createDatumTargetSprite`, `createTextBadgeSprite`) utan djupklippning (`depthTest: false`).
 - **5-axlig verktygsaxel & kinematiklänkar**:
-  - `setToolAxis(axis)` orienterar 3D-verktygsmarkören med kvaternion längs den normaliserade verktygsaxeln från `getKinematicsToolPose()`.
-  - `setKinematicsLinks(segments)` ritar ledade mekanismlänkar från `getKinematicsLinkSegments()` (för SCARA, 2-Axis/3-Link Robot och 3-Rod Parallel).
+  - `setToolAxis(axis)` orienterar 3D-verktygsmarkören längs riktningen från den manuellt valda [simuleringsmodellen](../machining-geometry-architecture.md). Livevyn behåller arbetspositionen från DRO.
+  - `setKinematicsLinks(segments)` ritar schematiska länkar om modellen erbjuder `getLinkSegments`. Modellvalet skriver inte `Kinematics.txt`.
 - **Exekveringsprogress & dubbelriktad plockning**:
   - `setExecutedProgress(completedSegmentCount)` ritar avverkad verktygsbana i grönt ovanpå programbanan under körning eller skrubbning.
   - Klick och hover raycastas mot segmentbuffertarna och mappas tillbaka till `SourceRef` (`onSelect`, `onHover`, `setHighlight`), vilket synkroniserar 3D-vyn med kod- och CAD-editorn.

@@ -174,7 +174,7 @@ Manage the controller's tool library with live 3D tool preview:
 
 ### Kinematics (`data/Kinematics.txt`)
 
-Configure non-Cartesian machine kinematics for both the 3D viewer and the KMotionX controller:
+Configure the physical controller and the live 3D model separately. To change only the display, use **Live 3D model**. Do not save the machine file for a display change.
 
 - **Supported Categories**:
   - **Cartesian (Standard)** — default linear kinematics (no `data/Kinematics.txt` required).
@@ -184,7 +184,8 @@ Configure non-Cartesian machine kinematics for both the 3D viewer and the KMotio
   - **Planar Robot Arms** (`Scara`, `Kinematics2AxisRobot`, `3Link`).
   - **Parallel / Cable Mechanisms** (`Kinematics3Rod`, `Geppetto`, `GeppettoExtrude`).
 - **Parameters & Preview**: Edit each model's geometry parameters (and optional custom parameters) while inspecting the generated `data/Kinematics.txt` preview on the right.
-- **Applying Changes**: Saving updates the **3D viewer immediately**. Because the KMotionX C++ backend reads `data/Kinematics.txt` once at startup, **restart `kmxWeb`** after saving to activate a new kinematics class on the controller. Selecting **Cartesian** clears the file to restore default linear kinematics.
+- **Applying machine changes**: The KMotionX C++ backend reads `data/Kinematics.txt` once at startup. **Restart `kmxWeb`** after saving to activate a new class. Saving **Cartesian** clears the file to restore default linear kinematics.
+- **Live 3D model**: Manually match the displayed axes and table/head arrangement to your machine. The browser remembers the selection for the connection, machine name and saved class. The model supplies orientation and optional schematic links only. It does not change XYZ, Cut Sim or controller settings. A matching name is not proof of correct wiring, offsets or tool compensation.
 
 ### Hardware Diagnostics & C-Programs
 

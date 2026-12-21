@@ -2,7 +2,7 @@
 
 **In short:** Verktyget ska följa samma bana relativt detaljen i visning, simulering och STEP. Motorerna får beräkna resultatet på olika sätt.
 
-**Status:** Kinematikkontraktet och de 13 inbyggda modellerna finns i pluginregistret. Nästa steg är att ansluta simuleringsworkern utan att ändra hur befintliga jobb tolkas.
+**Status:** Välj själv en lokal modell för livevyn under maskinens kinematikinställningar. Kontrollera riktningen mot maskinen. Valet styr varken maskinen eller avverkningssimuleringen.
 
 - Beskriv verktyget en gång och skilj skärande delar från hållare och skaft.
 - Låt maskinmodellen beräkna verktygets läge, inte varje simulator för sig.
@@ -27,9 +27,10 @@ Nuläge 2026-12-21:
 - **4B.3b.1:** [Normalisering](../packages/machining-geometry/src/tools/normalize.ts) och [profilutvinning](../packages/machining-geometry/src/tools/mesh-profile.ts) arbetar på trianglar utan beroende till visningen. Normalisering roterar även normalerna och bevarar triangelordning och källans yt-ID:n. Profilutvinning behöver bara positioner och eventuella index. Filformat och rendering ligger utanför paketet.
 - **4B.3b:** [Parametriska profiler](../packages/machining-geometry/src/tools/parametric.ts) delar konens lutning och hörnradie med IGM, paketets enda beroende. Beräkna direkt från parametrarna utan att bygga profildelar per mätpunkt. Sampla över den angivna skärlängden, även när den understiger diametern. Noll hörnradie ger en plan spets. Raymarch får fortsatt 64 värden per profil. Detta migrerar inte övriga pluginers egna formler.
 
-- [CNC-kärnan](../packages/cnc-core/src/kinematics.ts) har 13 inbyggda modeller, `KinematicsConfig`, `KinematicsModel` och `ToolPose`. Spetsen anges i arbetsstyckets koordinater och axeln pekar mot spindeln. Konfigurationsparametrar kan vara i KMotionX:s egna enheter.
+- [CNC-kärnan](../packages/cnc-core/src/kinematics.ts) har 13 klassbeskrivningar för KMotionX, konfigurationshantering och äldre beräkningsfunktioner. Maskinparametrar kan vara i KMotionX:s egna enheter. `ToolPose` finns i IGM: spets i mm och enhetsvektor mot spindeln.
 - **4B.3d:** [Plugin-SDK](../packages/plugin-sdk/src/types.ts) har `kinematicsModels` i manifest och laddade plugins. [Registret](../packages/plugin-sdk/src/registry.ts) listar metadata med `getKinematicsManifests()` utan att ladda kod. Välj med `{ pluginId, id }`. `loadKinematicsModel` kräver rätt leverantör och modell och avvisar okända val. Detta ändrar inte den äldre parsningen av `Kinematics.txt`.
-- **4B.3e, första delen:** [KFLOP-pluginen](../plugins/kflop/src/plugin.ts) återanvänder CNC-kärnans funktioner och parameterdefinitioner. [Jämförelsetester](../plugins/kflop/src/kinematics.test.ts) täcker samtliga modeller och mellanlägen under A0 → A1080. De verifierar klientens beräkning, inte maskinens fysiska rörelse.
+- **4B.3e, reviderat:** [Generisk kinematik](../external-plugins/kinematics/generic/src/manifest.ts) erbjuder 16 fristående modeller utan KFLOP. Vite genererar `plugin.json` ur samma metadata. [Integrationsprovet](../packages/plugin-sdk/src/simulation-kinematics.test.ts) laddar byggd ESM utan maskinplugin och kontrollerar mellanlägen under A0 → A1080. Robotlänkar är schematiska. Kabelmodeller visar endast XYZ.
+- **WebSocket:** I den granskade KMotionX-källan `9a56ccc`, `KMotionX/examples/kmxWeb/WebController.cpp:258–295`, använder ansluten hårdvara `main_status.Dest` → `TransformActuatorstoCAD` → `ConvertAbsoluteToMachine`. Simuleringsgrenen använder `current_x` osv. `GCodeInterpreter/GCodeInterpreter.cpp:1367–1378` konverterar enheter. [Avkodaren](../packages/kmx-protocol/src/decoder.ts) läser XYZABC, sätter U/V till noll och [klienten](../packages/cnc-core/src/controller.ts) räknar bort aktivt fixturoffset. Det är inte en uppmätt eller generellt verifierad verktygsspets. Kontrollera längdkompensation och TCP på aktuell maskin.
 - [R/Z-profilen](../packages/igm/src/tool-profile.ts) finns för fem grundverktyg. [STEP-extraktionen](../packages/viewer-3d/src/brep-cut-extract.ts) delar konberäkningen men överför inte en allmän orienterad verktygsrörelse. Att en simulator har stöd för fem axlar innebär inte att STEP har det.
 
 ### Analysis
@@ -45,6 +46,8 @@ Nuläge 2026-12-21:
 | Resultat | Skilj visualiseringsmesh, numerisk volym och analytisk solid. En mesh får inte presenteras som analytisk STEP. |
 
 **Kinematik som pluginbidrag.** I värden kan en plugin med registeråtkomst använda `await sdk.loadKinematicsModel(ref)` en gång per jobb. `capabilities.toolPose` är obligatorisk och `capabilities.links` anger om `getLinkSegments` finns. Anropa `getToolPose` med utvärderade axlar och modellens parametrar. Punktvis utvärdering innebär inte stöd för en viss maskins kontinuerliga interpolation. Överför inte funktionsobjekt till workern.
+
+`axes` anger programmerade koordinater, typ och vad som rör sig. `simultaneousAxes` gäller modellen, inte styrsystemets kapacitet eller antalet motorer. `input: 'workpiece-tip'` betyder att XYZ redan anges i arbetsstyckets ram. [Livevyn](../apps/web/src/lib/use-live-kinematics.ts) behåller DRO:s arbetsposition och använder bara riktning och eventuella länkar. Modellen får sina egna standardvärden, aldrig maskinens parameterfil. Valet sparas i webbläsaren per anslutning, maskinnamn och sparad klass. Ingen automatisk matchning; samma namn innebär inte samma motoranslutningar. Saknas en modell visas detta i vyn.
 
 KMotionX äger den fysiska kinematiken. En klientplugin är inte ett bevis på att kontrollern stöder modellen eller har aktiverat sparade inställningar. Håll beräkningen utanför exekverings- och säkerhetsvägen. Använd publika SDK-kontrakt och registrerade tjänster, aldrig importer mellan externa plugins.
 
@@ -69,7 +72,7 @@ Vilka modeller återger kontrollerns interpolation och rotationscentrum tillräc
 
 **Prestandakrav före migrering av Raymarch:** Kör samma syntetiska banor med samma GPU, webbläsare, upplösning och verktyg före och efter ändringen. Mät efter uppvärmning: CPU-förberedelse, GPU-tid där den kan mätas, totaltid, buffertstorlekar, segmentantal, svarstid vid förflyttning av reglaget och bildfrekvens. Jämför upprepade körningar och geometriskt resultat. Utred reproducerbara försämringar före byte. Behåll WGSL, buffertlayout och rumslig uppdelning i pluginen. Vanliga enhetstester är inte GPU-mätningar.
 
-1. **4B.3e kvar:** [Simuleringsworkern](../packages/viewer-3d/src/stock-sim.worker.ts) har rörelsegeometri men saknar register. Välj hur modeller laddas där. Nuvarande `StockSimKinematicsOptions` har bara `type` och `params`, inte leverantör. Testa även okänd modell och avbrott.
+1. **4B.3e kvar:** [Simuleringsworkern](../packages/viewer-3d/src/stock-sim.worker.ts) har rörelsegeometri men saknar register. Inför explicit modellval för Cut Sim och ett separat offlineval. Nuvarande `StockSimKinematicsOptions` har bara `type` och `params`, inte leverantör. CNC-vyn skickar fortfarande maskinens äldre konfiguration till Cut Sim. Testa även okänd modell och avbrott.
 2. Jämför [Voxel](../external-plugins/simulators/voxel-sdf-3d/src/stock-sim-voxel.ts) före byte. Sex femaxliga fall har samma rotationsordning som kärnan. Övriga fall kan rotera verktyget med A/B/C medan kärnan behåller +Z. Cylindrisk A-projektion flyttar dessutom spetsen. Skilj dessa lägen åt innan den lokala beräkningen tas bort.
 3. Anslut befintliga svep till samma underlag. Mät tid, minne, antal subtraktioner och geometri enligt [STEP-planen](./step-export-plan.md). CAM-användaren granskar resultatet före nästa etapp.
 

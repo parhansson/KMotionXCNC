@@ -80,7 +80,8 @@ export interface KmxMainStatus {
 }
 
 export interface KmxStatus {
-  /** Machine DRO coordinates from kmxWeb (linear axes in inches, rotary in degrees/inches per machine setup). */
+  /** kmxWeb machine coordinates after backend kinematics, in active interpreter
+   * units. Based on commanded destinations when connected, not measured tip XYZ. */
   dro: Axes8;
   /** Actual position per axis (counts from MAIN_STATUS.Position[0..7]). */
   position: Axes8;

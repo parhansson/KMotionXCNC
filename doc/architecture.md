@@ -236,7 +236,7 @@ All bearbetning passerar en tydlig trestegspipeline frikopplad från UI:
 
 ## 8. 3D-visualisering & Materialavverkningssimulering
 
-**Målbild:** Visualisering, simulering och STEP ska tolka samma rörelse relativt arbetsstycket. Den härledda geometrin är ett beräkningsunderlag, inte en fjärde projektmodell. Pluginregistret erbjuder nu de 13 inbyggda modellerna för klientberäkningar. Maskinstyrningen använder fortsatt CNC-kärnans egna modeller och simulatorerna har ännu separat matematik. Se [bearbetningsgeometri och migrering](./machining-geometry-architecture.md).
+**Målbild:** Visualisering, simulering och STEP ska tolka samma rörelse relativt arbetsstycket. Den härledda geometrin är ett beräkningsunderlag, inte en fjärde projektmodell. Maskinens backend äger den fysiska kinematiken. Fristående plugins erbjuder simuleringsmodeller. Användaren väljer själv vilken modell som motsvarar maskinen. Livevyn använder valet för riktning och länkar; Cut Sim har ännu separat matematik. Se [bearbetningsgeometri och migrering](./machining-geometry-architecture.md).
 
 *(Detaljspecifikation i [core/cnc-and-3d-core.md](./core/cnc-and-3d-core.md) och [core/voxel-cut-sim.md](./core/voxel-cut-sim.md).)*
 
