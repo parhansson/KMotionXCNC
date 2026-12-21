@@ -1,4 +1,4 @@
-import * as machiningGeometry from '@kmxcnc/machining-geometry/tools';
+import * as machiningGeometry from '@kmxcnc/machining-geometry';
 import {
   IgmModalTracker,
   STROKE_GLYPHS,

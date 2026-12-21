@@ -1,0 +1,47 @@
+import { expect, it } from 'vitest';
+import type { ArcSegment } from '@kmxcnc/igm';
+import { evaluateMotion, prepareMotion, sliceMotion } from './index';
+
+const start = { x: 2, y: 0, z: 0, a: 0, b: -10, u: 1 };
+const end = { ...start, z: -6, a: 1080, b: 10, c: -720, u: 5, v: 8 };
+const arc: ArcSegment = {
+  type: 'arc', kind: 'cut', layer: 'ops', plane: 'XY', clockwise: false,
+  start, end, center: { x: 0, y: 0, z: 0 }, toolNumber: 3,
+  sourceRef: { source: 'heidenhain', key: 'CP', line: 42 },
+};
+
+it('retains the original block and unwrapped axes through nested slices and worker transfer', () => {
+  const motion = prepareMotion(arc, 2);
+  const part = sliceMotion(sliceMotion(motion, 0, 0.5), 0.5, 1);
+  expect(part.segment).toBe(arc);
+  const copy = structuredClone(part);
+  expect(copy.segment.sourceRef).toEqual(arc.sourceRef);
+  expect(evaluateMotion(copy, 0).y).toBeCloseTo(-2);
+  expect(evaluateMotion(copy, 1)).toMatchObject({ x: -2, z: -3, a: 540, b: 0, c: -360, u: 3, v: 4 });
+  expect(evaluateMotion(motion, 1)).toEqual(end);
+});
+
+it('keeps a pure rotary line and rejects invalid intervals', () => {
+  const line = prepareMotion({ ...arc, type: 'line', end: { ...start, a: 1080 } });
+  expect(evaluateMotion(line, 0.5).a).toBe(540);
+  expect(() => sliceMotion(line, 0.8, 0.1)).toThrow();
+  expect(() => evaluateMotion(line, NaN)).toThrow();
+  expect(() => prepareMotion(arc, -1)).toThrow();
+});
+
+it.each(['ZX', 'YZ'] as const)('uses right-handed %s axes with clockwise motion', plane => {
+  const p = { x: 0, y: 0, z: 2 };
+  const m = prepareMotion({ ...arc, plane, clockwise: true, start: p, end: p });
+  expect(evaluateMotion(m, 0.25)[plane === 'ZX' ? 'x' : 'y']).toBeCloseTo(plane === 'ZX' ? -2 : 2);
+});
+
+it('evaluates a cubic and a weighted spline on a non-unit knot interval', () => {
+  const p = { x: 0, y: 0, z: 0 };
+  const q = { x: 1, y: 2, z: 0 };
+  const last = { ...start, a: 360 };
+  const bezier = prepareMotion({ ...arc, type: 'bezier', start: p, end: last, cp1: q, cp2: q });
+  expect(evaluateMotion(bezier, 0.5)).toMatchObject({ x: 1, y: 1.5, a: 180 });
+  const spline = prepareMotion({ ...arc, type: 'spline', start: p, end: last, degree: 2,
+    knots: [5, 5, 5, 9, 9, 9], weights: [1, 2, 1], controlPoints: [p, q, last] });
+  expect(evaluateMotion(spline, 0.5).y).toBeCloseTo(4 / 3);
+});

@@ -1,4 +1,6 @@
+import { samplePreviewArc } from '@kmxcnc/machining-geometry/motion';
 import {
+  getArcGeometry,
   sampleBezier,
   sampleSpline,
   type ArcSegment,
@@ -35,7 +37,6 @@ const DEFAULT_TOOL: IgmTool = {
 const DEFAULT_RESOLUTION = 256;
 const MAX_RESOLUTION = 768;
 const DEFAULT_ARC_TOLERANCE_MM = 0.05;
-const MAX_ARC_STEPS = 4096;
 const STOCK_PADDING_MM = 5;
 const TWO_PI = Math.PI * 2;
 
@@ -123,91 +124,7 @@ function resolveStockBox(doc: IgmDocument, stockOpt?: IgmStock): StockBox {
 }
 
 function tessellateArcPoints(arc: ArcSegment, toleranceMm: number): Vec3[] {
-  const { start, end, center, clockwise, plane } = arc;
-
-  let s1: number;
-  let s2: number;
-  let e1: number;
-  let e2: number;
-  let c1: number;
-  let c2: number;
-
-  switch (plane) {
-    case 'XY':
-      s1 = start.x;
-      s2 = start.y;
-      e1 = end.x;
-      e2 = end.y;
-      c1 = center.x;
-      c2 = center.y;
-      break;
-    case 'ZX':
-      s1 = start.z;
-      s2 = start.x;
-      e1 = end.z;
-      e2 = end.x;
-      c1 = center.z ?? start.z;
-      c2 = center.x;
-      break;
-    case 'YZ':
-      s1 = start.y;
-      s2 = start.z;
-      e1 = end.y;
-      e2 = end.z;
-      c1 = center.y;
-      c2 = center.z ?? start.z;
-      break;
-  }
-
-  const r0 = Math.hypot(s1 - c1, s2 - c2);
-  const r1 = Math.hypot(e1 - c1, e2 - c2);
-  if (r0 < 1e-9 && r1 < 1e-9) {
-    return [
-      { x: start.x, y: start.y, z: start.z },
-      { x: end.x, y: end.y, z: end.z },
-    ];
-  }
-
-  const a0 = Math.atan2(s2 - c2, s1 - c1);
-  const a1 = Math.atan2(e2 - c2, e1 - c1);
-
-  let delta = a1 - a0;
-  if (clockwise) {
-    if (delta >= -1e-9) delta -= TWO_PI;
-  } else {
-    if (delta <= 1e-9) delta += TWO_PI;
-  }
-
-  const maxRadius = Math.max(r0, r1);
-  const tol = Math.max(toleranceMm, 1e-3);
-  let maxStepAngle = Math.PI / 6;
-  if (maxRadius > tol) {
-    const ratio = Math.max(-1, Math.min(1, 1 - tol / maxRadius));
-    const computed = 2 * Math.acos(ratio);
-    if (Number.isFinite(computed) && computed > 1e-6) {
-      maxStepAngle = Math.min(maxStepAngle, computed);
-    }
-  }
-  const steps = Math.max(2, Math.min(MAX_ARC_STEPS, Math.ceil(Math.abs(delta) / maxStepAngle)));
-
-  const points: Vec3[] = [{ x: start.x, y: start.y, z: start.z }];
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    const angle = a0 + delta * t;
-    const r = r0 + (r1 - r0) * t;
-    const p1 = c1 + r * Math.cos(angle);
-    const p2 = c2 + r * Math.sin(angle);
-
-    if (plane === 'XY') {
-      points.push({ x: p1, y: p2, z: start.z + (end.z - start.z) * t });
-    } else if (plane === 'ZX') {
-      points.push({ x: p2, y: start.y + (end.y - start.y) * t, z: p1 });
-    } else {
-      points.push({ x: start.x + (end.x - start.x) * t, y: p1, z: p2 });
-    }
-  }
-  points.push({ x: end.x, y: end.y, z: end.z });
-  return points;
+  return samplePreviewArc(arc, toleranceMm, Math.PI / 6);
 }
 
 function truncatePolyline(points: Vec3[], fraction: number): Vec3[] {
@@ -363,7 +280,7 @@ function carveArcSegmentG17(
   const { box, nx, ny, dx, dy, invDx, invDy, heights } = grid;
   const cx = arc.center.x;
   const cy = arc.center.y;
-  const r0 = Math.hypot(arc.start.x - cx, arc.start.y - cy);
+  const { radius: r0, startAngle: a0, sweep: fullDelta } = getArcGeometry(arc);
   const r1 = Math.hypot(arc.end.x - cx, arc.end.y - cy);
 
   // Degenerate or spiral arc with varying radius: fall back to fine tessellation
@@ -374,15 +291,6 @@ function carveArcSegmentG17(
       carveLineSegment(grid, poly[i - 1]!, poly[i]!, tool, toolRadius, radialProfile);
     }
     return;
-  }
-
-  const a0 = Math.atan2(arc.start.y - cy, arc.start.x - cx);
-  const a1 = Math.atan2(arc.end.y - cy, arc.end.x - cx);
-  let fullDelta = a1 - a0;
-  if (arc.clockwise) {
-    if (fullDelta >= -1e-9) fullDelta -= TWO_PI;
-  } else {
-    if (fullDelta <= 1e-9) fullDelta += TWO_PI;
   }
 
   const delta = fullDelta * fraction;

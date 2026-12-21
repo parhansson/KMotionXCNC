@@ -117,7 +117,7 @@ export function buildClampedUniformKnots(numCtrl: number, degree: number): numbe
   return knots;
 }
 
-function getEffectiveSplineKnots(seg: SplineSegment): { degree: number; knots: number[] } {
+export function getEffectiveSplineKnots(seg: SplineSegment): { degree: number; knots: number[] } {
   const n = seg.controlPoints.length;
   const degree = Math.max(1, Math.min(seg.degree || 3, n - 1));
   const expectedLen = n + degree + 1;

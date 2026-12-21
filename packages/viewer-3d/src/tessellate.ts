@@ -1,7 +1,7 @@
+import { evaluateMotion, prepareMotion, previewChordSteps, samplePreviewArc } from '@kmxcnc/machining-geometry/motion';
 import {
   sampleBezier,
   sampleSpline,
-  type ArcSegment,
   type IgmDocument,
   type IgmSegment,
   type LineSegment,
@@ -18,7 +18,6 @@ import type {
 } from './types';
 
 const DEFAULT_ARC_TOLERANCE_MM = 0.015;
-const MAX_ARC_STEPS = 4096;
 const DEG_TO_RAD = Math.PI / 180;
 const MOVE_KINDS: readonly MoveKind[] = ['rapid', 'cut', 'geometry'];
 
@@ -40,31 +39,6 @@ export function projectPoint(pt: Vec8, rotary?: RotaryAxisAOptions): Vec3 {
     y: pt.y * cos - r * sin,
     z: pt.y * sin + r * cos,
   };
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function lerpOpt(a: number | undefined, b: number | undefined, t: number): number | undefined {
-  if (a === undefined && b === undefined) return undefined;
-  return lerp(a ?? 0, b ?? 0, t);
-}
-
-function computeChordSteps(radius: number, sweepRad: number, toleranceMm: number): number {
-  const absSweep = Math.abs(sweepRad);
-  if (absSweep < 1e-9) return 1;
-  const tol = Math.max(toleranceMm, 1e-3);
-  let maxStepAngle = Math.PI / 36; // 5° max step => >= 72 segments per full circle
-  if (radius > tol) {
-    const ratio = Math.max(-1, Math.min(1, 1 - tol / radius));
-    const computed = 2 * Math.acos(ratio);
-    if (Number.isFinite(computed) && computed > 1e-6) {
-      maxStepAngle = Math.min(maxStepAngle, computed);
-    }
-  }
-  const steps = Math.ceil(absSweep / maxStepAngle);
-  return Math.max(2, Math.min(MAX_ARC_STEPS, steps));
 }
 
 /**
@@ -93,135 +67,11 @@ function tessellateLine(
     Math.abs(rotary.radiusMm + seg.end.z),
     Math.abs(rotary.radiusMm),
   );
-  const steps = computeChordSteps(effectiveRadius, deltaRad, toleranceMm);
-  const points: Vec8[] = [seg.start];
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    points.push({
-      x: lerp(seg.start.x, seg.end.x, t),
-      y: lerp(seg.start.y, seg.end.y, t),
-      z: lerp(seg.start.z, seg.end.z, t),
-      a: lerp(a0, a1, t),
-      b: lerpOpt(seg.start.b, seg.end.b, t),
-      c: lerpOpt(seg.start.c, seg.end.c, t),
-      u: lerpOpt(seg.start.u, seg.end.u, t),
-      v: lerpOpt(seg.start.v, seg.end.v, t),
-    });
-  }
+  const steps = previewChordSteps(effectiveRadius, deltaRad, toleranceMm);
+  const motion = prepareMotion(seg);
+  const points = [seg.start];
+  for (let i = 1; i < steps; i++) points.push(evaluateMotion(motion, i / steps));
   points.push(seg.end);
-  return points;
-}
-
-/**
- * Tessellates a G17 (XY), G18 (ZX), or G19 (YZ) helical arc into a polyline of Vec8 points.
- */
-function tessellateArc(arc: ArcSegment, toleranceMm: number): Vec8[] {
-  const { start, end, center, clockwise, plane } = arc;
-
-  // Map plane axes (primary, secondary, helical) in right-handed order:
-  // G17: X, Y (normal +Z)
-  // G18: Z, X (normal +Y)
-  // G19: Y, Z (normal +X)
-  let s1: number;
-  let s2: number;
-  let e1: number;
-  let e2: number;
-  let c1: number;
-  let c2: number;
-
-  switch (plane) {
-    case 'XY':
-      s1 = start.x;
-      s2 = start.y;
-      e1 = end.x;
-      e2 = end.y;
-      c1 = center.x;
-      c2 = center.y;
-      break;
-    case 'ZX':
-      s1 = start.z;
-      s2 = start.x;
-      e1 = end.z;
-      e2 = end.x;
-      c1 = center.z ?? start.z;
-      c2 = center.x;
-      break;
-    case 'YZ':
-      s1 = start.y;
-      s2 = start.z;
-      e1 = end.y;
-      e2 = end.z;
-      c1 = center.y;
-      c2 = center.z ?? start.z;
-      break;
-  }
-
-  const r0 = Math.hypot(s1 - c1, s2 - c2);
-  const r1 = Math.hypot(e1 - c1, e2 - c2);
-
-  if (r0 < 1e-9 && r1 < 1e-9) {
-    return [start, end];
-  }
-
-  const a0 = Math.atan2(s2 - c2, s1 - c1);
-  const a1 = Math.atan2(e2 - c2, e1 - c1);
-
-  let delta = a1 - a0;
-  if (clockwise) {
-    if (delta >= -1e-9) {
-      delta -= 2 * Math.PI;
-    }
-  } else {
-    if (delta <= 1e-9) {
-      delta += 2 * Math.PI;
-    }
-  }
-
-  const maxRadius = Math.max(r0, r1);
-  const steps = computeChordSteps(maxRadius, delta, toleranceMm);
-
-  const points: Vec8[] = [start];
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    const angle = a0 + delta * t;
-    const r = lerp(r0, r1, t);
-    const p1 = c1 + r * Math.cos(angle);
-    const p2 = c2 + r * Math.sin(angle);
-
-    let x: number;
-    let y: number;
-    let z: number;
-
-    switch (plane) {
-      case 'XY':
-        x = p1;
-        y = p2;
-        z = lerp(start.z, end.z, t);
-        break;
-      case 'ZX':
-        z = p1;
-        x = p2;
-        y = lerp(start.y, end.y, t);
-        break;
-      case 'YZ':
-        y = p1;
-        z = p2;
-        x = lerp(start.x, end.x, t);
-        break;
-    }
-
-    points.push({
-      x,
-      y,
-      z,
-      a: lerpOpt(start.a, end.a, t),
-      b: lerpOpt(start.b, end.b, t),
-      c: lerpOpt(start.c, end.c, t),
-      u: lerpOpt(start.u, end.u, t),
-      v: lerpOpt(start.v, end.v, t),
-    });
-  }
-  points.push(end);
   return points;
 }
 
@@ -242,7 +92,7 @@ function tessellateSegment(
   if (seg.type === 'spline') {
     return sampleSpline(seg, toleranceMm);
   }
-  return tessellateArc(seg, toleranceMm);
+  return samplePreviewArc(seg, toleranceMm);
 }
 
 interface LayerBucket {

@@ -1,6 +1,6 @@
 import { sampleBezier, sampleSpline, type IgmDocument } from '@kmxcnc/igm';
 import { HEIGHTMAP_25D_ENGINE } from './builtin/heightmap-25d/stock-sim-heightmap';
-import * as machiningGeometry from '@kmxcnc/machining-geometry/tools';
+import * as machiningGeometry from '@kmxcnc/machining-geometry';
 import {
   getStockSimEngine,
   listStockSimEngines,
