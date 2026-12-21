@@ -8,6 +8,7 @@ import type {
   StockBounds,
 } from '@kmxcnc/igm';
 import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
+import type { KinematicsModel } from '@kmxcnc/cnc-core';
 import type { FlavourManifest } from './flavour-manifest.js';
 
 export type FormFieldType = 'number' | 'string' | 'boolean' | 'select' | 'textarea';
@@ -388,6 +389,23 @@ export interface PluginRendererProvider extends PluginRendererManifest {
   create(options?: Record<string, unknown>): unknown;
 }
 
+/** Client-side workpiece geometry only. Not a controller identifier or motion permit. */
+export interface PluginKinematicsManifest extends Pick<KinematicsModel,
+  'label' | 'shortLabel' | 'description' | 'parameterDefs'> {
+  id: string;
+  category: KinematicsModel['category'] | 'custom';
+  capabilities: { toolPose: true; links: boolean };
+}
+
+export interface PluginKinematicsModel extends PluginKinematicsManifest,
+  Pick<KinematicsModel, 'getToolPose' | 'getLinkSegments'> {}
+
+/** Serializable selection. The model id is scoped to the contributing plugin. */
+export interface KinematicsModelRef {
+  pluginId: string;
+  id: string;
+}
+
 export interface KmxPluginManifest {
   id: string;
   name: string;
@@ -402,6 +420,7 @@ export interface KmxPluginManifest {
   importers?: readonly PluginImporterManifest[];
   exporters?: readonly PluginExporterManifest[];
   stockSimEngines?: readonly PluginStockSimManifest[];
+  kinematicsModels?: readonly PluginKinematicsManifest[];
   renderers?: readonly PluginRendererManifest[];
   /** Service names provided by this plugin when loaded (e.g. `['cad-kernel']`). */
   services?: readonly string[];
@@ -570,6 +589,7 @@ export interface KmxPlugin {
   postProcessors?: PluginPostProcessor[];
   dialects?: PluginDialect[];
   stockSimEngines?: PluginStockSimEngine[];
+  kinematicsModels?: readonly PluginKinematicsModel[];
   renderers?: PluginRendererProvider[];
   /** Named shared services contributed by this plugin (e.g. `{ 'cad-kernel': occtKernel }`). */
   services?: Record<string, unknown>;

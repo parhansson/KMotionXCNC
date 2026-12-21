@@ -151,6 +151,7 @@ export interface KmxExternalPluginSdk {
   readonly getService?: <T = unknown>(serviceId: string) => T | undefined;
   /** Optional async lazy loader for shared plugin services (e.g. `'cad-kernel'`). */
   readonly loadService?: <T = unknown>(serviceId: string) => Promise<T | undefined>;
+  readonly loadKinematicsModel?: PluginRegistry['loadKinematicsModel'];
 }
 
 export interface CreateExternalPluginSdkOptions {
@@ -225,6 +226,7 @@ export function createExternalPluginSdk(
       ? {
           getService: <T = unknown>(serviceId: string) => registry.getService<T>(serviceId),
           loadService: <T = unknown>(serviceId: string) => registry.loadService<T>(serviceId),
+          loadKinematicsModel: registry.loadKinematicsModel.bind(registry),
         }
       : {}),
   };
@@ -368,10 +370,11 @@ export async function registerExternalPluginFromManifestUrl(
   };
 
   const sdkWithServices: KmxExternalPluginSdk =
-    sdk.getService && sdk.loadService
+    sdk.getService && sdk.loadService && sdk.loadKinematicsModel
       ? sdk
       : {
           ...sdk,
+          loadKinematicsModel: sdk.loadKinematicsModel ?? registry.loadKinematicsModel.bind(registry),
           getService: sdk.getService ?? (<T = unknown>(id: string) => registry.getService<T>(id)),
           loadService:
             sdk.loadService ?? (<T = unknown>(id: string) => registry.loadService<T>(id)),

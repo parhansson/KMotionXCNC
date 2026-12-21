@@ -6,6 +6,7 @@ export * from './registry.js';
 export * from './dialect-converter.js';
 export * from './nc-pipeline.js';
 export * from './contract-suite.js';
+export type { ToolPose, KinematicsParamDef } from '@kmxcnc/cnc-core';
 
 // Re-export public IGM data-model types so external plugins only need `@kmxcnc/plugin-sdk` in devDependencies.
 export type {

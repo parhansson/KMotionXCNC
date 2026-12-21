@@ -3,6 +3,9 @@ import type {
   FormFieldSchema,
   KmxPlugin,
   KmxPluginManifest,
+  KinematicsModelRef,
+  PluginKinematicsManifest,
+  PluginKinematicsModel,
   LazyPluginLoader,
   PluginDialect,
   PluginDialectManifest,
@@ -26,6 +29,23 @@ import type {
 import { parseFlavourManifest, type FlavourManifest } from './flavour-manifest.js';
 
 export type WithPluginId<T> = T & { pluginId: string };
+
+function checkModels(plugin: KmxPluginManifest | KmxPlugin, loaded: boolean) {
+  if (!plugin.kinematicsModels) return;
+  const ids = new Set<string>();
+  for (const model of plugin.kinematicsModels) {
+    if (!model.id.trim() || ids.has(model.id)) {
+      throw new Error(`Invalid or duplicate kinematics id: ${plugin.id}/${model.id}`);
+    }
+    ids.add(model.id);
+    const hasPose = 'getToolPose' in model && typeof model.getToolPose === 'function';
+    const hasLinks = 'getLinkSegments' in model && typeof model.getLinkSegments === 'function';
+    if (model.capabilities?.toolPose !== true || typeof model.capabilities.links !== 'boolean' ||
+        (loaded && (!hasPose || model.capabilities.links !== hasLinks))) {
+      throw new Error(`Invalid kinematics capabilities: ${plugin.id}/${model.id}`);
+    }
+  }
+}
 
 /**
  * Extracts a default parameter map from a declarative FormFieldSchema / ParamField array.
@@ -58,6 +78,7 @@ export class PluginRegistry {
     if (!plugin.id.trim()) {
       throw new Error('Plugin id must be a non-empty string');
     }
+    checkModels(plugin, true);
     this.plugins.set(plugin.id, plugin);
     this.lazyPlugins.delete(plugin.id);
     if (plugin.flavourBases) {
@@ -82,6 +103,7 @@ export class PluginRegistry {
       throw new Error('Lazy plugin manifest id must be a non-empty string');
     }
     if (this.plugins.has(manifest.id)) return;
+    checkModels(manifest, false);
     this.lazyPlugins.set(manifest.id, { manifest, loader });
     this.notify();
   }
@@ -94,6 +116,15 @@ export class PluginRegistry {
     if (!entry) return undefined;
     if (!entry.inflight) {
       entry.inflight = entry.loader().then((loaded) => {
+        if (entry.manifest.kinematicsModels || loaded.kinematicsModels) {
+          if (loaded.id !== pluginId) throw new Error(`Unexpected kinematics provider: ${loaded.id}`);
+          for (const declared of entry.manifest.kinematicsModels ?? []) {
+            const model = loaded.kinematicsModels?.find(m => m.id === declared.id);
+            if (!model || model.capabilities?.links !== declared.capabilities.links) {
+              throw new Error(`Kinematics manifest mismatch: ${pluginId}/${declared.id}`);
+            }
+          }
+        }
         this.register(loaded);
         return loaded;
       });
@@ -560,6 +591,32 @@ export class PluginRegistry {
     if (!manifest) return undefined;
     await this.ensurePluginLoaded(manifest.pluginId);
     return this.getPostProcessors().find((p) => p.id === id);
+  }
+
+  /** Metadata only, including unloaded models. Never copy callbacks into worker messages. */
+  getKinematicsManifests(): WithPluginId<PluginKinematicsManifest>[] {
+    const out: WithPluginId<PluginKinematicsManifest>[] = [];
+    const append = (plugin: KmxPlugin | KmxPluginManifest) => {
+      for (const m of plugin.kinematicsModels ?? []) {
+        const { id, label, shortLabel, description, category, parameterDefs, capabilities } = m;
+        out.push({ pluginId: plugin.id, id, label, shortLabel, description, category, parameterDefs, capabilities });
+      }
+    };
+    for (const plugin of this.plugins.values()) append(plugin);
+    for (const { manifest } of this.lazyPlugins.values()) append(manifest);
+    return out;
+  }
+
+  /** Resolve once per job, not per sample. Never substitute a different model. */
+  async loadKinematicsModel({ pluginId, id }: KinematicsModelRef): Promise<PluginKinematicsModel> {
+    const lazy = this.lazyPlugins.get(pluginId);
+    if (lazy && !lazy.manifest.kinematicsModels?.some(m => m.id === id)) {
+      throw new Error(`Unknown kinematics model: ${pluginId}/${id}`);
+    }
+    const plugin = await this.ensurePluginLoaded(pluginId);
+    const model = plugin?.kinematicsModels?.find(m => m.id === id);
+    if (!model) throw new Error(`Unknown kinematics model: ${pluginId}/${id}`);
+    return model;
   }
 
   getStockSimEngines(
