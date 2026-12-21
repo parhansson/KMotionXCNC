@@ -17,6 +17,7 @@ import {
   type KinematicsType,
 } from '@kmxcnc/cnc-core';
 import { NumberInput } from '../ui/NumberInput';
+import { useLiveModelSelection } from '../../lib/use-live-kinematics';
 
 export interface KinematicsTabProps {
   kinematics: KinematicsConfig;
@@ -41,6 +42,7 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
   onReloadKinematics,
 }) => {
   const [draft, setDraft] = useState<KinematicsConfig>(kinematics);
+  const live = useLiveModelSelection();
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -171,7 +173,7 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
             )}
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Controls 5-axis tool orientation &amp; mechanism links in the 3D viewer, and configures KMotionX <code>CCoordMotion</code> kinematics.
+            Configures physical KMotionX kinematics. The live display model is selected separately.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -208,12 +210,40 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
         <div>
           <strong>KMotionX backend note:</strong> <code>CCoordMotion</code> reads{' '}
-          <code>data/Kinematics.txt</code> once at startup. Changes take effect immediately in the
-          3D viewer; restart <code>kmxWeb</code> after saving to switch the active C++ kinematics
+          <code>data/Kinematics.txt</code> once at startup. Restart <code>kmxWeb</code> after saving to switch the active C++ kinematics
           class. To return to default linear Cartesian kinematics in KMotionX, remove{' '}
           <code>data/Kinematics.txt</code> from your machine&apos;s <code>data/</code> directory.
         </div>
       </div>
+
+      <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
+        <label className="flex flex-wrap items-center gap-3 font-semibold">
+          Live 3D model for {kinematics.type}
+          <select
+            className="rounded border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+            disabled={!live.available}
+            value={live.selected ? live.models.indexOf(live.selected) : live.ref ? 'missing' : ''}
+            onChange={e => live.select(e.target.value === '' ? undefined : live.models[Number(e.target.value)])}
+          >
+            <option value="">Unassigned</option>
+            {live.ref && !live.selected && <option value="missing" disabled>Model unavailable</option>}
+            {live.models.map((m, i) => (
+              <option key={JSON.stringify([m.pluginId, m.id])} value={i}>
+                {m.label} · {m.capabilities.axes.length} axes · {m.pluginId}
+              </option>
+            ))}
+          </select>
+        </label>
+        {live.selected && <p>
+          {live.selected.capabilities.axes.map(a => `${a.name.toUpperCase()} (${a.target})`).join(' · ')}
+          {' · '}Up to {live.selected.capabilities.simultaneousAxes} simultaneous axes.
+          {' '}{live.selected.description}
+        </p>}
+        <p className="text-[var(--text-muted)]">
+          Saved locally on selection for this connection, machine name and saved class. Check the match yourself.
+          Only affects live tool orientation and links, not XYZ, Cut Sim or machine motion. No machine save needed.
+        </p>
+      </section>
 
       {/* Main content */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">

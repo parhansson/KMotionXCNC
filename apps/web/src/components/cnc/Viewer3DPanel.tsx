@@ -2245,7 +2245,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           {kinematicsLabel && (
             <span
               className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300"
-              title="Active KMotionX kinematics model (data/Kinematics.txt)"
+              title="Local live tool orientation only. Not a verified machine configuration or Cut Sim model."
             >
               <Compass className="h-3 w-3" /> {kinematicsLabel}
             </span>

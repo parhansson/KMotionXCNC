@@ -13,13 +13,11 @@ import type { MachineBounds, MeshGeometryData } from '@kmxcnc/viewer-3d';
 import { loadToolShapeFromStorage } from '../lib/tool-mesh-loader';
 import {
   canExecute,
-  getKinematicsLinkSegments,
-  getKinematicsModel,
-  getKinematicsToolPose,
   resolveCoordinateSystem,
   type FixtureName,
 } from '@kmxcnc/cnc-core';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
+import { useLiveOrientation } from '../lib/use-live-kinematics';
 import {
   applyDefaultDockviewLayout,
   clearSavedLayout,
@@ -281,20 +279,7 @@ const ViewerDockPanel: React.FC<{
     [workPos.X, workPos.Y, workPos.Z, workPos.A, workPos.B, workPos.C, workPos.U, workPos.V],
   );
 
-  const toolPose = useMemo(
-    () => getKinematicsToolPose(kinematics, workVec8),
-    [kinematics, workVec8],
-  );
-
-  const kinematicsLinks = useMemo(
-    () => getKinematicsLinkSegments(kinematics, workVec8),
-    [kinematics, workVec8],
-  );
-
-  const kinematicsLabel = useMemo(
-    () => (kinematics.type !== 'Cartesian' ? getKinematicsModel(kinematics.type).shortLabel : null),
-    [kinematics.type],
-  );
+  const orientation = useLiveOrientation(workVec8);
 
   return (
     <Viewer3DPanel
@@ -306,11 +291,11 @@ const ViewerDockPanel: React.FC<{
       machineBounds={machineBounds}
       coordinateSystem={coordinateSystem}
       datumInfo={datumInfo}
-      toolPosition={toolPose.tip}
-      toolAxis={toolPose.axis}
+      toolPosition={workVec8}
+      toolAxis={orientation.axis}
       kinematics={kinematics}
-      kinematicsLinks={kinematicsLinks}
-      kinematicsLabel={kinematicsLabel}
+      kinematicsLinks={orientation.links}
+      kinematicsLabel={orientation.label}
       highlight={highlight}
       theme={theme}
       rotary4thAxis={rotary}

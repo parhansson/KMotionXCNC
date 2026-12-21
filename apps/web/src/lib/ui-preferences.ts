@@ -1,4 +1,5 @@
 import type { BRepExportFidelity } from '@kmxcnc/cam-engine';
+import type { KinematicsModelRef } from '@kmxcnc/plugin-sdk';
 import type { CameraViewState, RendererBackendId, StockSimEngineId } from '@kmxcnc/viewer-3d';
 
 export const VIEWER3D_PREFS_STORAGE_KEY = 'kmxcnc:viewer3d-prefs';
@@ -10,6 +11,7 @@ export type Viewer3dCompViewMode = 'both' | 'compensated' | 'original';
 export type Viewer3dClipAxis = 'off' | 'X' | 'Y' | 'Z';
 
 export interface Viewer3dPreferences {
+  liveModels?: Record<string, KinematicsModelRef>;
   stepFidelity?: BRepExportFidelity;
   rendererId?: RendererBackendId;
   cutSimEnabled?: boolean;
@@ -81,6 +83,11 @@ export function loadViewer3dPrefs(): Viewer3dPreferences {
     if (!parsed || typeof parsed !== 'object') return {};
 
     const out: Viewer3dPreferences = {};
+    if (parsed.liveModels && typeof parsed.liveModels === 'object') {
+      out.liveModels = Object.fromEntries(Object.entries(parsed.liveModels).flatMap(([key, ref]) =>
+        ref && typeof ref.id === 'string' && ref.id && typeof ref.pluginId === 'string' && ref.pluginId
+          ? [[key, { pluginId: ref.pluginId, id: ref.id }]] : []));
+    }
     const fidelity = parsed.stepFidelity;
     if (fidelity === 'fast' || fidelity === 'standard' || fidelity === 'exact') {
       out.stepFidelity = fidelity;

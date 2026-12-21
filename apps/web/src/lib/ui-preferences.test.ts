@@ -40,6 +40,15 @@ describe('ui-preferences', () => {
     (globalThis as { window?: unknown }).window = originalWindow;
   });
 
+  it('keeps only provider and model ids across unrelated viewer preference writes', () => {
+    const ref = { pluginId: 'offline', id: 'table' };
+    window.localStorage.setItem(VIEWER3D_PREFS_STORAGE_KEY, JSON.stringify({
+      liveModels: { machine: { ...ref, params: { x: 123 } }, invalid: { id: 'table' } },
+    }));
+    saveViewer3dPrefs({ showAxes: true });
+    expect(loadViewer3dPrefs().liveModels).toEqual({ machine: ref });
+  });
+
   it('persists and merges 3D viewer preferences and per-view cameras', () => {
     saveViewer3dPrefs({
       rendererId: 'native-webgpu',
