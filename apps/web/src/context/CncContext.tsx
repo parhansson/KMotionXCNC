@@ -107,6 +107,7 @@ export type ExternalPluginKind =
   | 'importer'
   | 'exporter'
   | 'simulator'
+  | 'kinematics'
   | 'renderer';
 
 export interface ExternalPluginEntry {
@@ -127,6 +128,7 @@ function extractManifestKinds(manifest: {
   importers?: readonly unknown[];
   exporters?: readonly unknown[];
   stockSimEngines?: readonly unknown[];
+  kinematicsModels?: readonly unknown[];
   renderers?: readonly unknown[];
 }): ExternalPluginKind[] {
   const kinds: ExternalPluginKind[] = [];
@@ -136,6 +138,7 @@ function extractManifestKinds(manifest: {
   if (manifest.importers?.length) kinds.push('importer');
   if (manifest.exporters?.length) kinds.push('exporter');
   if (manifest.stockSimEngines?.length) kinds.push('simulator');
+  if (manifest.kinematicsModels?.length) kinds.push('kinematics');
   if (manifest.renderers?.length) kinds.push('renderer');
   return kinds;
 }

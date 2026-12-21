@@ -18,6 +18,7 @@ const KIND_LABELS: Record<ExternalPluginKind, string> = {
   importer: 'Importer',
   exporter: 'Exporter',
   simulator: 'Simulator',
+  kinematics: 'Kinematics',
   renderer: 'Renderer',
 };
 

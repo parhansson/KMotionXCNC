@@ -1,0 +1,8 @@
+{
+  "name": "@kmxcnc/plugin-kinematics-generic",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "vite build" },
+  "devDependencies": { "@kmxcnc/plugin-sdk": "*" }
+}
