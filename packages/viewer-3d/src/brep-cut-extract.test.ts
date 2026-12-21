@@ -74,5 +74,18 @@ describe('extractBRepToolVolumesFromIgm', () => {
       center: { x: 20, y: 10, z: -3 },
       clockwise: false,
     });
+    doc.tools = [{ number: 1, type: 'bullnose', diameter: 6, cornerRadius: 2.95, length: 30 }];
+    const exact = extractBRepToolVolumesFromIgm(doc, { strict: true });
+    expect(exact.cuts).toHaveLength(3);
+    expect(exact.cuts.every(c => c.cornerRadiusMm === 2.95)).toBe(true);
+    expect(extractBRepToolVolumesFromIgm(doc, { progress: 0 }).cuts).toEqual([]);
+    const midLine = extractBRepToolVolumesFromIgm(doc, { progress: 0.375 });
+    expect(midLine.cuts).toHaveLength(1);
+    expect(midLine.cuts[0]!.p1).toEqual({ x: 10, y: 10, z: -3 });
+    const midArc = extractBRepToolVolumesFromIgm(doc, { strict: true, progress: 0.875 });
+    expect(midArc.cuts[2]!.arc).toEqual(job.cuts[1]!.arc);
+    expect(midArc.cuts[2]!.p1.x).toBeCloseTo(20 + 10 * Math.SQRT1_2);
+    expect(midArc.cuts[2]!.p1.y).toBeCloseTo(10 + 10 * Math.SQRT1_2);
+    expect(extractBRepToolVolumesFromIgm(doc, { strict: true, progress: 1 })).toEqual(exact);
   });
 });

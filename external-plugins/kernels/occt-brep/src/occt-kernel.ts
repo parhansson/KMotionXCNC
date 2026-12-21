@@ -12,6 +12,8 @@ import type {
   Vec3,
 } from '@kmxcnc/plugin-sdk';
 import initOpenCascade from 'replicad-opencascadejs/src/replicad_single.js';
+import { makeBullnoseSweep } from './profile-sweep.js';
+import { createBallRasterIndex, isBallLine } from './ball-raster.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type OcctInstance = any;
@@ -306,19 +308,98 @@ function pointInPolygon2D(
   return inside;
 }
 
+interface BulgePt2D {
+  x: number;
+  y: number;
+  bulge?: number;
+}
+
+function signedAreaBulge2D(pts: ReadonlyArray<BulgePt2D>): number {
+  let area = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i]!;
+    const b = pts[(i + 1) % n]!;
+    area += (a.x * b.y - b.x * a.y) * 0.5;
+    const bulge = a.bulge ?? 0;
+    if (Math.abs(bulge) > 1e-7) {
+      const chord = Math.hypot(b.x - a.x, b.y - a.y);
+      if (chord > 1e-6) {
+        const sweep = 4 * Math.atan(bulge);
+        const r = chord / (2 * Math.sin(Math.abs(sweep) / 2));
+        const segArea = 0.5 * r * r * (Math.abs(sweep) - Math.sin(Math.abs(sweep)));
+        area += bulge > 0 ? segArea : -segArea;
+      }
+    }
+  }
+  return area;
+}
+
+function sampleBulgeLoopForContainment(pts: ReadonlyArray<BulgePt2D>): Array<{ x: number; y: number }> {
+  const out: Array<{ x: number; y: number }> = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i]!;
+    const b = pts[(i + 1) % n]!;
+    out.push({ x: a.x, y: a.y });
+    const bulge = a.bulge ?? 0;
+    if (Math.abs(bulge) > 1e-6) {
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const chord = Math.hypot(dx, dy);
+      if (chord > 1e-5) {
+        const sweep = 4 * Math.atan(bulge);
+        const r = chord / (2 * Math.sin(Math.abs(sweep) / 2));
+        const sagDist = r * Math.cos(Math.abs(sweep) / 2);
+        const sign = bulge > 0 ? 1 : -1;
+        // Center is to the LEFT of a->b for positive bulge (CCW) when sweep < pi, RIGHT when sweep > pi
+        const ux = -dy / chord;
+        const uy = dx / chord;
+        const cSign = Math.abs(sweep) <= Math.PI ? sign : -sign;
+        const cx = (a.x + b.x) * 0.5 + ux * sagDist * cSign;
+        const cy = (a.y + b.y) * 0.5 + uy * sagDist * cSign;
+        const a0 = Math.atan2(a.y - cy, a.x - cx);
+        const steps = 12;
+        for (let k = 1; k < steps; k++) {
+          const ang = a0 + (sweep * k) / steps;
+          out.push({ x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function reverseOpenBulgeChain(chain: ReadonlyArray<BulgePt2D>): BulgePt2D[] {
+  const n = chain.length;
+  const rev: BulgePt2D[] = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const pt = chain[i]!;
+    const prevBulge = i > 0 ? (chain[i - 1]!.bulge ?? 0) : 0;
+    rev.push({
+      x: pt.x,
+      y: pt.y,
+      ...(Math.abs(prevBulge) > 1e-7 ? { bulge: -prevBulge } : {}),
+    });
+  }
+  return rev;
+}
+
 function extractClosedLoops2D(
   doc: IgmDocument,
   flattenSeg?: (seg: IgmSegment, tol?: number) => Vec3[],
-): Array<Array<{ x: number; y: number }>> {
-  const chains: Array<Array<{ x: number; y: number }>> = [];
+): Array<BulgePt2D[]> {
+  // Each open chain has N vertices where vertex i's bulge describes edge i -> i+1 (last vertex has bulge 0)
+  const chains: Array<BulgePt2D[]> = [];
+  const closedDirect: Array<BulgePt2D[]> = [];
   const eps = 1e-3;
 
-  const appendEdge = (pts: Array<{ x: number; y: number }>) => {
+  const appendEdge = (pts: BulgePt2D[]) => {
     if (pts.length < 2) return;
     const first = pts[0]!;
     const last = pts[pts.length - 1]!;
-    if (Math.hypot(first.x - last.x, first.y - last.y) < eps && pts.length >= 4) {
-      chains.push(pts.slice(0, -1));
+    if (Math.hypot(first.x - last.x, first.y - last.y) < eps && pts.length >= 3) {
+      closedDirect.push(pts.slice(0, -1));
       return;
     }
 
@@ -327,11 +408,14 @@ function extractClosedLoops2D(
       const cFirst = c[0]!;
       const cLast = c[c.length - 1]!;
       if (Math.hypot(cLast.x - first.x, cLast.y - first.y) < eps) {
+        c[c.length - 1] = { ...cLast, ...(first.bulge ? { bulge: first.bulge } : {}) };
         c.push(...pts.slice(1));
         return;
       }
       if (Math.hypot(cLast.x - last.x, cLast.y - last.y) < eps) {
-        c.push(...pts.slice(0, -1).reverse());
+        const rev = reverseOpenBulgeChain(pts);
+        c[c.length - 1] = { ...cLast, ...(rev[0]!.bulge ? { bulge: rev[0]!.bulge } : {}) };
+        c.push(...rev.slice(1));
         return;
       }
       if (Math.hypot(cFirst.x - last.x, cFirst.y - last.y) < eps) {
@@ -339,7 +423,8 @@ function extractClosedLoops2D(
         return;
       }
       if (Math.hypot(cFirst.x - first.x, cFirst.y - first.y) < eps) {
-        c.unshift(...pts.slice(1).reverse());
+        const rev = reverseOpenBulgeChain(pts);
+        c.unshift(...rev.slice(0, -1));
         return;
       }
     }
@@ -369,16 +454,23 @@ function extractClosedLoops2D(
         } else if (!seg.clockwise && sweep < 0) {
           sweep += Math.PI * 2;
         }
-        const steps = Math.max(12, Math.ceil((Math.abs(sweep) * r) / 0.5));
-        const pts: Array<{ x: number; y: number }> = [];
-        for (let i = 0; i <= steps; i++) {
-          const a = a0 + (sweep * i) / steps;
-          pts.push({
-            x: seg.center.x + Math.cos(a) * r,
-            y: seg.center.y + Math.sin(a) * r,
-          });
+        // Preserve exact analytical arc via bulge (split > 270° / full circles into two halves)
+        if (Math.abs(sweep) > Math.PI * 1.5) {
+          const midA = a0 + sweep * 0.5;
+          const midX = seg.center.x + Math.cos(midA) * r;
+          const midY = seg.center.y + Math.sin(midA) * r;
+          const halfB = Math.tan(sweep / 8);
+          appendEdge([
+            { x: seg.start.x, y: seg.start.y, bulge: halfB },
+            { x: midX, y: midY, bulge: halfB },
+            { x: seg.end.x, y: seg.end.y },
+          ]);
+        } else {
+          appendEdge([
+            { x: seg.start.x, y: seg.start.y, bulge: Math.tan(sweep / 4) },
+            { x: seg.end.x, y: seg.end.y },
+          ]);
         }
-        appendEdge(pts);
       } else if (flattenSeg) {
         const sampled = flattenSeg(seg, 0.1);
         if (sampled.length >= 2) {
@@ -401,11 +493,14 @@ function extractClosedLoops2D(
         const bF = b[0]!;
         const bL = b[b.length - 1]!;
         if (Math.hypot(aL.x - bF.x, aL.y - bF.y) < eps) {
+          a[a.length - 1] = { ...aL, ...(bF.bulge ? { bulge: bF.bulge } : {}) };
           a.push(...b.slice(1));
           chains.splice(j, 1);
           merged = true;
         } else if (Math.hypot(aL.x - bL.x, aL.y - bL.y) < eps) {
-          a.push(...b.slice(0, -1).reverse());
+          const rev = reverseOpenBulgeChain(b);
+          a[a.length - 1] = { ...aL, ...(rev[0]!.bulge ? { bulge: rev[0]!.bulge } : {}) };
+          a.push(...rev.slice(1));
           chains.splice(j, 1);
           merged = true;
         } else if (Math.hypot(aF.x - bL.x, aF.y - bL.y) < eps) {
@@ -413,7 +508,8 @@ function extractClosedLoops2D(
           chains.splice(j, 1);
           merged = true;
         } else if (Math.hypot(aF.x - bF.x, aF.y - bF.y) < eps) {
-          a.unshift(...b.slice(1).reverse());
+          const rev = reverseOpenBulgeChain(b);
+          a.unshift(...rev.slice(0, -1));
           chains.splice(j, 1);
           merged = true;
         }
@@ -421,14 +517,14 @@ function extractClosedLoops2D(
     }
   }
 
-  const closedLoops: Array<Array<{ x: number; y: number }>> = [];
+  const closedLoops: Array<BulgePt2D[]> = [...closedDirect];
   for (const chain of chains) {
     if (chain.length < 3) continue;
     const first = chain[0]!;
     const last = chain[chain.length - 1]!;
     const pts =
       Math.hypot(first.x - last.x, first.y - last.y) < eps ? chain.slice(0, -1) : chain;
-    if (pts.length >= 3 && Math.abs(signedArea2D(pts)) > 1e-4) {
+    if (pts.length >= 2 && Math.abs(signedAreaBulge2D(pts)) > 1e-4) {
       closedLoops.push(pts);
     }
   }
@@ -437,7 +533,7 @@ function extractClosedLoops2D(
 
 function buildExtrudedPolygonSolid(
   oc: OcctInstance,
-  loop: ReadonlyArray<{ x: number; y: number }>,
+  loop: ReadonlyArray<BulgePt2D>,
   zBottom: number,
   height: number,
 ): OcctShape {
@@ -446,7 +542,45 @@ function buildExtrudedPolygonSolid(
   for (let i = 0; i < n; i++) {
     const a = loop[i]!;
     const b = loop[(i + 1) % n]!;
-    if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) continue;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const chord = Math.hypot(dx, dy);
+    if (chord < 1e-6) continue;
+
+    const bulge = a.bulge ?? 0;
+    if (Math.abs(bulge) > 1e-6) {
+      const midX = (a.x + b.x) * 0.5 + (dy * 0.5) * bulge;
+      const midY = (a.y + b.y) * 0.5 - (dx * 0.5) * bulge;
+      const gp0 = new oc.gp_Pnt_3(a.x, a.y, zBottom);
+      const gpMid = new oc.gp_Pnt_3(midX, midY, zBottom);
+      const gpEnd = new oc.gp_Pnt_3(b.x, b.y, zBottom);
+      const arcMaker = new oc.GC_MakeArcOfCircle_4(gp0, gpMid, gpEnd);
+      let addedArc = false;
+      try {
+        if (arcMaker.IsDone()) {
+          const trimmed = arcMaker.Value();
+          const curve = new oc.Handle_Geom_Curve_2(trimmed.get());
+          const edgeMaker = new oc.BRepBuilderAPI_MakeEdge_24(curve);
+          try {
+            if (edgeMaker.IsDone()) {
+              wireBuilder.Add_1(edgeMaker.Edge());
+              addedArc = true;
+            }
+          } finally {
+            edgeMaker.delete();
+            curve.delete();
+            trimmed.delete();
+          }
+        }
+      } finally {
+        arcMaker.delete();
+        gp0.delete();
+        gpMid.delete();
+        gpEnd.delete();
+      }
+      if (addedArc) continue;
+    }
+
     const p1 = new oc.gp_Pnt_3(a.x, a.y, zBottom);
     const p2 = new oc.gp_Pnt_3(b.x, b.y, zBottom);
     const edgeMaker = new oc.BRepBuilderAPI_MakeEdge_3(p1, p2);
@@ -488,6 +622,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
 
   return {
     id: 'occt-brep',
+    supportsStrictSweeps: true,
     name: 'OpenCASCADE B-Rep Kernel',
 
     async importStep(
@@ -597,15 +732,23 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
 
       // Sort largest absolute area first so outer contours come before holes
       const sorted = loops
-        .map((pts) => ({ pts, area: Math.abs(signedArea2D(pts)) }))
+        .map((pts) => ({
+          pts,
+          sampled: sampleBulgeLoopForContainment(pts),
+          area: Math.abs(signedAreaBulge2D(pts)),
+        }))
         .sort((a, b) => b.area - a.area);
 
-      const outerLoops: Array<{ pts: Array<{ x: number; y: number }>; holes: Array<Array<{ x: number; y: number }>> }> = [];
+      const outerLoops: Array<{
+        pts: BulgePt2D[];
+        sampled: Array<{ x: number; y: number }>;
+        holes: Array<BulgePt2D[]>;
+      }> = [];
       for (const item of sorted) {
         const probe = item.pts[0]!;
         let parent: (typeof outerLoops)[number] | null = null;
         for (const candidate of outerLoops) {
-          if (pointInPolygon2D(probe, candidate.pts)) {
+          if (pointInPolygon2D(probe, candidate.sampled)) {
             parent = candidate;
             break;
           }
@@ -613,7 +756,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         if (parent) {
           parent.holes.push(item.pts);
         } else {
-          outerLoops.push({ pts: item.pts, holes: [] });
+          outerLoops.push({ pts: item.pts, sampled: item.sampled, holes: [] });
         }
       }
 
@@ -886,6 +1029,8 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       const oc = await loadOcctInstance(options.wasmUrl);
       let currentShape = getSolidOrThrow(stockSolidId);
       let ownsCurrent = false;
+      const strict = subOpts?.strict === true;
+      let warning: string | undefined;
 
       if (toolVolumes.length === 0) {
         subOpts?.onProgress?.(1);
@@ -1005,7 +1150,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         if (arcR < 1e-4) return [makeCylinder(p0.x, p0.y, zBottom, r, h)];
 
         const distEnds = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-        const isFullCircle = distEnds < 1e-3;
+        const isFullCircle = distEnds < (strict ? 1e-8 : 1e-3);
         if (isFullCircle) {
           if (arcR <= r + 1e-3) {
             return [makeCylinder(center.x, center.y, zBottom, arcR + r, h)];
@@ -1103,6 +1248,8 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         }
 
         // Fallback for tiny inner radius or near-full arc: short linear stadium segments
+        warning = 'Arc approximated by straight segments';
+        if (strict) return [];
         const steps = Math.max(4, Math.min(24, Math.ceil((sweep * arcR) / Math.max(0.5, r))));
         const shapes: OcctShape[] = [];
         let prevPt: Vec3 = {
@@ -1122,6 +1269,109 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           prevPt = nextPt;
         }
         return shapes;
+      };
+
+      const applyBottomFillet = (
+        shape: OcctShape,
+        zBottom: number,
+        height: number,
+        filletR: number,
+        maxEdges = 250,
+      ): OcctShape => {
+        if (filletR <= 0 || filletR >= height) {
+          warning = 'Bottom radius does not fit the cut height';
+          return shape;
+        }
+        const edgeExp = new oc.TopExp_Explorer_2(
+          shape,
+          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+        );
+        const bottomEdges: OcctShape[] = [];
+        try {
+          while (edgeExp.More()) {
+            const edgeShape = edgeExp.Current();
+            const edge = oc.TopoDS.Edge_1(edgeShape);
+            const adaptor = new oc.BRepAdaptor_Curve_2(edge);
+            let onBottom = false;
+            try {
+              const pStart = adaptor.Value(adaptor.FirstParameter());
+              const pEnd = adaptor.Value(adaptor.LastParameter());
+              onBottom =
+                Math.abs(pStart.Z() - zBottom) < 0.02 && Math.abs(pEnd.Z() - zBottom) < 0.02;
+              pStart.delete();
+              pEnd.delete();
+            } finally {
+              adaptor.delete();
+              edgeShape.delete();
+            }
+            // The explorer visits shared edges once per adjacent face.
+            if (onBottom && !bottomEdges.some((other) => edge.IsSame(other))) {
+              bottomEdges.push(edge);
+              if (bottomEdges.length > maxEdges) break;
+            } else {
+              edge.delete();
+            }
+            edgeExp.Next();
+          }
+        } finally {
+          edgeExp.delete();
+        }
+
+        if (bottomEdges.length === 0 || bottomEdges.length > maxEdges) {
+          warning = `Flat bottom: no suitable edges or more than ${maxEdges} edges`;
+          for (const e of bottomEdges) e.delete();
+          return shape;
+        }
+
+        const tryFilletRadius = (rTry: number): OcctShape | null => {
+          const filletter = new oc.BRepFilletAPI_MakeFillet(
+            shape,
+            oc.ChFi3d_FilletShape.ChFi3d_Rational,
+          );
+          try {
+            for (const edge of bottomEdges) {
+              filletter.Add_2(rTry, edge);
+            }
+            const prog = new oc.Message_ProgressRange_1();
+            try {
+              filletter.Build(prog);
+              if (filletter.IsDone()) {
+                const res = filletter.Shape();
+                if (res && !res.IsNull()) {
+                  return res;
+                }
+                res?.delete?.();
+              }
+            } finally {
+              prog.delete();
+            }
+          } catch {
+            // Keep trying or fall back to clean prism
+          } finally {
+            filletter.delete();
+          }
+          return null;
+        };
+
+        try {
+          const exact = tryFilletRadius(filletR);
+          if (exact) {
+            shape.delete();
+            return exact;
+          }
+          // Retry once at 96% radius in case exact tangent/corner equality tripped ChFi3d
+          const shrunk = strict ? null : tryFilletRadius(filletR * 0.96);
+          if (shrunk) {
+            warning = 'Bottom radius reduced to 96%';
+            shape.delete();
+            return shrunk;
+          }
+          warning = 'Bottom fillet failed; flat bottom';
+        } finally {
+          for (const e of bottomEdges) e.delete();
+        }
+        return shape;
       };
 
       const makeExtrudedRegion2D = (
@@ -1192,6 +1442,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         const holes = (region.holes ?? [])
           .map(cleanLoop)
           .filter((hl) => hl.length >= (hl.some((p) => Math.abs(p.bulge ?? 0) > 1e-7) ? 2 : 3));
+        if (holes.length !== (region.holes?.length ?? 0)) return null;
 
         // Fast exact cylinder for a 2-semicircle circle loop without holes & without bullnose fillet
         if (
@@ -1199,7 +1450,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           outer.length === 2 &&
           Math.abs(Math.abs(outer[0]!.bulge ?? 0) - 1) < 1e-3 &&
           Math.abs(Math.abs(outer[1]!.bulge ?? 0) - 1) < 1e-3 &&
-          !(region.cornerRadiusMm && region.cornerRadiusMm > 0.05)
+          !region.cornerRadiusMm
         ) {
           const cx = (outer[0]!.x + outer[1]!.x) * 0.5;
           const cy = (outer[0]!.y + outer[1]!.y) * 0.5;
@@ -1262,6 +1513,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
                   gpEnd.delete();
                 }
                 if (arcAdded) continue;
+                warning = 'Arc replaced by a straight edge';
               }
 
               // Exact straight line edge (or fallback for nearly-straight tiny bulge)
@@ -1288,80 +1540,6 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           }
         };
 
-        const applyBottomFillet = (shape: OcctShape, filletR: number): OcctShape => {
-          if (filletR <= 0.05 || filletR >= h * 0.48) return shape;
-          const edgeExp = new oc.TopExp_Explorer_2(
-            shape,
-            oc.TopAbs_ShapeEnum.TopAbs_EDGE,
-            oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
-          );
-          const bottomEdges: OcctShape[] = [];
-          try {
-            while (edgeExp.More()) {
-              const edgeShape = edgeExp.Current();
-              const edge = oc.TopoDS.Edge_1(edgeShape);
-              const adaptor = new oc.BRepAdaptor_Curve_2(edge);
-              let onBottom = false;
-              try {
-                const pStart = adaptor.Value(adaptor.FirstParameter());
-                const pEnd = adaptor.Value(adaptor.LastParameter());
-                onBottom =
-                  Math.abs(pStart.Z() - z) < 0.02 && Math.abs(pEnd.Z() - z) < 0.02;
-                pStart.delete();
-                pEnd.delete();
-              } finally {
-                adaptor.delete();
-                edgeShape.delete();
-              }
-              if (onBottom) {
-                bottomEdges.push(edge);
-                // Guard: 3D ChFi3d filleting on complex >12-edge pockets is very slow in WASM
-                if (bottomEdges.length > 12) break;
-              } else {
-                edge.delete();
-              }
-              edgeExp.Next();
-            }
-          } finally {
-            edgeExp.delete();
-          }
-
-          if (bottomEdges.length === 0 || bottomEdges.length > 12) {
-            for (const e of bottomEdges) e.delete();
-            return shape;
-          }
-
-          const filletter = new oc.BRepFilletAPI_MakeFillet(
-            shape,
-            oc.ChFi3d_FilletShape.ChFi3d_Rational,
-          );
-          try {
-            for (const edge of bottomEdges) {
-              filletter.Add_2(filletR, edge);
-            }
-            const prog = new oc.Message_ProgressRange_1();
-            try {
-              filletter.Build(prog);
-              if (filletter.IsDone()) {
-                const res = filletter.Shape();
-                if (res && !res.IsNull()) {
-                  shape.delete();
-                  return res;
-                }
-                res?.delete?.();
-              }
-            } finally {
-              prog.delete();
-            }
-          } catch {
-            // Keep clean un-filleted prism if fillet radius exceeds local geometry
-          } finally {
-            for (const e of bottomEdges) e.delete();
-            filletter.delete();
-          }
-          return shape;
-        };
-
         const outerWire = buildWireFromLoop(outer, true);
         if (!outerWire) return null;
 
@@ -1372,14 +1550,9 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           try {
             for (const hl of holes) {
               const hw = buildWireFromLoop(hl, false);
-              if (hw) {
-                holeWires.push(hw);
-                try {
-                  faceMaker.Add(hw);
-                } catch {
-                  // Ignore degenerate hole wire
-                }
-              }
+              if (!hw) return null;
+              holeWires.push(hw);
+              faceMaker.Add(hw);
             }
             if (faceMaker.IsDone()) {
               const face = faceMaker.Face();
@@ -1388,8 +1561,14 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               try {
                 if (prism.IsDone()) {
                   solid = prism.Shape();
-                  if (solid && region.cornerRadiusMm && region.cornerRadiusMm > 0.05) {
-                    solid = applyBottomFillet(solid, region.cornerRadiusMm);
+                  if (solid && region.cornerRadiusMm && region.cornerRadiusMm > 0) {
+                    solid = applyBottomFillet(
+                      solid,
+                      z,
+                      h,
+                      region.cornerRadiusMm,
+                      region.maxFilletEdges ?? 250,
+                    );
                   }
                 }
               } finally {
@@ -1410,13 +1589,197 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         return solid;
       };
 
+      // Boundary of the vertical ball cutter swept along a line. Sew only the
+      // exposed patches: intersecting the six overlapping component solids
+      // creates tangent seams that can turn a subsequent cut into an open shell.
+      const xyLength = (m: BRepToolVolumeSpec) => Math.hypot(m.p1.x - m.p0.x, m.p1.y - m.p0.y);
+      const slopeAngle = (m: BRepToolVolumeSpec) => Math.atan2(m.p1.z - m.p0.z, xyLength(m));
+      const moveLength = (m: BRepToolVolumeSpec) => Math.hypot(xyLength(m), m.p1.z - m.p0.z);
+      const makeBallSweep = (moves: readonly BRepToolVolumeSpec[], entryZ?: number) => {
+        const { p0, radiusMm: r, lengthMm } = moves[0]!;
+        const p1 = moves[moves.length - 1]!.p1;
+        const dx = p1.x - p0.x, dy = p1.y - p0.y;
+        const len = Math.hypot(dx, dy);
+        const ux = dx / len, uy = dy / len;
+        const top = moves.reduce((z, m) => Math.max(z, m.p1.z), entryZ ?? p0.z) + r + lengthMm;
+        const owned: OcctShape[] = [];
+        const keep = (obj: OcctShape) => { owned.push(obj); return obj; };
+        try {
+          const sew = keep(new oc.BRepBuilderAPI_Sewing(1e-7, true, true, true, false));
+          const add = (maker: OcctShape) => sew.Add(keep(keep(maker).Face()));
+          const point = (p: Vec3, side = 0, cap = false) =>
+            keep(new oc.gp_Pnt_3(p.x - uy * side * r, p.y + ux * side * r, cap ? top : p.z + r));
+          const dir = (x: number, y: number, z: number) => keep(new oc.gp_Dir_4(x, y, z));
+          const up = dir(0, 0, 1), left = dir(-uy, ux, 0), right = dir(uy, -ux, 0);
+          const forward = dir(ux, uy, 0);
+          const line = (a: OcctShape, b: OcctShape) => keep(new oc.BRepBuilderAPI_MakeEdge_3(a, b));
+          const wireFrom = (edges: OcctShape[]) => {
+            const wire = keep(new oc.BRepBuilderAPI_MakeWire_1());
+            for (const edge of edges) wire.Add_1(keep(edge.Edge()));
+            return keep(wire.Wire());
+          };
+          const plane = (edges: OcctShape[]) => add(new oc.BRepBuilderAPI_MakeFace_15(wireFrom(edges), true));
+          for (const side of [-1, 1]) {
+            const a = point(p0, side), b = point(p1, side);
+            const c = point(p1, side, true), d = point(p0, side, true);
+            plane([...moves.map(m => line(point(m.p0, side), point(m.p1, side))), line(b, c), line(c, d), line(d, a)]);
+          }
+          const cylinder = (p: Vec3, axis: OcctShape, radial: OcctShape, h: number) => {
+            const frame = keep(new oc.gp_Ax3_3(point(p), axis, radial));
+            const surface = keep(new oc.gp_Cylinder_2(frame, r));
+            add(new oc.BRepBuilderAPI_MakeFace_10(surface, 0, Math.PI, 0, h));
+          };
+          const sphere = (p: Vec3, from: number, to: number) => {
+            const frame = keep(new oc.gp_Ax3_3(point(p), right, forward));
+            const surface = keep(new oc.gp_Sphere_2(frame, r));
+            add(new oc.BRepBuilderAPI_MakeFace_12(surface, from, to, -Math.PI / 2, Math.PI / 2));
+          };
+          const slopes = moves.map(slopeAngle);
+          for (let i = 0; i < moves.length; i++) {
+            const m = moves[i]!;
+            const angle = slopes[i]!;
+            const before = slopes[i - 1] ?? angle;
+            const after = slopes[i + 1] ?? angle;
+            const axis = dir(ux * Math.cos(angle), uy * Math.cos(angle), Math.sin(angle));
+            // Rising slope: the exposed part of the ball joins the two cylinders.
+            if (before < angle - 1e-8) sphere(m.p0, 1.5 * Math.PI + before, 1.5 * Math.PI + angle);
+            if (before <= angle && after >= angle) {
+              cylinder(m.p0, axis, right, moveLength(m));
+              continue;
+            }
+            // Falling slope: adjacent cylinders intersect on the angle bisector.
+            // Both faces must use the same half-ellipse there, not a spherical cap.
+            const rim = (p: Vec3, other: number) => {
+              const mid = (angle + other) / 2;
+              const down = dir(ux * Math.sin(mid), uy * Math.sin(mid), -Math.cos(mid));
+              const normal = dir(ux * Math.cos(mid), uy * Math.cos(mid), Math.sin(mid));
+              const frame = keep(new oc.gp_Ax2_2(point(p), normal, down));
+              const ellipse = keep(new oc.gp_Elips_2(frame, r / Math.cos((angle - other) / 2), r));
+              return keep(new oc.BRepBuilderAPI_MakeEdge_13(ellipse, -Math.PI / 2, Math.PI / 2));
+            };
+            const wire = wireFrom([
+              rim(m.p0, Math.max(before, angle)), line(point(m.p0, 1), point(m.p1, 1)),
+              rim(m.p1, Math.min(after, angle)), line(point(m.p1, -1), point(m.p0, -1)),
+            ]);
+            const surface = keep(new oc.gp_Cylinder_2(keep(new oc.gp_Ax3_3(point(m.p0), axis, up)), r));
+            const face = keep(new oc.BRepBuilderAPI_MakeFace_17(surface, wire, false));
+            // Project the 3D trimming wire onto the cylindrical surface before sewing.
+            const fix = keep(new oc.ShapeFix_Face_2(keep(face.Face())));
+            fix.Perform();
+            sew.Add(keep(fix.Face()));
+          }
+          const end = (p: Vec3, radial: OcctShape, from: number, to: number) => {
+            cylinder(p, up, radial, top - p.z - r);
+            sphere(p, from, to);
+            const axis = keep(new oc.gp_Ax2_2(point(p, 0, true), up, radial));
+            return keep(new oc.BRepBuilderAPI_MakeEdge_9(keep(new oc.gp_Circ_2(axis, r)), 0, Math.PI));
+          };
+          plane([
+            end(p0, left, Math.PI, 1.5 * Math.PI + slopes[0]!),
+            line(point(p0, -1, true), point(p1, -1, true)),
+            end(p1, right, 1.5 * Math.PI + slopes[slopes.length - 1]!, 2 * Math.PI),
+            line(point(p1, 1, true), point(p0, 1, true)),
+          ]);
+          sew.Perform(keep(new oc.Message_ProgressRange_1()));
+          if (sew.NbFreeEdges() || sew.NbMultipleEdges()) throw new Error('Unclosed ball sweep');
+          const shell = keep(oc.TopoDS.Shell_1(keep(sew.SewedShape())));
+          const maker = keep(new oc.BRepBuilderAPI_MakeSolid_3(shell));
+          const result = maker.Solid();
+          try {
+            if (!oc.BRepLib.OrientClosedSolid(result) ||
+                !keep(new oc.BRepCheck_Analyzer(result, true, false)).IsValid_2()) {
+              throw new Error('Invalid ball sweep');
+            }
+            return result;
+          } catch (error) {
+            result.delete();
+            throw error;
+          }
+        } finally {
+          for (const obj of owned.reverse()) obj.delete();
+        }
+      };
+
+      // Sweep a vertical cutter along a sloping line. Its flat core is the union
+      // of the swept bottom disk, swept vertical diameter and endpoint cylinders.
+      // A bullnose is that same core expanded by a sphere of the corner radius.
+      const makeRamp = (vol: BRepToolVolumeSpec, corner: number): OcctShape[] => {
+        const { p0, p1, radiusMm: r, lengthMm: h } = vol;
+        const dx = p1.x - p0.x, dy = p1.y - p0.y, dz = p1.z - p0.z;
+        const length = Math.hypot(dx, dy);
+        const core = r - corner;
+        const nx = -dy * core / length, ny = dx * core / length;
+        const owned: OcctShape[] = [];
+        const keep = (item: OcctShape) => {
+          owned.push(item);
+          return item;
+        };
+        const point = (x: number, y: number, z: number) =>
+          keep(new oc.gp_Pnt_3(p0.x + x, p0.y + y, p0.z + corner + z));
+        const sweep = (wire: OcctShape, x = dx, y = dy, z = dz) => {
+          const face = keep(new oc.BRepBuilderAPI_MakeFace_15(keep(wire.Wire()), true));
+          const vec = keep(new oc.gp_Vec_4(x, y, z));
+          const prism = keep(new oc.BRepPrimAPI_MakePrism_1(keep(face.Face()), vec, false, true));
+          return prism.Shape();
+        };
+        const result: OcctShape[] = [];
+        try {
+          const axis = keep(new oc.gp_Ax2_3(point(0, 0, 0), keep(new oc.gp_Dir_4(0, 0, 1))));
+          const circle = keep(new oc.gp_Circ_2(axis, core));
+          const diskEdge = keep(new oc.BRepBuilderAPI_MakeEdge_8(circle));
+          result.push(sweep(keep(new oc.BRepBuilderAPI_MakeWire_2(keep(diskEdge.Edge())))));
+          const top = h + Math.max(0, dz);
+          const corners = [point(nx, ny, 0), point(nx + dx, ny + dy, dz),
+            point(nx + dx, ny + dy, top), point(nx, ny, top)];
+          const wire = keep(new oc.BRepBuilderAPI_MakeWire_1());
+          for (let i = 0; i < 4; i++) {
+            const edge = keep(new oc.BRepBuilderAPI_MakeEdge_3(corners[i], corners[(i + 1) % 4]));
+            wire.Add_1(keep(edge.Edge()));
+          }
+          result.push(sweep(wire, -2 * nx, -2 * ny, 0));
+          for (const p of [p0, p1]) {
+            result.push(makeCylinder(p.x, p.y, p.z + corner, core, top + p0.z - p.z));
+          }
+          if (corner) {
+            // Offset once, after fusing the core, so no coincident rounded
+            // surfaces from separate offsets enter the stock subtraction.
+            owned.push(...result);
+            let body = result[0];
+            for (const part of result.slice(1)) {
+              const fuse = keep(new oc.BRepAlgoAPI_Fuse_3(body, part, keep(new oc.Message_ProgressRange_1())));
+              if (!fuse.IsDone()) throw new Error('Cannot fuse swept bullnose core');
+              body = keep(fuse.Shape());
+            }
+            const unify = keep(new oc.ShapeUpgrade_UnifySameDomain_2(body, true, true, false));
+            unify.Build();
+            const offset = keep(new oc.BRepOffsetAPI_MakeOffsetShape());
+            offset.PerformByJoin(keep(unify.Shape()), corner, 1e-7, oc.BRepOffset_Mode.BRepOffset_Skin,
+              false, false, oc.GeomAbs_JoinType.GeomAbs_Arc, true, keep(new oc.Message_ProgressRange_1()));
+            if (!offset.IsDone()) throw new Error('Cannot offset swept bullnose core');
+            const tool = keep(offset.Shape());
+            if (tool.ShapeType() === oc.TopAbs_ShapeEnum.TopAbs_SHELL) {
+              const shell = keep(oc.TopoDS.Shell_1(tool));
+              const solid = keep(new oc.BRepBuilderAPI_MakeSolid_3(shell));
+              return [solid.Solid()];
+            }
+            return [offset.Shape()];
+          }
+          return result;
+        } catch (error) {
+          for (const shape of result) if (!owned.includes(shape)) shape.delete();
+          throw error;
+        } finally {
+          for (const item of owned.reverse()) item.delete();
+        }
+      };
+
       const buildVolumeShapes = (vol: BRepToolVolumeSpec): OcctShape[] => {
         if (vol.region2d) {
           const regSolid = makeExtrudedRegion2D(vol.region2d);
           return regSolid ? [regSolid] : [];
         }
 
-        const r = Math.max(0.05, vol.radiusMm);
+        const r = vol.radiusMm;
         const h = Math.max(1, vol.lengthMm);
         const dx = vol.p1.x - vol.p0.x;
         const dy = vol.p1.y - vol.p0.y;
@@ -1424,6 +1787,27 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         const distXY = Math.hypot(dx, dy);
         const minZ = Math.min(vol.p0.z, vol.p1.z);
         const isBall = vol.toolType === 'ball';
+        const bullnoseR = vol.toolType === 'bullnose' ? vol.cornerRadiusMm ?? 0 : 0;
+        if (vol.toolType === 'bullnose' && !(bullnoseR > 0 && bullnoseR < r)) {
+          throw new Error('Bullnose corner radius must be positive and smaller than the tool radius');
+        }
+        if (strict && vol.toolType !== 'flat' && !isBall && !bullnoseR) {
+          throw new Error(`Unsupported Exact STEP tool: ${vol.toolType}`);
+        }
+        if (strict && distXY > 0 && distXY < 1e-4) throw new Error('Move below kernel tolerance');
+        if (vol.arc) {
+          const { center } = vol.arc;
+          const arcR = Math.hypot(vol.p0.x - center.x, vol.p0.y - center.y);
+          const endR = Math.hypot(vol.p1.x - center.x, vol.p1.y - center.y);
+          if (arcR <= r + 0.001 || Math.abs(arcR - endR) > 1e-6 || Math.abs(dz) > 1e-8) {
+            warning = 'Unsupported exact arc sweep';
+            if (strict) return [];
+          }
+        }
+
+        if (strict && bullnoseR && ((!vol.arc && distXY === 0) || Math.abs(dz) < 1e-8)) {
+          return [makeBullnoseSweep(oc, vol)];
+        }
 
         // 1. Exact XY circular arc cut (constant Z)
         if (vol.arc && Math.abs(dz) < 1e-4) {
@@ -1438,8 +1822,26 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
             h,
           );
           if (isBall) {
+            const center = vol.arc.center;
+            const a = vol.arc.clockwise ? vol.p1 : vol.p0;
+            const b = vol.arc.clockwise ? vol.p0 : vol.p1;
+            const start = Math.atan2(a.y - center.y, a.x - center.x);
+            let angle = Math.atan2(b.y - center.y, b.x - center.x) - start;
+            if (angle <= 0) angle += 2 * Math.PI;
+            const major = Math.hypot(a.x - center.x, a.y - center.y);
+            if (major > r) {
+              const origin = new oc.gp_Pnt_3(center.x, center.y, cylBase);
+              const normal = new oc.gp_Dir_4(0, 0, 1);
+              const radial = new oc.gp_Dir_4(Math.cos(start), Math.sin(start), 0);
+              const axes = new oc.gp_Ax2_2(origin, normal, radial);
+              const torus = new oc.BRepPrimAPI_MakeTorus_6(axes, major, r, angle);
+              shapes.push(torus.Shape());
+              for (const item of [torus, axes, radial, normal, origin]) item.delete();
+            }
             shapes.push(makeBallTip(vol.p0.x, vol.p0.y, minZ, r));
             shapes.push(makeBallTip(vol.p1.x, vol.p1.y, minZ, r));
+          } else if (bullnoseR > 0) {
+            return shapes.map((s) => applyBottomFillet(s, minZ, h, bullnoseR, 12));
           }
           return shapes;
         }
@@ -1453,22 +1855,27 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               makeCylinder(vol.p1.x, vol.p1.y, minZ + r, r, h + extraZ),
             ];
           }
-          return [makeCylinder(vol.p1.x, vol.p1.y, minZ, r, h + extraZ)];
-        }
-
-        // 3. Horizontal linear slot (exact 2.5D stadium prism)
-        if (Math.abs(dz) < 1e-4) {
-          const cylBase = isBall ? minZ + r : minZ;
-          const stadium = makeHorizontalStadium(vol.p0, vol.p1, cylBase, r, h);
-          const shapes: OcctShape[] = stadium ? [stadium] : [];
-          if (isBall) {
-            shapes.push(makeBallTip(vol.p0.x, vol.p0.y, minZ, r));
-            shapes.push(makeBallTip(vol.p1.x, vol.p1.y, minZ, r));
+          const cyl = makeCylinder(vol.p1.x, vol.p1.y, minZ, r, h + extraZ);
+          if (bullnoseR > 0) {
+            return [applyBottomFillet(cyl, minZ, h + extraZ, bullnoseR, 4)];
           }
-          return shapes;
+          return [cyl];
         }
 
-        // 4. 3D ramped / sloped move: subdivide into compact horizontal stadium steps
+        if (isBall) return [makeBallSweep([vol])];
+        // 3. Horizontal linear slot (exact 2.5D stadium prism, with optional bullnose bottom torus)
+        if (Math.abs(dz) < (strict ? 1e-8 : 1e-4)) {
+          let stadium = makeHorizontalStadium(vol.p0, vol.p1, minZ, r, h);
+          if (!stadium) return [];
+          if (bullnoseR > 0) {
+            stadium = applyBottomFillet(stadium, minZ, h, bullnoseR, 8);
+          }
+          return [stadium];
+        }
+
+        if (strict) return makeRamp(vol, bullnoseR);
+        // Fast and Standard limit the number of expensive booleans per ramp.
+        warning = 'Sloped sweep requires stepped approximation';
         const stepZ = Math.max(0.5, r * 0.75);
         const steps = Math.min(4, Math.max(2, Math.ceil(Math.abs(dz) / stepZ)));
         const shapes: OcctShape[] = [];
@@ -1486,11 +1893,11 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
             z: vol.p0.z + dz * t1,
           };
           const zLo = Math.min(a.z, b.z);
-          const s = makeHorizontalStadium(a, b, isBall ? zLo + r : zLo, r, h);
-          if (s) shapes.push(s);
-          if (isBall) {
-            shapes.push(makeBallTip(b.x, b.y, zLo, r));
+          let s = makeHorizontalStadium(a, b, zLo, r, h);
+          if (s && bullnoseR > 0) {
+            s = applyBottomFillet(s, zLo, h, bullnoseR, 8);
           }
+          if (s) shapes.push(s);
         }
         return shapes;
       };
@@ -1513,8 +1920,6 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         try {
           oc.BRepGProp.VolumeProperties_1(s, props, true, false, false);
           return props.Mass();
-        } catch {
-          return 0;
         } finally {
           props.delete();
         }
@@ -1536,35 +1941,152 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         return shape;
       };
 
-      const tryCutSingle = (base: OcctShape, tool: OcctShape): OcctShape | null => {
-        const progress = new oc.Message_ProgressRange_1();
-        let cutOp: OcctShape | null = null;
+      // OCCT may accept a closed shell containing parts of the cutter above
+      // the stock. Topological validity alone cannot detect that inversion.
+      const boundsOf = (shape: OcctShape) => {
+        const box = new oc.Bnd_Box_1();
         try {
-          orientSolidOutward(tool);
-          const toolVol = computeSolidVolume(tool);
-          if (toolVol <= 1e-4) return null;
-          cutOp = new oc.BRepAlgoAPI_Cut_3(base, tool, progress);
-          if (cutOp.IsDone()) {
-            const res = cutOp.Shape();
-            if (res && hasAtLeastOneFace(res)) {
-              const resVol = computeSolidVolume(res);
-              if (resVol > 1e-3) return res;
-            }
-            res?.delete?.();
+          oc.BRepBndLib.AddOptimal(shape, box, false, false);
+          const min = box.CornerMin();
+          const max = box.CornerMax();
+          try {
+            return [-min.X(), -min.Y(), -min.Z(), max.X(), max.Y(), max.Z()];
+          } finally {
+            min.delete();
+            max.delete();
           }
-          return null;
-        } catch {
-          return null;
         } finally {
-          cutOp?.delete?.();
+          box.delete();
+        }
+      };
+      const stockLimits = boundsOf(currentShape);
+      const withinStock = (shape: OcctShape) =>
+        boundsOf(shape).every((v, i) => v <= stockLimits[i]! + 1e-5);
+      const isValid = (shape: OcctShape) => {
+        const check = new oc.BRepCheck_Analyzer(shape, true, false);
+        try {
+          return check.IsValid_2();
+        } finally {
+          check.delete();
+        }
+      };
+      // OCCT can split faces without removing material and still report success.
+      // The centre line must have at least one ball radius of clearance, even
+      // on a repeated pass (where unchanged stock volume is legitimate).
+      const checkBallClearance = (shape: OcctShape, first: number, last: number) => {
+        const r = toolVolumes[first]!.radiusMm;
+        const wire = new oc.BRepBuilderAPI_MakeWire_1();
+        const distance = new oc.BRepExtrema_DistShapeShape_1();
+        const progress = new oc.Message_ProgressRange_1();
+        try {
+          for (let j = first; j <= last; j++) {
+            const { p0, p1 } = toolVolumes[j]!;
+            const a = new oc.gp_Pnt_3(p0.x, p0.y, p0.z + r);
+            const b = new oc.gp_Pnt_3(p1.x, p1.y, p1.z + r);
+            const builder = new oc.BRepBuilderAPI_MakeEdge_3(a, b);
+            try {
+              const edge = builder.Edge();
+              try { wire.Add_1(edge); } finally { edge.delete(); }
+            } finally {
+              builder.delete();
+              b.delete();
+              a.delete();
+            }
+          }
+          const path = wire.Wire();
+          try {
+            distance.LoadS1(shape);
+            distance.LoadS2(path);
+            distance.Perform(progress);
+            if (!distance.IsDone()) throw new Error('Cannot verify ball sweep clearance');
+            // Distance to OCCT's trimmed intersection curves is numerical.
+            // Use the raster verification budget (10 µm) only for this check.
+            const clearanceSlack = Math.min(0.01, r * 0.01);
+            if (distance.InnerSolution() || !Number.isFinite(distance.Value()) || distance.Value() < r - clearanceSlack) {
+              throw new Error(`Material remains inside ball sweep (clearance ${distance.Value()} mm, R${r})`);
+            }
+          } finally {
+            path.delete();
+          }
+        } finally {
+          distance.delete();
           progress.delete();
+          wire.delete();
+        }
+      };
+      const cutTools = (base: OcctShape, parts: readonly OcctShape[], verify?: (shape: OcctShape) => void): OcctShape => {
+        const inputs = new oc.TopTools_ListOfShape_1();
+        const tools = new oc.TopTools_ListOfShape_1();
+        try {
+          inputs.Append_1(base).delete();
+          for (const tool of parts) {
+            orientSolidOutward(tool);
+            const toolVol = computeSolidVolume(tool);
+            if (!(toolVol > 0) || !Number.isFinite(toolVol)) {
+              throw new Error(`Invalid cutter volume (${toolVol} mm³)`);
+            }
+            tools.Append_1(tool).delete();
+          }
+          // Near-tangent faces from overlapping passes can defeat OCCT's default
+          // intersection tolerance. Never mutate the inputs of a failed attempt.
+          const attempts = strict ? [0, 1e-6] : [0, 1e-6, 1e-5];
+          const failures: string[] = [];
+          for (const tolerance of attempts) {
+            const progress = new oc.Message_ProgressRange_1();
+            const cut = new oc.BRepAlgoAPI_Cut_1();
+            let result: OcctShape | undefined;
+            try {
+              cut.SetArguments(inputs);
+              cut.SetTools(tools);
+              cut.SetNonDestructive(true);
+              cut.SetToFillHistory(false);
+              if (tolerance) cut.SetFuzzyValue(tolerance);
+              cut.Build(progress);
+              if (!cut.IsDone() || cut.HasErrors()) throw new Error('OCCT cut did not complete');
+              result = cut.Shape();
+              if (!hasAtLeastOneFace(result)) throw new Error('No stock faces remain');
+              const volume = computeSolidVolume(result);
+              if (!(volume > 0) || !Number.isFinite(volume)) {
+                throw new Error(`Invalid remaining volume (${volume} mm³)`);
+              }
+              if (!withinStock(result)) throw new Error('Cut result extends outside the original stock');
+              // Retry from the last valid stock, not from a broken intermediate.
+              if ((strict || tolerance) && !isValid(result)) {
+                throw new Error(`Invalid solid after cut (tolerance ${tolerance} mm)`);
+              }
+              verify?.(result);
+              if (tolerance) {
+                warning = [warning, `OCCT retry tolerance: ${tolerance} mm`].filter(Boolean).join('. ');
+              }
+              return result;
+            } catch (error) {
+              result?.delete();
+              failures.push(error instanceof Error ? error.message : `OCCT exception ${String(error)}`);
+            } finally {
+              cut.delete();
+              progress.delete();
+            }
+          }
+          throw new Error(`Boolean subtraction failed after ${attempts.length} attempts: ${[...new Set(failures)].join('; ')}`);
+        } finally {
+          tools.delete();
+          inputs.delete();
         }
       };
 
-      // Subtract each tool volume sequentially: OpenCASCADE's BRepAlgoAPI_Cut requires its
-      // Tool argument to be non-self-intersecting, so packing overlapping tool volumes into a
-      // TopoDS_Compound corrupts the boolean (leaving tool artifacts above stock top).
+      // Separate tool arguments (not a self-intersecting compound) let OCCT
+      // resolve a ball sweep in one operation without intermediate stock seams.
       const total = toolVolumes.length;
+      let additionalTips: ReturnType<typeof createBallRasterIndex> | undefined;
+      const connects = (a: BRepToolVolumeSpec, b: BRepToolVolumeSpec) =>
+        !b.arc && !b.region2d && a.toolType === b.toolType && a.cornerRadiusMm === b.cornerRadiusMm &&
+        a.radiusMm === b.radiusMm && a.lengthMm === b.lengthMm &&
+        a.p1.x === b.p0.x && a.p1.y === b.p0.y && a.p1.z === b.p0.z;
+      const continuesRow = (first: BRepToolVolumeSpec, next: BRepToolVolumeSpec) => {
+        const dx = first.p1.x - first.p0.x, dy = first.p1.y - first.p0.y;
+        const nx = next.p1.x - next.p0.x, ny = next.p1.y - next.p0.y;
+        return dx * ny === dy * nx && dx * nx + dy * ny > 0;
+      };
 
       for (let i = 0; i < total; i++) {
         if (subOpts?.signal?.aborted) {
@@ -1572,30 +2094,104 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           throw new Error('STEP export cancelled');
         }
 
-        let builtShapes: OcctShape[] = [];
-        try {
-          builtShapes = buildVolumeShapes(toolVolumes[i]!);
-        } catch {
-          builtShapes = [];
+        warning = undefined;
+        const start = i;
+        let vol = toolVolumes[i]!;
+        const following = toolVolumes[i + 1];
+        let entryZ: number | undefined;
+        // The first spherical cap already includes the plunge. Extend the
+        // vertical wall rather than subtracting that same cap twice.
+        if (isBallLine(vol) && xyLength(vol) === 0 && vol.p0.z >= vol.p1.z &&
+            following && connects(vol, following) && xyLength(following) >= 1e-4) {
+          entryZ = vol.p0.z;
+          vol = following;
+          i++;
         }
-
-        for (const sh of builtShapes) {
-          if (subOpts?.signal?.aborted) {
-            for (const rem of builtShapes) rem.delete();
-            if (ownsCurrent) currentShape.delete();
-            throw new Error('STEP export cancelled');
+        const builtShapes: OcctShape[] = [];
+        let verify: ((shape: OcctShape) => void) | undefined;
+        let part = 0;
+        try {
+          if (isBallLine(vol) && xyLength(vol) >= 1e-4) {
+            const rowStart = i;
+            verify = shape => checkBallClearance(shape, rowStart, i);
+            const row = [vol];
+            let trim = 0;
+            let peak: number | undefined;
+            while (i + 1 < total) {
+              const next = toolVolumes[i + 1]!, prev = toolVolumes[i]!;
+              if (!connects(prev, next) || xyLength(next) < 1e-4) break;
+              if (!continuesRow(vol, next)) break;
+              // At a sharp crest finish the cut before leaving its XY footprint.
+              if (peak !== undefined) {
+                const p = toolVolumes[peak]!.p1;
+                if (Math.hypot(next.p1.x - p.x, next.p1.y - p.y) > vol.radiusMm) break;
+              }
+              const turn = slopeAngle(prev) - slopeAngle(next);
+              if (turn > Math.PI / 2 && xyLength(next) > vol.radiusMm / 2 &&
+                  xyLength(next) <= vol.radiusMm) peak = i;
+              // If the two elliptical joins would cross, finish this solid
+              // and let OCCT intersect both pieces in the same cut.
+              const t = Math.max(0, vol.radiusMm * Math.tan(turn / 2));
+              if (t + trim >= moveLength(prev) - 1e-5 || t >= moveLength(next) - 1e-5) {
+                builtShapes.push(makeBallSweep(row, entryZ));
+                entryZ = undefined;
+                row.length = 0;
+                trim = 0;
+              } else trim = t;
+              row.push(next);
+              i++;
+            }
+            builtShapes.push(makeBallSweep(row, entryZ));
+            additionalTips ??= createBallRasterIndex(toolVolumes);
+            for (const p of additionalTips(rowStart, i, peak)) {
+              const r = vol.radiusMm;
+              builtShapes.push(makeBallTip(p.x, p.y, p.z, r));
+              builtShapes.push(makeCylinder(p.x, p.y, p.z + r, r, vol.lengthMm));
+            }
+          } else {
+            // A straight, level run has only two exposed ends. Avoid internal
+            // tangent caps at G1 boundaries, without bridging gaps or corners.
+            if (strict && (vol.toolType === 'flat' || vol.toolType === 'bullnose') &&
+                !vol.arc && !vol.region2d && vol.p0.z === vol.p1.z && xyLength(vol) >= 1e-4) {
+              const first = vol;
+              while (i + 1 < total) {
+                const next = toolVolumes[i + 1]!;
+                if (!connects(vol, next) || next.p1.z !== first.p0.z ||
+                    xyLength(next) < 1e-4 || !continuesRow(first, next)) break;
+                vol = { ...first, p1: next.p1 };
+                i++;
+              }
+            }
+            builtShapes.push(...buildVolumeShapes(vol));
           }
-          const nextShape = tryCutSingle(currentShape, sh);
-          if (nextShape) {
+          if (strict && warning) throw new Error(`${warning}. Try Standard.`);
+          if (!builtShapes.length) throw new Error('Cannot build tool volume');
+          const groups = vol.toolType === 'ball' ? [builtShapes] : builtShapes.map(shape => [shape]);
+          for (const group of groups) {
+            part++;
+            const nextShape = cutTools(currentShape, group, verify);
             if (ownsCurrent) currentShape.delete();
             currentShape = nextShape;
             ownsCurrent = true;
           }
+        } catch (error) {
+          if (ownsCurrent) currentShape.delete();
+          const xyz = (p: Vec3) => [p.x, p.y, p.z].map(n => n.toFixed(5)).join(',');
+          const path = vol.region2d
+            ? `region Z${vol.region2d.zBottom}, ${vol.region2d.outer.length} edges`
+            : `${vol.arc ? 'arc' : 'line'} (${xyz(vol.p0)}) → (${xyz(vol.p1)}), R${vol.radiusMm}`;
+          const detail = error instanceof Error ? error.message : String(error);
+          const stage = vol.toolType === 'ball' && part
+            ? `combined sweep (${builtShapes.length} solids)`
+            : `part ${part}/${builtShapes.length}`;
+          const range = start === i ? `${i + 1}` : `${start + 1}–${i + 1}`;
+          throw new Error(`STEP cut ${range}/${total}: ${detail} [${vol.toolType}, ${path}, corner ${vol.cornerRadiusMm ?? 0}, ${stage}]`);
+        } finally {
+          for (const sh of builtShapes) sh.delete();
         }
-        for (const sh of builtShapes) sh.delete();
 
-        subOpts?.onProgress?.((i + 1) / total);
-        if ((i + 1) % 2 === 0 && i + 1 < total) {
+        subOpts?.onProgress?.((i + 1) / total, warning);
+        if ((start !== i || (i + 1) % 2 === 0) && i + 1 < total) {
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
         }
       }
@@ -1603,19 +2199,24 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       // Optionally merge coplanar faces and collinear edges into clean minimal B-Rep faces
       // (skip on large multi-Z exports where UnifySameDomain is O(F^2) in OCCT WASM)
       if (ownsCurrent && subOpts?.unifySameDomain !== false && total <= 25) {
+        let unified: OcctShape | undefined;
         try {
           const unifier = new oc.ShapeUpgrade_UnifySameDomain_2(currentShape, true, true, false);
-          unifier.Build();
-          const unified = unifier.Shape();
-          unifier.delete();
-          if (unified && !unified.IsNull()) {
+          try {
+            unifier.Build();
+            unified = unifier.Shape();
+          } finally {
+            unifier.delete();
+          }
+          if (unified && !unified.IsNull() && withinStock(unified) && (!strict || isValid(unified))) {
             currentShape.delete();
             currentShape = unified;
-          } else {
-            unified?.delete?.();
+            unified = undefined;
           }
         } catch {
           // Keep non-unified exact B-Rep if unification throws on a complex face
+        } finally {
+          unified?.delete();
         }
       }
 

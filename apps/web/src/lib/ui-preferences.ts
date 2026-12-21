@@ -1,3 +1,4 @@
+import type { BRepExportFidelity } from '@kmxcnc/cam-engine';
 import type { CameraViewState, RendererBackendId, StockSimEngineId } from '@kmxcnc/viewer-3d';
 
 export const VIEWER3D_PREFS_STORAGE_KEY = 'kmxcnc:viewer3d-prefs';
@@ -9,6 +10,7 @@ export type Viewer3dCompViewMode = 'both' | 'compensated' | 'original';
 export type Viewer3dClipAxis = 'off' | 'X' | 'Y' | 'Z';
 
 export interface Viewer3dPreferences {
+  stepFidelity?: BRepExportFidelity;
   rendererId?: RendererBackendId;
   cutSimEnabled?: boolean;
   simEngineId?: StockSimEngineId;
@@ -79,6 +81,10 @@ export function loadViewer3dPrefs(): Viewer3dPreferences {
     if (!parsed || typeof parsed !== 'object') return {};
 
     const out: Viewer3dPreferences = {};
+    const fidelity = parsed.stepFidelity;
+    if (fidelity === 'fast' || fidelity === 'standard' || fidelity === 'exact') {
+      out.stepFidelity = fidelity;
+    }
     if (typeof parsed.rendererId === 'string' && parsed.rendererId.trim()) {
       out.rendererId = parsed.rendererId as RendererBackendId;
     }

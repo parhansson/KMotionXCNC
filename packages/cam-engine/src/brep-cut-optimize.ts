@@ -12,6 +12,14 @@ import {
   type Polyline,
 } from './cavalier-utils';
 
+/**
+ * Fidelity level for B-Rep STEP export optimization:
+ * - `'fast'`: 2.5D union + subsumption; skips 3D bottom filleting on complex (>12-edge) regions.
+ * - `'standard'` (default): group by (Z, corner radius), attempt fillets up to 250 edges.
+ * - `'exact'`: preserve individual cuts; the kernel must reject unsupported sweeps.
+ */
+export type BRepExportFidelity = 'fast' | 'standard' | 'exact';
+
 /** Structural swept tool volume compatible with `@kmxcnc/plugin-sdk`'s `BRepToolVolumeSpec`. */
 export interface OptimizableBRepToolVolume {
   p0: Vec3;
@@ -30,12 +38,15 @@ export interface OptimizableBRepToolVolume {
     outer: ReadonlyArray<BulgeVertex2D>;
     holes?: ReadonlyArray<ReadonlyArray<BulgeVertex2D>>;
     cornerRadiusMm?: number;
+    maxFilletEdges?: number;
   };
 }
 
 export interface OptimizeBRepCutsOptions {
   /** Top Z of the stock in mm (used to size extruded cut regions cleanly above the stock). */
   stockMaxZ: number;
+  /** Export fidelity level (`'fast' | 'standard' | 'exact'`, default `'standard'`). */
+  fidelity?: BRepExportFidelity;
   /** Optional chord tolerance (unused by exact arc Cavalier union; kept for API compatibility). */
   arcToleranceMm?: number;
 }
@@ -78,10 +89,15 @@ export function optimizeBRepCuts25D(
   }
 
   const stockMaxZ = options.stockMaxZ;
+  const fidelity: BRepExportFidelity = options.fidelity ?? 'standard';
+  const maxFilletEdges = fidelity === 'fast' ? 12 : 250;
 
-  // 1. Partition into deduplicated vertical holes, 2.5D flat/bullnose horizontal Z-levels, and true 3D/ball cuts
+  // 1. Partition into deduplicated vertical holes, 2.5D horizontal (Z, cornerRadius) levels, and true 3D cuts
   const drillMap = new Map<string, OptimizableBRepToolVolume>();
-  const zLevelMap = new Map<number, OptimizableBRepToolVolume[]>();
+  const zLevelMap = new Map<
+    string,
+    { z: number; cornerRadiusMm: number; cuts: OptimizableBRepToolVolume[] }
+  >();
   const remaining3d: OptimizableBRepToolVolume[] = [];
 
   for (const vol of cuts) {
@@ -91,14 +107,22 @@ export function optimizeBRepCuts25D(
     }
 
     const isBall = vol.toolType === 'ball';
+    const cornerR =
+      vol.toolType === 'bullnose' && vol.cornerRadiusMm && vol.cornerRadiusMm > 0
+        ? vol.cornerRadiusMm
+        : 0;
+    if (fidelity === 'exact' || isBall) {
+      remaining3d.push(vol);
+      continue;
+    }
     const dx = vol.p1.x - vol.p0.x;
     const dy = vol.p1.y - vol.p0.y;
     const dz = vol.p1.z - vol.p0.z;
     const distXY = Math.hypot(dx, dy);
 
-    // Pure vertical plunge / peck drill -> deduplicate to deepest Z per (X, Y, R)
+    // Pure vertical plunge / peck drill -> deduplicate to deepest Z per (X, Y, R, cornerR)
     if (!vol.arc && !isBall && distXY < 1e-4) {
-      const key = `${Math.round(vol.p1.x * 1000)}:${Math.round(vol.p1.y * 1000)}:${Math.round(vol.radiusMm * 1000)}`;
+      const key = `${vol.p1.x}:${vol.p1.y}:${vol.radiusMm}:${cornerR}`;
       const minZ = Math.min(vol.p0.z, vol.p1.z);
       const existing = drillMap.get(key);
       if (!existing || minZ < Math.min(existing.p0.z, existing.p1.z)) {
@@ -112,24 +136,28 @@ export function optimizeBRepCuts25D(
       continue;
     }
 
-    // Horizontal 2.5D cut -> group by Z-depth (0.01 mm quantization)
-    if (!isBall && Math.abs(dz) < 1e-3) {
-      const zKey = Math.round(vol.p0.z * 100) / 100;
-      let bucket = zLevelMap.get(zKey);
+    // Horizontal 2.5D cut -> group by (Z-depth, bullnose cornerRadius)
+    if (Math.abs(dz) < 1e-4) {
+      const zKey = vol.p0.z;
+      const bucketKey = `${zKey}:${cornerR}`;
+      let bucket = zLevelMap.get(bucketKey);
       if (!bucket) {
-        bucket = [];
-        zLevelMap.set(zKey, bucket);
+        bucket = { z: zKey, cornerRadiusMm: cornerR, cuts: [] };
+        zLevelMap.set(bucketKey, bucket);
       }
-      bucket.push(vol);
+      bucket.cuts.push(vol);
       continue;
     }
 
-    // True 3D sloped move or ball-endmill cut -> keep exact 3D swept volume
+    // True 3D sloped move, ball-endmill cut, or exact-mode bullnose cut -> keep exact 3D swept volume
     remaining3d.push(vol);
   }
 
-  // Sort Z-levels DEEPEST first (lowest Z -> highest Z)
-  const sortedZLevels = Array.from(zLevelMap.keys()).sort((a, b) => a - b);
+  // Sort Z-levels DEEPEST first (lowest Z -> highest Z; flat before bullnose at same Z)
+  const sortedBuckets = Array.from(zLevelMap.values()).sort(
+    (a, b) => a.z - b.z || a.cornerRadiusMm - b.cornerRadiusMm,
+  );
+  const uniqueZCount = new Set(sortedBuckets.map((b) => b.z)).size;
   const sortedDrills = Array.from(drillMap.values()).sort((a, b) => a.p1.z - b.p1.z);
 
   const outCuts: OptimizableBRepToolVolume[] = [];
@@ -145,18 +173,19 @@ export function optimizeBRepCuts25D(
       if (hasAreaOutsideMask([circlePl], alreadyCutDeeper, 0.02, 0.02)) {
         outCuts.push(hole);
       }
-      newCircles.push(circlePl);
+      if (!hole.cornerRadiusMm) newCircles.push(circlePl);
     }
     if (newCircles.length > 0) {
-      alreadyCutDeeper = unionCavalierPolylines([...alreadyCutDeeper, ...newCircles]).outers;
+      alreadyCutDeeper.push(...newCircles);
     }
   };
 
-  for (const z of sortedZLevels) {
+  for (const bucket of sortedBuckets) {
+    const z = bucket.z;
     // First absorb any drilled holes deeper than (or at) this Z-level as exact analytical cylinders
     absorbDrillsUpToZ(z);
 
-    const levelCuts = zLevelMap.get(z)!;
+    const levelCuts = bucket.cuts;
     const sweptPlines: Polyline[] = [];
     const sweptHoles: Polyline[] = [];
 
@@ -181,25 +210,19 @@ export function optimizeBRepCuts25D(
     // Subsumption check: skip this Z-level entirely if deeper passes already cleared it
     const hasNewMaterial = hasAreaOutsideMask(levelOuters, alreadyCutDeeper, 0.1, 0.05);
 
-    // Update cumulative deeper-cut footprint for all shallower Z-levels above this one
-    alreadyCutDeeper =
-      alreadyCutDeeper.length > 0
-        ? unionCavalierPolylines([...alreadyCutDeeper, ...levelOuters]).outers
-        : levelOuters;
+    // A rounded bottom doesn't clear its full footprint. Keep islands intact too.
+    if (!bucket.cornerRadiusMm) {
+      const mask = unionCavalierPolylines([...alreadyCutDeeper, ...levelOuters], levelRegion.holes);
+      if (!mask.holes.length) alreadyCutDeeper = mask.outers;
+      else if (!sweptHoles.length) alreadyCutDeeper.push(...sweptPlines);
+    }
 
     if (!hasNewMaterial) {
       subsumedZLevels++;
       continue;
     }
 
-    // Preserve bullnose cornerRadius when all cuts at this Z-level share a bullnose radius
-    const bullnoseRadii = levelCuts
-      .filter((c) => c.toolType === 'bullnose' && c.cornerRadiusMm && c.cornerRadiusMm > 0.05)
-      .map((c) => c.cornerRadiusMm!);
-    const levelCornerRadius =
-      bullnoseRadii.length === levelCuts.length && bullnoseRadii.length > 0
-        ? Math.min(...bullnoseRadii)
-        : undefined;
+    const levelCornerRadius = bucket.cornerRadiusMm || undefined;
 
     // Attach each island hole to its smallest enclosing outer polyline
     const sortedOuters = [...levelOuters]
@@ -237,7 +260,9 @@ export function optimizeBRepCuts25D(
           height,
           outer: outerVerts,
           ...(holeVerts.length > 0 ? { holes: holeVerts } : {}),
-          ...(levelCornerRadius !== undefined ? { cornerRadiusMm: levelCornerRadius } : {}),
+          ...(levelCornerRadius !== undefined
+            ? { cornerRadiusMm: levelCornerRadius, maxFilletEdges }
+            : {}),
         },
       });
     }
@@ -246,23 +271,8 @@ export function optimizeBRepCuts25D(
   // Absorb any remaining drilled holes shallower than the shallowest horizontal Z-level
   absorbDrillsUpToZ(Infinity);
 
-  // Append any true 3D ramped / ball-endmill cuts — skipping helical/ramped entries already
-  // completely inside deeper 2.5D pockets!
-  const deepestHorizontalZ = sortedZLevels.length > 0 ? sortedZLevels[0]! : Infinity;
-  for (const vol of remaining3d) {
-    if (
-      !vol.region2d &&
-      vol.toolType !== 'ball' &&
-      alreadyCutDeeper.length > 0 &&
-      Math.min(vol.p0.z, vol.p1.z) >= deepestHorizontalZ - 1e-4
-    ) {
-      const swept = makeStadiumPolyline(vol.p0.x, vol.p0.y, vol.p1.x, vol.p1.y, vol.radiusMm);
-      if (!hasAreaOutsideMask([swept], alreadyCutDeeper, 0.05, 0.05)) {
-        continue;
-      }
-    }
-    outCuts.push(vol);
-  }
+  // The final 2D mask includes shallower passes and cannot prove a ramp is redundant.
+  for (const vol of remaining3d) outCuts.push(vol);
 
   let region2dCount = 0;
   let drillCount = 0;
@@ -281,7 +291,7 @@ export function optimizeBRepCuts25D(
       region2dCount,
       drillCount,
       remaining3dCount,
-      uniqueZLevels: sortedZLevels.length,
+      uniqueZLevels: uniqueZCount,
     },
   };
 }

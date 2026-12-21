@@ -14,12 +14,13 @@ interface WorkerResponse {
   result?: unknown;
   message?: string;
   fraction?: number;
+  warning?: string;
 }
 
 interface PendingCall {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
-  onProgress?: (fraction: number) => void;
+  onProgress?: BRepBooleanSubtractOptions['onProgress'];
 }
 
 export interface OcctWorkerClientOptions {
@@ -61,7 +62,7 @@ export function createOcctWorkerKernelService(
 
       if (msg.type === 'progress') {
         if (typeof msg.fraction === 'number') {
-          entry.onProgress?.(msg.fraction);
+          entry.onProgress?.(msg.fraction, msg.warning);
         }
         return;
       }
@@ -94,7 +95,7 @@ export function createOcctWorkerKernelService(
     args: unknown[],
     opts?: {
       transfer?: Transferable[];
-      onProgress?: (fraction: number) => void;
+      onProgress?: BRepBooleanSubtractOptions['onProgress'];
       signal?: AbortSignal;
     },
   ): Promise<T> => {
@@ -142,6 +143,7 @@ export function createOcctWorkerKernelService(
 
   return {
     id: 'occt-brep',
+    supportsStrictSweeps: true,
     name: 'OpenCASCADE B-Rep Kernel',
 
     importStep(
@@ -178,7 +180,7 @@ export function createOcctWorkerKernelService(
     ): Promise<string> {
       return call<string>(
         'booleanSubtract',
-        [stockSolidId, toolVolumes, { unifySameDomain: opts?.unifySameDomain }],
+        [stockSolidId, toolVolumes, { unifySameDomain: opts?.unifySameDomain, strict: opts?.strict }],
         {
           onProgress: opts?.onProgress,
           signal: opts?.signal,

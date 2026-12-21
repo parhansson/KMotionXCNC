@@ -2,6 +2,27 @@ import { describe, expect, it } from 'vitest';
 import { optimizeBRepCuts25D, type OptimizableBRepToolVolume } from './brep-cut-optimize';
 
 describe('optimizeBRepCuts25D', () => {
+  const slot: OptimizableBRepToolVolume = {
+    p0: { x: 10, y: 10, z: -2 }, p1: { x: 30, y: 10, z: -2 },
+    radiusMm: 3, lengthMm: 20, toolType: 'bullnose', cornerRadiusMm: 1.234,
+  };
+
+  it('keeps distinct corner radii and never masks a flat pass with a rounded bottom', () => {
+    const flat = { ...slot, toolType: 'flat' as const, cornerRadiusMm: undefined,
+      p0: { ...slot.p0, z: -1.99 }, p1: { ...slot.p1, z: -1.99 } };
+    const cuts = [slot, { ...slot, cornerRadiusMm: 1.235 }, flat];
+    const result = optimizeBRepCuts25D(cuts, { stockMaxZ: 0 });
+    expect(result.cuts.map(c => c.region2d?.cornerRadiusMm)).toEqual([1.234, 1.235, undefined]);
+    expect(result.cuts[0]?.region2d?.maxFilletEdges).toBe(250);
+    expect(optimizeBRepCuts25D(cuts, { stockMaxZ: 0, fidelity: 'fast' })
+      .cuts[0]?.region2d?.maxFilletEdges).toBe(12);
+  });
+
+  it('preserves individual overlapping passes, plunges and order in exact mode', () => {
+    const cuts = [slot, { ...slot, p0: { ...slot.p1, z: 1 } }, { ...slot, toolType: 'ball' as const }];
+    expect(optimizeBRepCuts25D(cuts, { stockMaxZ: 0, fidelity: 'exact' }).cuts).toEqual(cuts);
+  });
+
   it('collapses a 6-pass pocket and 5-peck drill hole into 1 region2d + 1 analytical cylinder', () => {
     const cuts: OptimizableBRepToolVolume[] = [];
 

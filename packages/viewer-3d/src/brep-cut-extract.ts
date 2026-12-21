@@ -1,5 +1,6 @@
 import {
   flattenSegment,
+  getArcGeometry,
   type IgmDocument,
   type IgmStock,
   type IgmTool,
@@ -39,6 +40,9 @@ export interface ExtractedBRepToolVolume {
 }
 
 export interface ExtractBRepCutsOptions {
+  /** Preserve individual moves and reject paths requiring linearization. */
+  strict?: boolean;
+  onWarning?: (message: string) => void;
   stock?: IgmStock | null;
   tools?: readonly IgmTool[];
   defaultTool?: IgmTool | null;
@@ -193,7 +197,7 @@ export function extractBRepToolVolumesFromIgm(
     // Merge consecutive collinear horizontal cuts with the same tool for faster & cleaner B-Rep
     const prev = cuts[cuts.length - 1];
     if (
-      prev &&
+      !options.strict && prev &&
       !prev.arc &&
       prev.toolType === toolType &&
       Math.abs((prev.cornerRadiusMm ?? 0) - (cornerRadiusMm ?? 0)) < 1e-4 &&
@@ -233,7 +237,12 @@ export function extractBRepToolVolumesFromIgm(
     const isLastPartial = i === fullCount && partial > 1e-6;
     const tool =
       (seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined) ?? fallbackTool;
-    const radiusMm = Math.max(0.1, (tool.diameter > 0 ? tool.diameter : 6) / 2);
+    if (options.strict && (!(tool.diameter > 0) ||
+      (seg.toolNumber !== undefined && tool.number !== seg.toolNumber) ||
+      (!options.defaultTool && !toolMap.size))) {
+      throw new Error('Exact STEP needs a defined cutter and diameter for each move.');
+    }
+    const radiusMm = (tool.diameter > 0 ? tool.diameter : 6) / 2;
     // Ensure cutter cylinder reaches cleanly above the top of the stock
     const minCutZ = Math.min(seg.start.z, seg.end.z);
     const neededH = Math.max(stockHeight + 10, bboxMax.z - minCutZ + 10);
@@ -243,8 +252,11 @@ export function extractBRepToolVolumesFromIgm(
       rawType === 'laser' ? 'flat' : rawType;
     const cornerRadiusMm =
       toolType === 'bullnose'
-        ? Math.min(Math.max(tool.cornerRadius ?? radiusMm * 0.25, 0.05), radiusMm * 0.95)
+        ? tool.cornerRadius ?? (options.strict ? 0 : radiusMm * 0.25)
         : undefined;
+    if (toolType === 'bullnose' && tool.cornerRadius == null && !options.strict) {
+      options.onWarning?.('Missing bullnose radius; assumed 25% of tool radius.');
+    }
 
     if (seg.type === 'line') {
       const p0: Vec3 = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
@@ -258,13 +270,23 @@ export function extractBRepToolVolumesFromIgm(
       pushLinear(p0, p1, radiusMm, lengthMm, toolType, cornerRadiusMm);
     } else if (
       seg.type === 'arc' &&
-      !isLastPartial &&
       (!seg.plane || seg.plane === 'XY') &&
-      Math.abs(seg.end.z - seg.start.z) < 1e-4
+      Math.abs(seg.end.z - seg.start.z) < (options.strict ? 1e-8 : 1e-4)
     ) {
       const p0: Vec3 = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
       const p1: Vec3 = { x: seg.end.x, y: seg.end.y, z: seg.end.z };
       const center: Vec3 = { x: seg.center.x, y: seg.center.y, z: seg.start.z };
+      if (isLastPartial) {
+        const { radius, startAngle, sweep } = getArcGeometry({ ...seg, plane: 'XY' });
+        const angle = startAngle + sweep * partial;
+        p1.x = center.x + radius * Math.cos(angle);
+        p1.y = center.y + radius * Math.sin(angle);
+        p1.z = p0.z + (seg.end.z - p0.z) * partial;
+        // A coincident endpoint means a full circle to the kernel.
+        if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1e-3) {
+          throw new Error('Partial arc is too close to a full circle. Move the simulation slider slightly.');
+        }
+      }
       if (intersectsStock(p0, p1, radiusMm, bboxMin, bboxMax, center)) {
         cuts.push({
           p0,
@@ -277,12 +299,15 @@ export function extractBRepToolVolumesFromIgm(
         });
       }
     } else {
+      if (isLastPartial) {
+        throw new Error('Current Stock cannot stop inside this curve. Move to a segment boundary or export Final Stock.');
+      }
+      if (options.strict) {
+        throw new Error('Exact STEP requires lines or constant-Z XY arcs. Use Standard for other curves.');
+      }
+      options.onWarning?.('Non-planar curves were linearized.');
       const flattened = flattenSegment(seg, { toleranceMm: curveTol });
-      const flatLimit = isLastPartial
-        ? Math.max(1, Math.ceil(flattened.length * partial))
-        : flattened.length;
-      for (let j = 0; j < flatLimit; j++) {
-        const ls = flattened[j]!;
+      for (const ls of flattened) {
         pushLinear(
           { x: ls.start.x, y: ls.start.y, z: ls.start.z },
           { x: ls.end.x, y: ls.end.y, z: ls.end.z },

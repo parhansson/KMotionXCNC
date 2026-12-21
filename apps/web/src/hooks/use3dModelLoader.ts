@@ -21,6 +21,7 @@ import {
 } from '@kmxcnc/viewer-3d';
 import { findMatchingCylinderHoles } from '@kmxcnc/cam-engine';
 import { deleteSolidBlob, loadSolidBlob, saveSolidBlob } from '../lib/solid-blob-storage';
+import { downloadStep, originalCadStep } from '../lib/step-export';
 
 export interface Loaded3dModel {
   filename: string;
@@ -112,6 +113,16 @@ export function use3dModelLoader({
   );
   const [selectedFaceId, setSelectedFaceId] = useState<number | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
+  const exportOriginalStep = useCallback(async () => {
+    if (!rawModel?.solidId || !rawModel.blobId) return;
+    setModelError(null);
+    try {
+      const { filename, buffer } = await originalCadStep(rawModel.blobId);
+      downloadStep(filename, buffer);
+    } catch (error) {
+      setModelError(error instanceof Error ? error.message : 'CAD export failed');
+    }
+  }, [rawModel]);
   const [isDragOverModel, setIsDragOverModel] = useState(false);
 
   const activeSolidRef = useRef<string | null>(null);
@@ -419,6 +430,7 @@ export function use3dModelLoader({
 
   return {
     loadedModel,
+    exportOriginalStep,
     selectedFaceId,
     setSelectedFaceId,
     selectedFaceInfo,

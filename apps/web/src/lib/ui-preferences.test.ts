@@ -46,6 +46,7 @@ describe('ui-preferences', () => {
       cutSimEnabled: true,
       simEngineId: 'webgpu-raymarch-3d',
       simQuality: 'ultra',
+      stepFidelity: 'exact',
       stockOpacity: 0.65,
       stockColorByTool: true,
       clipAxis: 'Y',
@@ -68,6 +69,7 @@ describe('ui-preferences', () => {
     expect(loaded.cutSimEnabled).toBe(true);
     expect(loaded.simEngineId).toBe('webgpu-raymarch-3d');
     expect(loaded.simQuality).toBe('ultra');
+    expect(loaded.stepFidelity).toBe('exact');
     expect(loaded.stockOpacity).toBe(0.65);
     expect(loaded.stockColorByTool).toBe(true);
     expect(loaded.clipAxis).toBe('Y');

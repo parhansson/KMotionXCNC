@@ -290,12 +290,16 @@ export interface BRepToolVolumeSpec {
     holes?: ReadonlyArray<ReadonlyArray<{ x: number; y: number; bulge?: number }>>;
     /** Optional bottom-edge fillet radius in mm (for `bullnose` tools). */
     cornerRadiusMm?: number;
+    /** Optional maximum bottom edge count before skipping 3D bottom filleting (default `250`). */
+    maxFilletEdges?: number;
   };
 }
 
 export interface BRepBooleanSubtractOptions {
+  /** Reject unsupported sweeps instead of approximating their geometry. */
+  strict?: boolean;
   /** Optional progress callback receiving `0..1`. */
-  onProgress?: (fraction: number) => void;
+  onProgress?: (fraction: number, warning?: string) => void;
   /** Optional abort signal to cancel a long-running B-Rep boolean operation. */
   signal?: AbortSignal;
   /** Merge coplanar faces and collinear edges after subtraction (default `true`). */
@@ -308,6 +312,8 @@ export interface BRepBooleanSubtractOptions {
  * and CSG simulators (`simulators/brep-csg/`) share one WASM instance with zero cross-plugin imports.
  */
 export interface CadKernelService {
+  /** Honors strict boolean subtraction, including rejection of unsupported sweeps. */
+  readonly supportsStrictSweeps?: boolean;
   readonly id: string;
   readonly name: string;
   importStep(

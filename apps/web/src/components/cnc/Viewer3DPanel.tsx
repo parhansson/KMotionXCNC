@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Axis3d,
   Box,
+  ChevronDown,
   Compass,
   Cuboid,
   Download,
@@ -24,7 +25,11 @@ import {
   type SourceRef,
 } from '@kmxcnc/igm';
 import type { PluginDialectStockSupport } from '@kmxcnc/plugin-sdk';
-import { PROGRAMMED_CONTOUR_LAYER_ID, type StepFaceCamRequest } from '@kmxcnc/cam-engine';
+import {
+  PROGRAMMED_CONTOUR_LAYER_ID,
+  type BRepExportFidelity,
+  type StepFaceCamRequest,
+} from '@kmxcnc/cam-engine';
 import { inchesToMm, mmToInches } from '@kmxcnc/cnc-core';
 import { useCncRuntime } from '../../context/CncContext';
 import { formatBRepFaceSummary, use3dModelLoader } from '../../hooks/use3dModelLoader';
@@ -844,6 +849,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   const {
     loadedModel,
+    exportOriginalStep,
     selectedFaceId,
     setSelectedFaceId,
     selectedFaceInfo,
@@ -941,6 +947,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setHighlight(highlight);
   }, [highlight, rendererEpoch]);
 
+  const [stepMenuOpen, setStepMenuOpen] = useState(false);
+
   // Stock material-removal simulation (direct WebGPU raymarching or Web Worker mesh sim) + STL export
   const {
     simulating,
@@ -955,6 +963,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     exportingStep,
     exportStepPct,
     exportStepStatus,
+    stepFidelity,
+    setStepFidelity,
+    cancelExportCutSimStep,
     handleExportCutSimStep,
   } = useStockSimulation({
     cutSimEnabled,
@@ -1267,6 +1278,16 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                   <span className="max-w-[110px] truncate" title={loadedModel.filename}>
                     {loadedModel.filename}
                   </span>
+                  {loadedModel.solidId && loadedModel.blobId && (
+                    <button
+                      type="button"
+                      onClick={() => void exportOriginalStep()}
+                      title="Export original CAD model in file coordinates, without setup transforms or cuts"
+                      className="inline-flex items-center gap-1 rounded border border-cyan-400/40 px-1.5 py-0.5 text-[10px] hover:bg-cyan-500/35"
+                    >
+                      <Download className="h-3 w-3" /> Original STEP
+                    </button>
+                  )}
                   <ModelSetupControls
                     hasTransform={hasSetupTransform}
                     onRotateAxis={rotateModelAxis}
@@ -2045,34 +2066,127 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                 <span>STL</span>
               </button>
               {pluginRegistry.hasService('cad-kernel') && (
-                <button
-                  type="button"
-                  disabled={simulating && !exportingStep}
-                  onClick={() => void handleExportCutSimStep()}
-                  title={
-                    exportingStep
-                      ? 'Click to cancel exact B-Rep STEP export'
-                      : 'Export exact analytical B-Rep machined stock as ISO-10303 STEP (via OpenCASCADE)'
-                  }
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase transition disabled:opacity-50 ${
-                    exportingStep
-                      ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-cyan-400 hover:text-cyan-300'
-                  }`}
+                <div
+                  className="relative inline-flex items-stretch"
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) setStepMenuOpen(false);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') setStepMenuOpen(false);
+                  }}
                 >
-                  {exportingStep ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Download className="h-3 w-3" />
+                  <button
+                    type="button"
+                    disabled={simulating && !exportingStep}
+                    onClick={() => {
+                      setStepMenuOpen(false);
+                      if (exportingStep) cancelExportCutSimStep();
+                      else void handleExportCutSimStep('final');
+                    }}
+                    title={
+                      exportingStep
+                        ? 'Cancel STEP export'
+                        : `Export Final Stock · all cuts, regardless of slider position (${stepFidelity})`
+                    }
+                    className={`inline-flex items-center gap-1 rounded-l border px-2 py-0.5 text-[10px] font-semibold uppercase transition disabled:opacity-50 ${
+                      exportingStep
+                        ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-cyan-400 hover:text-cyan-300'
+                    }`}
+                  >
+                    {exportingStep ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Download className="h-3 w-3" />
+                    )}
+                    <span>
+                      {exportingStep
+                        ? `Cancel STEP${exportStepPct === null ? '' : ` · ${exportStepPct}%`}`
+                        : `Final STEP · ${stepFidelity === 'exact' ? 'Exact 3D' : stepFidelity}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={simulating || exportingStep}
+                    onClick={() => setStepMenuOpen((v) => !v)}
+                    aria-expanded={stepMenuOpen}
+                    title="Export current stock or change STEP quality"
+                    aria-label="Stock STEP export options"
+                    className="inline-flex items-center rounded-r border border-l-0 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[var(--text-secondary)] transition hover:border-cyan-400 hover:text-cyan-300 disabled:opacity-50"
+                  >
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                  {stepMenuOpen && !simulating && !exportingStep && (
+                    <div
+                      className="absolute bottom-full right-0 z-30 mb-1.5 max-h-[70vh] w-60 overflow-y-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 shadow-xl backdrop-blur-md"
+                    >
+                      {(['final', 'current'] as const).map(target => (
+                        <button
+                          key={target}
+                          type="button"
+                          className="flex w-full items-center justify-between rounded px-2 py-2 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
+                          onClick={() => {
+                            setStepMenuOpen(false);
+                            void handleExportCutSimStep(target);
+                          }}
+                        >
+                          {target === 'final' ? 'Export Final Stock' : 'Export Current Stock'}
+                          <span>{target === 'final' ? '100%' : `${Math.round(effectiveProgress * 100)}%`}</span>
+                        </button>
+                      ))}
+                      <div className="border-t border-[var(--border-subtle)] px-2 pt-2 text-[10px] uppercase text-[var(--text-secondary)]">
+                        STEP quality
+                      </div>
+                      {(
+                        [
+                          {
+                            id: 'fast' as BRepExportFidelity,
+                            label: 'Fast (2.5D)',
+                            desc: 'Merges planar cuts. Complex pockets may lose bottom radii.',
+                          },
+                          {
+                            id: 'standard' as BRepExportFidelity,
+                            label: 'Standard',
+                            desc: 'Tries to preserve bottom radii. Some moves may be approximated. Check export warnings.',
+                          },
+                          {
+                            id: 'exact' as BRepExportFidelity,
+                            label: 'Exact 3D',
+                            desc: 'Rejects moves that cannot be represented exactly. May take longer.',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = stepFidelity === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setStepFidelity(opt.id)}
+                            className={`flex w-full flex-col rounded px-2 py-1.5 text-left transition ${
+                              active
+                                ? 'bg-cyan-500/20 text-cyan-200'
+                                : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface)]'
+                            }`}
+                          >
+                            <span className="flex items-center justify-between text-[11px] font-semibold">
+                              <span>{opt.label}</span>
+                              {active && <span className="text-[9px] uppercase text-cyan-300">Selected</span>}
+                            </span>
+                            <span className="text-[10px] leading-tight text-[var(--text-secondary)]">
+                              {opt.desc}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
-                  <span>
-                    {exportingStep && exportStepPct !== null ? `STEP ${exportStepPct}%` : 'STEP'}
-                  </span>
-                </button>
+                </div>
               )}
               {exportStepStatus && (
                 <span
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium ${
+                  role="status"
+                  className={`max-h-24 max-w-sm overflow-y-auto whitespace-normal break-words rounded border px-2 py-0.5 text-[10px] font-medium ${
                     exportStepStatus.tone === 'success'
                       ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
                       : exportStepStatus.tone === 'warn'

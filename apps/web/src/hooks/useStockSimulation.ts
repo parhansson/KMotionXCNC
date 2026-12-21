@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { optimizeBRepCuts25D } from '@kmxcnc/cam-engine';
+import { loadViewer3dPrefs, saveViewer3dPrefs, subscribeViewer3dPrefs } from '../lib/ui-preferences';
+import type { StepRequest, StepResult } from './prepareStep.worker';
+import { downloadStep, stockStepSnapshot, type StockStepTarget } from '../lib/step-export';
+import type { BRepExportFidelity } from '@kmxcnc/cam-engine';
 import type { IgmDocument, IgmStock, IgmTool } from '@kmxcnc/igm';
 import type { CadKernelService, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import {
-  extractBRepToolVolumesFromIgm,
   meshToBinaryStl,
   type MeshGeometryData,
   type RadialToolProfile,
@@ -17,6 +19,25 @@ import {
   type StockSimWorkerClient,
   type ToolpathRenderer,
 } from '@kmxcnc/viewer-3d';
+
+async function prepareStep(request: StepRequest, signal: AbortSignal) {
+  const worker = new Worker(new URL('./prepareStep.worker.ts', import.meta.url), { type: 'module' });
+  let abort: () => void = () => {};
+  try {
+    const result = await new Promise<StepResult>((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort);
+      worker.onmessage = ({ data }) => resolve(data);
+      worker.onerror = (event) => reject(new Error(event.message || 'STEP preparation failed'));
+      worker.postMessage(request);
+    });
+    if ('error' in result) throw new Error(result.error);
+    return result;
+  } finally {
+    signal.removeEventListener('abort', abort);
+    worker.terminate();
+  }
+}
 
 export type SimQuality = 'fast' | 'high' | 'ultra';
 
@@ -96,6 +117,16 @@ export function useStockSimulation({
   const [exportingStl, setExportingStl] = useState(false);
   const [exportingStep, setExportingStep] = useState(false);
   const [exportStepPct, setExportStepPct] = useState<number | null>(null);
+  const [stepFidelity, setStepFidelityState] = useState<BRepExportFidelity>(
+    () => loadViewer3dPrefs().stepFidelity ?? 'standard',
+  );
+  useEffect(() => subscribeViewer3dPrefs(({ stepFidelity }) => {
+    if (stepFidelity) setStepFidelityState(stepFidelity);
+  }), []);
+  const setStepFidelity = useCallback((next: BRepExportFidelity) => {
+    setStepFidelityState(next);
+    saveViewer3dPrefs({ stepFidelity: next });
+  }, []);
   const [exportStepStatus, setExportStepStatus] = useState<{
     tone: 'info' | 'success' | 'warn' | 'error';
     text: string;
@@ -405,108 +436,91 @@ export function useStockSimulation({
     kinematics,
   ]);
 
-  const cancelExportCutSimStep = useCallback(() => {
+  useEffect(() => () => {
     stepAbortRef.current?.abort();
+    stepAbortRef.current = null;
+    if (stepStatusTimerRef.current !== null) window.clearTimeout(stepStatusTimerRef.current);
   }, []);
 
-  const handleExportCutSimStep = useCallback(async () => {
-    if (!igm) return;
-    if (exportingStep) {
-      stepAbortRef.current?.abort();
-      return;
-    }
+  const cancelExportCutSimStep = useCallback(() => {
+    stepAbortRef.current?.abort();
+    flashStepStatus('info', 'Cancelling STEP export…');
+  }, [flashStepStatus]);
 
-    const job = extractBRepToolVolumesFromIgm(igm, {
-      stock: effectiveStock,
-      tools: igm.tools,
-      defaultTool: activeTool,
-      progress: effectiveProgress,
-    });
-
-    const stockMaxZ =
-      job.stock.type === 'box'
-        ? (job.stock.max?.z ?? 0)
-        : (job.stock.center?.z ?? 0) + (job.stock.height ?? 10) / 2;
-
-    const optimized = optimizeBRepCuts25D(job.cuts, { stockMaxZ });
-    const cutsToRun = optimized.cuts;
-    console.info('[step-export] cut breakdown:', {
-      rawCuts: job.rawCutCount,
-      afterExtract: job.cuts.length,
-      afterOptimize: cutsToRun.length,
-      subsumedZLevels: optimized.subsumedZLevels,
-      ...optimized.stats,
-    });
-
-    if (
-      cutsToRun.length > 500 &&
-      typeof window !== 'undefined' &&
-      !window.confirm(
-        `Exact B-Rep STEP export has ${cutsToRun.length.toLocaleString()} 3D tool volumes remaining after 2.5D optimization (from ${job.rawCutCount.toLocaleString()} moves), which may take a while on dense 3D sculpting paths.\n\nContinue anyway? (Tip: STL export is instant for dense 3D sculpting.)`,
-      )
-    ) {
-      return;
-    }
-
+  const handleExportCutSimStep = useCallback(async (target: StockStepTarget) => {
+    if (!igm || stepAbortRef.current) return;
+    const { progress, filename } = stockStepSnapshot(target, effectiveProgress);
+    const activeFidelity = stepFidelity;
     const abortController = new AbortController();
+    const { signal } = abortController;
     stepAbortRef.current = abortController;
     setExportingStep(true);
-    setExportStepPct(0);
-    const summaryLabel =
-      job.rawCutCount > cutsToRun.length
-        ? `${cutsToRun.length} regions from ${job.rawCutCount} cuts`
-        : `${cutsToRun.length} cuts`;
-    flashStepStatus('info', `Loading OpenCASCADE (${summaryLabel})…`);
-
+    flashStepStatus('info', 'Preparing STEP cuts…');
     let kernel: CadKernelService | null = null;
     let stockSolidId: string | null = null;
     let cutSolidId: string | null = null;
     try {
+      const job = await prepareStep({
+        args: [igm, { stock: effectiveStock, defaultTool: activeTool, progress }],
+        fidelity: activeFidelity,
+      }, signal);
+      signal.throwIfAborted();
+      const cutsToRun = job.cuts;
+      const summaryLabel = `${cutsToRun.length.toLocaleString()} tool volumes from ${job.rawCutCount.toLocaleString()} moves`;
+      if (cutsToRun.length > 500 && !window.confirm(
+        `STEP export (${target} stock, ${activeFidelity}) will process ${summaryLabel}. This may take a long time. Continue?`,
+      )) {
+        abortController.abort();
+        signal.throwIfAborted();
+      }
+      flashStepStatus('info', `Loading CAD kernel (${summaryLabel})…`);
       kernel = (await pluginRegistry.loadService<CadKernelService>('cad-kernel')) ?? null;
+      signal.throwIfAborted();
       if (!kernel?.createStockSolid || !kernel?.booleanSubtract) {
         throw new Error(
-          'Exact STEP export requires the OpenCASCADE B-Rep Kernel plugin ("cad-kernel" service).',
+          'STEP export requires a B-Rep kernel plugin ("cad-kernel" service).',
         );
       }
 
+      if (activeFidelity === 'exact' && !kernel.supportsStrictSweeps) {
+        throw new Error('This CAD kernel does not support Exact 3D. Update it or choose Standard.');
+      }
       flashStepStatus('info', `Building B-Rep stock (${summaryLabel})…`);
       stockSolidId = await kernel.createStockSolid(job.stock);
+      signal.throwIfAborted();
+      const warnings = new Set(job.warnings);
       cutSolidId = await kernel.booleanSubtract(stockSolidId, cutsToRun, {
-        signal: abortController.signal,
-        onProgress: (fraction) => {
+        signal,
+        strict: activeFidelity === 'exact',
+        onProgress: (fraction, warning?: string) => {
+          if (signal.aborted) return;
+          if (warning) warnings.add(warning);
           const pct = Math.round(Math.max(0, Math.min(1, fraction)) * 100);
           setExportStepPct(pct);
-          flashStepStatus(
-            'info',
-            pct >= 100
-              ? 'Unifying B-Rep faces…'
-              : `Subtracting ${summaryLabel} (${pct}%)…`,
-          );
+          flashStepStatus(warning ? 'warn' : 'info', warning ?? `Subtracting ${summaryLabel} (${pct}%)…`);
         },
         unifySameDomain: true,
       });
 
+      signal.throwIfAborted();
+      setExportStepPct(null);
       flashStepStatus('info', 'Writing ISO-10303 STEP…');
       const stepBytes = await kernel.exportStep(cutSolidId);
+      signal.throwIfAborted();
       const copy = new Uint8Array(stepBytes.byteLength);
       copy.set(stepBytes);
-      const blob = new Blob([copy.buffer], { type: 'application/step' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'cut-sim-stock.step';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadStep(filename, copy.buffer);
       const kb = Math.max(1, Math.round(stepBytes.byteLength / 1024));
-      flashStepStatus('success', `Saved cut-sim-stock.step (${kb} KB)`, 4500);
+      const saved = `Downloading ${filename} (${kb} KB)`;
+      if (warnings.size) flashStepStatus('warn', `${saved}. ${[...warnings].join(' ')}`, 12000);
+      else flashStepStatus('success', saved, 4500);
     } catch (err) {
-      if (abortController.signal.aborted) {
+      if (stepAbortRef.current !== abortController) return;
+      if (signal.aborted) {
         flashStepStatus('warn', 'STEP export cancelled', 3000);
       } else {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error('[stock-sim] Exact B-Rep STEP export failed:', err);
+        console.error('[stock-sim] B-Rep STEP export failed:', err);
         flashStepStatus('error', `STEP export failed: ${msg}`, 6000);
       }
     } finally {
@@ -526,7 +540,7 @@ export function useStockSimulation({
     }
   }, [
     igm,
-    exportingStep,
+    stepFidelity,
     effectiveStock,
     activeTool,
     effectiveProgress,
@@ -547,6 +561,8 @@ export function useStockSimulation({
     exportingStep,
     exportStepPct,
     exportStepStatus,
+    stepFidelity,
+    setStepFidelity,
     handleExportCutSimStep,
     cancelExportCutSimStep,
   };

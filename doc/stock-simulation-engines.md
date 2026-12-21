@@ -109,7 +109,7 @@ Nu när vi har en ren **0-triangels WebGPU Raymarching SDF**-pipeline öppnar si
 
 ### 4.6. ✅ Exakt B-Rep / STEP-kärna (`occt-brep` WASM) — *Implementerad (Import/Export/Face-picking)*
 - **Status:** `external-plugins/kernels/occt-brep` + `external-plugins/formats/step` hanterar redan förlustfri STEP-import/export, B-Rep-ytmetadata och 2D/3D-konturextraktion (se [`doc/step-and-3d-cam-concept.md`](./step-and-3d-cam-concept.md)).
-- **Kvar (valfritt):** Exakt B-Rep CSG-verifierare (`brep-csg-3d`) som separat *"Verifiera / Exportera CAD-solid (STEP)"*-funktion på slutet, inte som 60 fps realtidssimulator.
+- **Plan:** [STEP-export av CAD-modell och bearbetat material](./step-export-plan.md) skiljer konstruktionen från resultatet av verktygsbanorna. Jämförelse mellan soliderna är en separat möjlig verifieringsfunktion, inte en realtidssimulator.
 
 ### 4.7. Fixtur- & skruvstyckekollision (Fixture & Holder Crash Detection)
 - **Idé:** Ladda en extra STEP/STL som fixtur, spännjärn eller skruvstycke i 3D-vyn och låt GPU-kollisionspasset flagga krockar mellan verktyg/skaft/hållare och fixturen — med samma klickbara röda kraschbadge som G0-/skaftkollisioner.

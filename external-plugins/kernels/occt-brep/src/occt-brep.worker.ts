@@ -112,13 +112,14 @@ ctx.addEventListener('message', (ev: MessageEvent<WorkerRequest>) => {
           const [stockSolidId, toolVolumes, rawOpts] = args as [
             string,
             readonly BRepToolVolumeSpec[],
-            Pick<BRepBooleanSubtractOptions, 'unifySameDomain'> | undefined,
+            Pick<BRepBooleanSubtractOptions, 'unifySameDomain' | 'strict'> | undefined,
           ];
           result = await k.booleanSubtract!(stockSolidId, toolVolumes, {
             unifySameDomain: rawOpts?.unifySameDomain,
+            strict: rawOpts?.strict,
             signal: ac.signal,
-            onProgress: (fraction) => {
-              ctx.postMessage({ type: 'progress', id, fraction });
+            onProgress: (fraction, warning) => {
+              ctx.postMessage({ type: 'progress', id, fraction, warning });
             },
           });
           break;
