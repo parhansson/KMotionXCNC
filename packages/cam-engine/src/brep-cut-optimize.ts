@@ -1,4 +1,4 @@
-import type { Vec3 } from '@kmxcnc/igm';
+import { coneRise, type Vec3 } from '@kmxcnc/igm';
 import {
   ensurePolylineWinding,
   hasAreaOutsideMask,
@@ -27,6 +27,8 @@ export interface OptimizableBRepToolVolume {
   radiusMm: number;
   lengthMm: number;
   toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom';
+  tipAngleDeg?: number;
+  tipHeightMm?: number;
   cornerRadiusMm?: number;
   arc?: {
     center: Vec3;
@@ -111,7 +113,9 @@ export function optimizeBRepCuts25D(
       vol.toolType === 'bullnose' && vol.cornerRadiusMm && vol.cornerRadiusMm > 0
         ? vol.cornerRadiusMm
         : 0;
-    if (fidelity === 'exact' || isBall) {
+    const conical = vol.toolType === 'drill' || vol.toolType === 'vbit';
+    if (fidelity === 'exact' || isBall || vol.toolType === 'vbit' ||
+        (conical && (vol.arc || vol.p0.x !== vol.p1.x || vol.p0.y !== vol.p1.y))) {
       remaining3d.push(vol);
       continue;
     }
@@ -122,7 +126,7 @@ export function optimizeBRepCuts25D(
 
     // Pure vertical plunge / peck drill -> deduplicate to deepest Z per (X, Y, R, cornerR)
     if (!vol.arc && !isBall && distXY < 1e-4) {
-      const key = `${vol.p1.x}:${vol.p1.y}:${vol.radiusMm}:${cornerR}`;
+      const key = `${vol.p1.x}:${vol.p1.y}:${vol.radiusMm}:${cornerR}:${vol.toolType}:${vol.tipAngleDeg}:${vol.tipHeightMm}`;
       const minZ = Math.min(vol.p0.z, vol.p1.z);
       const existing = drillMap.get(key);
       if (!existing || minZ < Math.min(existing.p0.z, existing.p1.z)) {
@@ -158,7 +162,11 @@ export function optimizeBRepCuts25D(
     (a, b) => a.z - b.z || a.cornerRadiusMm - b.cornerRadiusMm,
   );
   const uniqueZCount = new Set(sortedBuckets.map((b) => b.z)).size;
-  const sortedDrills = Array.from(drillMap.values()).sort((a, b) => a.p1.z - b.p1.z);
+  // Only the cylindrical portion clears the full footprint of a pointed tool.
+  const maskZ = (hole: OptimizableBRepToolVolume) => hole.p1.z +
+    (hole.toolType === 'drill' || hole.toolType === 'vbit'
+      ? hole.tipHeightMm ?? hole.radiusMm * coneRise(hole.toolType, hole.tipAngleDeg) : 0);
+  const sortedDrills = Array.from(drillMap.values()).sort((a, b) => maskZ(a) - maskZ(b));
 
   const outCuts: OptimizableBRepToolVolume[] = [];
   let alreadyCutDeeper: Polyline[] = [];
@@ -167,10 +175,11 @@ export function optimizeBRepCuts25D(
 
   const absorbDrillsUpToZ = (zLimit: number) => {
     const newCircles: Polyline[] = [];
-    while (drillIdx < sortedDrills.length && sortedDrills[drillIdx]!.p1.z <= zLimit + 1e-4) {
+    while (drillIdx < sortedDrills.length && maskZ(sortedDrills[drillIdx]!) <= zLimit) {
       const hole = sortedDrills[drillIdx++]!;
       const circlePl = makeCirclePolyline(hole.p1.x, hole.p1.y, hole.radiusMm, true);
-      if (hasAreaOutsideMask([circlePl], alreadyCutDeeper, 0.02, 0.02)) {
+      if (hole.toolType === 'drill' || hole.toolType === 'vbit' ||
+          hasAreaOutsideMask([circlePl], alreadyCutDeeper, 0.02, 0.02)) {
         outCuts.push(hole);
       }
       if (!hole.cornerRadiusMm) newCircles.push(circlePl);

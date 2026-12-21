@@ -272,6 +272,10 @@ export interface BRepToolVolumeSpec {
   radiusMm: number;
   lengthMm: number;
   toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom';
+  /** Included angle; defaults to 118° for drills and 90° for V-bits. */
+  tipAngleDeg?: number;
+  /** Axial distance from the apex to the full cutting radius, computed by the host. */
+  tipHeightMm?: number;
   /** Optional corner radius in mm for `bullnose` endmills. */
   cornerRadiusMm?: number;
   /** Optional XY circular arc cut (constant Z) for exact analytical annular B-Rep sweep. */

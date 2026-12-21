@@ -1,4 +1,5 @@
 import {
+  coneRise,
   flattenSegment,
   getArcGeometry,
   type IgmDocument,
@@ -25,6 +26,8 @@ export interface ExtractedBRepToolVolume {
   radiusMm: number;
   lengthMm: number;
   toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom';
+  tipAngleDeg?: number;
+  tipHeightMm?: number;
   cornerRadiusMm?: number;
   arc?: {
     center: Vec3;
@@ -191,6 +194,7 @@ export function extractBRepToolVolumesFromIgm(
     lengthMm: number,
     toolType: ExtractedBRepToolVolume['toolType'],
     cornerRadiusMm?: number,
+    tipAngleDeg?: number,
   ) => {
     if (!intersectsStock(p0, p1, radiusMm, bboxMin, bboxMax)) return;
 
@@ -200,6 +204,7 @@ export function extractBRepToolVolumesFromIgm(
       !options.strict && prev &&
       !prev.arc &&
       prev.toolType === toolType &&
+      toolType !== 'drill' && toolType !== 'vbit' &&
       Math.abs((prev.cornerRadiusMm ?? 0) - (cornerRadiusMm ?? 0)) < 1e-4 &&
       Math.abs(prev.radiusMm - radiusMm) < 1e-5 &&
       Math.abs(prev.p0.z - prev.p1.z) < 1e-4 &&
@@ -228,6 +233,8 @@ export function extractBRepToolVolumesFromIgm(
       radiusMm,
       lengthMm,
       toolType,
+      ...(toolType === 'vbit' || toolType === 'drill'
+        ? { tipAngleDeg, tipHeightMm: radiusMm * coneRise(toolType, tipAngleDeg) } : {}),
       ...(cornerRadiusMm !== undefined && cornerRadiusMm > 0 ? { cornerRadiusMm } : {}),
     });
   };
@@ -250,6 +257,7 @@ export function extractBRepToolVolumesFromIgm(
     const rawType = tool.type ?? 'flat';
     const toolType: ExtractedBRepToolVolume['toolType'] =
       rawType === 'laser' ? 'flat' : rawType;
+    const tipAngleDeg = toolType === 'vbit' || toolType === 'drill' ? tool.tipAngleDeg : undefined;
     const cornerRadiusMm =
       toolType === 'bullnose'
         ? tool.cornerRadius ?? (options.strict ? 0 : radiusMm * 0.25)
@@ -267,7 +275,7 @@ export function extractBRepToolVolumesFromIgm(
             z: seg.start.z + (seg.end.z - seg.start.z) * partial,
           }
         : { x: seg.end.x, y: seg.end.y, z: seg.end.z };
-      pushLinear(p0, p1, radiusMm, lengthMm, toolType, cornerRadiusMm);
+      pushLinear(p0, p1, radiusMm, lengthMm, toolType, cornerRadiusMm, tipAngleDeg);
     } else if (
       seg.type === 'arc' &&
       (!seg.plane || seg.plane === 'XY') &&
@@ -294,11 +302,15 @@ export function extractBRepToolVolumesFromIgm(
           radiusMm,
           lengthMm,
           toolType,
+          ...(tipAngleDeg !== undefined ? { tipAngleDeg } : {}),
           ...(cornerRadiusMm !== undefined ? { cornerRadiusMm } : {}),
           arc: { center, clockwise: seg.clockwise },
         });
       }
     } else {
+      if (toolType === 'vbit' || toolType === 'drill') {
+        throw new Error(`Unsupported ${toolType} curve: use vertical plunges or horizontal lines.`);
+      }
       if (isLastPartial) {
         throw new Error('Current Stock cannot stop inside this curve. Move to a segment boundary or export Final Stock.');
       }
@@ -315,6 +327,7 @@ export function extractBRepToolVolumesFromIgm(
           lengthMm,
           toolType,
           cornerRadiusMm,
+          tipAngleDeg,
         );
       }
     }

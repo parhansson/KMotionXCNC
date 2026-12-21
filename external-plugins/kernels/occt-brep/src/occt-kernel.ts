@@ -1,3 +1,6 @@
+import { sweepOrder } from './sweep-ordering.js';
+import { recoverSweep } from './boolean-recovery.js';
+import { createClearanceCheck, SweepClearanceError } from './sweep-validation.js';
 import type {
   BRepBooleanSubtractOptions,
   BRepFaceInfo,
@@ -12,13 +15,13 @@ import type {
   Vec3,
 } from '@kmxcnc/plugin-sdk';
 import initOpenCascade from 'replicad-opencascadejs/src/replicad_single.js';
-import { makeBullnoseSweep } from './profile-sweep.js';
+import { makeProfileSweep } from './profile-sweep.js';
 import { createBallRasterIndex, isBallLine } from './ball-raster.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type OcctInstance = any;
+export type OcctInstance = any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type OcctShape = any;
+export type OcctShape = any;
 
 export interface OcctKernelOptions {
   /** Resolved URL or filesystem path to `replicad_single.wasm`. */
@@ -1774,6 +1777,10 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       };
 
       const buildVolumeShapes = (vol: BRepToolVolumeSpec): OcctShape[] => {
+        if (vol.toolType === 'vbit' || vol.toolType === 'drill') {
+          if (vol.region2d) throw new Error('Unsupported conical region sweep');
+          return [makeProfileSweep(oc, vol)];
+        }
         if (vol.region2d) {
           const regSolid = makeExtrudedRegion2D(vol.region2d);
           return regSolid ? [regSolid] : [];
@@ -1806,7 +1813,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         }
 
         if (strict && bullnoseR && ((!vol.arc && distXY === 0) || Math.abs(dz) < 1e-8)) {
-          return [makeBullnoseSweep(oc, vol)];
+          return [makeProfileSweep(oc, vol)];
         }
 
         // 1. Exact XY circular arc cut (constant Z)
@@ -1967,51 +1974,10 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         try {
           return check.IsValid_2();
         } finally {
+          // Reset the analyzer's per-subshape results before releasing its
+          // WASM wrapper. Otherwise large sequences retain previous faces.
+          check.Init(getSolidOrThrow(stockSolidId), false, false);
           check.delete();
-        }
-      };
-      // OCCT can split faces without removing material and still report success.
-      // The centre line must have at least one ball radius of clearance, even
-      // on a repeated pass (where unchanged stock volume is legitimate).
-      const checkBallClearance = (shape: OcctShape, first: number, last: number) => {
-        const r = toolVolumes[first]!.radiusMm;
-        const wire = new oc.BRepBuilderAPI_MakeWire_1();
-        const distance = new oc.BRepExtrema_DistShapeShape_1();
-        const progress = new oc.Message_ProgressRange_1();
-        try {
-          for (let j = first; j <= last; j++) {
-            const { p0, p1 } = toolVolumes[j]!;
-            const a = new oc.gp_Pnt_3(p0.x, p0.y, p0.z + r);
-            const b = new oc.gp_Pnt_3(p1.x, p1.y, p1.z + r);
-            const builder = new oc.BRepBuilderAPI_MakeEdge_3(a, b);
-            try {
-              const edge = builder.Edge();
-              try { wire.Add_1(edge); } finally { edge.delete(); }
-            } finally {
-              builder.delete();
-              b.delete();
-              a.delete();
-            }
-          }
-          const path = wire.Wire();
-          try {
-            distance.LoadS1(shape);
-            distance.LoadS2(path);
-            distance.Perform(progress);
-            if (!distance.IsDone()) throw new Error('Cannot verify ball sweep clearance');
-            // Distance to OCCT's trimmed intersection curves is numerical.
-            // Use the raster verification budget (10 µm) only for this check.
-            const clearanceSlack = Math.min(0.01, r * 0.01);
-            if (distance.InnerSolution() || !Number.isFinite(distance.Value()) || distance.Value() < r - clearanceSlack) {
-              throw new Error(`Material remains inside ball sweep (clearance ${distance.Value()} mm, R${r})`);
-            }
-          } finally {
-            path.delete();
-          }
-        } finally {
-          distance.delete();
-          progress.delete();
-          wire.delete();
         }
       };
       const cutTools = (base: OcctShape, parts: readonly OcctShape[], verify?: (shape: OcctShape) => void): OcctShape => {
@@ -2031,6 +1997,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           // intersection tolerance. Never mutate the inputs of a failed attempt.
           const attempts = strict ? [0, 1e-6] : [0, 1e-6, 1e-5];
           const failures: string[] = [];
+          let clearanceFailed = false;
           for (const tolerance of attempts) {
             const progress = new oc.Message_ProgressRange_1();
             const cut = new oc.BRepAlgoAPI_Cut_1();
@@ -2061,13 +2028,15 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               return result;
             } catch (error) {
               result?.delete();
+              if (error instanceof SweepClearanceError) clearanceFailed = true;
               failures.push(error instanceof Error ? error.message : `OCCT exception ${String(error)}`);
             } finally {
               cut.delete();
               progress.delete();
             }
           }
-          throw new Error(`Boolean subtraction failed after ${attempts.length} attempts: ${[...new Set(failures)].join('; ')}`);
+          const Failure = clearanceFailed ? SweepClearanceError : Error;
+          throw new Failure(`Boolean subtraction failed after ${attempts.length} attempts: ${[...new Set(failures)].join('; ')}`);
         } finally {
           tools.delete();
           inputs.delete();
@@ -2077,6 +2046,13 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       // Separate tool arguments (not a self-intersecting compound) let OCCT
       // resolve a ball sweep in one operation without intermediate stock seams.
       const total = toolVolumes.length;
+      const sourceIndices = sweepOrder(toolVolumes);
+      if (sourceIndices) toolVolumes = sourceIndices.map(j => toolVolumes[j]!);
+      const checkClearance = createClearanceCheck(oc, toolVolumes);
+      // Retry from unchanged stock: reverse the sweep parameterization, then
+      // try both directions without redundant tips. Finally bisect the row.
+      let variant = 0;
+      let rowLimit = total - 1;
       let additionalTips: ReturnType<typeof createBallRasterIndex> | undefined;
       const connects = (a: BRepToolVolumeSpec, b: BRepToolVolumeSpec) =>
         !b.arc && !b.region2d && a.toolType === b.toolType && a.cornerRadiusMm === b.cornerRadiusMm &&
@@ -2101,7 +2077,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         let entryZ: number | undefined;
         // The first spherical cap already includes the plunge. Extend the
         // vertical wall rather than subtracting that same cap twice.
-        if (isBallLine(vol) && xyLength(vol) === 0 && vol.p0.z >= vol.p1.z &&
+        if (i < rowLimit && isBallLine(vol) && xyLength(vol) === 0 && vol.p0.z >= vol.p1.z &&
             following && connects(vol, following) && xyLength(following) >= 1e-4) {
           entryZ = vol.p0.z;
           vol = following;
@@ -2113,11 +2089,14 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         try {
           if (isBallLine(vol) && xyLength(vol) >= 1e-4) {
             const rowStart = i;
-            verify = shape => checkBallClearance(shape, rowStart, i);
+            verify = shape => checkClearance(shape, rowStart, i);
             const row = [vol];
+            const buildRow = () => makeBallSweep(variant % 2
+              ? row.slice().reverse().map(m => ({ ...m, p0: m.p1, p1: m.p0 })) : row,
+              Math.max(entryZ ?? -Infinity, row[0]!.p0.z, row[row.length - 1]!.p1.z));
             let trim = 0;
             let peak: number | undefined;
-            while (i + 1 < total) {
+            while (i < rowLimit) {
               const next = toolVolumes[i + 1]!, prev = toolVolumes[i]!;
               if (!connects(prev, next) || xyLength(next) < 1e-4) break;
               if (!continuesRow(vol, next)) break;
@@ -2133,7 +2112,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               // and let OCCT intersect both pieces in the same cut.
               const t = Math.max(0, vol.radiusMm * Math.tan(turn / 2));
               if (t + trim >= moveLength(prev) - 1e-5 || t >= moveLength(next) - 1e-5) {
-                builtShapes.push(makeBallSweep(row, entryZ));
+                builtShapes.push(buildRow());
                 entryZ = undefined;
                 row.length = 0;
                 trim = 0;
@@ -2141,9 +2120,9 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               row.push(next);
               i++;
             }
-            builtShapes.push(makeBallSweep(row, entryZ));
+            builtShapes.push(buildRow());
             additionalTips ??= createBallRasterIndex(toolVolumes);
-            for (const p of additionalTips(rowStart, i, peak)) {
+            for (const p of variant < 2 ? additionalTips(rowStart, i, peak) : []) {
               const r = vol.radiusMm;
               builtShapes.push(makeBallTip(p.x, p.y, p.z, r));
               builtShapes.push(makeCylinder(p.x, p.y, p.z + r, r, vol.lengthMm));
@@ -2163,18 +2142,67 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               }
             }
             builtShapes.push(...buildVolumeShapes(vol));
+            if (vol.toolType === 'vbit' && xyLength(vol) > 0) {
+              verify = shape => checkClearance(shape, i, i, vol);
+            }
           }
           if (strict && warning) throw new Error(`${warning}. Try Standard.`);
           if (!builtShapes.length) throw new Error('Cannot build tool volume');
           const groups = vol.toolType === 'ball' ? [builtShapes] : builtShapes.map(shape => [shape]);
           for (const group of groups) {
             part++;
-            const nextShape = cutTools(currentShape, group, verify);
+            let nextShape: OcctShape;
+            try {
+              nextShape = cutTools(currentShape, group, verify);
+            } catch (error) {
+              if (!verify || vol.toolType !== 'vbit') throw error;
+              // Split at an existing pose, without changing slope or radius.
+              const { p0, p1 } = vol;
+              const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2, z: (p0.z + p1.z) / 2 };
+              const low = p0.z < p1.z ? p0 : p1, high = low === p0 ? p1 : p0;
+              const first = makeProfileSweep(oc, { ...vol, p0: low, p1: mid });
+              builtShapes.push(first);
+              const second = makeProfileSweep(oc, { ...vol, p0: mid, p1: high });
+              builtShapes.push(second);
+              const intermediate = cutTools(currentShape, [first]);
+              try {
+                nextShape = cutTools(intermediate, [second], verify);
+              } finally {
+                intermediate.delete();
+              }
+            }
             if (ownsCurrent) currentShape.delete();
             currentShape = nextShape;
             ownsCurrent = true;
           }
+          variant = 0;
+          rowLimit = total - 1;
         } catch (error) {
+          if (verify && part === 1 && i > start) {
+            if (++variant === 4) {
+              variant = 0;
+              rowLimit = start + Math.floor((i - start) / 2);
+            }
+            i = start - 1;
+            continue;
+          }
+          if (verify && part === 1 && i === start && i > 0 && error instanceof SweepClearanceError) {
+            const replay = recoverSweep<OcctShape>({
+              stock: currentShape, original: builtShapes[0]!, moves: toolVolumes, index: i,
+              localGroup: additionalTips?.localGroup, build: buildVolumeShapes,
+              tip: (p, r) => makeBallTip(p.x, p.y, p.z, r),
+              cut: cutTools, verify, verifyBall: checkClearance,
+            });
+            if (replay) {
+              if (ownsCurrent) currentShape.delete();
+              currentShape = replay;
+              ownsCurrent = true;
+              variant = 0;
+              rowLimit = total - 1;
+              subOpts?.onProgress?.((i + 1) / total, warning);
+              continue;
+            }
+          }
           if (ownsCurrent) currentShape.delete();
           const xyz = (p: Vec3) => [p.x, p.y, p.z].map(n => n.toFixed(5)).join(',');
           const path = vol.region2d
@@ -2184,7 +2212,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           const stage = vol.toolType === 'ball' && part
             ? `combined sweep (${builtShapes.length} solids)`
             : `part ${part}/${builtShapes.length}`;
-          const range = start === i ? `${i + 1}` : `${start + 1}–${i + 1}`;
+          const range = sourceIndices ? `${sourceIndices[i]! + 1}` : start === i ? `${i + 1}` : `${start + 1}–${i + 1}`;
           throw new Error(`STEP cut ${range}/${total}: ${detail} [${vol.toolType}, ${path}, corner ${vol.cornerRadiusMm ?? 0}, ${stage}]`);
         } finally {
           for (const sh of builtShapes) sh.delete();

@@ -1,8 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyDocument } from '@kmxcnc/igm';
 import { extractBRepToolVolumesFromIgm } from './brep-cut-extract';
+import { buildParametricAxialProfile, evaluateToolProfileZ } from './stock-sim-tool-profile';
 
 describe('extractBRepToolVolumesFromIgm', () => {
+  it('retains the included angle through a partial V-cut and matches both simulation profiles', () => {
+    const doc = createEmptyDocument(true);
+    const tool = { number: 1, type: 'vbit' as const, diameter: 6, length: 30, tipAngleDeg: 60 };
+    doc.tools = [tool];
+    doc.stock = { type: 'box', min: { x: 0, y: 0, z: -10 }, max: { x: 30, y: 30, z: 0 } };
+    doc.layers.push({ id: 'ops', name: 'Ops', visible: true, segments: [{
+      id: 'v', type: 'line', kind: 'cut', layer: 'ops', toolNumber: 1,
+      start: { x: 5, y: 5, z: -2 }, end: { x: 25, y: 5, z: -2 },
+    }] });
+    for (const strict of [false, true]) {
+      expect(extractBRepToolVolumesFromIgm(doc, { strict, progress: 0.5 }).cuts)
+        .toMatchObject([{ toolType: 'vbit', tipAngleDeg: 60, tipHeightMm: expect.closeTo(3 * Math.sqrt(3), 9), p1: { x: 15 } }]);
+    }
+    expect(evaluateToolProfileZ(tool, 1)).toBeCloseTo(Math.sqrt(3));
+    expect(buildParametricAxialProfile(tool, 3, 6, 7)![1]).toBeCloseTo(1 / Math.sqrt(3));
+  });
+
   it('culls air cuts, merges consecutive collinear cuts, and preserves planar XY arcs', () => {
     const doc = createEmptyDocument(true);
     doc.stock = {

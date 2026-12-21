@@ -14,11 +14,11 @@ describe('occt-brep CadKernelService', () => {
   it('distinguishes an already cleared ball pass from material left inside the sweep', async () => {
     const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
     const stock = await kernel.createStockSolid!({
-      type: 'box', min: { x: 0, y: -69.55, z: -45 }, max: { x: 100, y: 55.45, z: 5 },
+      type: 'box', min: { x: 0, y: 0, z: -15 }, max: { x: 40, y: 30, z: 0 },
     });
     const ramp = {
-      p0: { x: 22.095, y: -23.713, z: -4.768 }, p1: { x: 43.63, y: -23.713, z: -27.776 },
-      radiusMm: 3, lengthMm: 60, toolType: 'ball' as const,
+      p0: { x: 32, y: 13, z: -5 }, p1: { x: 28, y: 13, z: -7.165 },
+      radiusMm: 2.5, lengthMm: 25, toolType: 'ball' as const,
     };
     const handles = [stock];
     try {
@@ -27,7 +27,7 @@ describe('occt-brep CadKernelService', () => {
       // Separate calls have no shared raster history. OCCT used to accept this
       // second pass without actually clearing the ball centre line.
       await expect(kernel.booleanSubtract!(id, [{
-        ...ramp, p0: { x: 40.639, y: -18.713, z: -27.647 }, p1: { x: 27.479, y: -18.713, z: -13.586 },
+        ...ramp, p0: { x: 28, y: 17, z: -8.165 }, p1: { x: 32, y: 17, z: -6 },
       }], { strict: true })).rejects.toThrow(/Material remains inside ball sweep/);
     } finally {
       for (const handle of handles) kernel.disposeSolid(handle);
@@ -63,14 +63,13 @@ describe('occt-brep CadKernelService', () => {
   it('retains both ends of a ball raster when the crest needs overlapping sweeps', async () => {
     const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
     const stock = await kernel.createStockSolid!({
-      type: 'box', min: { x: 0, y: -69.55, z: -45 }, max: { x: 100, y: 55.45, z: 5 },
+      type: 'box', min: { x: 0, y: 0, z: -15 }, max: { x: 40, y: 30, z: 0 },
     });
     // A plunge, six short rising G1s and one descending G1. Subtracting the
     // final move separately can silently leave the stock unchanged.
-    const path = [
-      [27.479, 5.5], [27.479, -5.36], [28.077, -4.064], [28.675, -3.21],
-      [29.273, -2.565], [29.871, -2.133], [30.47, -1.869], [31.068, -1.794], [31.666, -2.049],
-    ].map(([x, z]) => ({ x: x!, y: -63.713, z: z! }));
+    const path = [{ x: 10, y: 15, z: 1 }, ...Array.from({ length: 8 }, (_, i) => ({
+      x: 10 + i, y: 15, z: -2 - (i - 6) ** 2 / 8,
+    }))];
     const cuts = path.slice(1).map((p1, i) => ({
       p0: path[i]!, p1, toolType: 'ball' as const, radiusMm: 1.5, lengthMm: 60,
     }));
@@ -83,8 +82,8 @@ describe('occt-brep CadKernelService', () => {
       handles.push(solid.solidId);
       const ends = solid.faces.filter(f => f.surfaceType === 'sphere');
       // The sweep extends far above the stock, the subtraction must not.
-      expect(solid.bounds.max.z).toBeCloseTo(5, 6);
-      expect(solid.bounds.min.z).toBeCloseTo(-45, 6);
+      expect(solid.bounds.max.z).toBeCloseTo(0, 6);
+      expect(solid.bounds.min.z).toBeCloseTo(-15, 6);
       for (const p of [path[1]!, path[8]!]) {
         expect(ends.some(f => f.center && f.radius &&
           Math.abs(f.center.x - p.x) < 1e-6 && Math.abs(f.center.z - f.radius - p.z) < 1e-6)).toBe(true);
@@ -97,12 +96,11 @@ describe('occt-brep CadKernelService', () => {
   it('cuts short descending R1.5 ball passes without artificial steps', async () => {
     const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
     const stock = await kernel.createStockSolid!({
-      type: 'box', min: { x: 20, y: -70, z: -6 }, max: { x: 40, y: -55, z: 0 },
+      type: 'box', min: { x: 0, y: 0, z: -6 }, max: { x: 20, y: 15, z: 0 },
     });
     const point = (i: number) => ({
-      x: 31.068 + i * 0.598, y: -63.713, z: -1.794 - i * 0.255,
+      x: 12 + i * 0.75, y: 8, z: -3 - i * 0.25,
     });
-    // Synthetic lead-in, then the reported eighth move.
     const cuts = Array.from({ length: 8 }, (_, i) => ({
       p0: point(i - 7), p1: point(i - 6), radiusMm: 1.5, lengthMm: 20, toolType: 'ball' as const,
     }));
@@ -116,8 +114,8 @@ describe('occt-brep CadKernelService', () => {
         const imported = await kernel.importStep(new Uint8Array(bytes).buffer);
         try {
           const tips = imported.faces.filter(f => f.surfaceType === 'sphere' && f.center && f.radius);
-          expect(Math.min(...tips.map(f => f.center!.z - f.radius!))).toBeCloseTo(-2.049, 6);
-          const slope = 0.255 / Math.hypot(0.598, 0.255);
+          expect(Math.min(...tips.map(f => f.center!.z - f.radius!))).toBeCloseTo(point(1).z, 6);
+          const slope = 0.25 / Math.hypot(0.75, 0.25);
           expect(imported.faces.some(f => f.surfaceType === 'cylinder' && f.axis &&
             Math.abs(Math.abs(f.axis.z) - slope) < 1e-6 && Math.abs((f.radius ?? 0) - 1.5) < 1e-6))
             .toBe(true);
@@ -657,6 +655,164 @@ describe('occt-brep CadKernelService', () => {
     } finally {
       if (cutSolidId && cutSolidId !== stockId) kernel.disposeSolid(cutSolidId);
       kernel.disposeSolid(stockId);
+    }
+  }, 30000);
+
+  const faceVertices = (
+    mesh: { positions: Float32Array; indices?: Uint32Array; faceIds?: Uint32Array },
+    ids: Set<number>,
+  ) => {
+    const out: Array<{ x: number; y: number; z: number }> = [];
+    for (let t = 0; t < (mesh.faceIds?.length ?? 0); t++) {
+      if (!ids.has(mesh.faceIds![t]!)) continue;
+      for (let k = 0; k < 3; k++) {
+        const i = (mesh.indices ? mesh.indices[t * 3 + k]! : t * 3 + k) * 3;
+        out.push({ x: mesh.positions[i]!, y: mesh.positions[i + 1]!, z: mesh.positions[i + 2]! });
+      }
+    }
+    return out;
+  };
+
+  it('round-trips a strict 118-deg drill plunge with true conical tip and wall', async () => {
+    const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
+    const stock = await kernel.createStockSolid!({
+      type: 'box', min: { x: 0, y: 0, z: -12 }, max: { x: 40, y: 40, z: 0 },
+    });
+    const halfAngle = (118 / 2) * Math.PI / 180;
+    const shoulderZ = -6 + 3 / Math.tan(halfAngle);
+    const handles = [stock];
+    try {
+      const id = await kernel.booleanSubtract!(stock, [{
+        p0: { x: 20, y: 20, z: 2 }, p1: { x: 20, y: 20, z: -6 },
+        radiusMm: 3, lengthMm: 20, toolType: 'drill', tipAngleDeg: 118,
+      }], { strict: true });
+      handles.push(id);
+      const bytes = await kernel.exportStep(id);
+      const text = new TextDecoder().decode(bytes);
+      const semiAngles = Array.from(
+        text.matchAll(/CONICAL_SURFACE\([^,]*,[^,]*,[^,]+,([^)]+)\)/g),
+        m => Math.abs(Number(m[1])),
+      );
+      expect(semiAngles.length).toBeGreaterThanOrEqual(1);
+      for (const angle of semiAngles) expect(angle).toBeCloseTo(halfAngle, 6);
+
+      const solid = await kernel.importStep(new Uint8Array(bytes).buffer);
+      handles.push(solid.solidId);
+      const cones = solid.faces.filter(f => f.surfaceType === 'cone');
+      expect(cones.length).toBeGreaterThanOrEqual(1);
+      expect(Math.min(...cones.map(f => f.minZ))).toBeCloseTo(-6, 5);
+      expect(Math.max(...cones.map(f => f.maxZ))).toBeCloseTo(shoulderZ, 5);
+      expect(solid.faces.some(f => f.surfaceType === 'plane' &&
+        Math.abs(f.minZ + 6) < 1e-4 && Math.abs(f.maxZ + 6) < 1e-4)).toBe(false);
+      expect(solid.faces.some(f => f.surfaceType === 'cylinder' &&
+        Math.abs((f.radius ?? 0) - 3) < 1e-5 &&
+        Math.abs(f.minZ - shoulderZ) < 1e-4 && Math.abs(f.maxZ) < 1e-4)).toBe(true);
+
+      const coneVerts = faceVertices(solid.mesh, new Set(cones.map(f => f.faceId)));
+      expect(coneVerts.length).toBeGreaterThan(0);
+      expect(coneVerts.some(v => Math.hypot(v.x - 20, v.y - 20) < 1e-4 && Math.abs(v.z + 6) < 1e-4)).toBe(true);
+      expect(Math.max(...coneVerts.map(v => Math.hypot(v.x - 20, v.y - 20)))).toBeCloseTo(3, 3);
+      for (const v of coneVerts) {
+        expect(Math.hypot(v.x - 20, v.y - 20)).toBeCloseTo((v.z + 6) * Math.tan(halfAngle), 3);
+      }
+    } finally {
+      for (const handle of handles) kernel.disposeSolid(handle);
+    }
+  }, 30000);
+
+  it('round-trips a strict level straight 60-deg vbit cut with true tip, V-walls and end cones', async () => {
+    const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
+    const stock = await kernel.createStockSolid!({
+      type: 'box', min: { x: 0, y: 0, z: -12 }, max: { x: 50, y: 30, z: 0 },
+    });
+    const halfAngle = (60 / 2) * Math.PI / 180;
+    const topHalfWidth = 3 * Math.tan(halfAngle);
+    const handles = [stock];
+    try {
+      const id = await kernel.booleanSubtract!(stock, [{
+        p0: { x: 10, y: 15, z: -3 }, p1: { x: 35, y: 15, z: -3 },
+        radiusMm: 3, lengthMm: 20, toolType: 'vbit', tipAngleDeg: 60,
+      }], { strict: true });
+      handles.push(id);
+      const bytes = await kernel.exportStep(id);
+      const text = new TextDecoder().decode(bytes);
+      const semiAngles = Array.from(
+        text.matchAll(/CONICAL_SURFACE\([^,]*,[^,]*,[^,]+,([^)]+)\)/g),
+        m => Math.abs(Number(m[1])),
+      );
+      expect(semiAngles.length).toBeGreaterThanOrEqual(2);
+      for (const angle of semiAngles) expect(angle).toBeCloseTo(halfAngle, 6);
+
+      const solid = await kernel.importStep(new Uint8Array(bytes).buffer);
+      handles.push(solid.solidId);
+      const cones = solid.faces.filter(f => f.surfaceType === 'cone');
+      expect(cones.length).toBeGreaterThanOrEqual(2);
+      expect(Math.min(...cones.map(f => f.minZ))).toBeCloseTo(-3, 5);
+      expect(Math.max(...cones.map(f => f.maxZ))).toBeCloseTo(0, 5);
+      expect(solid.faces.some(f => f.surfaceType === 'plane' &&
+        Math.abs(f.minZ + 3) < 1e-4 && Math.abs(f.maxZ + 3) < 1e-4)).toBe(false);
+
+      const walls = solid.faces.filter(f => f.surfaceType === 'plane' && f.normal &&
+        Math.abs(f.normal.x) < 1e-5 &&
+        Math.abs(Math.abs(f.normal.y) - Math.cos(halfAngle)) < 1e-5 &&
+        Math.abs(Math.abs(f.normal.z) - Math.sin(halfAngle)) < 1e-5);
+      expect(walls.some(w => w.normal!.y > 0)).toBe(true);
+      expect(walls.some(w => w.normal!.y < 0)).toBe(true);
+
+      const coneVerts = faceVertices(solid.mesh, new Set(cones.map(f => f.faceId)));
+      expect(coneVerts.length).toBeGreaterThan(0);
+      for (const endX of [10, 35]) {
+        expect(coneVerts.some(v => Math.hypot(v.x - endX, v.y - 15) < 1e-4 && Math.abs(v.z + 3) < 1e-4)).toBe(true);
+      }
+      expect(Math.max(...coneVerts.map(v => Math.hypot(v.x - (v.x < 22.5 ? 10 : 35), v.y - 15))))
+        .toBeCloseTo(topHalfWidth, 3);
+      for (const v of coneVerts) {
+        const endX = v.x < 22.5 ? 10 : 35;
+        expect(Math.hypot(v.x - endX, v.y - 15)).toBeCloseTo((v.z + 3) * Math.tan(halfAngle), 3);
+      }
+
+      const wallVerts = faceVertices(solid.mesh, new Set(walls.map(f => f.faceId)));
+      expect(wallVerts.length).toBeGreaterThan(0);
+      expect(Math.min(...wallVerts.map(v => Math.abs(v.y - 15)))).toBeLessThan(1e-4);
+      expect(Math.max(...wallVerts.map(v => Math.abs(v.y - 15)))).toBeCloseTo(topHalfWidth, 3);
+      for (const v of wallVerts) {
+        expect(Math.abs(v.y - 15)).toBeCloseTo((v.z + 3) * Math.tan(halfAngle), 3);
+      }
+    } finally {
+      for (const handle of handles) kernel.disposeSolid(handle);
+    }
+  }, 30000);
+
+  it.each([
+    ['drill', 118],
+    ['vbit', 60],
+  ] as const)('rejects unsupported %s cuts even in non-strict mode', async (toolType, tipAngleDeg) => {
+    const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
+    const stock = await kernel.createStockSolid!({
+      type: 'box', min: { x: 0, y: 0, z: -12 }, max: { x: 50, y: 40, z: 0 },
+    });
+    const ramp = {
+      p0: { x: 10, y: 15, z: -2 }, p1: { x: 30, y: 15, z: -5 },
+      radiusMm: 3, lengthMm: 20, toolType, tipAngleDeg,
+    };
+    const arc = {
+      p0: { x: 30, y: 20, z: -3 }, p1: { x: 20, y: 30, z: -3 },
+      arc: { center: { x: 20, y: 20, z: -3 }, clockwise: false },
+      radiusMm: 3, lengthMm: 20, toolType, tipAngleDeg,
+    };
+    try {
+      if (toolType === 'vbit') {
+        const id = await kernel.booleanSubtract!(stock, [ramp], { strict: true });
+        kernel.disposeSolid(id);
+      }
+      for (const move of toolType === 'vbit' ? [arc] : [ramp, arc]) {
+        for (const options of [undefined, { strict: false }, { strict: true }]) {
+          await expect(kernel.booleanSubtract!(stock, [move], options))
+            .rejects.toThrow(new RegExp(`Unsupported ${toolType} sweep`));
+        }
+      }
+    } finally {
+      kernel.disposeSolid(stock);
     }
   }, 30000);
 });

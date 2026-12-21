@@ -23,7 +23,17 @@ describe('optimizeBRepCuts25D', () => {
     expect(optimizeBRepCuts25D(cuts, { stockMaxZ: 0, fidelity: 'exact' }).cuts).toEqual(cuts);
   });
 
-  it('collapses a 6-pass pocket and 5-peck drill hole into 1 region2d + 1 analytical cylinder', () => {
+  it.each(['fast', 'standard', 'exact'] as const)('preserves distinct cone angles and V grooves in %s', fidelity => {
+    const drill = { ...slot, toolType: 'drill' as const, cornerRadiusMm: undefined,
+      p0: { ...slot.p1, z: 1 }, tipAngleDeg: 118 };
+    const groove = { ...drill, toolType: 'vbit' as const, p0: slot.p0, tipAngleDeg: 60 };
+    const cuts = [drill, { ...drill, tipAngleDeg: 90 }, groove];
+    const result = optimizeBRepCuts25D(cuts, { stockMaxZ: 0, fidelity });
+    expect(result.cuts.map(c => c.tipAngleDeg)).toEqual([118, 90, 60]);
+    expect(result.cuts).toContainEqual(groove);
+  });
+
+  it('collapses a 6-pass pocket and 5-peck drill hole into 1 region2d + 1 pointed hole', () => {
     const cuts: OptimizableBRepToolVolume[] = [];
 
     // 6 identical Z-passes of a 20x10 mm pocket (6 * 4 = 24 moves)
@@ -51,7 +61,7 @@ describe('optimizeBRepCuts25D', () => {
     expect(res.inputCount).toBe(29);
     // 5 shallower pocket passes completely subsumed by Z = -12
     expect(res.subsumedZLevels).toBe(5);
-    // Only 1 analytical cylinder (drill) + 1 merged 2D pocket region remain!
+    // Only 1 pointed hole and 1 merged 2D pocket region remain.
     expect(res.cuts).toHaveLength(2);
     expect(res.cuts.filter((c) => !c.region2d)).toHaveLength(1);
     expect(res.cuts.filter((c) => Boolean(c.region2d))).toHaveLength(1);

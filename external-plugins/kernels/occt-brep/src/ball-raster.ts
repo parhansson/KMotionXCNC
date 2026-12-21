@@ -51,7 +51,23 @@ export function createBallRasterIndex(cuts: readonly BallMove[]) {
   const query = buildIndex(cuts.flatMap((m, index) =>
     isBallLine(m) && lengthXY(m) >= 1e-4 ? [{ ...bounds(m), index }] : []));
 
-  return function additionalTips(start: number, end: number, peak?: number) {
+  // Only rank earlier, compatible sweeps with intersecting XY bounds. Keep
+  // OCCT's all-pairs work bounded to four sweeps including the failed one.
+  function localGroup(index: number) {
+    const m = cuts[index]!;
+    const candidates: { j: number; distance: number }[] = [];
+    query(bounds(m), j => {
+      const other = cuts[j]!;
+      if (j >= index || other.radiusMm !== m.radiusMm || other.lengthMm !== m.lengthMm) return;
+      const dx = m.p0.x + m.p1.x - other.p0.x - other.p1.x;
+      const dy = m.p0.y + m.p1.y - other.p0.y - other.p1.y;
+      candidates.push({ j, distance: dx * dx + dy * dy });
+    });
+    candidates.sort((a, b) => a.distance - b.distance || a.j - b.j);
+    return [...candidates.slice(0, 3).map(c => c.j).sort((a, b) => a - b), index];
+  }
+
+  function additionalTips(start: number, end: number, peak?: number) {
     const row = cuts[start]!;
     const r = row.radiusMm;
     const ux = (row.p1.x - row.p0.x) / lengthXY(row);
@@ -105,5 +121,6 @@ export function createBallRasterIndex(cuts: readonly BallMove[]) {
       }
       return [p];
     });
-  };
+  }
+  return Object.assign(additionalTips, { localGroup });
 }
