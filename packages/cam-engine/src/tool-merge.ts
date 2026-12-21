@@ -38,7 +38,12 @@ export function mergeToolTables(options: MergeToolTablesOptions): IgmTool[] {
         ...(prev?.shapeFile ? { shapeFile: prev.shapeFile } : {}),
         ...(prev?.shapeTransform ? { shapeTransform: prev.shapeTransform } : {}),
         ...(prev?.holder ? { holder: prev.holder } : {}),
+        ...(prev?.cornerRadius !== undefined ? { cornerRadius: prev.cornerRadius } : {}),
+        ...(prev?.tipAngleDeg !== undefined ? { tipAngleDeg: prev.tipAngleDeg } : {}),
         ...tool,
+        // Heidenhain TOOL DEF only specifies L & R (never cutter shape), so keep non-flat
+        // cutter type from compiled/machine tool when the parsed TOOL DEF defaulted to 'flat'.
+        ...(tool.type === 'flat' && prev?.type && prev.type !== 'flat' ? { type: prev.type } : {}),
       });
     }
   }

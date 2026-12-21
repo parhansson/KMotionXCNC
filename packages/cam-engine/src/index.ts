@@ -20,3 +20,4 @@ export * from './nc-to-cam';
 export * from './surface-3d';
 export * from './step-to-cam';
 export * from './tool-match';
+export * from './brep-cut-optimize';

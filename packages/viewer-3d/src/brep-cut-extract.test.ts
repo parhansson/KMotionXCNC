@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { createEmptyDocument } from '@kmxcnc/igm';
+import { extractBRepToolVolumesFromIgm } from './brep-cut-extract';
+
+describe('extractBRepToolVolumesFromIgm', () => {
+  it('culls air cuts, merges consecutive collinear cuts, and preserves planar XY arcs', () => {
+    const doc = createEmptyDocument(true);
+    doc.stock = {
+      type: 'box',
+      min: { x: 0, y: 0, z: -10 },
+      max: { x: 50, y: 50, z: 0 },
+    };
+    doc.tools = [
+      { number: 1, type: 'flat', diameter: 6, length: 30 },
+    ];
+    doc.layers.push({
+      id: 'ops',
+      name: 'Ops',
+      visible: true,
+      segments: [
+        // Air cut above stock -> culled
+        {
+          id: 'air',
+          type: 'line',
+          kind: 'cut',
+          layer: 'ops',
+          toolNumber: 1,
+          start: { x: 5, y: 5, z: 2 },
+          end: { x: 25, y: 5, z: 2 },
+        },
+        // Two consecutive collinear horizontal cuts -> merged into one
+        {
+          id: 'c1',
+          type: 'line',
+          kind: 'cut',
+          layer: 'ops',
+          toolNumber: 1,
+          start: { x: 5, y: 10, z: -3 },
+          end: { x: 15, y: 10, z: -3 },
+        },
+        {
+          id: 'c2',
+          type: 'line',
+          kind: 'cut',
+          layer: 'ops',
+          toolNumber: 1,
+          start: { x: 15, y: 10, z: -3 },
+          end: { x: 30, y: 10, z: -3 },
+        },
+        // Planar XY arc -> preserved with exact arc descriptor
+        {
+          id: 'a1',
+          type: 'arc',
+          kind: 'cut',
+          layer: 'ops',
+          plane: 'XY',
+          toolNumber: 1,
+          start: { x: 30, y: 10, z: -3 },
+          end: { x: 20, y: 20, z: -3 },
+          center: { x: 20, y: 10, z: -3 },
+          clockwise: false,
+        },
+      ],
+    });
+
+    const job = extractBRepToolVolumesFromIgm(doc);
+    expect(job.stock.type).toBe('box');
+    expect(job.rawCutCount).toBe(4);
+    expect(job.cuts).toHaveLength(2);
+    expect(job.cuts[0]!.p0).toEqual({ x: 5, y: 10, z: -3 });
+    expect(job.cuts[0]!.p1).toEqual({ x: 30, y: 10, z: -3 });
+    expect(job.cuts[0]!.radiusMm).toBe(3);
+    expect(job.cuts[1]!.arc).toEqual({
+      center: { x: 20, y: 10, z: -3 },
+      clockwise: false,
+    });
+  });
+});

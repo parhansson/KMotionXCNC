@@ -207,15 +207,23 @@ function buildToolBodyParts(
     }
 
     case 'bullnose': {
-      const cr = Math.min(Math.max(tool.cornerRadius ?? radius * 0.25, 0.2), radius * 0.9);
-      const bottomR = Math.max(radius - cr, 0.1);
+      const cr = Math.min(Math.max(tool.cornerRadius ?? radius * 0.25, 0.1), radius * 0.98);
+      const bottomR = Math.max(radius - cr, 0.02);
+      const tipProfile: Array<[number, number]> = [[0.02, 0]];
+      if (bottomR > 0.04) {
+        tipProfile.push([bottomR, 0]);
+      }
+      const arcSteps = 10;
+      for (let i = 1; i <= arcSteps; i++) {
+        const theta = (Math.PI * 0.5 * i) / arcSteps;
+        tipProfile.push([
+          bottomR + Math.sin(theta) * cr,
+          cr * (1 - Math.cos(theta)),
+        ]);
+      }
       const parts: ToolMeshPart[] = [
         {
-          mesh: buildRevolvedMesh([
-            [0.02, 0],
-            [bottomR, 0],
-            [radius, cr],
-          ]),
+          mesh: buildRevolvedMesh(tipProfile),
           role: 'tip',
         },
       ];

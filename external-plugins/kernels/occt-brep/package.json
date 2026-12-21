@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build"
+    "build": "vite build && vite build --config vite.worker.config.ts"
   },
   "dependencies": {
     "replicad-opencascadejs": "^0.20.2"

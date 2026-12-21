@@ -59,6 +59,7 @@ export {
 } from './fixture-geometry';
 
 export * from './model-setup-transform';
+export * from './brep-cut-extract';
 
 export { projectPoint, tessellateIgm } from './tessellate';
 

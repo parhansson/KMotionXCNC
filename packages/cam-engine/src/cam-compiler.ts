@@ -274,7 +274,7 @@ export function compileCamOperations(
           resolvedToolsMap.set(
             explicitNum,
             tableTool
-              ? { ...tableTool, number: explicitNum, diameter: effectiveDia }
+              ? { ...tableTool, number: explicitNum, type: inferOpToolType(op), diameter: effectiveDia }
               : {
                   number: explicitNum,
                   type: inferOpToolType(op),
@@ -333,7 +333,7 @@ export function compileCamOperations(
       (op.contour?.cutSide ?? 'on') !== 'on' &&
       (op.contour?.compMode ?? 'cam') === 'controller';
 
-    if (opDia !== undefined && (isControllerComp || hasMultipleTools || usedToolNums.size > 0)) {
+    if (opDia !== undefined) {
       const opType = inferOpToolType(op);
       const key = `${opType}:${opDia.toFixed(3)}`;
       let assigned = autoToolByKey.get(key);

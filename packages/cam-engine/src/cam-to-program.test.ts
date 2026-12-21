@@ -252,4 +252,33 @@ describe('compileCamOperationsToProgram', () => {
     // Source project tool library remains intact for the UI
     expect(doc.tools.map((t) => t.number)).toEqual([1, 2, 3, 4]);
   });
+
+  it('auto-resolves tool diameter and type even for a single enabled operation without explicit toolNumber', () => {
+    const doc = makeBracketCadDoc();
+    doc.tools = [{ number: 1, type: 'flat', diameter: 6, length: 30, name: 'Saved Ø6' }];
+
+    const ops: CamOperation[] = [
+      {
+        id: 'op-single',
+        name: 'Single Contour Ø9',
+        kind: 'contour',
+        enabled: true,
+        target: { type: 'layer', layerId: 'profile' },
+        contour: { toolDiameter: 9, toolType: 'ball', cutZ: -2, passCount: 1 },
+      },
+    ];
+
+    const res = compileCamOperationsToProgram(doc, ops, {
+      clearanceZ: 5,
+      cutZ: -2,
+      passCount: 1,
+      feedRate: 600,
+      plungeFeedRate: 150,
+    });
+
+    expect(res.compiledDocument.tools).toHaveLength(1);
+    expect(res.compiledDocument.tools![0]).toMatchObject({ diameter: 9, type: 'ball' });
+    expect(res.program.tools).toHaveLength(1);
+    expect(res.program.tools![0]).toMatchObject({ diameter: 9, type: 'ball' });
+  });
 });

@@ -254,12 +254,52 @@ export interface BRepImportResult {
   };
 }
 
+export interface BRepStockSpec {
+  type: 'box' | 'cylinder';
+  /** Box bounds in mm (when `type === 'box'`). */
+  min?: { x: number; y: number; z: number };
+  max?: { x: number; y: number; z: number };
+  /** Cylinder parameters in mm (when `type === 'cylinder'`). */
+  center?: { x: number; y: number; z: number };
+  radius?: number;
+  height?: number;
+  axis?: 'X' | 'Y' | 'Z';
+}
+
 export interface BRepToolVolumeSpec {
   p0: { x: number; y: number; z: number };
   p1: { x: number; y: number; z: number };
   radiusMm: number;
   lengthMm: number;
   toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom';
+  /** Optional corner radius in mm for `bullnose` endmills. */
+  cornerRadiusMm?: number;
+  /** Optional XY circular arc cut (constant Z) for exact analytical annular B-Rep sweep. */
+  arc?: {
+    center: { x: number; y: number; z: number };
+    clockwise: boolean;
+  };
+  /**
+   * Optional pre-merged 2D swept cut region (e.g. from deepest-Z-first Clipper2 union +
+   * subsumption), extruded upward by `height` from `zBottom` as a single B-Rep prism.
+   */
+  region2d?: {
+    zBottom: number;
+    height: number;
+    outer: ReadonlyArray<{ x: number; y: number }>;
+    holes?: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
+    /** Optional bottom-edge fillet radius in mm (for `bullnose` tools). */
+    cornerRadiusMm?: number;
+  };
+}
+
+export interface BRepBooleanSubtractOptions {
+  /** Optional progress callback receiving `0..1`. */
+  onProgress?: (fraction: number) => void;
+  /** Optional abort signal to cancel a long-running B-Rep boolean operation. */
+  signal?: AbortSignal;
+  /** Merge coplanar faces and collinear edges after subtraction (default `true`). */
+  unifySameDomain?: boolean;
 }
 
 /**
@@ -280,7 +320,12 @@ export interface CadKernelService {
     options: { thicknessMm: number; baseZ?: number },
   ): Promise<string>;
   extractFaceContours(solidId: string, faceId: number): Promise<IgmDocument['layers'][number]['segments']>;
-  booleanSubtract?(stockSolidId: string, toolVolumes: readonly BRepToolVolumeSpec[]): Promise<string>;
+  createStockSolid?(stock: BRepStockSpec): Promise<string>;
+  booleanSubtract?(
+    stockSolidId: string,
+    toolVolumes: readonly BRepToolVolumeSpec[],
+    options?: BRepBooleanSubtractOptions,
+  ): Promise<string>;
   disposeSolid(solidId: string): Promise<void> | void;
 }
 

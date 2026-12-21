@@ -952,6 +952,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     simToolLegend,
     exportingStl,
     handleExportCutSimStl,
+    exportingStep,
+    exportStepPct,
+    exportStepStatus,
+    handleExportCutSimStep,
   } = useStockSimulation({
     cutSimEnabled,
     igm,
@@ -2025,20 +2029,63 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           )}
 
           {cutSimEnabled && hasCutSegments && (
-            <button
-              type="button"
-              disabled={exportingStl || simulating}
-              onClick={() => void handleExportCutSimStl()}
-              title="Export current simulated machined stock as binary STL (works with all simulators)"
-              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:opacity-50"
-            >
-              {exportingStl ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Download className="h-3 w-3" />
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={exportingStl || simulating}
+                onClick={() => void handleExportCutSimStl()}
+                title="Export current simulated machined stock as binary STL (works with all simulators)"
+                className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                {exportingStl ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Download className="h-3 w-3" />
+                )}
+                <span>STL</span>
+              </button>
+              {pluginRegistry.hasService('cad-kernel') && (
+                <button
+                  type="button"
+                  disabled={simulating && !exportingStep}
+                  onClick={() => void handleExportCutSimStep()}
+                  title={
+                    exportingStep
+                      ? 'Click to cancel exact B-Rep STEP export'
+                      : 'Export exact analytical B-Rep machined stock as ISO-10303 STEP (via OpenCASCADE)'
+                  }
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase transition disabled:opacity-50 ${
+                    exportingStep
+                      ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-cyan-400 hover:text-cyan-300'
+                  }`}
+                >
+                  {exportingStep ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  <span>
+                    {exportingStep && exportStepPct !== null ? `STEP ${exportStepPct}%` : 'STEP'}
+                  </span>
+                </button>
               )}
-              <span>STL</span>
-            </button>
+              {exportStepStatus && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium ${
+                    exportStepStatus.tone === 'success'
+                      ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                      : exportStepStatus.tone === 'warn'
+                        ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
+                        : exportStepStatus.tone === 'error'
+                          ? 'border-red-400/60 bg-red-500/20 text-red-300'
+                          : 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200'
+                  }`}
+                >
+                  {exportStepStatus.text}
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}
