@@ -186,7 +186,6 @@ const ViewerDockPanel: React.FC<{
   const machinePos = dro.machinePos;
   const machineConfig = useCncStore((s) => s.machineConfig);
   const displayUnit = useCncStore((s) => s.displayUnit);
-  const kinematics = useCncStore((s) => s.kinematics);
   const gcode = useCncStore((s) => s.gcode);
   const machineState = useCncStore((s) => s.machineState);
   const isRunning = machineState === 'running' || machineState === 'simulating';
@@ -293,7 +292,6 @@ const ViewerDockPanel: React.FC<{
       datumInfo={datumInfo}
       toolPosition={workVec8}
       toolAxis={orientation.axis}
-      kinematics={kinematics}
       kinematicsLinks={orientation.links}
       kinematicsLabel={orientation.label}
       highlight={highlight}

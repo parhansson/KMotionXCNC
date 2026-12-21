@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { KinematicsModelRef, PluginKinematicsModel, Vec8 } from '@kmxcnc/plugin-sdk';
+import type { KinematicsModelRef, Vec8 } from '@kmxcnc/plugin-sdk';
 import { useCncRuntime, useCncStore } from '../context/CncContext';
+import { useKinematicsModel } from '../components/kinematics/useKinematicsModel';
 import { loadViewer3dPrefs, saveViewer3dPrefs, subscribeViewer3dPrefs } from './ui-preferences';
 
 /** Local display preference only. No machine settings, tokens or plugin callbacks are persisted. */
@@ -17,12 +18,8 @@ export function useLiveModelSelection() {
     } catch { return null; }
   }, [connection, name, type]);
   const [matches, setMatches] = useState(() => loadViewer3dPrefs().liveModels);
-  const [revision, setRevision] = useState(0);
   useEffect(() => subscribeViewer3dPrefs(({ liveModels }) => setMatches(liveModels)), []);
-  useEffect(() => pluginRegistry.subscribe(() => setRevision(n => n + 1)), [pluginRegistry]);
-  const models = useMemo(() => pluginRegistry.getKinematicsManifests(), [pluginRegistry, revision]);
   const ref = scope ? matches?.[scope] : undefined;
-  const selected = models.find(m => m.id === ref?.id && m.pluginId === ref.pluginId);
   function select(next?: KinematicsModelRef) {
     if (!scope) return;
     const liveModels = { ...loadViewer3dPrefs().liveModels };
@@ -30,30 +27,15 @@ export function useLiveModelSelection() {
     else delete liveModels[scope];
     saveViewer3dPrefs({ liveModels });
   }
-  return { models, selected, ref, select, available: !!scope, pluginRegistry };
+  return { ref, select, available: !!scope, pluginRegistry };
 }
 
 export function useLiveOrientation(position: Vec8) {
-  const { selected, ref, pluginRegistry } = useLiveModelSelection();
-  const [result, setResult] = useState<{ selection: typeof selected; model?: PluginKinematicsModel }>();
-  useEffect(() => {
-    if (!selected) return;
-    let active = true;
-    pluginRegistry.loadKinematicsModel(selected).then(
-      model => { if (active) setResult({ selection: selected, model }); },
-      () => { if (active) setResult({ selection: selected }); },
-    );
-    return () => { active = false; };
-  }, [selected, pluginRegistry]);
-
-  const model = result?.model;
-  const params = useMemo(() => Object.fromEntries((model?.parameterDefs ?? []).map(p =>
-    [p.key, p.defaultValue])), [model]);
+  const { ref, pluginRegistry } = useLiveModelSelection();
+  const { status, model, params } = useKinematicsModel(pluginRegistry, ref);
   return useMemo(() => {
     const unavailable = { label: 'Live: model unavailable', axis: null, links: null };
-    if (!selected) return ref ? unavailable : { ...unavailable, label: 'Live: unassigned' };
-    if (result?.selection !== selected) return { ...unavailable, label: 'Live: loading' };
-    if (!model) return unavailable;
+    if (!model) return status === 'unavailable' ? unavailable : { ...unavailable, label: `Live: ${status}` };
     try {
       // XYZ comes from the backend DRO and fixture offset, never from a preview plugin.
       const { axis } = model.getToolPose({ ...position }, params);
@@ -61,5 +43,5 @@ export function useLiveOrientation(position: Vec8) {
       const links = model.getLinkSegments?.({ ...position }, params) ?? null;
       return { label: `Live: ${model.shortLabel}`, axis, links };
     } catch { return unavailable; }
-  }, [selected, ref, result, model, params, position]);
+  }, [status, model, params, position]);
 }

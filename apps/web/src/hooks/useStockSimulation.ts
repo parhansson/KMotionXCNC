@@ -14,7 +14,6 @@ import {
   type StockSimCapability,
   type StockSimCollision,
   type StockSimEngineId,
-  type StockSimKinematicsOptions,
   type StockSimQualityPresets,
   type StockSimWorkerClient,
   type ToolpathRenderer,
@@ -67,7 +66,6 @@ export interface UseStockSimulationOptions {
   allToolProfiles: Record<number, RadialToolProfile> | undefined;
   rotary4thAxis: boolean;
   rotaryRadiusMm: number;
-  kinematics: StockSimKinematicsOptions | null;
   rendererEpoch: number;
 }
 
@@ -95,7 +93,6 @@ export function useStockSimulation({
   allToolProfiles,
   rotary4thAxis,
   rotaryRadiusMm,
-  kinematics,
   rendererEpoch,
 }: UseStockSimulationOptions) {
   const simSeqRef = useRef(0);
@@ -200,7 +197,6 @@ export function useStockSimulation({
       rotaryAxisA: rotary4thAxis
         ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
         : { enabled: false, radiusMm: rotaryRadiusMm },
-      kinematics: kinematics ?? undefined,
     };
 
     const useProgressiveRefine =
@@ -365,7 +361,6 @@ export function useStockSimulation({
     isScrubbing,
     rotary4thAxis,
     rotaryRadiusMm,
-    kinematics,
     rendererEpoch,
     pluginRegistry,
     rendererRef,
@@ -394,7 +389,6 @@ export function useStockSimulation({
             rotaryAxisA: rotary4thAxis
               ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
               : { enabled: false, radiusMm: rotaryRadiusMm },
-            kinematics: kinematics ?? undefined,
           });
           mesh = extracted;
         }
@@ -433,7 +427,6 @@ export function useStockSimulation({
     simQuality,
     rotary4thAxis,
     rotaryRadiusMm,
-    kinematics,
   ]);
 
   useEffect(() => () => {

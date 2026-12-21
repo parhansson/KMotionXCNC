@@ -18,6 +18,8 @@ import {
 } from '@kmxcnc/cnc-core';
 import { NumberInput } from '../ui/NumberInput';
 import { useLiveModelSelection } from '../../lib/use-live-kinematics';
+import { KinematicsSelector } from '../kinematics/KinematicsSelector';
+import { useKinematicsModels } from '../kinematics/useKinematicsModels';
 
 export interface KinematicsTabProps {
   kinematics: KinematicsConfig;
@@ -43,6 +45,7 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
 }) => {
   const [draft, setDraft] = useState<KinematicsConfig>(kinematics);
   const live = useLiveModelSelection();
+  const models = useKinematicsModels(live.pluginRegistry);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -217,28 +220,13 @@ export const KinematicsTab: React.FC<KinematicsTabProps> = ({
       </div>
 
       <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
-        <label className="flex flex-wrap items-center gap-3 font-semibold">
-          Live 3D model for {kinematics.type}
-          <select
-            className="rounded border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
-            disabled={!live.available}
-            value={live.selected ? live.models.indexOf(live.selected) : live.ref ? 'missing' : ''}
-            onChange={e => live.select(e.target.value === '' ? undefined : live.models[Number(e.target.value)])}
-          >
-            <option value="">Unassigned</option>
-            {live.ref && !live.selected && <option value="missing" disabled>Model unavailable</option>}
-            {live.models.map((m, i) => (
-              <option key={JSON.stringify([m.pluginId, m.id])} value={i}>
-                {m.label} · {m.capabilities.axes.length} axes · {m.pluginId}
-              </option>
-            ))}
-          </select>
-        </label>
-        {live.selected && <p>
-          {live.selected.capabilities.axes.map(a => `${a.name.toUpperCase()} (${a.target})`).join(' · ')}
-          {' · '}Up to {live.selected.capabilities.simultaneousAxes} simultaneous axes.
-          {' '}{live.selected.description}
-        </p>}
+        <KinematicsSelector
+          label={`Live 3D model for ${kinematics.type}`}
+          models={models}
+          value={live.ref}
+          disabled={!live.available}
+          onChange={live.select}
+        />
         <p className="text-[var(--text-muted)]">
           Saved locally on selection for this connection, machine name and saved class. Check the match yourself.
           Only affects live tool orientation and links, not XYZ, Cut Sim or machine motion. No machine save needed.

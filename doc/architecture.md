@@ -10,6 +10,12 @@ För hur just denna webbimplementation realiserar arkitekturen (teknikval, alter
 
 ## 1. Arkitekturprinciper
 
+**Regel för utvecklare och agenter: maskinvyn använder gemensamma komponenter, den äger dem inte.** För kinematik gäller följande:
+
+- Återanvänd [KinematicsSelector](../apps/web/src/components/kinematics/KinematicsSelector.tsx). Den ska fungera offline med manifest, `{pluginId, id}` och en ändringsfunktion, utan maskinanslutning eller CNC-kontext. Visa en saknad modell som otillgänglig. Välj inte en annan leverantör med samma modellnamn.
+- Maskininställningarna får koppla en fysisk maskin till en visningsmodell. [Liveadaptern](../apps/web/src/lib/use-live-kinematics.ts) äger kopplingens lagring. Endast livemarkören får använda dess riktning och länkar.
+- CAD/CAM, NC-uppspelning och Cut Sim ska ha ett eget explicit modellval. Skicka aldrig vidare maskinens `KinematicsConfig`, parameterfil eller liveval som standard. Kontrollera [gränstesterna](../apps/web/src/components/kinematics/boundaries.test.ts) när du ändrar dessa flöden.
+
 **Dubbelriktad CAD/CAM ↔ NC är ett designmål.** Ett befintligt verkstadsprogram ska kunna vara utgångspunkt för en redigerbar detalj även när originalritningen saknas. Bevara både vad programmet säger och hur verktyget rör sig. En utvärderad bana kan visa var verktyget gick men inte alltid varför. Säker maskinexekvering har fortsatt företräde.
 
 1. **Exekvering först**: Kärnsystemet ska fungera fullt ut som en snabb, deterministisk och säker CNC-kontroll helt utan 3D-grafik, CAD-import eller maskinspecifika plugins.

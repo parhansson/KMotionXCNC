@@ -66,7 +66,6 @@ import {
   type RendererBackendId,
   type StockSimCapability,
   type StockSimEngineId,
-  type StockSimKinematicsOptions,
   type StockSimQualityPresets,
   type StockSimWorkerClient,
   type ToolpathRenderer,
@@ -101,7 +100,6 @@ export interface Viewer3DPanelProps {
   datumInfo?: ViewerDatumInfo;
   toolPosition: Vec3;
   toolAxis?: Vec3 | null;
-  kinematics?: StockSimKinematicsOptions | null;
   kinematicsLinks?: Array<[Vec3, Vec3]> | null;
   kinematicsLabel?: string | null;
   rendererBackend?: RendererBackendId;
@@ -151,7 +149,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   datumInfo,
   toolPosition,
   toolAxis = null,
-  kinematics = null,
   kinematicsLinks = null,
   kinematicsLabel = null,
   rendererBackend = isWebGpuSupported() ? 'native-webgpu' : 'three-webgl',
@@ -510,7 +507,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             rotaryAxisA: rotary4thAxis
               ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
               : { enabled: false, radiusMm: rotaryRadiusMm },
-            kinematics: kinematics ?? undefined,
           })
         : 'heightmap-25d';
 
@@ -536,7 +532,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       if (cpu3dFallback) return cpu3dFallback;
     }
     return chosen;
-  }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, kinematics, simEngines, rendererEpoch]);
+  }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, simEngines, rendererEpoch]);
 
   // Mount pluggable ToolpathRenderer (built-in WebGPU default / lazy external WebGL fallback)
   useEffect(() => {
@@ -934,13 +930,15 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     rendererRef.current?.setToolPosition(displayedToolPosition);
   }, [displayedToolPosition, rendererEpoch]);
 
+  // Live telemetry belongs to the live marker only, never to a scrubbed NC position.
+  const showingLiveMarker = scrubToolState.position === null;
   useEffect(() => {
-    rendererRef.current?.setToolAxis?.(toolAxis);
-  }, [toolAxis, rendererEpoch]);
+    rendererRef.current?.setToolAxis?.(showingLiveMarker ? toolAxis : null);
+  }, [showingLiveMarker, toolAxis, rendererEpoch]);
 
   useEffect(() => {
-    rendererRef.current?.setKinematicsLinks?.(kinematicsLinks);
-  }, [kinematicsLinks, rendererEpoch]);
+    rendererRef.current?.setKinematicsLinks?.(showingLiveMarker ? kinematicsLinks : null);
+  }, [showingLiveMarker, kinematicsLinks, rendererEpoch]);
 
   // Highlighted sourceRef (active execution line or selected line)
   useEffect(() => {
@@ -985,7 +983,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     allToolProfiles,
     rotary4thAxis,
     rotaryRadiusMm,
-    kinematics,
     rendererEpoch,
   });
 
@@ -2242,7 +2239,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           <span className="hidden items-center gap-1 text-[var(--text-muted)] sm:inline-flex">
             <Layers className="h-3 w-3" /> {segmentCount.toLocaleString()} segs
           </span>
-          {kinematicsLabel && (
+          {showingLiveMarker && kinematicsLabel && (
             <span
               className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300"
               title="Local live tool orientation only. Not a verified machine configuration or Cut Sim model."
