@@ -1,8 +1,6 @@
 import {
-  computeBounds,
   type ArcSegment,
   type CamOperationContourParams,
-  type IgmDocument,
   type IgmLayer,
   type IgmSegment,
   type RadiusCompMode,
@@ -22,7 +20,6 @@ import {
   type Pt2,
 } from './contour-lead';
 import { sampleSegmentPoints } from './pocket-2d';
-import { applyRadiusCompensation } from './radius-comp';
 
 export type ContourCutSide = 'on' | 'inside' | 'outside' | 'left' | 'right';
 export type ContourCompMode = 'cam' | 'controller';
@@ -83,67 +80,6 @@ function reverseContourSegments(segments: readonly IgmSegment[]): IgmSegment[] {
 function isFullCircleArc(seg: IgmSegment): seg is ArcSegment {
   if (seg.type !== 'arc' || seg.plane !== 'XY') return false;
   return Math.hypot(seg.start.x - seg.end.x, seg.start.y - seg.end.y) <= 1e-3;
-}
-
-function segmentsProperlyIntersect2D(a: Pt2, b: Pt2, c: Pt2, d: Pt2): boolean {
-  const cross = (p: Pt2, q: Pt2, r: Pt2) =>
-    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
-  const d1 = cross(a, b, c);
-  const d2 = cross(a, b, d);
-  const d3 = cross(c, d, a);
-  const d4 = cross(c, d, b);
-  return (
-    ((d1 > 1e-6 && d2 < -1e-6) || (d1 < -1e-6 && d2 > 1e-6)) &&
-    ((d3 > 1e-6 && d4 < -1e-6) || (d3 < -1e-6 && d4 > 1e-6))
-  );
-}
-
-function hasPolygonSelfIntersection(pts: readonly Pt2[]): boolean {
-  const n = pts.length;
-  if (n < 4) return false;
-  for (let i = 0; i < n; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % n]!;
-    for (let j = i + 2; j < n; j++) {
-      if (i === 0 && j === n - 1) continue; // adjacent wrap-around edge
-      const c = pts[j]!;
-      const d = pts[(j + 1) % n]!;
-      if (segmentsProperlyIntersect2D(a, b, c, d)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function computePointsBBox(pts: readonly Pt2[]): {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-} {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const p of pts) {
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
-  }
-  return { minX, maxX, minY, maxY };
-}
-
-function sampleClosedChainPolygon(segments: readonly IgmSegment[], arcTolMm = 0.05): Pt2[] {
-  const pts: Pt2[] = [];
-  for (const seg of segments) {
-    const sPts = sampleSegmentPoints(seg, arcTolMm);
-    for (let k = 0; k < sPts.length - 1; k++) {
-      pts.push(sPts[k]!);
-    }
-  }
-  return pts;
 }
 
 function signedPolygonArea(pts: readonly Pt2[]): number {
@@ -324,26 +260,28 @@ export function applyContourLayerOp(
 
     const chains = chainContourSegments(ordered);
     const compensatedSegs: IgmSegment[] = [];
+    // In Cavalier, positive offset shifts to the LEFT of travel direction; negative shifts RIGHT.
+    const offsetDist = (cutSide === 'left' ? 1 : -1) * (toolD / 2);
+
     for (const ch of chains) {
-      const stampedForComp = ch.segments.map((s) => stampSegment(s, cutSide));
-      const tempLayers: IgmLayer[] = [{ ...layer, segments: stampedForComp }];
-      const tempDoc: IgmDocument = {
-        version: 1,
-        units: 'mm',
-        executable: false,
-        layers: tempLayers,
-        bounds: computeBounds(tempLayers),
-      };
-      const compRes = applyRadiusCompensation(tempDoc, {
-        defaultToolDiameterMm: toolD,
-        includeProgrammedContourLayer: false,
-        includeLeadInOut: false,
-      });
-      for (const w of compRes.warnings) warnings.push(w);
-      const outChain = (compRes.document.layers[0]?.segments ?? stampedForComp).map((s) =>
-        stampSegment({ ...s, kind: 'geometry' }, 'none'),
-      );
-      compensatedSegs.push(...outChain);
+      const pl = segmentsToPolyline(ch.segments, ch.closed, 0.025);
+      if (pl.vertexCount < 2) continue;
+      const offsetPlines = pl.parallelOffset(offsetDist);
+      if (offsetPlines.length === 0) {
+        warnings.push(
+          `[${layer.name || layer.id}] Tool Ø${toolD.toFixed(2)} mm is too large for ${cutSide} contour offset.`,
+        );
+        continue;
+      }
+      for (const offPl of offsetPlines) {
+        const segs = polylineToSegments(offPl, {
+          kind: 'geometry',
+          layer: layer.id,
+        });
+        for (const s of segs) {
+          compensatedSegs.push(stampSegment(s, 'none'));
+        }
+      }
     }
     return finalize(compensatedSegs, 'none', sideSign);
   }

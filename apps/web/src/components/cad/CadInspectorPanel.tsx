@@ -49,6 +49,7 @@ export interface CadInspectorPanelProps {
   onRotateSelection: (angleDeg: number, pivot?: Point2D) => void;
   onMirrorSelection?: (axis: 'x' | 'y', keepOriginal: boolean, pivot?: Point2D) => void;
   onStartMirrorLine?: (keepOriginal: boolean) => void;
+  onOffsetSelection?: (distanceMm: number, keepOriginal: boolean) => void;
   onGroupSelection?: () => void;
   onUngroupSelection?: () => void;
   onJoinCollinear?: () => void;
@@ -89,6 +90,7 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
   onRotateSelection,
   onMirrorSelection,
   onStartMirrorLine,
+  onOffsetSelection,
   onGroupSelection,
   onUngroupSelection,
   onJoinCollinear,
@@ -118,6 +120,8 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
 
   // Multi-selection transform state
   const [uniformScale, setUniformScale] = useState(true);
+  const [offsetDist, setOffsetDist] = useState(2);
+  const [offsetKeepOrig, setOffsetKeepOrig] = useState(true);
   const [moveDx, setMoveDx] = useState(0);
   const [moveDy, setMoveDy] = useState(0);
   const [rotDeg, setRotDeg] = useState(90);
@@ -1031,6 +1035,46 @@ export const CadInspectorPanel: React.FC<CadInspectorPanelProps> = ({
                   Mirror Line
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {onOffsetSelection && selectedIds.size > 0 && (
+          <div className="flex items-center justify-between gap-1.5">
+            <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={offsetKeepOrig}
+                onChange={(e) => setOffsetKeepOrig(e.target.checked)}
+                className="accent-cyan-500"
+              />
+              <span>Copy</span>
+            </label>
+            <div className="flex flex-1 items-center gap-1">
+              <span className="text-[10px] text-[var(--text-muted)]">Offset</span>
+              <NumberInput
+                step={0.5}
+                min={0.05}
+                value={offsetDist}
+                onChange={(v) => setOffsetDist(Math.max(0.05, Math.abs(v)))}
+                className="w-14 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+              />
+              <button
+                type="button"
+                onClick={() => onOffsetSelection(-Math.abs(offsetDist), offsetKeepOrig)}
+                title="Parallel offset inward (closed loop) or right (open path), preserving exact arcs"
+                className="btn-workshop flex-1 !min-h-7 !px-1.5 !text-[11px]"
+              >
+                In
+              </button>
+              <button
+                type="button"
+                onClick={() => onOffsetSelection(Math.abs(offsetDist), offsetKeepOrig)}
+                title="Parallel offset outward (closed loop) or left (open path), preserving exact arcs"
+                className="btn-workshop flex-1 !min-h-7 !px-1.5 !text-[11px]"
+              >
+                Out
+              </button>
             </div>
           </div>
         )}

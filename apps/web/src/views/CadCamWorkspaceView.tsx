@@ -82,6 +82,7 @@ import {
   joinAdjacentSegments,
   mergeDocumentInto,
   mirrorSegments,
+  offsetSegments,
   moveSegments,
   moveSegmentsToLayer,
   pushHistory,
@@ -1729,6 +1730,23 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 onStartMirrorLine={(keepOriginal) => {
                   setViewportMode('2d');
                   setCadInteractiveAction({ kind: 'mirror-line', keepOriginal });
+                }}
+                onOffsetSelection={(distanceMm, keepOriginal) => {
+                  const res = offsetSegments(workingIgm, selectedIds, {
+                    distanceMm,
+                    keepOriginal,
+                  });
+                  if (res.error) {
+                    flashNotice(res.error);
+                    return;
+                  }
+                  commitDoc(res.doc);
+                  if (res.createdIds.length > 0) {
+                    setSelectedIds(new Set(res.createdIds));
+                    flashNotice(
+                      `Offset ${distanceMm > 0 ? '+' : ''}${distanceMm} mm (${res.createdIds.length} segs)`,
+                    );
+                  }
                 }}
                 onGroupSelection={() => {
                   const res = groupSegments(workingIgm, selectedIds);
