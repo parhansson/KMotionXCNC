@@ -1,8 +1,7 @@
-import { evaluateRadialProfileZ } from '@kmxcnc/machining-geometry/tools';
-import { coneRise, type IgmTool } from '@kmxcnc/igm';
+export {
+  buildParametricAxialProfile, evaluateToolProfileZ, evaluateAxialProfileRadius, evaluateRadialProfileZ,
+} from '@kmxcnc/machining-geometry/tools';
 import type { MeshGeometryData, RadialToolProfile } from './types';
-
-export { evaluateAxialProfileRadius, evaluateRadialProfileZ } from '@kmxcnc/machining-geometry/tools';
 
 /**
  * Extracts a rotationally symmetric 1D radial height profile from a 3D tool mesh
@@ -222,91 +221,4 @@ export function extractRadialToolProfile(
   }
 
   return { radius: maxR, samples, height, axialRadiusSamples };
-}
-
-/**
- * Returns the vertical Z offset above the tool tip at radial distance `dist`
- * from the tool centerline (0 <= dist <= radius).
- */
-export function evaluateToolProfileZ(
-  tool: IgmTool,
-  dist: number,
-  radialProfile?: RadialToolProfile | null,
-): number {
-  const radius =
-    tool.diameter > 0
-      ? Math.max(tool.diameter / 2, 0.1)
-      : Math.max(radialProfile?.radius ?? 3, 0.1);
-
-  if (radialProfile && radialProfile.samples.length > 0) {
-    return evaluateRadialProfileZ(radialProfile, dist, radius);
-  }
-
-  const clamped = Math.min(Math.max(dist, 0), radius);
-
-  switch (tool.type) {
-    case 'ball':
-      return radius - Math.sqrt(Math.max(0, radius * radius - clamped * clamped));
-
-    case 'bullnose': {
-      const cr = Math.min(Math.max(tool.cornerRadius ?? radius * 0.25, 0), radius);
-      const flatR = Math.max(0, radius - cr);
-      if (clamped <= flatR) return 0;
-      const d = clamped - flatR;
-      return cr - Math.sqrt(Math.max(0, cr * cr - d * d));
-    }
-
-    case 'vbit':
-    case 'drill': {
-      return clamped * coneRise(tool.type, tool.tipAngleDeg);
-    }
-
-    case 'flat':
-    case 'laser':
-    case 'custom':
-    default:
-      return 0;
-  }
-}
-
-/**
- * Generates an axial outer-radius envelope `R(z)` (length `numBins`, covering `z in [0, fluteLen]`)
- * for parametric tools that have non-cylindrical tips (`bullnose`, `vbit`, `drill`).
- * Returns `null` for `flat`, `ball`, `laser`, and `custom` (which have native/custom paths).
- */
-export function buildParametricAxialProfile(
-  tool: IgmTool,
-  radius: number,
-  fluteLen: number,
-  numBins = 64,
-): Float32Array | null {
-  if (tool.type !== 'bullnose' && tool.type !== 'vbit' && tool.type !== 'drill') {
-    return null;
-  }
-  const r = Math.max(0.05, radius);
-  const h = Math.max(r * 2, fluteLen);
-  const bins = new Float32Array(numBins);
-
-  if (tool.type === 'bullnose') {
-    const cr = Math.max(0.01, Math.min(tool.cornerRadius ?? r * 0.25, r));
-    const flatR = Math.max(0, r - cr);
-    for (let i = 0; i < numBins; i++) {
-      const z = (i / (numBins - 1)) * h;
-      if (z < cr) {
-        const dz = cr - z;
-        bins[i] = flatR + Math.sqrt(Math.max(0, cr * cr - dz * dz));
-      } else {
-        bins[i] = r;
-      }
-    }
-    return bins;
-  }
-
-  // vbit / drill
-  const rise = coneRise(tool.type, tool.tipAngleDeg);
-  for (let i = 0; i < numBins; i++) {
-    const z = (i / (numBins - 1)) * h;
-    bins[i] = Math.min(r, z / rise);
-  }
-  return bins;
 }

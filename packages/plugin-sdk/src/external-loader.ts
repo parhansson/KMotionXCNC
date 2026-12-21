@@ -1,4 +1,4 @@
-import { evaluateAxialProfileRadius, evaluateRadialProfileZ } from '@kmxcnc/machining-geometry/tools';
+import * as machiningGeometry from '@kmxcnc/machining-geometry/tools';
 import {
   IgmModalTracker,
   STROKE_GLYPHS,
@@ -107,10 +107,7 @@ export interface KmxExternalPluginSdk {
   readonly sdkVersion: 1;
   /** Base directory URL of the loaded external plugin (trailing slash), e.g. for resolving sidecar assets (`standard_fonts/`, workers). */
   readonly pluginBaseUrl?: string;
-  readonly machiningGeometry?: {
-    evaluateAxialProfileRadius: typeof evaluateAxialProfileRadius;
-    evaluateRadialProfileZ: typeof evaluateRadialProfileZ;
-  };
+  readonly machiningGeometry?: typeof machiningGeometry;
   readonly igm: {
     createEmptyDocument: typeof createEmptyDocument;
     computeBounds: typeof computeBounds;
@@ -187,7 +184,7 @@ export function createExternalPluginSdk(
     : undefined;
   return {
     sdkVersion: 1,
-    machiningGeometry: { evaluateAxialProfileRadius, evaluateRadialProfileZ },
+    machiningGeometry,
     igm: {
       createEmptyDocument,
       computeBounds,

@@ -23,7 +23,8 @@ En bearbetning kan börja med CAD och CAM eller ett importerat NC-program. Båda
 
 Nuläge 2026-12-21:
 
-- **4B.3a:** [machining-geometry/tools](../packages/machining-geometry/src/tools/sampling.ts) äger `RadialToolProfile` och interpolation av `R(z)` och `Z(r)`. Paketet saknar externa beroenden. `viewer-3d` återexporterar samma funktioner och behåller meshutläsningen. Externa plugins kan använda `sdk.machiningGeometry` när värden erbjuder det. Inga nya anrop krävs i simulatorernas beräkningsloopar.
+- **4B.3a:** [machining-geometry/tools](../packages/machining-geometry/src/tools/sampling.ts) äger `RadialToolProfile` och interpolation av `R(z)` och `Z(r)`. `viewer-3d` återexporterar samma funktioner och behåller meshutläsningen. Externa plugins kan använda `sdk.machiningGeometry` när värden erbjuder det.
+- **4B.3b:** [Parametriska profiler](../packages/machining-geometry/src/tools/parametric.ts) delar konens lutning och hörnradie med IGM, paketets enda beroende. Beräkna direkt från parametrarna utan att bygga profildelar per mätpunkt. Sampla över den angivna skärlängden, även när den understiger diametern. Noll hörnradie ger en plan spets. Raymarch får fortsatt 64 värden per profil. Detta migrerar inte övriga pluginers egna formler.
 
 - [CNC-kärnan](../packages/cnc-core/src/kinematics.ts) har 13 inbyggda modeller, `KinematicsConfig`, `KinematicsModel` och `ToolPose`. Spetsen anges i arbetsstyckets koordinater och axeln pekar mot spindeln. Konfigurationsparametrar kan vara i KMotionX:s egna enheter.
 - [Voxelsimulatorn](../external-plugins/simulators/voxel-sdf-3d/src/stock-sim-voxel.ts) beräknar också verktygsriktning utifrån modellnamn. [Plugin-SDK](../packages/plugin-sdk/src/types.ts) har simulatorer, renderare och tjänster men inget motsvarande bidrag för kinematikmodeller.

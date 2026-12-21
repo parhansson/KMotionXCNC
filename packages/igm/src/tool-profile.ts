@@ -41,6 +41,11 @@ export function coneRise(type: 'vbit' | 'drill', tipAngleDeg?: number): number {
   return angle === 90 ? 1 : 1 / Math.tan(angle * Math.PI / 360);
 }
 
+/** The flat and ball shapes are the two limits of a rounded cutting corner. */
+export function toolCornerRadius(tool: IgmTool, radius: number): number {
+  return tool.type === 'flat' ? 0 : tool.type === 'ball' ? radius : tool.cornerRadius ?? radius / 4;
+}
+
 /** Parametric tools only. Require an explicit cutting length: stickout is not flute length.
  * The cylindrical shank has the nominal diameter; no neck dimensions are inferred. */
 export function buildToolProfile(tool: IgmTool, fluteLengthMm: number): ToolProfilePart[] {
@@ -54,7 +59,7 @@ export function buildToolProfile(tool: IgmTool, fluteLengthMm: number): ToolProf
     case 'flat':
     case 'ball':
     case 'bullnose': {
-      const corner = tool.type === 'flat' ? 0 : tool.type === 'ball' ? radius : tool.cornerRadius ?? radius / 4;
+      const corner = toolCornerRadius(tool, radius);
       if (!Number.isFinite(corner) || corner < 0 || corner > radius) throw new RangeError('Invalid corner radius');
       const tangent = { r: radius - corner, z: 0 };
       if (tangent.r > 0) tip.push({ kind: 'line', from: origin, to: tangent });

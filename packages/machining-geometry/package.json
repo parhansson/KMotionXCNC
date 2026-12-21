@@ -8,6 +8,9 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./tools": "./src/tools/sampling.ts"
+    "./tools": "./src/tools/index.ts"
+  },
+  "dependencies": {
+    "@kmxcnc/igm": "*"
   }
 }
