@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitest/config';
 import path from 'node:path';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   resolve: {
     alias: {
       '@kmxcnc/kmx-protocol': path.resolve(__dirname, 'packages/kmx-protocol/src/index.ts'),
@@ -22,6 +22,9 @@ export default defineConfig({
     },
   },
   test: {
+    env: {
+      ...(mode === 'sweep-integration' ? { KMX_SWEEP_INTEGRATION: '1' } : {}),
+    },
     include: [
       'packages/**/*.test.ts',
       'dialects/**/*.test.ts',
@@ -31,4 +34,4 @@ export default defineConfig({
     ],
     environment: 'node',
   },
-});
+}));
