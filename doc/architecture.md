@@ -236,7 +236,7 @@ All bearbetning passerar en tydlig trestegspipeline frikopplad från UI:
 
 ## 8. 3D-visualisering & Materialavverkningssimulering
 
-**Målbild:** Visualisering, simulering och STEP ska tolka samma rörelse relativt arbetsstycket. Den härledda geometrin är ett beräkningsunderlag, inte en fjärde projektmodell. Kinematikmodeller ska kunna registreras som pluginbidrag bakom ett gemensamt kontrakt. I dag finns ett statiskt modellregister och delvis separat beräkning i voxelsimulatorn. Se [bearbetningsgeometri och migrering](./machining-geometry-architecture.md).
+**Målbild:** Visualisering, simulering och STEP ska tolka samma rörelse relativt arbetsstycket. Den härledda geometrin är ett beräkningsunderlag, inte en fjärde projektmodell. Pluginregistret erbjuder nu de 13 inbyggda modellerna för klientberäkningar. Maskinstyrningen använder fortsatt CNC-kärnans egna modeller och simulatorerna har ännu separat matematik. Se [bearbetningsgeometri och migrering](./machining-geometry-architecture.md).
 
 *(Detaljspecifikation i [core/cnc-and-3d-core.md](./core/cnc-and-3d-core.md) och [core/voxel-cut-sim.md](./core/voxel-cut-sim.md).)*
 
