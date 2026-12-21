@@ -89,7 +89,7 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
                 {resolvedTool ? `Auto (T${resolvedTool.number})` : 'Auto'}
               </option>
               {toolTable.map((t) => (
-                <option key={t.number} value={t.number}>
+                <option key={t.number} value={t.number} disabled={allowedTypes && !allowedTypes.includes(t.type)}>
                   T{t.number} · {t.type} Ø{Number(t.diameter.toFixed(2))} mm{' '}
                   {t.name ? `(${t.name})` : ''}
                 </option>

@@ -115,6 +115,7 @@ export function resolveOperationSegments(
 
 import {
   generateSurface3dIgm,
+  supportsSurfaceTool,
   type Surface3dMeshInput,
 } from './surface-3d';
 
@@ -127,19 +128,21 @@ function getCachedSurface3dSegments(
   stockTopZ: number,
   clearanceZ: number,
   toolNumber?: number,
+  tipAngleDeg?: number,
 ): IgmSegment[] {
   let byKey = surface3dSegmentCache.get(mesh.positions);
   if (!byKey) {
     byKey = new Map<string, IgmSegment[]>();
     surface3dSegmentCache.set(mesh.positions, byKey);
   }
-  const key = JSON.stringify({ params, layerId, stockTopZ, clearanceZ, toolNumber });
+  const key = JSON.stringify({ params, layerId, stockTopZ, clearanceZ, toolNumber, tipAngleDeg });
   const hit = byKey.get(key);
   if (hit) return hit;
 
   const res = generateSurface3dIgm(mesh, {
     strategy: params.strategy,
     toolShape: params.toolShape,
+    tipAngleDeg,
     toolDiameterMm: Math.max(0.5, params.toolDiameter || 6),
     cornerRadiusMm: params.cornerRadius,
     stepOverMm: Math.max(0.15, params.stepOverMm || 1.2),
@@ -210,6 +213,31 @@ export function compileCamOperations(
   for (const t of doc.tools ?? []) tableByNum.set(t.number, t);
   for (const t of toolTable ?? []) tableByNum.set(t.number, t);
 
+  // Older projects could select a V-bit while retaining the previous ball
+  // profile. Do not emit a partial job or relabel the physical tool.
+  let incompatibleSurfaceTool = false;
+  for (const op of operations) {
+    if (!op.enabled || op.kind !== 'surface3d' || !op.surface3d) continue;
+    const { toolNumber, toolShape } = op.surface3d;
+    const tool = toolNumber && toolNumber > 0 ? tableByNum.get(toolNumber) : undefined;
+    if (tool && tool.type !== toolShape) {
+      incompatibleSurfaceTool = true;
+      pushWarning(op.id, op.name || op.id,
+        `CAM stopped: T${tool.number} is ${tool.type}, but the 3D surface requires ${toolShape}. ` +
+        'Select a matching tool or choose Auto.');
+    } else if (!supportsSurfaceTool(op.surface3d.strategy, toolShape)) {
+      incompatibleSurfaceTool = true;
+      pushWarning(op.id, op.name || op.id, 'CAM stopped: V-bits require parallel finishing.');
+    }
+  }
+  if (incompatibleSurfaceTool) {
+    const { tools: _tools, ...base } = doc;
+    return {
+      document: { ...base, executable: false, layers: [], bounds: computeBounds([]) },
+      warnings, warningsByOpId, previewsByOpId, resolvedToolsByOpId: {}, usedToolNumbers: [],
+    };
+  }
+
   const resolvedToolsMap = new Map<number, IgmTool>();
   const usedToolNums = new Set<number>();
   const explicitSeen = new Map<number, { diameter: number; opName: string }>();
@@ -219,11 +247,7 @@ export function compileCamOperations(
     if (op.kind === 'drill') return op.drill?.toolType ?? 'drill';
     if (op.kind === 'pocket') return op.pocket?.toolType ?? 'flat';
     if (op.kind === 'contour') return op.contour?.toolType ?? 'flat';
-    if (op.kind === 'surface3d') {
-      if (op.surface3d?.toolShape === 'ball') return 'ball';
-      if (op.surface3d?.toolShape === 'bullnose') return 'bullnose';
-      return 'flat';
-    }
+    if (op.kind === 'surface3d') return op.surface3d?.toolShape ?? 'flat';
     return 'flat';
   };
 
@@ -392,6 +416,7 @@ export function compileCamOperations(
         stockTopZ,
         clearanceZ,
         surfaceToolNum,
+        surfaceToolNum ? resolvedToolsMap.get(surfaceToolNum)?.tipAngleDeg : undefined,
       );
       if (surfaceSegs.length === 0) {
         pushWarning(op.id, opName, '3D Surface generated 0 passes for the current model/parameters.');

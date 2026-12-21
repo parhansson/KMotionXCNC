@@ -152,7 +152,7 @@ export interface CamOperationSurface3dParams {
   /** `'waterline'` = Z-Level Pocket Roughing; `'parallel'` = 3D Parallel Drop-Cutter Finishing. */
   strategy: 'waterline' | 'parallel';
   /** Cutter tip profile used by Drop-Cutter. */
-  toolShape: 'ball' | 'flat' | 'bullnose';
+  toolShape: 'ball' | 'flat' | 'bullnose' | 'vbit';
   /** Cutter diameter in mm. */
   toolDiameter: number;
   /** Optional tool number from the tool table. */

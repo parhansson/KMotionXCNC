@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { generateSurface3dIgm, type Surface3dMeshInput } from './surface-3d';
+import { createEmptyDocument } from '@kmxcnc/igm';
+import { compileCamOperations } from './cam-compiler';
+import { buildStepSurface3dCamFeature } from './step-to-cam';
+import { buildSpatialGrid, computeDropCutterZ, generateSurface3dIgm, type Surface3dMeshInput } from './surface-3d';
 
 /** Builds a smooth 3D dome mesh: z(x, y) = 8 * cos(...) over [0..30] × [0..30]. */
 function makeDomeMesh(): Surface3dMeshInput {
@@ -39,6 +42,55 @@ function makeDomeMesh(): Surface3dMeshInput {
 }
 
 describe('surface-3d Drop-Cutter & Waterline Roughing', () => {
+  it('finds V-bit apex, uphill rim, sloping edge and clipped edge maxima', () => {
+    const drop = (positions: number[], angle = 90) => {
+      const { grid } = buildSpatialGrid({ positions: new Float32Array(positions) });
+      return computeDropCutterZ(grid, 0, 0, 'vbit', 2, 0, 0, new Int32Array(1), 1, angle);
+    };
+    expect(drop([-10,-10,-20, 10,-10,20, 0,10,0], 45)).toBeCloseTo(0);
+    expect(drop([-10,-10,-20, 10,-10,20, 0,10,0], 60)).toBeCloseTo(4 - 2 * Math.sqrt(3));
+    // y=1, z=x/2: contact occurs at x=1/sqrt(3), not at the nearest point.
+    expect(drop([-4,1,-2, 4,1,2, 0,5,-10])).toBeCloseTo(-Math.sqrt(3) / 2);
+    expect(drop([-4,1,-8, 4,1,8, 0,5,-10])).toBeCloseTo(2 * Math.sqrt(3) - 2);
+  });
+
+  it('uses the explicit V-bit angle even on recompilation and blocks waterline', () => {
+    const doc = createEmptyDocument(true);
+    const mesh = { positions: new Float32Array([0,0,-40, 20,0,0, 0,20,-40]) };
+    const { operation } = buildStepSurface3dCamFeature({
+      mode: 'surface-finish', opId: 'finish', toolDiameter: 8, toolNumber: 7,
+    });
+    operation.surface3d!.toolShape = 'vbit';
+    const compile = (tipAngleDeg: number) => compileCamOperations(doc, [operation], undefined,
+      [{ number: 7, type: 'vbit', diameter: 8, length: 60, tipAngleDeg }], mesh);
+    const narrow = compile(60);
+    expect(narrow.document.tools?.[0]).toMatchObject({ type: 'vbit', tipAngleDeg: 60 });
+    expect(narrow.document.layers[0]?.segments.length).toBeGreaterThan(0);
+    expect(compile(90).document.layers[0]?.segments).not.toEqual(narrow.document.layers[0]?.segments);
+    operation.surface3d!.strategy = 'waterline';
+    expect(compile(60).document).toMatchObject({ executable: false, layers: [] });
+    expect(() => generateSurface3dIgm(mesh, {
+      strategy: 'waterline', toolShape: 'vbit', toolDiameterMm: 8,
+    })).toThrow(/parallel/);
+  });
+
+  it('does not silently turn an 8 mm V-bit into an R4 ball cutter', () => {
+    const doc = createEmptyDocument(true);
+    doc.tools = [{ number: 7, type: 'vbit', diameter: 8, length: 60, tipAngleDeg: 60 }];
+    const { operation } = buildStepSurface3dCamFeature({
+      mode: 'surface-finish', opId: 'finish', toolDiameter: 8, toolNumber: 7,
+    });
+    const mesh = makeDomeMesh();
+    const result = compileCamOperations(doc, [operation], undefined, undefined, mesh);
+    expect(result.warningsByOpId.finish?.[0]).toContain('T7 is vbit');
+    expect(result.document).toMatchObject({ executable: false, layers: [] });
+    expect(result.usedToolNumbers).toEqual([]);
+    const corrected = compileCamOperations(doc, [operation], undefined,
+      [{ number: 7, type: 'ball', diameter: 8, length: 60 }], mesh);
+    expect(corrected.document.tools?.[0]?.type).toBe('ball');
+    expect(corrected.document.layers.length).toBeGreaterThan(0);
+  });
+
   it('generates smooth 3D parallel ball-endmill finishing passes following a dome', () => {
     const mesh = makeDomeMesh();
     const res = generateSurface3dIgm(mesh, {

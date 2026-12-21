@@ -1,4 +1,5 @@
 import type { CamOperationSurface3dParams, IgmTool } from '@kmxcnc/igm';
+import { supportsSurfaceTool, surfaceToolTypes } from '@kmxcnc/cam-engine';
 import { NumberInput } from '../ui/NumberInput';
 import { CamSection, CamToolSection } from './CamToolSection';
 
@@ -26,7 +27,7 @@ export function Surface3dOperationEditor({
         toolDiameter={params.toolDiameter}
         defaultDiameter={params.toolDiameter}
         toolType={params.toolShape}
-        allowedTypes={['flat', 'ball', 'bullnose']}
+        allowedTypes={surfaceToolTypes[params.strategy]}
         minDiameter={0.5}
         toolTable={toolTable}
         resolvedTool={resolvedTool}
@@ -36,7 +37,7 @@ export function Surface3dOperationEditor({
           onChange({
             toolNumber: num,
             ...(found && found.diameter > 0 ? { toolDiameter: found.diameter } : {}),
-            ...(found?.type === 'ball' || found?.type === 'flat' || found?.type === 'bullnose'
+            ...(found && supportsSurfaceTool(params.strategy, found.type)
               ? { toolShape: found.type }
               : {}),
           })
@@ -45,8 +46,8 @@ export function Surface3dOperationEditor({
           onChange({ toolDiameter: v, toolNumber: nextNum })
         }
         onChangeType={(nextType, nextNum) => {
-          const shape =
-            nextType === 'ball' || nextType === 'bullnose' ? nextType : 'flat';
+          if (!supportsSurfaceTool(params.strategy, nextType)) return;
+          const shape = nextType;
           onChange({
             toolShape: shape,
             toolNumber: nextNum,
@@ -58,6 +59,10 @@ export function Surface3dOperationEditor({
         onSaveAutoTool={onSaveAutoTool}
       />
 
+      <p className="text-xs text-[var(--text-muted)]">
+        V-bits support parallel finishing only. Set the included angle in the tool table (default 90°).
+      </p>
+
       <CamSection title="3D Strategy">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[var(--text-muted)]">Mode</span>
@@ -67,6 +72,7 @@ export function Surface3dOperationEditor({
               onClick={() =>
                 onChange({
                   strategy: 'waterline',
+                  toolNumber: params.toolShape === 'flat' ? params.toolNumber : undefined,
                   toolShape: 'flat',
                   finishAllowanceMm: params.finishAllowanceMm || 0.3,
                 })
@@ -82,8 +88,9 @@ export function Surface3dOperationEditor({
             <button
               type="button"
               onClick={() =>
-                onChange({
+                isRough && onChange({
                   strategy: 'parallel',
+                  toolNumber: params.toolShape === 'ball' ? params.toolNumber : undefined,
                   toolShape: 'ball',
                   finishAllowanceMm: 0,
                 })

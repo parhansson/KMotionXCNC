@@ -1,4 +1,4 @@
-import type { IgmSegment, Vec3 } from '@kmxcnc/igm';
+import { coneRise, type IgmSegment, type Vec3 } from '@kmxcnc/igm';
 
 export interface Surface3dMeshInput {
   positions: Float32Array;
@@ -6,13 +6,24 @@ export interface Surface3dMeshInput {
   faceIds?: Uint32Array;
 }
 
-export type Surface3dToolShape = 'ball' | 'flat' | 'bullnose';
+export type Surface3dToolShape = 'ball' | 'flat' | 'bullnose' | 'vbit';
 export type Surface3dStrategy = 'parallel' | 'waterline';
+
+export const surfaceToolTypes: Record<Surface3dStrategy, readonly Surface3dToolShape[]> = {
+  parallel: ['flat', 'ball', 'bullnose', 'vbit'],
+  waterline: ['flat', 'ball', 'bullnose'],
+};
+
+export function supportsSurfaceTool(strategy: Surface3dStrategy, type: string): type is Surface3dToolShape {
+  return surfaceToolTypes[strategy].some(shape => shape === type);
+}
 
 export interface Surface3dParams {
   strategy: Surface3dStrategy;
   toolShape: Surface3dToolShape;
   toolDiameterMm: number;
+  /** Included angle of a parallel finishing V-bit. */
+  tipAngleDeg?: number;
   /** Corner radius for `bullnose` tools (mm). Ignored for `ball` and `flat`. */
   cornerRadiusMm?: number;
   /** Stepover between parallel raster passes in mm (default: 0.25 * toolDiameter). */
@@ -76,7 +87,7 @@ interface SpatialGrid2D {
   cells: number[][];
 }
 
-function buildSpatialGrid(
+export function buildSpatialGrid(
   mesh: Surface3dMeshInput,
   faceFilter?: Set<number>,
   cellSizeHint = 4,
@@ -205,6 +216,7 @@ function dropCutterTriangleZ(
   shape: Surface3dToolShape,
   radius: number,
   cornerRadius: number,
+  rise: number,
 ): number {
   let bestZ = -Infinity;
   const rSq = radius * radius;
@@ -220,7 +232,9 @@ function dropCutterTriangleZ(
     const dSq = (px - vx) * (px - vx) + (py - vy) * (py - vy);
     if (dSq <= rSq) {
       let zTip = vz;
-      if (shape === 'ball') {
+      if (shape === 'vbit') {
+        zTip -= rise * Math.sqrt(dSq);
+      } else if (shape === 'ball') {
         zTip = vz - radius + Math.sqrt(Math.max(0, rSq - dSq));
       } else if (shape === 'bullnose' && cornerRadius > 1e-4) {
         const d = Math.sqrt(dSq);
@@ -245,6 +259,24 @@ function dropCutterTriangleZ(
     const ex = x1 - x0;
     const ey = y1 - y0;
     const lenSq = ex * ex + ey * ey;
+    if (shape === 'vbit') {
+      if (!lenSq) continue; // Vertical edge: vertices suffice.
+      // Along the edge, s is signed distance from the perpendicular foot.
+      // Maximise slope*s - rise*hypot(h,s) on the disk-clipped segment.
+      const len = Math.sqrt(lenSq);
+      const foot = ((px - x0) * ex + (py - y0) * ey) / len;
+      const h = Math.abs((px - x0) * ey - (py - y0) * ex) / len;
+      if (h > radius) continue;
+      const half = Math.sqrt(rSq - h * h);
+      const lo = Math.max(-foot, -half);
+      const hi = Math.min(len - foot, half);
+      if (lo > hi) continue;
+      const slope = (z1 - z0) / len;
+      const s = slope >= rise ? hi : slope <= -rise ? lo :
+        Math.max(lo, Math.min(hi, h * slope / Math.sqrt((rise - slope) * (rise + slope))));
+      bestZ = Math.max(bestZ, z0 + slope * (foot + s) - rise * Math.hypot(h, s));
+      continue;
+    }
     if (lenSq < 1e-12) continue;
     const t = Math.max(0, Math.min(1, ((px - x0) * ex + (py - y0) * ey) / lenSq));
     const qx = x0 + ex * t;
@@ -268,12 +300,20 @@ function dropCutterTriangleZ(
   }
 
   // 3. Triangle interior (exact tangent contact point for ball / bullnose / flat)
-  if (tr.nz > 1e-5) {
+  if (tr.nz > (shape === 'vbit' ? 0 : 1e-5)) {
     let contactX = px;
     let contactY = py;
     let zOffset = 0;
 
-    if (shape === 'ball') {
+    if (shape === 'vbit') {
+      // A plane peaks at the apex unless it climbs faster than the cone.
+      const nXY = Math.hypot(tr.nx, tr.ny);
+      if (nXY > rise * tr.nz) {
+        contactX -= radius * tr.nx / nXY;
+        contactY -= radius * tr.ny / nXY;
+        zOffset = -radius * rise;
+      }
+    } else if (shape === 'ball') {
       // Sphere center is at (px, py, zTip + r); tangent point on plane is center - r * n
       contactX = px - radius * tr.nx;
       contactY = py - radius * tr.ny;
@@ -319,7 +359,9 @@ export function computeDropCutterZ(
   allowance: number,
   visitedStamp: Int32Array,
   stamp: number,
+  tipAngleDeg?: number,
 ): number {
+  const rise = shape === 'vbit' ? coneRise(shape, tipAngleDeg) : 0;
   const r = radius + Math.max(0, allowance);
   const c0 = Math.max(0, Math.floor((px - r - grid.minX) / grid.cellSize));
   const c1 = Math.min(grid.cols - 1, Math.floor((px + r - grid.minX) / grid.cellSize));
@@ -346,7 +388,7 @@ export function computeDropCutterZ(
         ) {
           continue;
         }
-        const z = dropCutterTriangleZ(px, py, tr, shape, r, cornerRadius);
+        const z = dropCutterTriangleZ(px, py, tr, shape, r, cornerRadius, rise);
         if (z > bestZ) bestZ = z;
       }
     }
@@ -418,6 +460,9 @@ export function generateSurface3dIgm(
   mesh: Surface3dMeshInput,
   params: Surface3dParams,
 ): Surface3dResult {
+  if (!supportsSurfaceTool(params.strategy, params.toolShape)) {
+    throw new RangeError('V-bits require parallel finishing');
+  }
   const radius = Math.max(0.25, params.toolDiameterMm * 0.5);
   const cornerRadius =
     params.toolShape === 'bullnose'
@@ -606,6 +651,7 @@ export function generateSurface3dIgm(
             allowance,
             visitedStamp,
             stamp,
+            params.tipAngleDeg,
           );
           if (!Number.isFinite(rawZ)) {
             flushRun();
@@ -705,6 +751,7 @@ export function generateSurface3dIgm(
           allowance,
           visitedStamp,
           stamp,
+          params.tipAngleDeg,
         );
 
         if (!Number.isFinite(rawZ)) {
