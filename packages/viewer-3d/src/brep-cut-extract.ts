@@ -1,3 +1,4 @@
+import { samplePreviewArc } from '@kmxcnc/machining-geometry/motion';
 import {
   coneRise,
   flattenSegment,
@@ -311,13 +312,22 @@ export function extractBRepToolVolumesFromIgm(
       if (toolType === 'vbit' || toolType === 'drill') {
         throw new Error(`Unsupported ${toolType} curve: use vertical plunges or horizontal lines.`);
       }
-      if (isLastPartial) {
+      if (isLastPartial && (seg.type !== 'arc' || options.strict)) {
         throw new Error('Current Stock cannot stop inside this curve. Move to a segment boundary or export Final Stock.');
       }
       if (options.strict) {
         throw new Error('Exact STEP requires lines or constant-Z XY arcs. Use Standard for other curves.');
       }
       options.onWarning?.('Non-planar curves were linearized.');
+      // IGM flattenSegment preserves arcs. Passing its endpoints directly to
+      // pushLinear would turn a complete helical revolution into a plunge.
+      if (seg.type === 'arc') {
+        const points = samplePreviewArc(seg, curveTol, undefined, isLastPartial ? partial : 1);
+        for (let j = 1; j < points.length; j++) {
+          pushLinear(points[j - 1]!, points[j]!, radiusMm, lengthMm, toolType, cornerRadiusMm, tipAngleDeg);
+        }
+        continue;
+      }
       const flattened = flattenSegment(seg, { toleranceMm: curveTol });
       for (const ls of flattened) {
         pushLinear(

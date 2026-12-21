@@ -4,6 +4,23 @@ import { extractBRepToolVolumesFromIgm } from './brep-cut-extract';
 import { buildParametricAxialProfile, evaluateToolProfileZ } from '@kmxcnc/machining-geometry/tools';
 
 describe('extractBRepToolVolumesFromIgm', () => {
+  it('linearizes a helix around its centre, never as an axial plunge', () => {
+    const doc = createEmptyDocument(true);
+    doc.stock = { type: 'box', min: { x: -10, y: -10, z: -10 }, max: { x: 10, y: 10, z: 0 } };
+    doc.tools = [{ number: 1, type: 'flat', diameter: 2, length: 20 }];
+    doc.layers.push({ id: 'ops', name: 'Ops', visible: true, segments: [{
+      type: 'arc', kind: 'cut', layer: 'ops', toolNumber: 1, plane: 'XY', clockwise: false,
+      start: { x: 5, y: 0, z: -1 }, end: { x: 5, y: 0, z: -5 }, center: { x: 0, y: 0 },
+    }] });
+    const full = extractBRepToolVolumesFromIgm(doc);
+    expect(full.cuts.some(c => c.p1.x < -4.9)).toBe(true);
+    expect(full.cuts.at(-1)!.p1.z).toBe(-5);
+    const part = extractBRepToolVolumesFromIgm(doc, { progress: 0.25 });
+    expect(part.cuts.at(-1)!.p1.y).toBeCloseTo(5);
+    expect(part.cuts.at(-1)!.p1.z).toBeCloseTo(-2);
+    expect(() => extractBRepToolVolumesFromIgm(doc, { strict: true })).toThrow(/Exact STEP/);
+  });
+
   it('retains the included angle through a partial V-cut and matches both simulation profiles', () => {
     const doc = createEmptyDocument(true);
     const tool = { number: 1, type: 'vbit' as const, diameter: 6, length: 30, tipAngleDeg: 60 };

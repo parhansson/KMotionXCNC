@@ -2,7 +2,7 @@
 
 **In short:** Verktyget ska följa samma bana relativt detaljen i visning, simulering och STEP. Motorerna får beräkna resultatet på olika sätt.
 
-**Status:** Etapp 4B.3b.1 är klar. Parametriska och importerade verktyg delar profilberäkningar. Nästa steg är gemensam rörelsegeometri (4B.3c).
+**Status:** Etapp 4B.3c inför gemensam rörelsegeometri. Visning, höjdkarta och STEP använder delar av den. Nästa steg är att jämföra maskinmodellerna innan kinematiken flyttas.
 
 - Beskriv verktyget en gång och skilj skärande delar från hållare och skaft.
 - Låt maskinmodellen beräkna verktygets läge, inte varje simulator för sig.
@@ -59,7 +59,12 @@ Vilka modeller återger kontrollerns interpolation och rotationscentrum tillräc
 
 **Överlämning efter 4B.3b.1 (`0f7130e`).** Använd `@kmxcnc/machining-geometry/tools` i arbetsytans paket och `sdk.machiningGeometry` i externa plugins, även i [simuleringsworkern](../packages/viewer-3d/src/stock-sim.worker.ts). Viewers publika exports finns kvar för kompatibilitet. De gamla filerna `stock-sim-tool-profile.ts` och `tool-mesh-normalize.ts` är borttagna. [Testerna](../packages/machining-geometry/src/tools/mesh-profile.test.ts) jämför indexerade och oindexerade trianglar och kontrollerar att `faceIds` bevaras. Raymarch-pluginens byggda JavaScript var byteidentiskt före och efter flytten. Det är ingen GPU-prestandamätning.
 
-**4B.3c:** Inventera befintlig interpolering i IGM, CAM och simulatorerna före migrering. Bevara hela varv, axelrörelser och källreferenser vid delrörelser. Ändra inte CAD:s `ArcSegment`.
+**4B.3c:** [Rörelsegeometrin](../packages/machining-geometry/src/motion/index.ts) nås via `@kmxcnc/machining-geometry/motion` och `sdk.machiningGeometry` även i workern. `prepareMotion` utgår från ett utvärderat segment. `sliceMotion` behåller originalsegmentet med källreferens och avgränsar intervallet utan att skriva om `ArcSegment`. `evaluateMotion` använder kurvparameter, inte tid eller båglängd. A/B/C interpoleras utan vinkelomslag, U/V linjärt. Det är axelvärden, inte en maskinpose.
+
+- IGM äger bågplan, Bézier och rationella splines. CAM delar redan polära flervarvsrörelser i hela varv och restbåge. Lägg inte till extra varv på de segmenten. [SDK-testet](../packages/plugin-sdk/src/motion.test.ts) följer 810° från program till delrörelser.
+- Viewer och Heightmap delar båguppdelning men behåller olika vinkelsteg. Förhandsvisningen begränsas till 4096 steg och är ingen toleransgaranti. För äldre ZX/YZ-bågar utan centrum-Z använder förhandsvisningen start-Z; IGM:s grundvärde är noll. Ange alltid centrum-Z för entydig geometri.
+- [STEP-extraktionen](../packages/viewer-3d/src/brep-cut-extract.ts) delar nu upp lutande och icke-XY-bågar i approximativa lägen i stället för att använda en enda korda. Exact avvisar fortsatt ej stödda kurvor. Partiella Bézier- och splineexporter stöds inte.
+- Cylindrical och Voxel har ännu egna `sampleArcVec8`, Raymarch egen `tessellateArc3D`. Migrera separat efter jämförelser. Befintlig adaptiv kurvsampling i IGM är inte ersatt.
 
 **Prestandakrav före migrering av Raymarch:** Kör samma syntetiska banor med samma GPU, webbläsare, upplösning och verktyg före och efter ändringen. Mät efter uppvärmning: CPU-förberedelse, GPU-tid där den kan mätas, totaltid, buffertstorlekar, segmentantal, svarstid vid förflyttning av reglaget och bildfrekvens. Jämför upprepade körningar och geometriskt resultat. Utred reproducerbara försämringar före byte. Behåll WGSL, buffertlayout och rumslig uppdelning i pluginen. Vanliga enhetstester är inte GPU-mätningar.
 
