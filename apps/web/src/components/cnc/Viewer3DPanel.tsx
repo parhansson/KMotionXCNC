@@ -1,4 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { KinematicsSelector } from '../kinematics/KinematicsSelector';
+import { useKinematicsModels } from '../kinematics/useKinematicsModels';
+import { useKinematicsModel } from '../kinematics/useKinematicsModel';
 import {
   AlertTriangle,
   Axis3d,
@@ -197,6 +200,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     initialPrefs.compViewMode ?? 'both',
   );
   const [cutSimEnabled, setCutSimEnabled] = useState(initialPrefs.cutSimEnabled ?? false);
+  const [camModel, setCamModel] = useState(initialPrefs.camModel);
+  const selection = mode === 'cam' ? camModel : undefined;
   const [stockOpacity, setStockOpacity] = useState<number>(initialPrefs.stockOpacity ?? 1);
   const [simEngineId, setSimEngineId] = useState<StockSimEngineId>(
     initialPrefs.simEngineId ?? 'auto',
@@ -433,6 +438,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     isRunning && liveProgressInfo ? liveProgressInfo.fraction : simProgress;
 
   const { controller, pluginRegistry } = useCncRuntime();
+  const models = useKinematicsModels(pluginRegistry);
+  const preview = useKinematicsModel(pluginRegistry, cutSimEnabled ? selection : undefined);
+  const entryUrl = models.find(m => m.pluginId === selection?.pluginId && m.id === selection.id)?.entryUrl;
+  const poseModel = useMemo(() => selection && entryUrl ? { ...selection, entryUrl } : undefined,
+    [selection, entryUrl]);
   const [pluginRev, setPluginRev] = useState(0);
   useEffect(() => pluginRegistry.subscribe(() => setPluginRev((n) => n + 1)), [pluginRegistry]);
 
@@ -502,6 +512,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       typeof rendererRef.current?.setSdfVolume === 'function';
 
     if (simEngineId === 'auto') {
+      if (selection) {
+        const compatible = simEngines.find(e => e.capabilities.includes('tool-pose') &&
+          !e.capabilities.includes('gpu-volume'));
+        if (compatible) return compatible;
+      }
       const resolvedId = igm
         ? resolveAutoStockSimEngineId(igm, {
             rotaryAxisA: rotary4thAxis
@@ -521,6 +536,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       return simEngines.find((e) => e.id === resolvedId) ?? simEngines[0]!;
     }
     const chosen = simEngines.find((e) => e.id === simEngineId) ?? simEngines[0]!;
+    if (selection) return chosen;
     // If a GPU-volume-only engine is selected on a non-WebGPU renderer (e.g. Three.js WebGL),
     // cleanly delegate to a registered 3D CPU engine supporting undercuts (e.g. voxel-sdf-3d)
     // instead of coupling external plugins to each other.
@@ -532,7 +548,13 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       if (cpu3dFallback) return cpu3dFallback;
     }
     return chosen;
-  }, [simEngineId, igm, rotary4thAxis, rotaryRadiusMm, simEngines, rendererEpoch]);
+  }, [selection, simEngineId, igm, rotary4thAxis, rotaryRadiusMm, simEngines, rendererEpoch]);
+  const blocked = !selection ? undefined
+    : !poseModel || preview.status !== 'ready' ? `Simulation model: ${poseModel ? preview.status : 'unavailable'}`
+    : rotary4thAxis ? 'Disable cylindrical A wrapping to use workpiece XYZ.'
+    : (simEngineId !== 'auto' && simEngineId !== resolvedSimEngine.id) ||
+      !resolvedSimEngine.capabilities.includes('tool-pose') || resolvedSimEngine.capabilities.includes('gpu-volume')
+      ? 'This engine cannot use a simulation model. Choose Auto or clear the model.' : undefined;
 
   // Mount pluggable ToolpathRenderer (built-in WebGPU default / lazy external WebGL fallback)
   useEffect(() => {
@@ -828,7 +850,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       };
     }
 
-    return { tool: segTool, position };
+    const axisAt = (name: 'a' | 'b' | 'c') => {
+      const start = seg.start[name] ?? 0;
+      return start + ((seg.end[name] ?? start) - start) * frac;
+    };
+    return { tool: segTool, position: { ...position, a: axisAt('a'), b: axisAt('b'), c: axisAt('c') } };
   }, [igm, visibleCutSegments, cutSimEnabled, isRunning, effectiveProgress, activeTool]);
 
   const displayedTool = scrubToolState.tool;
@@ -933,8 +959,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   // Live telemetry belongs to the live marker only, never to a scrubbed NC position.
   const showingLiveMarker = scrubToolState.position === null;
   useEffect(() => {
-    rendererRef.current?.setToolAxis?.(showingLiveMarker ? toolAxis : null);
-  }, [showingLiveMarker, toolAxis, rendererEpoch]);
+    let axis = showingLiveMarker ? toolAxis : null;
+    if (scrubToolState.position && preview.model && !blocked) {
+      try {
+        axis = preview.model.getToolPose({ ...scrubToolState.position }, preview.params).axis;
+      } catch { axis = null; }
+    }
+    rendererRef.current?.setToolAxis?.(axis);
+  }, [showingLiveMarker, scrubToolState, preview.model, preview.params, blocked, toolAxis, rendererEpoch]);
 
   useEffect(() => {
     rendererRef.current?.setKinematicsLinks?.(showingLiveMarker ? kinematicsLinks : null);
@@ -950,6 +982,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   // Stock material-removal simulation (direct WebGPU raymarching or Web Worker mesh sim) + STL export
   const {
     simulating,
+    simError,
     simProgressPct,
     simMesh,
     simCollisions,
@@ -966,7 +999,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     cancelExportCutSimStep,
     handleExportCutSimStep,
   } = useStockSimulation({
-    cutSimEnabled,
+    cutSimEnabled: cutSimEnabled && !blocked,
+    poseModel,
     igm,
     hasCutSegments,
     rendererRef,
@@ -1220,6 +1254,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               {/* Cut Sim Engine & Quality Selectors */}
               {cutSimEnabled && (
                 <>
+                  <details className="relative text-xs">
+                    <summary className="cursor-pointer">Model: {selection ? preview.model?.shortLabel ?? selection.id : 'Unassigned'}</summary>
+                    <div className="absolute right-0 top-full z-50 w-80 space-y-2 rounded bg-[var(--bg-panel)] p-3 shadow-xl">
+                      <KinematicsSelector label="CAD/CAM · Cut Sim" models={models} value={selection}
+                        onChange={camModel => { setCamModel(camModel); saveViewer3dPrefs({ camModel }); }} />
+                      <p>Local to this browser across CAM jobs. Workpiece XYZ, not cylindrical wrapping. Does not affect machine settings or STEP.</p>
+                    </div>
+                  </details>
                   <select
                     aria-label="Cut simulation engine"
                     value={simEngineId}
@@ -2046,7 +2088,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
             />
           )}
 
-          {cutSimEnabled && hasCutSegments && (
+          {cutSimEnabled && (blocked || simError) && <span role="alert" className="text-xs text-amber-400">{blocked || simError}</span>}
+          {cutSimEnabled && hasCutSegments && !blocked && !simError && (
             <div className="flex items-center gap-1">
               <button
                 type="button"

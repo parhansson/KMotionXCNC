@@ -204,7 +204,7 @@ export interface PluginPostProcessorManifest {
   fileExtension?: string;
 }
 
-export type PluginStockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts' | 'gpu-volume';
+export type PluginStockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts' | 'gpu-volume' | 'tool-pose';
 
 export interface PluginStockSimQualityPresets {
   scrub: number;
@@ -399,6 +399,8 @@ export interface KinematicsParamDef {
 }
 
 export interface PluginKinematicsManifest {
+  /** Resolved by the trusted external loader; never persisted with a selection. */
+  entryUrl?: string;
   id: string;
   label: string;
   shortLabel: string;

@@ -611,7 +611,8 @@ export class PluginRegistry {
     const append = (plugin: KmxPlugin | KmxPluginManifest) => {
       for (const m of plugin.kinematicsModels ?? []) {
         const { id, label, shortLabel, description, category, parameterDefs, capabilities } = m;
-        out.push({ pluginId: plugin.id, id, label, shortLabel, description, category, parameterDefs, capabilities });
+        out.push({ pluginId: plugin.id, id, label, shortLabel, description, category, parameterDefs, capabilities,
+          ...(m.entryUrl ? { entryUrl: m.entryUrl } : {}) });
       }
     };
     for (const plugin of this.plugins.values()) append(plugin);

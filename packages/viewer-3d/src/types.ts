@@ -1,6 +1,8 @@
 import type { RadialToolProfile } from '@kmxcnc/machining-geometry/tools';
 import type {
   IgmDocument,
+  ToolPose,
+  Vec8,
   IgmFixture,
   IgmStock,
   IgmTool,
@@ -247,6 +249,10 @@ export interface StockSimOptions {
   rotaryAxisA?: RotaryAxisAOptions;
   /** Optional 4/5-axis machine kinematics model (used by the 3D voxel SDF engine). */
   kinematics?: StockSimKinematicsOptions;
+  /** Serializable job reference. Only use an entry resolved by the host registry. */
+  poseModel?: { pluginId: string; id: string; entryUrl: string };
+  /** Runtime only, created in the simulation worker. */
+  evaluatePose?: (position: Vec8) => ToolPose;
   /** Optional cancellation signal for aborting long-running async/WebGPU simulations. */
   signal?: AbortSignal;
   /** Optional progress callback receiving a normalized fraction in `[0, 1]`. */
@@ -281,7 +287,7 @@ export type StockSimEngineId =
   | 'auto'
   | (string & {});
 
-export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts' | 'gpu-volume';
+export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts' | 'gpu-volume' | 'tool-pose';
 
 export interface StockSimQualityPresets {
   scrub: number;

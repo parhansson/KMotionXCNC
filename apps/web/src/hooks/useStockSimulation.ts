@@ -14,6 +14,7 @@ import {
   type StockSimCapability,
   type StockSimCollision,
   type StockSimEngineId,
+  type StockSimOptions,
   type StockSimQualityPresets,
   type StockSimWorkerClient,
   type ToolpathRenderer,
@@ -57,6 +58,7 @@ export interface UseStockSimulationOptions {
   pluginRegistry: PluginRegistry;
   resolvedSimEngine: ResolvedSimEngineInfo;
   simEngineId: StockSimEngineId;
+  poseModel?: StockSimOptions['poseModel'];
   simQuality: SimQuality;
   isScrubbing: boolean;
   effectiveProgress: number;
@@ -84,6 +86,7 @@ export function useStockSimulation({
   pluginRegistry,
   resolvedSimEngine,
   simEngineId,
+  poseModel,
   simQuality,
   isScrubbing,
   effectiveProgress,
@@ -104,6 +107,12 @@ export function useStockSimulation({
     progress: number;
   } | null>(null);
   const [simulating, setSimulating] = useState(false);
+  const [simError, setSimError] = useState<string>();
+  useEffect(() => {
+    setSimMesh(null);
+    rendererRef.current?.setSdfVolume?.(null);
+    lastGpuSimRef.current = null;
+  }, [poseModel, rendererRef]);
   const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
   const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
   const [simCollisions, setSimCollisions] = useState<StockSimCollision[]>([]);
@@ -149,7 +158,10 @@ export function useStockSimulation({
   );
 
   useEffect(() => {
+    const seq = ++simSeqRef.current;
+    setSimError(undefined);
     if (!cutSimEnabled || !igm || !hasCutSegments) {
+      setSimProgressPct(null);
       setSimMesh(null);
       setSimCollisions([]);
       setSimToolLegend([]);
@@ -162,7 +174,6 @@ export function useStockSimulation({
     const client = simClientRef.current;
     if (!client) return;
 
-    const seq = ++simSeqRef.current;
     const targetEngineId = resolvedSimEngine.id;
     const targetEntryUrl = resolvedSimEngine.entryUrl;
     const targetPluginId = resolvedSimEngine.pluginId;
@@ -188,6 +199,7 @@ export function useStockSimulation({
     const debounceMs = hasGpuDirectRenderer ? (isScrubbing ? 0 : 16) : isScrubbing ? 25 : 60;
 
     const baseOpts = {
+      poseModel,
       stock: effectiveStock ?? undefined,
       tools: igm.tools,
       defaultTool: activeTool ?? undefined,
@@ -309,6 +321,8 @@ export function useStockSimulation({
           .catch((err) => {
             if (!abortController.signal.aborted) {
               console.error('[stock-sim] Progressive stock simulation failed:', err);
+              setSimError(String(err));
+              setSimMesh(null);
             }
             if (simSeqRef.current === seq) {
               setSimulating(false);
@@ -329,6 +343,8 @@ export function useStockSimulation({
           .catch((err) => {
             if (!abortController.signal.aborted) {
               console.error('[stock-sim] Stock simulation failed:', err);
+              setSimError(String(err));
+              setSimMesh(null);
             }
             if (simSeqRef.current === seq) {
               setSimulating(false);
@@ -352,6 +368,7 @@ export function useStockSimulation({
     effectiveProgress,
     effectiveStock,
     simEngineId,
+    poseModel,
     resolvedSimEngine.id,
     resolvedSimEngine.entryUrl,
     resolvedSimEngine.pluginId,
@@ -543,6 +560,7 @@ export function useStockSimulation({
 
   return {
     simulating,
+    simError,
     simProgressPct,
     simMesh,
     simCollisions,

@@ -49,6 +49,19 @@ describe('ui-preferences', () => {
     expect(loadViewer3dPrefs().liveModels).toEqual({ machine: ref });
   });
 
+  it('keeps offline selection independent of live mapping and never trusts a stored entry URL', () => {
+    const liveModels = { machine: { pluginId: 'provider', id: 'live' } };
+    const camModel = { pluginId: 'provider', id: 'offline' };
+    window.localStorage.setItem(VIEWER3D_PREFS_STORAGE_KEY, JSON.stringify({
+      liveModels, camModel: { ...camModel, entryUrl: 'untrusted' },
+    }));
+    expect(loadViewer3dPrefs()).toMatchObject({ liveModels });
+    expect(loadViewer3dPrefs().camModel).toEqual(camModel);
+    saveViewer3dPrefs({ camModel: undefined });
+    expect(loadViewer3dPrefs().camModel).toBeUndefined();
+    expect(loadViewer3dPrefs().liveModels).toEqual(liveModels);
+  });
+
   it('persists and merges 3D viewer preferences and per-view cameras', () => {
     saveViewer3dPrefs({
       rendererId: 'native-webgpu',

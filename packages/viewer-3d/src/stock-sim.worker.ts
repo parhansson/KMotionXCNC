@@ -19,7 +19,7 @@ export type StockSimWorkerRequest =
       type?: 'simulate';
       id: number;
       doc: IgmDocument;
-      options?: Omit<StockSimOptions, 'signal' | 'onProgress'>;
+      options?: Omit<StockSimOptions, 'signal' | 'onProgress' | 'evaluatePose'>;
       engineId?: StockSimEngineId;
       /** Optional absolute ESM URL for lazy-loading an external simulator plugin inside the worker. */
       engineEntryUrl?: string;
@@ -44,6 +44,46 @@ export interface StockSimWorkerClient {
 
 const loadedPluginUrls = new Map<string, Promise<void>>();
 
+const workerSdk = {
+  sdkVersion: 1 as const,
+  machiningGeometry,
+  igm: { sampleBezier, sampleSpline },
+  viewer3d: {
+    buildParametricAxialProfile: machiningGeometry.buildParametricAxialProfile,
+    evaluateAxialProfileRadius: machiningGeometry.evaluateAxialProfileRadius,
+    heightmap25dEngine: HEIGHTMAP_25D_ENGINE,
+  },
+};
+
+async function prepareJob(engineId?: StockSimEngineId, url?: string, options?: StockSimOptions) {
+  await ensureExternalEngineLoaded(engineId, url);
+  const ref = options?.poseModel;
+  if (!ref) return options;
+  if (options.signal?.aborted) throw new Error('Simulation aborted');
+  if (!engineId || !getStockSimEngine(engineId)?.capabilities.includes('tool-pose')) {
+    throw new Error('Engine does not support simulation models');
+  }
+  if (options.rotaryAxisA?.enabled || options.kinematics) throw new Error('Conflicting simulation frames');
+  const { default: factory } = await import(/* @vite-ignore */ ref.entryUrl);
+  const provider = typeof factory === 'function' ? await factory(workerSdk) : factory;
+  if (options.signal?.aborted) throw new Error('Simulation aborted');
+  const model = provider?.id === ref.pluginId &&
+    provider.kinematicsModels?.find((m: { id: string }) => m.id === ref.id);
+  if (!model?.capabilities?.toolPose || model.capabilities.input !== 'workpiece-tip' ||
+      typeof model.getToolPose !== 'function') {
+    throw new Error(`Unavailable simulation model: ${ref.pluginId}/${ref.id}`);
+  }
+  const params = Object.fromEntries(model.parameterDefs.map((p: { key: string; defaultValue: number }) =>
+    [p.key, p.defaultValue]));
+  const evaluatePose: NonNullable<StockSimOptions['evaluatePose']> = position => {
+    const { axis, tip } = model.getToolPose(position, params);
+    if (!(Math.abs(Math.hypot(axis.x, axis.y, axis.z) - 1) < 1e-5) ||
+        ![tip.x, tip.y, tip.z].every(Number.isFinite)) throw new Error('Invalid simulation pose');
+    return { axis, tip };
+  };
+  return { ...options, evaluatePose };
+}
+
 async function ensureExternalEngineLoaded(
   engineId: StockSimEngineId | undefined,
   engineEntryUrl: string | undefined,
@@ -62,19 +102,6 @@ async function ensureExternalEngineLoaded(
               | Promise<{ stockSimEngines?: readonly StockSimEngine[] }>);
       };
       const exported = mod?.default;
-      const workerSdk = {
-        sdkVersion: 1 as const,
-        machiningGeometry,
-        igm: {
-          sampleBezier,
-          sampleSpline,
-        },
-        viewer3d: {
-          buildParametricAxialProfile: machiningGeometry.buildParametricAxialProfile,
-          evaluateAxialProfileRadius: machiningGeometry.evaluateAxialProfileRadius,
-          heightmap25dEngine: HEIGHTMAP_25D_ENGINE,
-        },
-      };
       const plugin =
         typeof exported === 'function' ? await exported(workerSdk) : exported;
       for (const engine of plugin?.stockSimEngines ?? []) {
@@ -144,12 +171,12 @@ if (isDedicatedWorkerContext()) {
 
     void (async () => {
       try {
-        await ensureExternalEngineLoaded(engineId, engineEntryUrl);
+        const job = await prepareJob(engineId, engineEntryUrl, { ...options, signal: controller.signal });
         if (controller.signal.aborted) {
           throw new Error('Simulation aborted');
         }
         const runtimeOptions: StockSimOptions = {
-          ...options,
+          ...job,
           signal: controller.signal,
           onProgress: (fraction: number) => {
             if (!controller.signal.aborted) {
@@ -263,7 +290,8 @@ export function createStockSimWorkerClient(
       if (disposed) {
         return Promise.reject(new Error('StockSimWorkerClient has been disposed'));
       }
-      const { signal, onProgress, ...serializableOptions } = options ?? {};
+      const { signal, onProgress, evaluatePose, ...serializableOptions } = options ?? {};
+      if (evaluatePose) return Promise.reject(new Error('Pass poseModel, not a callback'));
       if (signal?.aborted) {
         return Promise.reject(new Error('Simulation aborted'));
       }
@@ -271,8 +299,8 @@ export function createStockSimWorkerClient(
       const resolvedUrl = resolveAbsoluteEntryUrl(engineEntryUrl);
       const activeWorker = tryInitWorker();
       if (!activeWorker) {
-        return ensureExternalEngineLoaded(engineId, resolvedUrl).then(() =>
-          simulateStockWithEngineAsync(engineId, doc, options),
+        return prepareJob(engineId, resolvedUrl, options).then(job =>
+          simulateStockWithEngineAsync(engineId, doc, job),
         );
       }
 

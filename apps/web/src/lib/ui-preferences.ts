@@ -11,6 +11,7 @@ export type Viewer3dCompViewMode = 'both' | 'compensated' | 'original';
 export type Viewer3dClipAxis = 'off' | 'X' | 'Y' | 'Z';
 
 export interface Viewer3dPreferences {
+  camModel?: KinematicsModelRef;
   liveModels?: Record<string, KinematicsModelRef>;
   stepFidelity?: BRepExportFidelity;
   rendererId?: RendererBackendId;
@@ -83,6 +84,10 @@ export function loadViewer3dPrefs(): Viewer3dPreferences {
     if (!parsed || typeof parsed !== 'object') return {};
 
     const out: Viewer3dPreferences = {};
+    const cam = parsed.camModel as Partial<KinematicsModelRef> | null;
+    if (typeof cam?.pluginId === 'string' && cam.pluginId.trim() && typeof cam.id === 'string' && cam.id.trim()) {
+      out.camModel = { pluginId: cam.pluginId, id: cam.id };
+    }
     if (parsed.liveModels && typeof parsed.liveModels === 'object') {
       out.liveModels = Object.fromEntries(Object.entries(parsed.liveModels).flatMap(([key, ref]) =>
         ref && typeof ref.id === 'string' && ref.id && typeof ref.pluginId === 'string' && ref.pluginId

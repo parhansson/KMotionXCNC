@@ -319,6 +319,29 @@ describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
     const voxelMesh = await client.simulate(doc, { resolution: 24 }, VOXEL_SDF_3D_ENGINE.id, voxelUrl);
     assertValidMesh(voxelMesh);
 
+    const poseModel = {
+      pluginId: 'generic-kinematics', id: 'table-a',
+      entryUrl: pathToFileURL(path.resolve('apps/web/public/plugins/kinematics/generic/generic.mjs')).href,
+    };
+    const simulate = (ref = poseModel, signal?: AbortSignal) =>
+      client.simulate(doc, { resolution: 24, poseModel: ref, signal }, VOXEL_SDF_3D_ENGINE.id, voxelUrl);
+    await expect(simulate({ ...poseModel, id: 'missing' })).rejects.toThrow(/Unavailable simulation model/);
+    await expect(simulate({ ...poseModel, pluginId: 'other' })).rejects.toThrow(/Unavailable simulation model/);
+    const cancel = new AbortController();
+    const pending = simulate(poseModel, cancel.signal);
+    cancel.abort();
+    await expect(pending).rejects.toThrow(/aborted/);
+    await expect(client.simulate(doc, { poseModel }, CYLINDRICAL_4AXIS_ENGINE.id, cylUrl))
+      .rejects.toThrow(/does not support/);
+    const segment = doc.layers[0]!.segments[0]!;
+    segment.start.a = segment.end.a = 60;
+    const tilted = await simulate();
+    const upright = await simulate({ ...poseModel, id: 'xyz' });
+    assertValidMesh(tilted);
+    expect(tilted.positions).not.toEqual(upright.positions);
+    delete segment.start.a;
+    delete segment.end.a;
+
     const cylMesh = await client.simulate(
       doc,
       { resolution: 32, rotaryAxisA: { enabled: true, radiusMm: 20 } },

@@ -1309,6 +1309,9 @@ export function simulateVoxelStockRemoval(
   const progress = Math.max(0, Math.min(1, options?.progress ?? 1));
   const arcToleranceMm = options?.arcToleranceMm ?? DEFAULT_ARC_TOLERANCE_MM;
 
+  if (options?.poseModel && !options.evaluatePose) throw new Error('Unresolved simulation model');
+  const pose = options?.evaluatePose ?? ((pt: Vec8) =>
+    evaluateToolPose3D(pt, options?.kinematics, options?.rotaryAxisA));
   const carveLineVec8 = (
     p0: Vec8,
     p1: Vec8,
@@ -1327,7 +1330,7 @@ export function simulateVoxelStockRemoval(
 
     const steps = maxRotDelta > 1e-4 ? Math.max(2, Math.min(256, Math.ceil(maxRotDelta / 3))) : 1;
 
-    let prevPose = evaluateToolPose3D(p0, options?.kinematics, options?.rotaryAxisA);
+    let prevPose = pose(p0);
     for (let s = 1; s <= steps; s++) {
       const t = s / steps;
       const pt: Vec8 =
@@ -1341,7 +1344,7 @@ export function simulateVoxelStockRemoval(
               b: b0 + (b1 - b0) * t,
               c: c0 + (c1 - c0) * t,
             };
-      const nextPose = evaluateToolPose3D(pt, options?.kinematics, options?.rotaryAxisA);
+      const nextPose = pose(pt);
       grid.carveSweptPose(prevPose, nextPose, tool, radius, length, profile);
       prevPose = nextPose;
     }

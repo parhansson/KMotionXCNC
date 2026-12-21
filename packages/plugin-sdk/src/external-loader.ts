@@ -367,6 +367,7 @@ export async function registerExternalPluginFromManifestUrl(
   const enrichedManifest: ExternalPluginManifestFile = {
     ...manifest,
     entryUrl,
+    kinematicsModels: manifest.kinematicsModels?.map(m => ({ ...m, entryUrl })),
   };
 
   const sdkWithServices: KmxExternalPluginSdk =
@@ -381,7 +382,10 @@ export async function registerExternalPluginFromManifestUrl(
         };
 
   registry.registerLazyPlugin(enrichedManifest, async () => {
-    const loaded = await loadExternalEsmPlugin(entryUrl, sdkWithServices, options);
+    const plugin = await loadExternalEsmPlugin(entryUrl, sdkWithServices, options);
+    const loaded = plugin.kinematicsModels ? {
+      ...plugin, kinematicsModels: plugin.kinematicsModels.map(m => ({ ...m, entryUrl })),
+    } : plugin;
     if (loaded.stockSimEngines?.length) {
       return {
         ...loaded,

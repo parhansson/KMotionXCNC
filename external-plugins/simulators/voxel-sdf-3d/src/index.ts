@@ -11,7 +11,7 @@ export function createVoxelSdf3DEngine(deps?: VoxelSimDeps): PluginStockSimEngin
     shortLabel: '3D Voxel',
     description:
       'High-res Sparse 3D Signed Distance Field + Sharp Dual Contouring supporting undercuts and 4/5-axis tilts.',
-    capabilities: ['3axis', '4axis', '5axis', 'undercuts'],
+    capabilities: ['3axis', '4axis', '5axis', 'undercuts', 'tool-pose'],
     qualityResolutions: { scrub: 64, fast: 128, high: 256, ultra: 384 },
     simulate: (doc, options) =>
       simulateVoxelStockRemoval(doc, options as StockSimOptions | undefined, deps),
