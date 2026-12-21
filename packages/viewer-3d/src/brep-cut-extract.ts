@@ -32,8 +32,8 @@ export interface ExtractedBRepToolVolume {
   region2d?: {
     zBottom: number;
     height: number;
-    outer: ReadonlyArray<{ x: number; y: number }>;
-    holes?: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
+    outer: ReadonlyArray<{ x: number; y: number; bulge?: number }>;
+    holes?: ReadonlyArray<ReadonlyArray<{ x: number; y: number; bulge?: number }>>;
     cornerRadiusMm?: number;
   };
 }

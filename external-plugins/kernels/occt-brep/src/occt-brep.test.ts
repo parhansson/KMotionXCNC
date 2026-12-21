@@ -228,20 +228,14 @@ describe('occt-brep CadKernelService', () => {
       max: { x: 50, y: 40, z: 0 },
     });
 
-    // Build a stadium polygon (like Clipper2 outputs for a linear slot with R=4.5 mm rounded ends)
-    const outer: Array<{ x: number; y: number }> = [];
+    // Exact 4-vertex Cavalier bulge stadium (2 straight walls + 2 exact R=4.5 mm semicircles)
     const r = 4.5;
-    const steps = 12;
-    // Right semicircle around (32, 20)
-    for (let i = 0; i <= steps; i++) {
-      const a = -Math.PI / 2 + (Math.PI * i) / steps;
-      outer.push({ x: 32 + Math.cos(a) * r, y: 20 + Math.sin(a) * r });
-    }
-    // Left semicircle around (18, 20)
-    for (let i = 0; i <= steps; i++) {
-      const a = Math.PI / 2 + (Math.PI * i) / steps;
-      outer.push({ x: 18 + Math.cos(a) * r, y: 20 + Math.sin(a) * r });
-    }
+    const outer: Array<{ x: number; y: number; bulge?: number }> = [
+      { x: 18, y: 20 - r },
+      { x: 32, y: 20 - r, bulge: 1 },
+      { x: 32, y: 20 + r },
+      { x: 18, y: 20 + r, bulge: 1 },
+    ];
 
     let cutSolidId: string | null = null;
     try {

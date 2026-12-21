@@ -1,14 +1,16 @@
-import {
-  Clipper,
-  EndType,
-  FillRule,
-  JoinType,
-  type PathD,
-  type PathsD,
-} from 'clipper2-ts';
 import type { Vec3 } from '@kmxcnc/igm';
-
-const CLIPPER_PRECISION = 4;
+import {
+  ensurePolylineWinding,
+  hasAreaOutsideMask,
+  makeArcSlotPolylines,
+  makeCirclePolyline,
+  makeStadiumPolyline,
+  polylineToBulgeVerts,
+  unionCavalierPolylines,
+  Vector2,
+  type BulgeVertex2D,
+  type Polyline,
+} from './cavalier-utils';
 
 /** Structural swept tool volume compatible with `@kmxcnc/plugin-sdk`'s `BRepToolVolumeSpec`. */
 export interface OptimizableBRepToolVolume {
@@ -25,8 +27,8 @@ export interface OptimizableBRepToolVolume {
   region2d?: {
     zBottom: number;
     height: number;
-    outer: ReadonlyArray<{ x: number; y: number }>;
-    holes?: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
+    outer: ReadonlyArray<BulgeVertex2D>;
+    holes?: ReadonlyArray<ReadonlyArray<BulgeVertex2D>>;
     cornerRadiusMm?: number;
   };
 }
@@ -34,7 +36,7 @@ export interface OptimizableBRepToolVolume {
 export interface OptimizeBRepCutsOptions {
   /** Top Z of the stock in mm (used to size extruded cut regions cleanly above the stock). */
   stockMaxZ: number;
-  /** Chord tolerance in mm when sampling rounded tool caps & arcs in Clipper2 (default `0.05`). */
+  /** Optional chord tolerance (unused by exact arc Cavalier union; kept for API compatibility). */
   arcToleranceMm?: number;
 }
 
@@ -53,91 +55,14 @@ export interface OptimizeBRepCutsResult {
   };
 }
 
-function signedArea2D(pts: ReadonlyArray<{ x: number; y: number }>): number {
-  let a = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const p0 = pts[i]!;
-    const p1 = pts[(i + 1) % pts.length]!;
-    a += p0.x * p1.y - p1.x * p0.y;
-  }
-  return a * 0.5;
-}
-
-function pointInPolygon2D(
-  pt: { x: number; y: number },
-  poly: ReadonlyArray<{ x: number; y: number }>,
-): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i]!.x;
-    const yi = poly[i]!.y;
-    const xj = poly[j]!.x;
-    const yj = poly[j]!.y;
-    const intersect =
-      yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-18) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-function sampleArcToPathD(
-  p0: Vec3,
-  p1: Vec3,
-  center: Vec3,
-  clockwise: boolean,
-  arcTolMm: number,
-): PathD {
-  const r = Math.hypot(p0.x - center.x, p0.y - center.y);
-  if (r < 1e-4) return [{ x: p0.x, y: p0.y }];
-
-  const a0 = Math.atan2(p0.y - center.y, p0.x - center.x);
-  const a1 = Math.atan2(p1.y - center.y, p1.x - center.x);
-  const isFull = Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1e-3;
-
-  let sweep: number;
-  if (isFull) {
-    sweep = clockwise ? -2 * Math.PI : 2 * Math.PI;
-  } else if (clockwise) {
-    sweep = a1 - a0;
-    while (sweep >= -1e-6) sweep -= 2 * Math.PI;
-  } else {
-    sweep = a1 - a0;
-    while (sweep <= 1e-6) sweep += 2 * Math.PI;
-  }
-
-  const maxAngle = 2 * Math.acos(Math.max(-1, Math.min(1, 1 - Math.min(arcTolMm, r * 0.5) / r)));
-  const steps = Math.max(4, Math.min(96, Math.ceil(Math.abs(sweep) / Math.max(0.05, maxAngle))));
-  const path: PathD = [];
-  for (let i = 0; i <= steps; i++) {
-    const ang = a0 + (sweep * i) / steps;
-    path.push({
-      x: center.x + Math.cos(ang) * r,
-      y: center.y + Math.sin(ang) * r,
-    });
-  }
-  return path;
-}
-
-function buildCirclePathD(cx: number, cy: number, r: number, arcTolMm: number): PathD {
-  const maxAngle = 2 * Math.acos(Math.max(-1, Math.min(1, 1 - Math.min(arcTolMm, r * 0.5) / r)));
-  const steps = Math.max(12, Math.min(64, Math.ceil((2 * Math.PI) / Math.max(0.08, maxAngle))));
-  const path: PathD = [];
-  for (let i = 0; i < steps; i++) {
-    const ang = (2 * Math.PI * i) / steps;
-    path.push({ x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r });
-  }
-  return path;
-}
-
 /**
- * Collapses hundreds/thousands of 2.5D horizontal flat-endmill cuts and peck-drill plunges into
- * a minimal set of exact extruded 2D cut regions (`region2d`) + analytical cylinders using
- * **Deepest-Z-first Clipper2 2D Union + Subsumption**.
+ * Collapses hundreds/thousands of 2.5D horizontal flat/bullnose cuts and peck-drill plunges into
+ * a minimal set of **exact arc-preserving** extruded 2D cut regions (`region2d` with `bulge` arcs)
+ * + analytical cylinders using **Deepest-Z-first Cavalier Contours 2D Union + Subsumption**.
  *
- * Since a flat endmill cutting at `Z = -16` already clears all material directly above it up to
- * the top of the stock, shallower passes (`Z = -2 .. -14`) over the same pocket/contour are
- * completely subsumed (`difference = ∅`) and skipped — typically speeding up OpenCASCADE B-Rep
- * STEP export by 20×–100×.
+ * Unlike polygon-only boolean engines, `cavalier-contours-js` keeps every circular tool corner
+ * and arc cut as an exact mathematical `bulge` arc — feeding directly into OpenCASCADE as exact
+ * `CYLINDRICAL_SURFACE` faces with zero polygonization and zero arc-fitting heuristics.
  */
 export function optimizeBRepCuts25D(
   cuts: readonly OptimizableBRepToolVolume[],
@@ -152,10 +77,9 @@ export function optimizeBRepCuts25D(
     };
   }
 
-  const arcTol = Math.max(0.02, options.arcToleranceMm ?? 0.06);
   const stockMaxZ = options.stockMaxZ;
 
-  // 1. Partition into deduplicated vertical holes, 2.5D flat horizontal Z-levels, and true 3D/ball cuts
+  // 1. Partition into deduplicated vertical holes, 2.5D flat/bullnose horizontal Z-levels, and true 3D/ball cuts
   const drillMap = new Map<string, OptimizableBRepToolVolume>();
   const zLevelMap = new Map<number, OptimizableBRepToolVolume[]>();
   const remaining3d: OptimizableBRepToolVolume[] = [];
@@ -172,7 +96,7 @@ export function optimizeBRepCuts25D(
     const dz = vol.p1.z - vol.p0.z;
     const distXY = Math.hypot(dx, dy);
 
-    // Pure vertical plunge / peck drill (flat or drill) -> deduplicate to deepest Z per (X, Y, R)
+    // Pure vertical plunge / peck drill -> deduplicate to deepest Z per (X, Y, R)
     if (!vol.arc && !isBall && distXY < 1e-4) {
       const key = `${Math.round(vol.p1.x * 1000)}:${Math.round(vol.p1.y * 1000)}:${Math.round(vol.radiusMm * 1000)}`;
       const minZ = Math.min(vol.p0.z, vol.p1.z);
@@ -188,7 +112,7 @@ export function optimizeBRepCuts25D(
       continue;
     }
 
-    // Horizontal 2.5D cut (flat / drill / bullnose / custom) -> group by Z-depth (0.01 mm quantization)
+    // Horizontal 2.5D cut -> group by Z-depth (0.01 mm quantization)
     if (!isBall && Math.abs(dz) < 1e-3) {
       const zKey = Math.round(vol.p0.z * 100) / 100;
       let bucket = zLevelMap.get(zKey);
@@ -209,31 +133,22 @@ export function optimizeBRepCuts25D(
   const sortedDrills = Array.from(drillMap.values()).sort((a, b) => a.p1.z - b.p1.z);
 
   const outCuts: OptimizableBRepToolVolume[] = [];
-  let alreadyCutDeeper: PathsD = [];
+  let alreadyCutDeeper: Polyline[] = [];
   let drillIdx = 0;
   let subsumedZLevels = 0;
 
   const absorbDrillsUpToZ = (zLimit: number) => {
-    const newHoleFootprints: PathsD = [];
+    const newCircles: Polyline[] = [];
     while (drillIdx < sortedDrills.length && sortedDrills[drillIdx]!.p1.z <= zLimit + 1e-4) {
       const hole = sortedDrills[drillIdx++]!;
-      const circlePoly = buildCirclePathD(hole.p1.x, hole.p1.y, hole.radiusMm, arcTol);
-      // Skip hole if completely subsumed by an even deeper pocket
-      const diff =
-        alreadyCutDeeper.length > 0
-          ? Clipper.differenceD([circlePoly], alreadyCutDeeper, FillRule.NonZero, CLIPPER_PRECISION)
-          : [circlePoly];
-      const remArea = diff.reduce((acc, p) => acc + Math.abs(signedArea2D(p)), 0);
-      if (remArea > 0.01) {
+      const circlePl = makeCirclePolyline(hole.p1.x, hole.p1.y, hole.radiusMm, true);
+      if (hasAreaOutsideMask([circlePl], alreadyCutDeeper, 0.02, 0.02)) {
         outCuts.push(hole);
       }
-      newHoleFootprints.push(circlePoly);
+      newCircles.push(circlePl);
     }
-    if (newHoleFootprints.length > 0) {
-      alreadyCutDeeper =
-        alreadyCutDeeper.length > 0
-          ? Clipper.unionD(alreadyCutDeeper, newHoleFootprints, FillRule.NonZero, CLIPPER_PRECISION)
-          : Clipper.unionD(newHoleFootprints, [], FillRule.NonZero, CLIPPER_PRECISION);
+    if (newCircles.length > 0) {
+      alreadyCutDeeper = unionCavalierPolylines([...alreadyCutDeeper, ...newCircles]).outers;
     }
   };
 
@@ -242,116 +157,39 @@ export function optimizeBRepCuts25D(
     absorbDrillsUpToZ(z);
 
     const levelCuts = zLevelMap.get(z)!;
-    // Group polylines by tool radius so we run ONE Clipper.inflatePathsD per unique radius!
-    const byRadius = new Map<number, PathsD>();
+    const sweptPlines: Polyline[] = [];
+    const sweptHoles: Polyline[] = [];
+
     for (const c of levelCuts) {
-      const rKey = Math.round(c.radiusMm * 1000) / 1000;
-      let list = byRadius.get(rKey);
-      if (!list) {
-        list = [];
-        byRadius.set(rKey, list);
-      }
+      const r = Math.max(0.05, c.radiusMm);
       if (c.arc) {
-        list.push(sampleArcToPathD(c.p0, c.p1, c.arc.center, c.arc.clockwise, arcTol));
+        const { outer, hole } = makeArcSlotPolylines(c.p0, c.p1, c.arc.center, c.arc.clockwise, r);
+        sweptPlines.push(outer);
+        if (hole) sweptHoles.push(hole);
       } else {
-        list.push([
-          { x: c.p0.x, y: c.p0.y },
-          { x: c.p1.x, y: c.p1.y },
-        ]);
+        sweptPlines.push(makeStadiumPolyline(c.p0.x, c.p0.y, c.p1.x, c.p1.y, r));
       }
     }
 
-    const inflatedAll: PathsD = [];
-    for (const [r, paths] of byRadius) {
-      const inflated = Clipper.inflatePathsD(
-        paths,
-        r,
-        JoinType.Round,
-        EndType.Round,
-        2,
-        CLIPPER_PRECISION,
-        arcTol,
-      );
-      for (const p of inflated) inflatedAll.push(p);
-    }
+    if (sweptPlines.length === 0) continue;
 
-    if (inflatedAll.length === 0) continue;
+    // Exact arc-preserving 2D boolean union of all tool moves on this Z-level!
+    const levelRegion = unionCavalierPolylines(sweptPlines, sweptHoles);
+    const levelOuters = levelRegion.outers.filter((p) => Math.abs(p.area()) >= 0.1);
+    if (levelOuters.length === 0) continue;
 
-    const levelUnion = Clipper.unionD(inflatedAll, [], FillRule.NonZero, CLIPPER_PRECISION);
-
-    // Test whether this Z-level actually removes any NEW material not already cleared by
-    // deeper passes (dilating the deeper mask by +0.05 mm eliminates chordal micro-slivers).
-    let hasNewMaterial = true;
-    if (alreadyCutDeeper.length > 0) {
-      const dilatedDeeper = Clipper.inflatePathsD(
-        alreadyCutDeeper,
-        0.05,
-        JoinType.Miter,
-        EndType.Polygon,
-        2,
-        CLIPPER_PRECISION,
-      );
-      const newMaterial = Clipper.differenceD(
-        levelUnion,
-        dilatedDeeper,
-        FillRule.NonZero,
-        CLIPPER_PRECISION,
-      );
-      const newArea = newMaterial.reduce((acc, p) => acc + Math.abs(signedArea2D(p)), 0);
-      hasNewMaterial = newArea >= 0.1;
-    }
+    // Subsumption check: skip this Z-level entirely if deeper passes already cleared it
+    const hasNewMaterial = hasAreaOutsideMask(levelOuters, alreadyCutDeeper, 0.1, 0.05);
 
     // Update cumulative deeper-cut footprint for all shallower Z-levels above this one
     alreadyCutDeeper =
       alreadyCutDeeper.length > 0
-        ? Clipper.unionD(alreadyCutDeeper, levelUnion, FillRule.NonZero, CLIPPER_PRECISION)
-        : levelUnion;
+        ? unionCavalierPolylines([...alreadyCutDeeper, ...levelOuters]).outers
+        : levelOuters;
 
     if (!hasNewMaterial) {
       subsumedZLevels++;
       continue;
-    }
-
-    // Emit the CLEAN, un-fragmented `levelUnion` directly!
-    // Mathematically: (Stock \ A) \ (B \ A) === (Stock \ A) \ B,
-    // so we NEVER need to pass coplanar rings or crescent slivers to OpenCASCADE!
-    // Use tight simplification (0.015 mm) so rounded tool corners keep enough points for
-    // exact analytical arc-fitting (`CYLINDRICAL_SURFACE`) in OpenCASCADE!
-    const effective = Clipper.simplifyPathsD(levelUnion, 0.025, true).filter(
-      (p) => p.length >= 3 && Math.abs(signedArea2D(p)) >= 0.1,
-    );
-
-    if (effective.length === 0) {
-      subsumedZLevels++;
-      continue;
-    }
-
-    // Separate positive-area outer loops from negative-area island holes
-    const outers: Array<{
-      pts: Array<{ x: number; y: number }>;
-      area: number;
-      holes: Array<Array<{ x: number; y: number }>>;
-    }> = [];
-    const holeLoops: Array<Array<{ x: number; y: number }>> = [];
-
-    for (const path of effective) {
-      const pts = path.map((pt) => ({ x: pt.x, y: pt.y }));
-      const area = signedArea2D(pts);
-      if (area > 0) {
-        outers.push({ pts, area, holes: [] });
-      } else if (area < 0) {
-        holeLoops.push(pts);
-      }
-    }
-
-    // Sort smallest outer first so nested holes attach to their innermost enclosing outer loop
-    outers.sort((a, b) => a.area - b.area);
-    for (const hl of holeLoops) {
-      const probe = hl[0]!;
-      const parent = outers.find((o) => pointInPolygon2D(probe, o.pts));
-      if (parent) {
-        parent.holes.push(hl);
-      }
     }
 
     // Preserve bullnose cornerRadius when all cuts at this Z-level share a bullnose radius
@@ -363,11 +201,33 @@ export function optimizeBRepCuts25D(
         ? Math.min(...bullnoseRadii)
         : undefined;
 
+    // Attach each island hole to its smallest enclosing outer polyline
+    const sortedOuters = [...levelOuters]
+      .map((pl) => ({ pl, area: Math.abs(pl.area()), holes: [] as Polyline[] }))
+      .sort((a, b) => a.area - b.area);
+
+    for (const hl of levelRegion.holes) {
+      if (Math.abs(hl.area()) < 0.1 || hl.vertexCount < 2) continue;
+      const probe = hl.at(0);
+      const parent = sortedOuters.find(
+        (o) => o.pl.windingNumber(new Vector2(probe.x, probe.y)) !== 0,
+      );
+      if (parent) {
+        parent.holes.push(ensurePolylineWinding(hl, false));
+      }
+    }
+
     const height = Math.max(2, stockMaxZ - z + 5);
-    for (const o of outers) {
+    for (const o of sortedOuters) {
+      const outerVerts = polylineToBulgeVerts(o.pl);
+      if (outerVerts.length < 2) continue;
+      const holeVerts = o.holes
+        .map((h) => polylineToBulgeVerts(h))
+        .filter((hv) => hv.length >= 2);
+
       outCuts.push({
-        p0: { x: o.pts[0]!.x, y: o.pts[0]!.y, z },
-        p1: { x: o.pts[0]!.x, y: o.pts[0]!.y, z },
+        p0: { x: outerVerts[0]!.x, y: outerVerts[0]!.y, z },
+        p1: { x: outerVerts[0]!.x, y: outerVerts[0]!.y, z },
         radiusMm: 1,
         lengthMm: height,
         toolType: levelCornerRadius !== undefined ? 'bullnose' : 'flat',
@@ -375,8 +235,8 @@ export function optimizeBRepCuts25D(
         region2d: {
           zBottom: z,
           height,
-          outer: o.pts,
-          ...(o.holes.length > 0 ? { holes: o.holes } : {}),
+          outer: outerVerts,
+          ...(holeVerts.length > 0 ? { holes: holeVerts } : {}),
           ...(levelCornerRadius !== undefined ? { cornerRadiusMm: levelCornerRadius } : {}),
         },
       });
@@ -386,8 +246,8 @@ export function optimizeBRepCuts25D(
   // Absorb any remaining drilled holes shallower than the shallowest horizontal Z-level
   absorbDrillsUpToZ(Infinity);
 
-  // Append any true 3D ramped / ball-endmill cuts — skipping helical/ramped entries that are
-  // already completely subsumed by deeper 2.5D pockets in `alreadyCutDeeper`!
+  // Append any true 3D ramped / ball-endmill cuts — skipping helical/ramped entries already
+  // completely inside deeper 2.5D pockets!
   const deepestHorizontalZ = sortedZLevels.length > 0 ? sortedZLevels[0]! : Infinity;
   for (const vol of remaining3d) {
     if (
@@ -396,20 +256,10 @@ export function optimizeBRepCuts25D(
       alreadyCutDeeper.length > 0 &&
       Math.min(vol.p0.z, vol.p1.z) >= deepestHorizontalZ - 1e-4
     ) {
-      // Quick check: if both endpoints' tool footprints are completely inside `alreadyCutDeeper`,
-      // this ramp/helix is inside a pocket that was already cleared deeper — skip it!
-      const swept = Clipper.inflatePathsD(
-        [[{ x: vol.p0.x, y: vol.p0.y }, { x: vol.p1.x, y: vol.p1.y }]],
-        vol.radiusMm,
-        JoinType.Round,
-        EndType.Round,
-        2,
-        CLIPPER_PRECISION,
-        arcTol,
-      );
-      const diff = Clipper.differenceD(swept, alreadyCutDeeper, FillRule.NonZero, CLIPPER_PRECISION);
-      const remArea = diff.reduce((acc, p) => acc + Math.abs(signedArea2D(p)), 0);
-      if (remArea < 0.02) continue;
+      const swept = makeStadiumPolyline(vol.p0.x, vol.p0.y, vol.p1.x, vol.p1.y, vol.radiusMm);
+      if (!hasAreaOutsideMask([swept], alreadyCutDeeper, 0.05, 0.05)) {
+        continue;
+      }
     }
     outCuts.push(vol);
   }

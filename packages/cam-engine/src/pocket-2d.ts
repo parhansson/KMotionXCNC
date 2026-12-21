@@ -1,19 +1,20 @@
 import {
-  Clipper,
-  EndType,
-  FillRule,
-  JoinType,
-  type PathD,
-  type PathsD,
-} from 'clipper2-ts';
-import {
   getArcGeometry,
   sampleBezier,
   sampleSpline,
   type IgmSegment,
   type LineSegment,
 } from '@kmxcnc/igm';
-import type { Pt2 } from './contour-lead';
+import {
+  Shape,
+  Vector2,
+  ensurePolylineWinding,
+  polylineToSegments,
+  samplePolylineToPoints,
+  segmentsToPolyline,
+  type Polyline,
+} from './cavalier-utils';
+import { chainContourSegments, type Pt2 } from './contour-lead';
 
 export type Pocket2DStrategy = 'offset' | 'zigzag';
 export type Pocket2DEntry = 'plunge' | 'ramp' | 'helix';
@@ -62,16 +63,7 @@ export interface ContourPocketResult {
   islandCount: number;
 }
 
-const CLIPPER_PRECISION = 3; // 0.001 mm (1 micron)
 const EPS = 1e-6;
-
-export function toClipperPath(pts: readonly Pt2[]): PathD {
-  return pts.map((p) => ({ x: p.x, y: p.y }));
-}
-
-export function fromClipperPath(path: PathD): Pt2[] {
-  return path.map((p) => ({ x: p.x, y: p.y }));
-}
 
 export function sampleSegmentPoints(seg: IgmSegment, arcTolMm: number): Pt2[] {
   if (seg.type === 'point') {
@@ -216,25 +208,17 @@ export function extractClosedLoops(
   return { loops, openCount };
 }
 
-export function inflateRegion(region: PathsD, deltaMm: number): PathsD {
-  if (region.length === 0) return [];
-  const res = Clipper.inflatePathsD(
-    region,
-    deltaMm,
-    JoinType.Round,
-    EndType.Polygon,
-    2,
-    CLIPPER_PRECISION,
-  );
-  // Simplify tiny micro-edges (< 0.005 mm) so G-code stays clean and compact
-  return Clipper.simplifyPathsD(res, 0.005, true);
-}
-
 /**
- * Generates horizontal zig-zag scanline spans clipped strictly inside `region` (respecting all islands).
+ * Generates horizontal zig-zag scanline spans clipped strictly inside `shape` (respecting all islands).
  */
-function buildZigZagSpans(region: PathsD, stepOverMm: number): Array<[Pt2, Pt2]> {
-  const polys = region.map(fromClipperPath).filter((p) => p.length >= 3);
+function buildZigZagSpans(shape: Shape, stepOverMm: number): Array<[Pt2, Pt2]> {
+  const allPlines = [
+    ...shape.ccwPlines.map((p) => p.polyline),
+    ...shape.cwPlines.map((p) => p.polyline),
+  ];
+  const polys = allPlines
+    .map((pl) => samplePolylineToPoints(pl, 0.05))
+    .filter((p) => p.length >= 3);
   if (polys.length === 0) return [];
 
   let minY = Infinity;
@@ -337,98 +321,116 @@ export function generateContourPocket(
   const plungeFeed = Math.max(1, options.plungeFeed ?? 120);
   const toolNumber = options.toolNumber;
 
-  const { loops, openCount } = extractClosedLoops(
-    inputSegments,
-    options.closeToleranceMm ?? 0.05,
-    options.arcToleranceMm ?? 0.025,
-  );
+  const nonRapid = inputSegments.filter((s) => s.kind !== 'rapid');
+  const chains = chainContourSegments(nonRapid, options.closeToleranceMm ?? 0.05);
+  const openCount = chains.filter((ch) => !ch.closed).length;
+  const closedChains = chains.filter((ch) => ch.closed);
+
   if (openCount > 0) {
     warnings.push(
       `Skipped ${openCount} open contour(s) — 2.5D pocketing requires closed loops.`,
     );
   }
-  if (loops.length === 0) {
+
+  const rawPlines: Polyline[] = [];
+  for (const ch of closedChains) {
+    const pl = segmentsToPolyline(ch.segments, true, options.arcToleranceMm ?? 0.025);
+    if (pl.vertexCount >= 2 && Math.abs(pl.area()) > 1e-4) {
+      rawPlines.push(ensurePolylineWinding(pl, true));
+    }
+  }
+
+  if (rawPlines.length === 0) {
     warnings.push('No closed contours found for 2.5D pocketing.');
     return { segments: [], warnings, loopCount: 0, islandCount: 0 };
   }
 
-  // Normalize all loops with EvenOdd union: positive area = outer pocket, negative area = island!
-  const rawPaths: PathsD = loops.map(toClipperPath);
-  const normalized = Clipper.unionD(rawPaths, [], FillRule.EvenOdd, CLIPPER_PRECISION);
-
+  // Classify outer contours vs islands via even-odd nesting depth:
+  // even nesting depth (0, 2, ...) => CCW outer pocket, odd nesting depth (1, 3, ...) => CW island!
+  const sortedByArea = [...rawPlines].sort((a, b) => Math.abs(b.area()) - Math.abs(a.area()));
+  const normalizedPlines: Polyline[] = [];
   let loopCount = 0;
   let islandCount = 0;
-  for (const p of normalized) {
-    if (Clipper.areaD(p) >= 0) loopCount++;
-    else islandCount++;
+  for (let i = 0; i < sortedByArea.length; i++) {
+    const pl = sortedByArea[i]!;
+    const probe = pl.at(0);
+    let depth = 0;
+    for (let j = 0; j < i; j++) {
+      if (sortedByArea[j]!.windingNumber(new Vector2(probe.x, probe.y)) !== 0) {
+        depth++;
+      }
+    }
+    const isOuter = depth % 2 === 0;
+    if (isOuter) {
+      loopCount++;
+      normalizedPlines.push(ensurePolylineWinding(pl, true));
+    } else {
+      islandCount++;
+      normalizedPlines.push(ensurePolylineWinding(pl, false));
+    }
   }
 
-  // Compute tool-center boundary for finish wall and roughing area
-  const finishRegion = inflateRegion(normalized, -toolR);
-  if (finishRegion.length === 0) {
+  const baseShape = Shape.fromPlines(normalizedPlines);
+
+  const shapeLoopCount = (sh: Shape) => sh.ccwPlines.length + sh.cwPlines.length;
+  const collectOrientedLoops = (sh: Shape): Polyline[] => {
+    const result: Polyline[] = [];
+    for (const p of sh.ccwPlines) {
+      if (p.polyline.vertexCount >= 2 && Math.abs(p.polyline.area()) > 1e-4) {
+        // Outer rings: CCW for climb (!clockwise), CW for conventional (clockwise)
+        result.push(ensurePolylineWinding(p.polyline, !clockwise));
+      }
+    }
+    for (const p of sh.cwPlines) {
+      if (p.polyline.vertexCount >= 2 && Math.abs(p.polyline.area()) > 1e-4) {
+        // Island rings naturally have opposite winding to keep climb/conventional consistent!
+        result.push(ensurePolylineWinding(p.polyline, clockwise));
+      }
+    }
+    return result;
+  };
+
+  // Compute tool-center boundary for finish wall and roughing area (positive offset = inward on CCW / outward on CW islands)
+  const finishShape = baseShape.parallelOffset(toolR);
+  if (shapeLoopCount(finishShape) === 0) {
     warnings.push(
       `Tool diameter (${toolD.toFixed(2)} mm) is too large to fit inside the selected pocket contour.`,
     );
     return { segments: [], warnings, loopCount, islandCount };
   }
 
-  const roughRegion =
-    finishAllowance > 1e-4 ? inflateRegion(normalized, -(toolR + finishAllowance)) : finishRegion;
+  const roughShape =
+    finishAllowance > 1e-4 ? baseShape.parallelOffset(toolR + finishAllowance) : finishShape;
 
   // Build 2D clearing paths (either concentric offset rings or zig-zag spans + wall pass)
-  const closedRingLoops: Pt2[][] = [];
+  const closedRingLoops: Polyline[] = [];
   let zigZagSpans: Array<[Pt2, Pt2]> = [];
 
   if (strategy === 'offset') {
-    const levels: PathsD[] = [];
-    let current = roughRegion;
+    const levels: Shape[] = [];
+    let current = roughShape;
     let guard = 0;
-    while (current.length > 0 && guard < 200) {
+    while (shapeLoopCount(current) > 0 && guard < 200) {
       levels.push(current);
-      current = inflateRegion(current, -stepOverMm);
+      current = current.parallelOffset(stepOverMm);
       guard++;
     }
     // Cut inside-out (deepest inner rings first, expanding toward wall)
     levels.reverse();
     for (const lvl of levels) {
-      for (const p of lvl) {
-        const pts = fromClipperPath(p);
-        if (pts.length >= 3) {
-          const isPositive = Clipper.areaD(p) >= 0;
-          // Outer rings: CCW for climb (!clockwise), CW for conventional (clockwise)
-          // Island rings naturally have opposite winding, which keeps climb/conventional consistent!
-          const shouldReverse = clockwise ? isPositive : !isPositive;
-          closedRingLoops.push(shouldReverse ? [...pts].reverse() : pts);
-        }
-      }
+      closedRingLoops.push(...collectOrientedLoops(lvl));
     }
   } else {
-    zigZagSpans = buildZigZagSpans(roughRegion, stepOverMm);
-    // Add perimeter cleanup pass around roughRegion if no separate finish pass
+    zigZagSpans = buildZigZagSpans(roughShape, stepOverMm);
+    // Add perimeter cleanup pass around roughShape if no separate finish pass
     if (finishAllowance <= 1e-4) {
-      for (const p of roughRegion) {
-        const pts = fromClipperPath(p);
-        if (pts.length >= 3) {
-          const isPositive = Clipper.areaD(p) >= 0;
-          const shouldReverse = clockwise ? isPositive : !isPositive;
-          closedRingLoops.push(shouldReverse ? [...pts].reverse() : pts);
-        }
-      }
+      closedRingLoops.push(...collectOrientedLoops(roughShape));
     }
   }
 
   // Optional wall finishing pass
-  const finishLoops: Pt2[][] = [];
-  if (finishAllowance > 1e-4) {
-    for (const p of finishRegion) {
-      const pts = fromClipperPath(p);
-      if (pts.length >= 3) {
-        const isPositive = Clipper.areaD(p) >= 0;
-        const shouldReverse = clockwise ? isPositive : !isPositive;
-        finishLoops.push(shouldReverse ? [...pts].reverse() : pts);
-      }
-    }
-  }
+  const finishLoops: Polyline[] =
+    finishAllowance > 1e-4 ? collectOrientedLoops(finishShape) : [];
 
   // Compute Z depth passes
   const passCount = Math.max(1, Math.ceil(totalDepth / stepDown - 1e-9));
@@ -515,76 +517,115 @@ export function generateContourPocket(
     }
   };
 
-  const emitClosedLoopAtZ = (pts: Pt2[], z: number, prevZ: number) => {
-    const p0 = pts[0]!;
+  const emitFlatPolylineAtZ = (pl: Polyline, z: number) => {
+    const segs = polylineToSegments(pl, {
+      z,
+      kind: 'cut',
+      layer: layerId,
+      feedRate: feed,
+      toolNumber,
+    });
+    for (const s of segs) {
+      out.push(s);
+      curPos = { x: s.end.x, y: s.end.y, z };
+    }
+  };
+
+  const emitClosedLoopAtZ = (pl: Polyline, z: number, prevZ: number) => {
+    const p0 = { x: pl.at(0).x, y: pl.at(0).y };
     rapidToXY(p0.x, p0.y);
 
-    if (entry === 'helix' && pts.length >= 2) {
+    if (entry === 'helix') {
       const helixStartZ = Math.min(retractZ, prevZ + 0.5);
       if (Math.abs(curPos.z - helixStartZ) > EPS) {
         out.push(makeLine(curPos, { x: p0.x, y: p0.y, z: helixStartZ }, 'rapid', layerId, undefined, toolNumber));
         curPos = { x: p0.x, y: p0.y, z: helixStartZ };
       }
-      // 360-degree helical ramp smoothly descending around the closed pocket loop, then a flat cleanup pass at Z
-      let perim = 0;
-      for (let idx = 0; idx < pts.length; idx++) {
-        const a = pts[idx]!;
-        const b = pts[(idx + 1) % pts.length]!;
-        perim += Math.hypot(b.x - a.x, b.y - a.y);
-      }
-      if (perim > EPS) {
+      // 360-degree helical ramp preserving exact helical arcs (G2/G3 Z / Heidenhain helical C/CP),
+      // followed by an exact arc-preserving flat cleanup pass at target Z.
+      const flatSegs = polylineToSegments(pl, {
+        z,
+        kind: 'cut',
+        layer: layerId,
+        feedRate: plungeFeed,
+        toolNumber,
+      });
+      const segLen = (s: IgmSegment): number => {
+        if (s.type === 'arc') {
+          const g = getArcGeometry(s);
+          return g.radius * Math.abs(g.sweep);
+        }
+        return Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y);
+      };
+      const perim = flatSegs.reduce((acc, s) => acc + segLen(s), 0);
+      if (perim > EPS && flatSegs.length >= 1) {
         let accum = 0;
-        for (let idx = 0; idx < pts.length; idx++) {
-          const a = pts[idx]!;
-          const b = pts[(idx + 1) % pts.length]!;
-          accum += Math.hypot(b.x - a.x, b.y - a.y);
-          const nextZ = helixStartZ + (z - helixStartZ) * (accum / perim);
-          out.push(makeLine(curPos, { x: b.x, y: b.y, z: nextZ }, 'cut', layerId, plungeFeed, toolNumber));
-          curPos = { x: b.x, y: b.y, z: nextZ };
+        for (const s of flatSegs) {
+          const z0 = curPos.z;
+          accum += segLen(s);
+          const z1 = helixStartZ + (z - helixStartZ) * (accum / perim);
+          if (s.type === 'arc') {
+            out.push({
+              ...s,
+              start: { x: s.start.x, y: s.start.y, z: z0 },
+              end: { x: s.end.x, y: s.end.y, z: z1 },
+              center: { x: s.center.x, y: s.center.y, z: z0 },
+            });
+          } else {
+            out.push(makeLine(curPos, { x: s.end.x, y: s.end.y, z: z1 }, 'cut', layerId, plungeFeed, toolNumber));
+          }
+          curPos = { x: s.end.x, y: s.end.y, z: z1 };
         }
       } else {
         out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, plungeFeed, toolNumber));
         curPos = { x: p0.x, y: p0.y, z };
       }
-      // Flat full-depth cleanup loop at target Z
-      for (let idx = 1; idx < pts.length; idx++) {
-        const pt = pts[idx]!;
-        out.push(makeLine(curPos, { x: pt.x, y: pt.y, z }, 'cut', layerId, feed, toolNumber));
-        curPos = { x: pt.x, y: pt.y, z };
-      }
-      out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, feed, toolNumber));
-      curPos = { x: p0.x, y: p0.y, z };
-    } else if (entry === 'ramp' && pts.length >= 2) {
+      // Exact arc-preserving flat full-depth cleanup loop at target Z
+      emitFlatPolylineAtZ(pl, z);
+    } else if (entry === 'ramp') {
       const rampStartZ = Math.min(retractZ, prevZ + 0.5);
       if (Math.abs(curPos.z - rampStartZ) > EPS) {
         out.push(makeLine(curPos, { x: p0.x, y: p0.y, z: rampStartZ }, 'rapid', layerId, undefined, toolNumber));
         curPos = { x: p0.x, y: p0.y, z: rampStartZ };
       }
-      // Linear ramp along first edge down to target Z, then finish the full closed loop flat at Z
-      const p1 = pts[1]!;
-      out.push(makeLine(curPos, { x: p1.x, y: p1.y, z }, 'cut', layerId, plungeFeed, toolNumber));
-      curPos = { x: p1.x, y: p1.y, z };
-      for (let idx = 2; idx < pts.length; idx++) {
-        const pt = pts[idx]!;
-        out.push(makeLine(curPos, { x: pt.x, y: pt.y, z }, 'cut', layerId, feed, toolNumber));
-        curPos = { x: pt.x, y: pt.y, z };
+      const segs = polylineToSegments(pl, {
+        z,
+        kind: 'cut',
+        layer: layerId,
+        feedRate: feed,
+        toolNumber,
+      });
+      if (segs.length >= 1) {
+        const firstSeg = segs[0]!;
+        // Linear ramp along first segment down to target Z, then emit exact arc-preserving loop
+        out.push(
+          makeLine(
+            curPos,
+            { x: firstSeg.end.x, y: firstSeg.end.y, z },
+            'cut',
+            layerId,
+            plungeFeed,
+            toolNumber,
+          ),
+        );
+        curPos = { x: firstSeg.end.x, y: firstSeg.end.y, z };
+        for (let idx = 1; idx < segs.length; idx++) {
+          const s = segs[idx]!;
+          out.push(s);
+          curPos = { x: s.end.x, y: s.end.y, z };
+        }
+        // Re-cut first segment flat at full Z to remove the ramp wedge
+        out.push(firstSeg);
+        curPos = { x: firstSeg.end.x, y: firstSeg.end.y, z };
+      } else {
+        out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, plungeFeed, toolNumber));
+        curPos = { x: p0.x, y: p0.y, z };
       }
-      out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, feed, toolNumber));
-      curPos = { x: p0.x, y: p0.y, z };
-      // Re-cut first edge flat at full Z to remove the ramp wedge
-      out.push(makeLine(curPos, { x: p1.x, y: p1.y, z }, 'cut', layerId, feed, toolNumber));
-      curPos = { x: p1.x, y: p1.y, z };
     } else {
-      // Plunge directly to Z
+      // Plunge directly to Z, then emit exact arc-preserving loop
       out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, plungeFeed, toolNumber));
       curPos = { x: p0.x, y: p0.y, z };
-      for (let idx = 1; idx < pts.length; idx++) {
-        const pt = pts[idx]!;
-        out.push(makeLine(curPos, { x: pt.x, y: pt.y, z }, 'cut', layerId, feed, toolNumber));
-        curPos = { x: pt.x, y: pt.y, z };
-      }
-      out.push(makeLine(curPos, { x: p0.x, y: p0.y, z }, 'cut', layerId, feed, toolNumber));
-      curPos = { x: p0.x, y: p0.y, z };
+      emitFlatPolylineAtZ(pl, z);
     }
   };
 

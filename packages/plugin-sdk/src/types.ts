@@ -286,8 +286,8 @@ export interface BRepToolVolumeSpec {
   region2d?: {
     zBottom: number;
     height: number;
-    outer: ReadonlyArray<{ x: number; y: number }>;
-    holes?: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
+    outer: ReadonlyArray<{ x: number; y: number; bulge?: number }>;
+    holes?: ReadonlyArray<ReadonlyArray<{ x: number; y: number; bulge?: number }>>;
     /** Optional bottom-edge fillet radius in mm (for `bullnose` tools). */
     cornerRadiusMm?: number;
   };

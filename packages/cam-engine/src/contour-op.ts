@@ -1,4 +1,3 @@
-import { Clipper } from 'clipper2-ts';
 import {
   computeBounds,
   type ArcSegment,
@@ -11,18 +10,18 @@ import {
 import type { CompiledCamLayer } from './cam-to-program';
 import type { CamJobDefaults } from './cam-compiler';
 import {
+  ensurePolylineWinding,
+  polylineToSegments,
+  segmentsToPolyline,
+} from './cavalier-utils';
+import {
   buildContour3DToolpath,
   chainContourSegments,
   shouldCompileContour3D,
   type ContourLeadPreview,
   type Pt2,
 } from './contour-lead';
-import {
-  fromClipperPath,
-  inflateRegion,
-  sampleSegmentPoints,
-  toClipperPath,
-} from './pocket-2d';
+import { sampleSegmentPoints } from './pocket-2d';
 import { applyRadiusCompensation } from './radius-comp';
 
 export type ContourCutSide = 'on' | 'inside' | 'outside' | 'left' | 'right';
@@ -444,100 +443,32 @@ export function applyContourLayerOp(
       );
     }
 
-    const compForExact: RadiusCompMode = clockwise ? 'right' : 'left';
-
     for (const ch of chains) {
       if (!ch.closed) continue;
 
-      const sampledInput = sampleClosedChainPolygon(ch.segments, 0.025);
-      if (sampledInput.length < 3) continue;
+      const rawPl = segmentsToPolyline(ch.segments, true, 0.025);
+      if (rawPl.vertexCount < 2 || Math.abs(rawPl.area()) < 1e-4) continue;
+      const ccwPl = ensurePolylineWinding(rawPl, true);
 
-      const cPath = toClipperPath(sampledInput);
-      const normPath = Clipper.areaD(cPath) < 0 ? [...cPath].reverse() : cPath;
-      const inflated = inflateRegion([normPath], delta);
-      if (inflated.length === 0) {
+      // Cavalier sign convention for CCW polylines: positive = inward, negative = outward.
+      // Here `delta > 0` means outside offset and `delta < 0` means inside offset -> `-delta`.
+      const offsetPlines = ccwPl.parallelOffset(-delta);
+      if (offsetPlines.length === 0) {
         warnings.push(
           `[${layer.name || layer.id}] Tool Ø${toolD.toFixed(2)} mm is too large for inside contour offset.`,
         );
         continue;
       }
 
-      let usedExactArcs = false;
-      if (inflated.length === 1) {
-        const stampedForComp = ch.segments.map((s) => stampSegment(s, compForExact));
-        const tempLayers: IgmLayer[] = [{ ...layer, segments: stampedForComp }];
-        const tempDoc: IgmDocument = {
-          version: 1,
-          units: 'mm',
-          executable: false,
-          layers: tempLayers,
-          bounds: computeBounds(tempLayers),
-        };
-        const compRes = applyRadiusCompensation(tempDoc, {
-          defaultToolDiameterMm: toolD,
-          includeProgrammedContourLayer: false,
-          includeLeadInOut: false,
+      for (const offPl of offsetPlines) {
+        if (Math.abs(offPl.area()) < 1e-4) continue;
+        const orientedPl = ensurePolylineWinding(offPl, wantCCW);
+        const segs = polylineToSegments(orientedPl, {
+          kind: 'geometry',
+          layer: layer.id,
         });
-        const exactSegs = compRes.document.layers[0]?.segments ?? [];
-        const isClosedExact =
-          exactSegs.length >= 2 &&
-          Math.hypot(
-            exactSegs[0]!.start.x - exactSegs[exactSegs.length - 1]!.end.x,
-            exactSegs[0]!.start.y - exactSegs[exactSegs.length - 1]!.end.y,
-          ) <= 0.05;
-
-        if (compRes.warnings.length === 0 && isClosedExact) {
-          const exactPts = sampleClosedChainPolygon(exactSegs, 0.05);
-          const exactArea = signedPolygonArea(exactPts);
-          const clipperPts = fromClipperPath(inflated[0]!);
-          const clipperArea = Math.abs(Clipper.areaD(inflated[0]!));
-          const areaTol = Math.max(0.5, clipperArea * 0.02);
-
-          if (
-            exactPts.length >= 3 &&
-            Math.abs(exactArea) > 1e-3 &&
-            (exactArea > 0) === wantCCW &&
-            Math.abs(Math.abs(exactArea) - clipperArea) <= areaTol &&
-            !hasPolygonSelfIntersection(exactPts)
-          ) {
-            const eb = computePointsBBox(exactPts);
-            const cb = computePointsBBox(clipperPts);
-            const bboxMatch =
-              Math.abs(eb.minX - cb.minX) <= 0.25 &&
-              Math.abs(eb.maxX - cb.maxX) <= 0.25 &&
-              Math.abs(eb.minY - cb.minY) <= 0.25 &&
-              Math.abs(eb.maxY - cb.maxY) <= 0.25;
-            if (bboxMatch) {
-              for (const s of exactSegs) {
-                outSegs.push(stampSegment({ ...s, kind: 'geometry' }, 'none'));
-              }
-              usedExactArcs = true;
-            }
-          }
-        }
-      }
-
-      if (!usedExactArcs) {
-        for (const p of inflated) {
-          const isCCW = Clipper.areaD(p) > 0;
-          const pts = fromClipperPath(isCCW === wantCCW ? p : [...p].reverse());
-          if (pts.length < 3) continue;
-          for (let i = 0; i < pts.length; i++) {
-            const a = pts[i]!;
-            const b = pts[(i + 1) % pts.length]!;
-            outSegs.push(
-              stampSegment(
-                {
-                  type: 'line',
-                  kind: 'geometry',
-                  start: { x: a.x, y: a.y, z: 0 },
-                  end: { x: b.x, y: b.y, z: 0 },
-                  layer: layer.id,
-                },
-                'none',
-              ),
-            );
-          }
+        for (const s of segs) {
+          outSegs.push(stampSegment(s, 'none'));
         }
       }
     }

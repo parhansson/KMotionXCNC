@@ -1127,192 +1127,144 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       const makeExtrudedRegion2D = (
         region: NonNullable<BRepToolVolumeSpec['region2d']>,
       ): OcctShape | null => {
-        const cleanLoop = (pts: ReadonlyArray<{ x: number; y: number }>): Array<{ x: number; y: number }> => {
-          const out: Array<{ x: number; y: number }> = [];
+        type BulgePt = { x: number; y: number; bulge?: number };
+        const cleanLoop = (pts: ReadonlyArray<BulgePt>): BulgePt[] => {
+          const out: BulgePt[] = [];
           for (const p of pts) {
             const prev = out[out.length - 1];
-            if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 1e-3) {
-              out.push({ x: p.x, y: p.y });
+            if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 1e-4) {
+              out.push({ x: p.x, y: p.y, ...(p.bulge ? { bulge: p.bulge } : {}) });
+            } else if (p.bulge) {
+              prev.bulge = p.bulge;
             }
           }
           if (
             out.length > 2 &&
-            Math.hypot(out[0]!.x - out[out.length - 1]!.x, out[0]!.y - out[out.length - 1]!.y) <= 1e-3
+            Math.hypot(out[0]!.x - out[out.length - 1]!.x, out[0]!.y - out[out.length - 1]!.y) <= 1e-4
           ) {
             out.pop();
           }
           return out;
         };
 
-        const outer = cleanLoop(region.outer);
-        if (outer.length < 3) return null;
-        const h = Math.max(0.5, region.height);
-        const z = region.zBottom;
-
-        // Fast analytical circle detection: if no holes and >= 12 vertices lie on one circle,
-        // emit an exact analytical cylinder (CYLINDRICAL_SURFACE in STEP)!
-        const holes = (region.holes ?? []).map(cleanLoop).filter((hl) => hl.length >= 3);
-        if (holes.length === 0 && outer.length >= 12) {
-          let cx = 0;
-          let cy = 0;
-          for (const p of outer) {
-            cx += p.x;
-            cy += p.y;
-          }
-          cx /= outer.length;
-          cy /= outer.length;
-          let rSum = 0;
-          for (const p of outer) rSum += Math.hypot(p.x - cx, p.y - cy);
-          const rAvg = rSum / outer.length;
-          if (rAvg > 0.1) {
-            let maxErr = 0;
-            for (const p of outer) {
-              const err = Math.abs(Math.hypot(p.x - cx, p.y - cy) - rAvg);
-              if (err > maxErr) maxErr = err;
-            }
-            if (maxErr < Math.max(0.03, rAvg * 0.008)) {
-              return makeCylinder(cx, cy, z, rAvg, h);
+        const signedAreaBulge = (pts: readonly BulgePt[]): number => {
+          let area = 0;
+          const n = pts.length;
+          for (let i = 0; i < n; i++) {
+            const a = pts[i]!;
+            const b = pts[(i + 1) % n]!;
+            area += (a.x * b.y - b.x * a.y) * 0.5;
+            const bulge = a.bulge ?? 0;
+            if (Math.abs(bulge) > 1e-7) {
+              const chord = Math.hypot(b.x - a.x, b.y - a.y);
+              if (chord > 1e-6) {
+                const sweep = 4 * Math.atan(bulge);
+                const r = chord / (2 * Math.sin(Math.abs(sweep) / 2));
+                const segArea = 0.5 * r * r * (Math.abs(sweep) - Math.sin(Math.abs(sweep)));
+                area += bulge > 0 ? segArea : -segArea;
+              }
             }
           }
-        }
-
-        const circumcircle2D = (
-          p0: { x: number; y: number },
-          p1: { x: number; y: number },
-          p2: { x: number; y: number },
-        ): { cx: number; cy: number; r: number; cross: number } | null => {
-          const ax = p0.x;
-          const ay = p0.y;
-          const bx = p1.x;
-          const by = p1.y;
-          const cx = p2.x;
-          const cy = p2.y;
-          const cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-          const d = 2 * cross;
-          if (Math.abs(d) < 1e-6) return null;
-          const a2 = ax * ax + ay * ay;
-          const b2 = bx * bx + by * by;
-          const c2 = cx * cx + cy * cy;
-          const ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
-          const uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
-          const r = Math.hypot(ax - ux, ay - uy);
-          if (!Number.isFinite(r) || r < 0.25 || r > 500) return null;
-          return { cx: ux, cy: uy, r, cross };
+          return area;
         };
 
-        const buildWireFromLoop = (
-          pts: Array<{ x: number; y: number }>,
-          wantCcw: boolean,
-        ): OcctShape | null => {
-          const area = signedArea2D(pts);
-          if (Math.abs(area) < 1e-4) return null;
-          const ordered = (area > 0) === wantCcw ? pts : [...pts].reverse();
-          const n = ordered.length;
-          if (n < 3) return null;
+        const reverseBulgeLoop = (pts: readonly BulgePt[]): BulgePt[] => {
+          const n = pts.length;
+          const rev: BulgePt[] = [];
+          for (let i = n - 1; i >= 0; i--) {
+            const cur = pts[i]!;
+            const prevIdx = (i - 1 + n) % n;
+            const prevBulge = pts[prevIdx]!.bulge ?? 0;
+            rev.push({
+              x: cur.x,
+              y: cur.y,
+              ...(Math.abs(prevBulge) > 1e-7 ? { bulge: -prevBulge } : {}),
+            });
+          }
+          return rev;
+        };
 
-          // Analytical arc-fitting: collapse runs of >= 3 consecutive short polygon edges lying
-          // on a common circle into a single exact gp_Circ arc (CYLINDRICAL_SURFACE in STEP)!
+        const outer = cleanLoop(region.outer);
+        const hasAnyBulge = outer.some((p) => Math.abs(p.bulge ?? 0) > 1e-7);
+        if (outer.length < (hasAnyBulge ? 2 : 3)) return null;
+        const h = Math.max(0.5, region.height);
+        const z = region.zBottom;
+        const holes = (region.holes ?? [])
+          .map(cleanLoop)
+          .filter((hl) => hl.length >= (hl.some((p) => Math.abs(p.bulge ?? 0) > 1e-7) ? 2 : 3));
+
+        // Fast exact cylinder for a 2-semicircle circle loop without holes & without bullnose fillet
+        if (
+          holes.length === 0 &&
+          outer.length === 2 &&
+          Math.abs(Math.abs(outer[0]!.bulge ?? 0) - 1) < 1e-3 &&
+          Math.abs(Math.abs(outer[1]!.bulge ?? 0) - 1) < 1e-3 &&
+          !(region.cornerRadiusMm && region.cornerRadiusMm > 0.05)
+        ) {
+          const cx = (outer[0]!.x + outer[1]!.x) * 0.5;
+          const cy = (outer[0]!.y + outer[1]!.y) * 0.5;
+          const r = Math.hypot(outer[1]!.x - outer[0]!.x, outer[1]!.y - outer[0]!.y) * 0.5;
+          if (r > 0.05) return makeCylinder(cx, cy, z, r, h);
+        }
+
+        const buildWireFromLoop = (pts: BulgePt[], wantCcw: boolean): OcctShape | null => {
+          const area = signedAreaBulge(pts);
+          if (Math.abs(area) < 1e-4) return null;
+          const ordered = (area > 0) === wantCcw ? pts : reverseBulgeLoop(pts);
+          const n = ordered.length;
+          if (n < 2) return null;
+
+          // Directly emit exact GC_MakeArcOfCircle_4 edges from Cavalier bulge arcs (0 heuristics!)
           const wb = new oc.BRepBuilderAPI_MakeWire_1();
           try {
             let added = 0;
-            let i = 0;
-            while (i < n) {
+            for (let i = 0; i < n; i++) {
               const p0 = ordered[i]!;
               const p1 = ordered[(i + 1) % n]!;
-              const seg01 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-              if (seg01 < 1e-3) {
-                i++;
-                continue;
-              }
+              const dx = p1.x - p0.x;
+              const dy = p1.y - p0.y;
+              const chord = Math.hypot(dx, dy);
+              if (chord < 1e-4) continue;
 
-              // Attempt to fit a circular arc starting at vertex i
-              let fittedCount = 0;
-              if (i + 3 <= n) {
-                const p2 = ordered[(i + 2) % n]!;
-                const seg12 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-                const circ = circumcircle2D(p0, p1, p2);
-                if (circ && seg01 <= circ.r * 1.15 && seg12 <= circ.r * 1.15) {
-                  const sign = circ.cross > 0 ? 1 : -1;
-                  const tol = Math.max(0.035, circ.r * 0.01);
-                  let span = 2; // covers i -> i+1 -> i+2
-                  const aStart = Math.atan2(p0.y - circ.cy, p0.x - circ.cx);
-                  let totalSweep = 0;
-                  let prevA = aStart;
-                  const stepAngle = (pt: { x: number; y: number }): number => {
-                    const a = Math.atan2(pt.y - circ.cy, pt.x - circ.cx);
-                    let da = a - prevA;
-                    while (da > Math.PI) da -= 2 * Math.PI;
-                    while (da < -Math.PI) da += 2 * Math.PI;
-                    prevA = a;
-                    return da;
-                  };
-                  totalSweep += stepAngle(p1) + stepAngle(p2);
-
-                  while (i + span < n && span < n - 1) {
-                    const prevPt = ordered[(i + span) % n]!;
-                    const nextPt = ordered[(i + span + 1) % n]!;
-                    const stepLen = Math.hypot(nextPt.x - prevPt.x, nextPt.y - prevPt.y);
-                    if (stepLen > circ.r * 1.15) break;
-                    const err = Math.abs(Math.hypot(nextPt.x - circ.cx, nextPt.y - circ.cy) - circ.r);
-                    if (err > tol) break;
-                    const savedPrevA = prevA;
-                    const da = stepAngle(nextPt);
-                    if (da * sign <= 1e-4) {
-                      prevA = savedPrevA;
-                      break;
-                    }
-                    if (Math.abs(totalSweep + da) >= Math.PI * 1.5) {
-                      prevA = savedPrevA;
-                      break;
-                    }
-                    totalSweep += da;
-                    span++;
-                  }
-
-                  if (span >= 3 && Math.abs(totalSweep) >= 0.22) {
-                    const pMid = ordered[(i + Math.floor(span / 2)) % n]!;
-                    const pEnd = ordered[(i + span) % n]!;
-                    if (Math.hypot(pEnd.x - p0.x, pEnd.y - p0.y) > 1e-3) {
-                      const gp0 = new oc.gp_Pnt_3(p0.x, p0.y, z);
-                      const gpMid = new oc.gp_Pnt_3(pMid.x, pMid.y, z);
-                      const gpEnd = new oc.gp_Pnt_3(pEnd.x, pEnd.y, z);
-                      const arcMaker = new oc.GC_MakeArcOfCircle_4(gp0, gpMid, gpEnd);
-                      try {
-                        if (arcMaker.IsDone()) {
-                          const trimmedHandle = arcMaker.Value();
-                          const curveHandle = new oc.Handle_Geom_Curve_2(trimmedHandle.get());
-                          const em = new oc.BRepBuilderAPI_MakeEdge_24(curveHandle);
-                          try {
-                            if (em.IsDone()) {
-                              wb.Add_1(em.Edge());
-                              added++;
-                              fittedCount = span;
-                            }
-                          } finally {
-                            em.delete();
-                            curveHandle.delete();
-                            trimmedHandle.delete();
-                          }
-                        }
-                      } catch {
-                        fittedCount = 0;
-                      } finally {
-                        arcMaker.delete();
-                        gp0.delete();
-                        gpMid.delete();
-                        gpEnd.delete();
+              const bulge = p0.bulge ?? 0;
+              if (Math.abs(bulge) > 1e-6) {
+                // Exact arc midpoint from chord + bulge (positive bulge = CCW, bulges right of p0->p1)
+                const midX = (p0.x + p1.x) * 0.5 + (dy * 0.5) * bulge;
+                const midY = (p0.y + p1.y) * 0.5 - (dx * 0.5) * bulge;
+                const gp0 = new oc.gp_Pnt_3(p0.x, p0.y, z);
+                const gpMid = new oc.gp_Pnt_3(midX, midY, z);
+                const gpEnd = new oc.gp_Pnt_3(p1.x, p1.y, z);
+                const arcMaker = new oc.GC_MakeArcOfCircle_4(gp0, gpMid, gpEnd);
+                let arcAdded = false;
+                try {
+                  if (arcMaker.IsDone()) {
+                    const trimmedHandle = arcMaker.Value();
+                    const curveHandle = new oc.Handle_Geom_Curve_2(trimmedHandle.get());
+                    const em = new oc.BRepBuilderAPI_MakeEdge_24(curveHandle);
+                    try {
+                      if (em.IsDone()) {
+                        wb.Add_1(em.Edge());
+                        added++;
+                        arcAdded = true;
                       }
+                    } finally {
+                      em.delete();
+                      curveHandle.delete();
+                      trimmedHandle.delete();
                     }
                   }
+                } catch {
+                  arcAdded = false;
+                } finally {
+                  arcMaker.delete();
+                  gp0.delete();
+                  gpMid.delete();
+                  gpEnd.delete();
                 }
+                if (arcAdded) continue;
               }
 
-              if (fittedCount > 0) {
-                i += fittedCount;
-                continue;
-              }
-
-              // Emit exact straight line edge
+              // Exact straight line edge (or fallback for nearly-straight tiny bulge)
               const gp1 = new oc.gp_Pnt_3(p0.x, p0.y, z);
               const gp2 = new oc.gp_Pnt_3(p1.x, p1.y, z);
               const em = new oc.BRepBuilderAPI_MakeEdge_3(gp1, gp2);
@@ -1326,7 +1278,6 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
                 gp1.delete();
                 gp2.delete();
               }
-              i++;
             }
             if (added < 2 || !wb.IsDone()) return null;
             return wb.Wire();
