@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@kmxcnc/igm": "*",
+    "@kmxcnc/machining-geometry": "*",
     "three": "^0.187.0"
   },
   "devDependencies": {

@@ -2,7 +2,7 @@
 
 **In short:** Verktyget ska följa samma bana relativt detaljen i visning, simulering och STEP. Motorerna får beräkna resultatet på olika sätt.
 
-**Status:** Målbild. Utvecklare och CAM-användare jämför varje ny metod med befintliga referensjobb före byte.
+**Status:** Första steget är genomfört. Samplade verktygsprofiler har gemensam matematik. Rörelser och kinematik återstår.
 
 - Beskriv verktyget en gång och skilj skärande delar från hållare och skaft.
 - Låt maskinmodellen beräkna verktygets läge, inte varje simulator för sig.
@@ -22,6 +22,8 @@ En bearbetning kan börja med CAD och CAM eller ett importerat NC-program. Båda
 ### Evidence
 
 Nuläge 2026-12-21:
+
+- **4B.3a:** [machining-geometry/tools](../packages/machining-geometry/src/tools/sampling.ts) äger `RadialToolProfile` och interpolation av `R(z)` och `Z(r)`. Paketet saknar externa beroenden. `viewer-3d` återexporterar samma funktioner och behåller meshutläsningen. Externa plugins kan använda `sdk.machiningGeometry` när värden erbjuder det. Inga nya anrop krävs i simulatorernas beräkningsloopar.
 
 - [CNC-kärnan](../packages/cnc-core/src/kinematics.ts) har 13 inbyggda modeller, `KinematicsConfig`, `KinematicsModel` och `ToolPose`. Spetsen anges i arbetsstyckets koordinater och axeln pekar mot spindeln. Konfigurationsparametrar kan vara i KMotionX:s egna enheter.
 - [Voxelsimulatorn](../external-plugins/simulators/voxel-sdf-3d/src/stock-sim-voxel.ts) beräknar också verktygsriktning utifrån modellnamn. [Plugin-SDK](../packages/plugin-sdk/src/types.ts) har simulatorer, renderare och tjänster men inget motsvarande bidrag för kinematikmodeller.
@@ -52,6 +54,8 @@ KMotionX äger den fysiska kinematiken. En klientplugin är inte ett bevis på a
 Vilka modeller återger kontrollerns interpolation och rotationscentrum tillräckligt väl? Vilken workerstrategi fungerar med externa modeller? Vilka toleranser, tidsgränser och minnesgränser ska gälla för varje resultattyp? Ingen generell prestandavinst för en positiv solid är visad.
 
 ### How to continue
+
+**Prestandakrav före migrering av Raymarch:** Kör samma syntetiska banor med samma GPU, webbläsare, upplösning och verktyg före och efter ändringen. Mät efter uppvärmning: CPU-förberedelse, GPU-tid där den kan mätas, totaltid, buffertstorlekar, segmentantal, svarstid vid förflyttning av reglaget och bildfrekvens. Jämför upprepade körningar och geometriskt resultat. Utred reproducerbara försämringar före byte. Behåll WGSL, buffertlayout och rumslig uppdelning i pluginen. Vanliga enhetstester är inte GPU-mätningar.
 
 1. Utvecklare låser referensfall för bord, huvud, hybrid och roterande arbetsstycke. Jämför spets och riktning vid start, mellanlägen och slut. Prova även okänd modell och avbrott.
 2. Inför pluginbidrag och adaptrar utan att ändra maskinens konfiguration. Ersätt duplicerad matematik först när resultaten är jämförda.

@@ -12,6 +12,7 @@
     "@kmxcnc/cam-engine": "*",
     "@kmxcnc/cnc-core": "*",
     "@kmxcnc/igm": "*",
+    "@kmxcnc/machining-geometry": "*",
     "zod": "^4.6.7"
   }
 }

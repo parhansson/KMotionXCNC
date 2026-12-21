@@ -1,3 +1,4 @@
+import type { RadialToolProfile } from '@kmxcnc/machining-geometry/tools';
 import type {
   IgmDocument,
   IgmFixture,
@@ -223,26 +224,7 @@ export interface StockSimKinematicsOptions {
   params?: Record<string, number>;
 }
 
-/**
- * Rotationally symmetric 1D radial height profile extracted from a 3D tool mesh
- * (`.wrl`, `.obj`, `.stl`, `.3mf`).
- *
- * `samples[i]` stores the height offset `>= 0` above the tool tip at normalized
- * radius `i / (samples.length - 1)` in `[0, 1]`.
- */
-export interface RadialToolProfile {
-  /** Native maximum radius of the source mesh in mm. */
-  radius: number;
-  /** Monotonically sampled Z offsets above the tip (`samples[0] === 0`) for 2.5D heightmap. */
-  samples: Float32Array;
-  /** Total axial height of the profiled tool in mm (tip at Z = 0 to top). */
-  height?: number;
-  /**
-   * Axial outer-radius envelope `R(z)` sampled uniformly over `z ∈ [0, height]`.
-   * Represents arbitrary revolved profiles INCLUDING undercuts (T-slot, dovetail, lollipop).
-   */
-  axialRadiusSamples?: Float32Array;
-}
+export type { RadialToolProfile } from '@kmxcnc/machining-geometry/tools';
 
 export interface StockSimOptions {
   /** Override stock geometry (defaults to `doc.stock` or `doc.bounds` padded by 5mm). */
