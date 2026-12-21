@@ -21,12 +21,13 @@ function key({ pluginId, id }: KinematicsModelRef) {
 export function KinematicsSelector({ label, models, value, disabled, onChange }: KinematicsSelectorProps) {
   const choice = value ? key(value) : '';
   const selected = models.find(m => key(m) === choice);
+  const providers = [...new Set(models.map(m => m.pluginId))];
   return (
     <>
-      <label className="flex flex-wrap items-center gap-3 font-semibold">
+      <label className="flex min-w-0 flex-col gap-2 font-semibold [overflow-wrap:anywhere]">
         {label}
         <select
-          className="rounded border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+          className="box-border min-h-11 w-full min-w-0 max-w-full truncate rounded border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-sm"
           disabled={disabled}
           value={choice}
           onChange={event => {
@@ -37,14 +38,19 @@ export function KinematicsSelector({ label, models, value, disabled, onChange }:
           }}
         >
           <option value="">Unassigned</option>
-          {value && !selected && <option value={choice} disabled>Model unavailable: {value.pluginId}/{value.id}</option>}
-          {models.map(m => (
-            <option key={key(m)} value={key(m)}>
-              {m.label} · {m.capabilities.axes.length} axes · {m.pluginId}
-            </option>
+          {value && !selected && <option value={choice} disabled>Model unavailable</option>}
+          {providers.map(provider => (
+            <optgroup key={provider} label={provider}>
+              {models.filter(m => m.pluginId === provider).map(m => (
+                <option key={key(m)} value={key(m)}>{m.label}</option>
+              ))}
+            </optgroup>
           ))}
         </select>
       </label>
+      {value && <p className="text-[var(--text-muted)] [overflow-wrap:anywhere]">
+        {selected ? `${selected.label} · ${selected.pluginId}` : `Model unavailable: ${value.pluginId}/${value.id}`}
+      </p>}
       {selected && <>
         <KinematicsCapabilities model={selected} />
         <KinematicsParameters definitions={selected.parameterDefs} />

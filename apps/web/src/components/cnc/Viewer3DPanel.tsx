@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { KinematicsSelector } from '../kinematics/KinematicsSelector';
+import { KinematicsDialog } from '../kinematics/KinematicsDialog';
 import { useKinematicsModels } from '../kinematics/useKinematicsModels';
 import { useKinematicsModel } from '../kinematics/useKinematicsModel';
 import {
@@ -1254,14 +1254,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               {/* Cut Sim Engine & Quality Selectors */}
               {cutSimEnabled && (
                 <>
-                  <details className="relative text-xs">
-                    <summary className="cursor-pointer">Model: {selection ? preview.model?.shortLabel ?? selection.id : 'Unassigned'}</summary>
-                    <div className="absolute right-0 top-full z-50 w-80 space-y-2 rounded bg-[var(--bg-panel)] p-3 shadow-xl">
-                      <KinematicsSelector label="CAD/CAM · Cut Sim" models={models} value={selection}
-                        onChange={camModel => { setCamModel(camModel); saveViewer3dPrefs({ camModel }); }} />
-                      <p>Local to this browser across CAM jobs. Workpiece XYZ, not cylindrical wrapping. Does not affect machine settings or STEP.</p>
-                    </div>
-                  </details>
+                  <KinematicsDialog label="Simulation model" models={models} value={selection}
+                    onChange={camModel => { setCamModel(camModel); saveViewer3dPrefs({ camModel }); }} />
                   <select
                     aria-label="Cut simulation engine"
                     value={simEngineId}
