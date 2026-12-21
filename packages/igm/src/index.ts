@@ -1,4 +1,5 @@
 export * from './types';
+export * from './tool-profile';
 export * from './bounds';
 export * from './corner-fillet';
 export * from './curves';

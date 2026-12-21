@@ -1,4 +1,4 @@
-import type { IgmTool } from '@kmxcnc/igm';
+import { coneRise, type IgmTool } from '@kmxcnc/igm';
 import type { MeshGeometryData, RadialToolProfile } from './types';
 
 /**
@@ -305,10 +305,7 @@ export function evaluateToolProfileZ(
 
     case 'vbit':
     case 'drill': {
-      const defaultAngle = tool.type === 'drill' ? 118 : 90;
-      const angleDeg = Math.max(5, Math.min(175, tool.tipAngleDeg ?? defaultAngle));
-      const halfRad = (angleDeg * Math.PI) / 360;
-      return clamped / Math.tan(halfRad);
+      return clamped * coneRise(tool.type, tool.tipAngleDeg);
     }
 
     case 'flat':
@@ -353,12 +350,10 @@ export function buildParametricAxialProfile(
   }
 
   // vbit / drill
-  const defaultAngle = tool.type === 'drill' ? 118 : 90;
-  const angleDeg = Math.max(5, Math.min(175, tool.tipAngleDeg ?? defaultAngle));
-  const tanHalf = Math.tan((angleDeg * Math.PI) / 360);
+  const rise = coneRise(tool.type, tool.tipAngleDeg);
   for (let i = 0; i < numBins; i++) {
     const z = (i / (numBins - 1)) * h;
-    bins[i] = Math.min(r, z * tanHalf);
+    bins[i] = Math.min(r, z / rise);
   }
   return bins;
 }

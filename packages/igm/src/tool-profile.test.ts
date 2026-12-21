@@ -1,0 +1,51 @@
+import { expect, it } from 'vitest';
+import { buildToolProfile } from './tool-profile';
+import type { IgmTool } from './types';
+
+const tool: IgmTool = { number: 1, type: 'bullnose', diameter: 6, length: 20, cornerRadius: 1 };
+
+it('keeps cutting, shank and tapered holder loops closed and separate', () => {
+  const parts = buildToolProfile({ ...tool, holder: { stickoutMm: 15, segments: [
+    { bottomDiameter: 10, topDiameter: 16, height: 5 },
+    { bottomDiameter: 16, topDiameter: 16, height: 4 },
+  ] } }, 8);
+  expect(parts.map(p => p.role)).toEqual(['cutting', 'shank', 'holder', 'holder']);
+  expect(parts.map(p => Math.max(...p.edges.map(e => e.to.z)))).toEqual([8, 15, 20, 24]);
+  expect(parts[2]!.edges[1]).toEqual({ kind: 'line', from: { r: 5, z: 15 }, to: { r: 8, z: 20 } });
+  for (const { edges } of parts) {
+    edges.forEach((edge, i) => {
+      expect(edge.to).toEqual(edges[(i + 1) % edges.length]!.from);
+      expect(edge.to).not.toEqual(edge.from);
+    });
+  }
+});
+
+it('preserves the bullnose quarter circle and both limiting profiles', () => {
+  expect(buildToolProfile(tool, 8)[0]!.edges[1]).toEqual({
+    kind: 'arc', from: { r: 2, z: 0 }, center: { r: 2, z: 1 }, to: { r: 3, z: 1 }, clockwise: false,
+  });
+  for (const type of ['flat', 'ball'] as const) {
+    expect(buildToolProfile({ ...tool, cornerRadius: type === 'flat' ? 0 : 3 }, 3))
+      .toEqual(buildToolProfile({ ...tool, type }, 3));
+  }
+});
+
+it('uses included angles and avoids a zero-length side for an exactly fitting cone', () => {
+  const cone = buildToolProfile({ ...tool, type: 'vbit', length: 3 }, 3);
+  expect(cone).toHaveLength(1);
+  expect(cone[0]!.edges).toHaveLength(3);
+  expect(cone[0]!.edges[0]!.to).toEqual({ r: 3, z: 3 });
+  expect(buildToolProfile({ ...tool, type: 'drill' }, 8)[0]!.edges[0]!.to.z).toBeCloseTo(1.80258, 5);
+  expect(buildToolProfile({ ...tool, type: 'vbit', tipAngleDeg: 60 }, 8)[0]!.edges[0]!.to.z)
+    .toBeCloseTo(3 * Math.sqrt(3));
+});
+
+it('rejects invalid or unsupported geometry rather than assuming a flat cutter', () => {
+  const invalid: Partial<IgmTool>[] = [
+    { type: 'custom' }, { type: 'laser' }, { shapeFile: 'tool.stl' }, { diameter: NaN },
+    { cornerRadius: -1 }, { cornerRadius: 4 }, { type: 'drill', tipAngleDeg: 180 },
+    { type: 'vbit', tipAngleDeg: 0 }, { length: 7 },
+  ];
+  for (const overrides of invalid) expect(() => buildToolProfile({ ...tool, ...overrides }, 8)).toThrow();
+  for (const length of [0, 0.5, Infinity]) expect(() => buildToolProfile(tool, length)).toThrow();
+});
