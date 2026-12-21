@@ -2,7 +2,7 @@
 
 **In short:** Verktyget ska följa samma bana relativt detaljen i visning, simulering och STEP. Motorerna får beräkna resultatet på olika sätt.
 
-**Status:** Första steget är genomfört. Samplade verktygsprofiler har gemensam matematik. Rörelser och kinematik återstår.
+**Status:** Etapp 4B.3b.1 är klar. Parametriska och importerade verktyg delar profilberäkningar. Nästa steg är gemensam rörelsegeometri (4B.3c).
 
 - Beskriv verktyget en gång och skilj skärande delar från hållare och skaft.
 - Låt maskinmodellen beräkna verktygets läge, inte varje simulator för sig.
@@ -56,6 +56,10 @@ KMotionX äger den fysiska kinematiken. En klientplugin är inte ett bevis på a
 Vilka modeller återger kontrollerns interpolation och rotationscentrum tillräckligt väl? Vilken workerstrategi fungerar med externa modeller? Vilka toleranser, tidsgränser och minnesgränser ska gälla för varje resultattyp? Ingen generell prestandavinst för en positiv solid är visad.
 
 ### How to continue
+
+**Överlämning efter 4B.3b.1 (`0f7130e`).** Använd `@kmxcnc/machining-geometry/tools` i arbetsytans paket och `sdk.machiningGeometry` i externa plugins, även i [simuleringsworkern](../packages/viewer-3d/src/stock-sim.worker.ts). Viewers publika exports finns kvar för kompatibilitet. De gamla filerna `stock-sim-tool-profile.ts` och `tool-mesh-normalize.ts` är borttagna. [Testerna](../packages/machining-geometry/src/tools/mesh-profile.test.ts) jämför indexerade och oindexerade trianglar och kontrollerar att `faceIds` bevaras. Raymarch-pluginens byggda JavaScript var byteidentiskt före och efter flytten. Det är ingen GPU-prestandamätning.
+
+**4B.3c:** Inventera befintlig interpolering i IGM, CAM och simulatorerna före migrering. Bevara hela varv, axelrörelser och källreferenser vid delrörelser. Ändra inte CAD:s `ArcSegment`.
 
 **Prestandakrav före migrering av Raymarch:** Kör samma syntetiska banor med samma GPU, webbläsare, upplösning och verktyg före och efter ändringen. Mät efter uppvärmning: CPU-förberedelse, GPU-tid där den kan mätas, totaltid, buffertstorlekar, segmentantal, svarstid vid förflyttning av reglaget och bildfrekvens. Jämför upprepade körningar och geometriskt resultat. Utred reproducerbara försämringar före byte. Behåll WGSL, buffertlayout och rumslig uppdelning i pluginen. Vanliga enhetstester är inte GPU-mätningar.
 
