@@ -2,14 +2,14 @@
 
 **In short:** Exportera antingen den konstruerade detaljen eller materialet som verktygsbanorna lämnar kvar. Använd aldrig CAD-modellen för att dölja avvikelser i bearbetningen.
 
-**Status:** Etapp 3C infördes 21 december 2026. CAM-användaren testar före nästa etapp.
+**Status:** Etapp 4B pågår. Automatiska tester använder enbart syntetiska detaljer. Stora jobb behöver fortfarande separat prestandaverifiering.
 
 | Etapp | Resultat |
 |---|---|
 | 1. Två exporttyper | CAD-vyn sparar originalet. Cut Sim sparar slutresultatet eller materialet vid reglagets position. |
-| 2. Verktygsprofiler | Prototyp för bullnose. Gemensam profil återstår. |
-| 3. Sammanhängande banor | Båda kulfräsjobben klarar återimport i Exact. Kontrollera även aktuell och slutlig stock i appen. |
-| 4. Införande | Verifiera varje verktyg och rörelse efter återimport. |
+| 2. Verktygsprofiler | Prototyp för bullnose. Gemensam profilmodell finns från 4A. |
+| 3. Sammanhängande banor | Tre kulfräsjobb klarar återimport i Exact. Kontrollera även aktuellt och slutligt material i appen. |
+| 4. Införande | Gemensamma profiler finns. Nästa steg är att jämföra avverkningsmetoder med samma banor och verktyg. |
 | Utökning | Prioritera T-spår, laxstjärt och enkelprofilgängfräs före Lollipop. |
 | Senare, valfritt | Visa kvarvarande material och överskärning mot CAD-modellen. |
 
@@ -47,14 +47,14 @@ Nuläge i arbetskopian den 21 december 2026, inte ett löfte om levererad funkti
 - [Cut Sim](../apps/web/src/hooks/useStockSimulation.ts) förbereder skär i en [worker](../apps/web/src/hooks/prepareStep.worker.ts). Kärnan skapar råämnet, subtraherar verktygsvolymer och skriver STEP.
 - [CAM-optimeraren](../packages/cam-engine/src/brep-cut-optimize.ts) grupperar plana skär efter Z och hörnradie. Fast och Standard skickar gränser på 12 respektive 250 bottenkanter för avrundning. Exact behåller de enskilda rörelserna till kärnan.
 - [OCCT-kärnan](../external-plugins/kernels/occt-brep/src/occt-kernel.ts) kan redan sammanföra raka kulfräsbanor med varierande Z. Den bygger andra skär med bland annat extrudering och efterföljande avrundning. Det finns alltså en grund att jämföra mot.
-- Lokal återspelning av `toooltest.igm.json` och `toooltest.step`: 3D Finish, T6 kulfräs Ø3 mm, stepover 4 mm, sampling 0,6 mm. Felet vid skär 5 av 791 reproducerades. Efter ändringarna gick alla tre lägen att exportera och återimportera. Största beräknade höjdavvikelse vid de 791 kontrollerade ändpunkterna var cirka 0,00031 mm. Det är ett stickprov, inte en toleransgaranti för hela ytan eller ett test av bullnose. Projektfilerna är lokala; [regressionstestet](../external-plugins/kernels/occt-brep/src/occt-brep.test.ts) innehåller en kort del av banan.
+- Historiska mätningar på stora jobb före omstruktureringen: Ø3-kulfräs, 791 skär, cirka 0,00031 mm största höjdavvikelse vid ändpunkterna. Ø8 V-bit, 614 skär, cirka 0,00005 mm vid mittpunkterna. Stickproven är inte toleransgarantier. Dessa jobb ingår inte i testsviten.
 
 ### Analysis
 
 **Etapp 3 – två skilda problem, 21 december 2026**
 
 - **Överlappande skär.** OCCT kunde lämna material kvar även vid två överlappande ramper. [Rasterindexet](../external-plugins/kernels/occt-brep/src/ball-raster.ts) hittar närliggande parallella pass med samma kulfräsprofil. [Kärnan](../external-plugins/kernels/occt-brep/src/occt-kernel.ts) delar svepet vid skarpa krön och lägger till utvalda verktygslägen som redan ingår i svepet. Urvalsreglerna är empiriska. Efter subtraktionen kontrolleras avståndet till kulans centrumbana på raka pass. Kontrollens marginal är högst 0,01 mm och högst 1 % av radien. Den ändrar inte verktygsradien.
-- **Förlorad verktygsprofil.** [Simuleringen](../packages/viewer-3d/src/stock-sim-tool-profile.ts) använder `tipAngleDeg` för V-bit och borr. [STEP-extraktionen](../packages/viewer-3d/src/brep-cut-extract.ts) och [kärnans kontrakt](../packages/plugin-sdk/src/types.ts) för inte vidare vinkeln. Exact avvisar verktygen. Fast och Standard kan ge plan botten utan varning. Tills profilen stöds ska exporten stoppa med en förklaring i stället för att byta verktygsform.
+- **Spetsprofil.** [STEP-extraktionen](../packages/viewer-3d/src/brep-cut-extract.ts) skickar spetsvinkel och konhöjd för raka skär till kärnan. Standardvinkeln är 90° för V-bit och 118° för borr. Alla kvalitetslägen använder analytiska koner vid lodräta och horisontella linjer. V-bit har även analytiska rampsvep. Borramper och bågar med båda verktygen stoppas i stället för att ge plan botten.
 
 För en position `t` är målresultatet råämnet minus unionen av alla **skärande** verktygsvolymer fram till `t`. Unionen beskriver matematiken. Kärnan behöver inte bygga en enda stor union om mindre grupper ger samma resultat.
 
@@ -71,6 +71,8 @@ En 2D-union följd av extrudering och avrundning kan ge rätt yttervägg men ta 
 Inget läge får tyst hoppa över en misslyckad subtraktion. CAD-exporten har inget kvalitetsval. Om en analytisk CAD-solid saknas ska användaren få veta det, inte få en omärkt meshkonvertering.
 
 **Föreslagen verktygsmodell och prioritering**
+
+`buildToolProfile(tool, fluteLengthMm)` kräver explicit skärlängd. Z utgår från spetsen. Endast `cutting` får avverka material. Modellen antar cylindriskt skaft med nominell diameter och placerar hållaren vid angivet utstick eller verktygslängden. Den härleder ingen hals och avvisar importerade meshverktyg.
 
 Verktygsbiblioteket beskriver slutna rotationsprofiler med linjer och cirkelbågar i R/Z-planet, i mm. Tillåt flera höjder vid samma radie. Rendering, simulering och STEP ska härleda sin geometri från samma profil. Skilj skärande delar från hals, skaft och hållare. De senare ska kollisionskontrolleras, inte avverka material.
 
@@ -94,7 +96,41 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 
 ### How to continue
 
-**Återspelning:** Kör `KMX_RASTER_FIXTURE=toooltest npm test -- ball-raster` med båda lokala projektfilerna. Det testar Fast, Standard och Exact för båda jobben. Utan miljövariabeln körs bara de fristående regressionstesterna.
+**STEP är en konsument av [bearbetningsgeometrin](./machining-geometry-architecture.md).** Vid [NC-rekonstruktion](./nc-to-cam-reconstruction.md) kan vi jämföra originalets och den nya banans återstående material. Jämför samma råämne, koordinatsystem, verktyg och bearbetningsstadium. CAD-originalet är en separat referens. Likvärdigt material bevisar inte likvärdig maskinrörelse.
+
+| Etapp | Nästa beslut och kontroll |
+|---|---|
+| 4A–4B.3 | Behåll dagens [profilmodell](../packages/igm/src/tool-profile.ts), analytiska specialfall och verifierade jobb som referens. Lokala reservmetoder är inte en färdig generell svepmotor. |
+| 4B.4 | Anslut grundprofilerna till samma rörelseunderlag. Jämför sekventiell subtraktion, direktbyggda positiva svep och lokala grupper. Mät konstruktion, Boolean, kontroller, minne och fel separat innan metodval. |
+| 4C | T-spår och laxstjärt kräver kvarvarande material ovanför snittet. Enkelprofilgängfräs kräver också helixdelen av 4D. |
+| 4D | Utöka **avverkningen**, inte CAD:s segmenttyper. Verifiera bågar, flera varv, delskär, fast lutning och därefter varierande orientering. |
+| 4E | Jämför mot referensjobben. Testa även reglaget mitt i en rörelse, avbrott och tidig avvisning av geometri som motorn inte stöder. |
+
+**Teststrategi 4B.1:** Kör den minsta nivå som kan påvisa felet. Tiderna är mål för lokal utveckling, inte gränser i CI.
+
+| Nivå | Kommando | Omfattning | Mål |
+|---|---|---|---|
+| L1 | `npm run test:sweep:math` | Profiler, kontaktpunkter, överlapp och oberoende referenshöjder utan OCCT | < 1 s |
+| L2 | `npm run test:sweep` | L1, extraktion, optimering och små OCCT-fall med STEP-återimport | < 10 s |
+| L3 | `npm run test:sweep:integration` | Syntetiska jobb med flera pass, utan projektfiler | < 30 s |
+| L4 | `npm run test:sweep:acceptance` | Genererad lutande yta → CAM → optimering → STEP → återimport. Ø3/6/8 kulfräs och Ø8 V-bit i alla tre kvalitetslägen | < 10 s |
+
+Alla fyra nivåerna genererar geometri i minnet. Använd inte privata projektfiler eller utdrag ur deras banor som testdata. `npm run test:sweep:vbit` väljer V-bit-fallen i L3 och L4. L4 har även ett negativt test: en plan radövergång på en sluttning ger ogiltig topologi med Ø3-kulfräs. Exact ska stoppa exporten. Detta är en känd begränsning, inte ett lyckat skär.
+
+**4B.2 – isolerade fel:** `npm run test:sweep:repro` kör endast de små fallen och deras kontrollfall utan lokala projektfiler. Testerna kräver korrekt geometri efter återimport, inte ett förväntat undantag.
+
+- Kulfräs R2,5: skär 8 och 20 i sinusjobbet räcker för att lämna material kvar. Med 8, 19 och 20 rapporterar kärnan samma frigång (0 mm) som vid 27 skär.
+- V-bit Ø8, 90°: syntetiska ramper i båda ordningarna, avlägsna mellanliggande pass och en diagonal radövergång följd av brant stigning.
+
+**Diagnos inför 4B.3:** OCCT kunde rapportera giltig geometri utan att avverka material. [Frigångskontrollen](../external-plugins/kernels/occt-brep/src/sweep-validation.ts) behövs därför även efter topologisk validering. [Ordningsstrategin](../external-plugins/kernels/occt-brep/src/sweep-ordering.ts) och [reservmetoderna](../external-plugins/kernels/occt-brep/src/boolean-recovery.ts) är empiriska och lokala för OCCT, inte generella CAM-regler.
+
+**4B.3 – lokal omräkning:** Om frigångskontrollen hittar kvarvarande material efter ett enskilt kulfrässkär söker kärnan i XY-indexet efter tidigare skär med samma radie och längd vars omslutande rektanglar överlappar. Den väljer högst tre med närmast mittpunkt och subtraherar dem tillsammans med det felande svepet från senast verifierade ämne. Extra sfärer vid ändpunkterna ligger inuti svepen. Frigången kontrolleras för alla skär i gruppen.
+
+För V-bit fungerade inte samma gruppering på redan bearbetat ämne. Reservmetoden subtraherar i stället startkonen och sedan hela rampen med frigångskontroll. Vid en skarp vändning följd av en brant stigning subtraheras länken före rampen. Endast subtraktionsordningen ändras, inte CAM-banan.
+
+**Historisk prestanda:** 614 V-bit-skär tog 501,4 s för subtraktion inklusive kontroller, 0,55 s för STEP-skrivning, 3,09 s för återimport och 1,11 s för mätning. De små testerna mäter inte skalningen hos stora jobb.
+
+Referensen för linjära skär minimerar spetsens höjd längs den del av banan som täcker mätpunkten. Den gäller konvexa spetsar, inte underskär.
 
 Efter återimport jämför testet ändpunkter, mittpunkter och sidopunkter med en oberoende beräknad svepyta. Gränsen är 0,01 mm för både kvarlämnat material och överskärning. Stickproven verifierar inte hela ytan. För två plana parallella pass med R3 och 5 mm stepover är referenshöjden `3 − √(3² − 2,5²) ≈ 1,342 mm`. Den gäller inte vid varierande Z. Pausa efter varje etapp för CAM-användarens test och klartecken.
 

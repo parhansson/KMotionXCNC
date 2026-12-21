@@ -10,6 +10,8 @@ För hur just denna webbimplementation realiserar arkitekturen (teknikval, alter
 
 ## 1. Arkitekturprinciper
 
+**Dubbelriktad CAD/CAM ↔ NC är ett designmål.** Ett befintligt verkstadsprogram ska kunna vara utgångspunkt för en redigerbar detalj även när originalritningen saknas. Bevara både vad programmet säger och hur verktyget rör sig. En utvärderad bana kan visa var verktyget gick men inte alltid varför. Säker maskinexekvering har fortsatt företräde.
+
 1. **Exekvering först**: Kärnsystemet ska fungera fullt ut som en snabb, deterministisk och säker CNC-kontroll helt utan 3D-grafik, CAD-import eller maskinspecifika plugins.
 2. **Enkelriktade beroenden**: Kärnan känner aldrig till UI-ramverk, grafikmotor, CAD-importörer eller enskilda plugins. Yttre moduler konsumerar kärnans kontrakt och tillstånd — aldrig tvärtom.
 3. **Tre tydligt separerade modeller (CAD / CAM / NC)**:
@@ -203,6 +205,8 @@ CAD-domänen arbetar uteslutande på ren geometri i `IgmDocument` och har noll k
 3. **Parametriska generatorer (`PluginGenerator`)**: Fristående formgeneratorer (t.ex. Mitre Box, Text Path, Jigsaw, Pattern, Cipher Wheel och Cycloidal Drive) som producerar redigerbar `IgmDocument`-geometri direkt in i CAD-dokumentet.
 4. **NC-till-CAD-brygga**: Befintliga CNC-program kan importeras via `IgmProgram` tillbaka till redigerbara CAD-lager och rekonstruerade CAM-operationer.
 
+   Bryggan är inte en förlustfri invers till kompilatorn. Dialektpluginen tolkar källspråket. Gemensam CAM-logik använder strukturerade instruktioner, utvärderad geometri och källreferenser. Sänk till enklare rörelser först när mottagaren kräver det. Håll importerade fakta åtskilda från föreslagen bearbetningsavsikt. Se [rekonstruktion och återkompilering](./nc-to-cam-reconstruction.md).
+
 ---
 
 ## 7. CAM-pipeline, Dialekter & Postprocessning
@@ -231,6 +235,8 @@ All bearbetning passerar en tydlig trestegspipeline frikopplad från UI:
 ---
 
 ## 8. 3D-visualisering & Materialavverkningssimulering
+
+**Målbild:** Visualisering, simulering och STEP ska tolka samma rörelse relativt arbetsstycket. Den härledda geometrin är ett beräkningsunderlag, inte en fjärde projektmodell. Kinematikmodeller ska kunna registreras som pluginbidrag bakom ett gemensamt kontrakt. I dag finns ett statiskt modellregister och delvis separat beräkning i voxelsimulatorn. Se [bearbetningsgeometri och migrering](./machining-geometry-architecture.md).
 
 *(Detaljspecifikation i [core/cnc-and-3d-core.md](./core/cnc-and-3d-core.md) och [core/voxel-cut-sim.md](./core/voxel-cut-sim.md).)*
 

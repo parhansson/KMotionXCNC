@@ -1,0 +1,64 @@
+# Gemensam bearbetningsgeometri
+
+**In short:** Verktyget ska följa samma bana relativt detaljen i visning, simulering och STEP. Motorerna får beräkna resultatet på olika sätt.
+
+**Status:** Målbild. Utvecklare och CAM-användare jämför varje ny metod med befintliga referensjobb före byte.
+
+- Beskriv verktyget en gång och skilj skärande delar från hållare och skaft.
+- Låt maskinmodellen beräkna verktygets läge, inte varje simulator för sig.
+- Kontrollera även lutande verktyg och material som ska finnas kvar ovanför ett underskär.
+
+---
+
+<details>
+<summary>Agent context: evidence and working detail, for AI agents and anyone verifying the summary above</summary>
+
+## Agent context
+
+### Context
+
+En bearbetning kan börja med CAD och CAM eller ett importerat NC-program. Båda vägarna ska ge samma beräkningsunderlag när de beskriver samma rörelse. `IgmDocument`, `CamOperation[]` och `IgmProgram` behåller sina ansvarsområden. Underlaget härleds vid behov och kan återskapas. Det ska inte bli en fjärde redigerbar projektmodell.
+
+### Evidence
+
+Nuläge 2026-12-21:
+
+- [CNC-kärnan](../packages/cnc-core/src/kinematics.ts) har 13 inbyggda modeller, `KinematicsConfig`, `KinematicsModel` och `ToolPose`. Spetsen anges i arbetsstyckets koordinater och axeln pekar mot spindeln. Konfigurationsparametrar kan vara i KMotionX:s egna enheter.
+- [Voxelsimulatorn](../external-plugins/simulators/voxel-sdf-3d/src/stock-sim-voxel.ts) beräknar också verktygsriktning utifrån modellnamn. [Plugin-SDK](../packages/plugin-sdk/src/types.ts) har simulatorer, renderare och tjänster men inget motsvarande bidrag för kinematikmodeller.
+- [R/Z-profilen](../packages/igm/src/tool-profile.ts) finns för fem grundverktyg. [STEP-extraktionen](../packages/viewer-3d/src/brep-cut-extract.ts) delar konberäkningen men överför inte en allmän orienterad verktygsrörelse. Att en simulator har stöd för fem axlar innebär inte att STEP har det.
+
+### Analysis
+
+**Föreslagen ansvarsfördelning**
+
+| Steg | Ansvar och gräns |
+|---|---|
+| Programutvärdering | Bevara instruktion, källreferens, verktyg, axelrörelse, rörelseordning och intervall. Behåll bågar och helixar analytiskt så länge det går. |
+| Kinematik | Beräkna verktygets läge relativt arbetsstycket. Ange explicit vad som redan är transformerat, inklusive arbetsnolla och verktygsspetskompensation (RTCP). Tillämpa inte samma rotation två gånger. |
+| Verktyg | Härled skärdel, hals, skaft och hållare i verktygets lokala koordinater. Bara skärdelen avverkar. Kontrollera kollisioner mot materialet vid rätt tidpunkt. |
+| Avverkning | Konsumera rörelse, profil, råämne, valt tidsintervall och noggrannhetskrav. Motorn väljer intern representation och rapporterar begränsningar. |
+| Resultat | Skilj visualiseringsmesh, numerisk volym och analytisk solid. En mesh får inte presenteras som analytisk STEP. |
+
+**Kinematik som pluginbidrag.** Utöka befintliga manifest, register och `createPlugin(sdk)` med beskrivningar av modeller, parametrar, enheter och deklarerat stöd för exempelvis verktygsläge, kontinuerlig rörelse och mekanismlänkar. Börja med adaptrar för de inbyggda modellerna. Behåll kompatibilitet med befintliga maskinprofiler. Värden väljer modell efter konfiguration och kontrollerar kapabiliteter. Simulatorn ska inte behöva känna till modellens namn. En okänd modell får inte tyst bli kartesisk vid verifiering eller export.
+
+KMotionX äger den fysiska kinematiken. En klientplugin är inte ett bevis på att kontrollern stöder modellen eller har aktiverat sparade inställningar. Håll beräkningen utanför exekverings- och säkerhetsvägen. Använd publika SDK-kontrakt och registrerade tjänster, aldrig importer mellan externa plugins.
+
+**Rörelse i en worker.** Överför data, inte funktionsobjekt. Antingen laddar workern en kompatibel modell eller får den en utvärderad rörelsebeskrivning med angiven felgräns. Bevara rotationscentrum, tecken, hela varv och maskinens interpolationsregler. A0 → A1080 får inte bli stillastående bara för att ändlägena sammanfaller. Använd mm och grader efter explicit enhetsomvandling. Avbrott ska frigöra resurser utan att blockera maskinkontrollen.
+
+**Positiv avverkningsvolym.** Vid tid `t` är resultatet råämnet minus unionen av skärdelens alla lägen under skärande rörelser fram till `t`. Avsluta mitt i sista rörelsen vid behov. Unionen definierar resultatet, inte algoritmen. En motor kan bygga svepets exponerade ytor direkt, arbeta i lokala grupper eller använda en volymrepresentation. En enkel höjdkarta räcker inte för underskär. Ett fast lutat verktyg kan behandlas i ett lokalt plan; kontinuerlig lutning kräver att riktningen följer rörelsen.
+
+### Unknowns
+
+Vilka modeller återger kontrollerns interpolation och rotationscentrum tillräckligt väl? Vilken workerstrategi fungerar med externa modeller? Vilka toleranser, tidsgränser och minnesgränser ska gälla för varje resultattyp? Ingen generell prestandavinst för en positiv solid är visad.
+
+### How to continue
+
+1. Utvecklare låser referensfall för bord, huvud, hybrid och roterande arbetsstycke. Jämför spets och riktning vid start, mellanlägen och slut. Prova även okänd modell och avbrott.
+2. Inför pluginbidrag och adaptrar utan att ändra maskinens konfiguration. Ersätt duplicerad matematik först när resultaten är jämförda.
+3. Anslut befintliga svep till samma underlag. Mät tid, minne, antal subtraktioner och geometri enligt [STEP-planen](./step-export-plan.md). CAM-användaren granskar resultatet före nästa etapp.
+
+### References
+
+[Systemarkitektur](./architecture.md) · [Maskinkonfiguration](./guides/cnc-and-machine-guide.md) · [Voxelmodell](./core/voxel-cut-sim.md) · [NC-rekonstruktion](./nc-to-cam-reconstruction.md)
+
+</details>
