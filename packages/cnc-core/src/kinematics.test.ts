@@ -8,6 +8,36 @@ import {
 } from './kinematics';
 
 describe('KMotionX Kinematics (data/Kinematics.txt & 5-axis/robot poses)', () => {
+  it.each([
+    ['5AxisTableAC', [1, 0, 0]],
+    ['Kinematics5AxisTableAB', [0, 1, 0]],
+    ['5AxisTableBC', [0, 1, 0]],
+    ['Kinematics5AxisTableAGimbalB', [1, 0, 0]],
+    ['5AxisGimbalAB', [1, 0, 0]],
+    ['5AxisGimbalCB', [0, 1, 0]],
+  ] as const)('locks combined rotation order for %s in workpiece coordinates', (type, expected) => {
+    const pose = getKinematicsToolPose({ type, params: {} }, { x: 7, y: -8, z: 9, a: 90, b: 90, c: 90 });
+    expect(pose.tip).toEqual({ x: 7, y: -8, z: 9 });
+    [pose.axis.x, pose.axis.y, pose.axis.z].forEach((value, i) => expect(value).toBeCloseTo(expected[i]!, 10));
+  });
+
+  it('distinguishes table, head and hybrid with intermediate rather than end angles', () => {
+    const p = { x: 0, y: 0, z: 0, a: 30, b: 60 };
+    const pose = (type: '5AxisGimbalAB' | 'Kinematics5AxisTableAGimbalB' | 'Kinematics5AxisTableAB') =>
+      getKinematicsToolPose({ type, params: {} }, p).axis;
+    expect(pose('5AxisGimbalAB').y).toBeCloseTo(-0.25);
+    expect(pose('Kinematics5AxisTableAGimbalB').y).toBeCloseTo(0.25);
+    expect(pose('Kinematics5AxisTableAB').x).toBeCloseTo(-0.75);
+  });
+
+  it('keeps the fixed-axis models vertical even with programmed rotary coordinates', () => {
+    const fixed = KINEMATICS_MODELS.filter(m => !m.category.startsWith('5axis-'));
+    expect(fixed).toHaveLength(7);
+    for (const model of fixed) {
+      expect(model.getToolPose({ x: 1, y: 2, z: 3, a: 45, b: 80, c: 70 }, {}))
+        .toMatchObject({ tip: { x: 1, y: 2, z: 3 }, axis: { x: 0, y: 0, z: 1 } });
+    }
+  });
   it('defaults to Cartesian when Kinematics.txt is missing or empty', () => {
     expect(parseKinematicsTxt(null)).toEqual({ type: 'Cartesian', params: {}, fromFile: false });
     expect(parseKinematicsTxt('')).toEqual({ type: 'Cartesian', params: {}, fromFile: false });
