@@ -164,12 +164,9 @@ export {
 export {
   normalizeToolMesh,
   type NormalizedToolMeshResult,
-} from './tool-mesh-normalize';
-
-export {
   buildParametricAxialProfile,
   evaluateAxialProfileRadius,
-} from './stock-sim-tool-profile';
+} from '@kmxcnc/machining-geometry/tools';
 
 export {
   computeMeshBounds,

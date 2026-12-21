@@ -14,7 +14,7 @@ import type {
   StockSimOptions,
   Vec3,
 } from '../../types';
-import { evaluateToolProfileZ } from '../../stock-sim-tool-profile';
+import { evaluateToolProfileZ } from '@kmxcnc/machining-geometry/tools';
 
 interface StockBox {
   minX: number;

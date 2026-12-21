@@ -77,12 +77,9 @@ export {
   evaluateToolProfileZ,
   extractRadialToolProfile,
   type ExtractRadialToolProfileOptions,
-} from './stock-sim-tool-profile';
-
-export {
   normalizeToolMesh,
   type NormalizedToolMeshResult,
-} from './tool-mesh-normalize';
+} from '@kmxcnc/machining-geometry/tools';
 
 export {
   HEIGHTMAP_25D_ENGINE,

@@ -1,7 +1,5 @@
-export {
-  buildParametricAxialProfile, evaluateToolProfileZ, evaluateAxialProfileRadius, evaluateRadialProfileZ,
-} from '@kmxcnc/machining-geometry/tools';
-import type { MeshGeometryData, RadialToolProfile } from './types';
+import type { RadialToolProfile } from './sampling';
+import type { ProfileMesh } from './mesh';
 
 /**
  * Extracts a rotationally symmetric 1D radial height profile from a 3D tool mesh
@@ -26,7 +24,7 @@ export interface ExtractRadialToolProfileOptions {
 }
 
 export function extractRadialToolProfile(
-  mesh: MeshGeometryData,
+  mesh: ProfileMesh,
   numBins = 96,
   options?: ExtractRadialToolProfileOptions,
 ): RadialToolProfile | null {

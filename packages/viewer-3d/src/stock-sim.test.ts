@@ -7,7 +7,7 @@ import {
   evaluateRadialProfileZ,
   evaluateToolProfileZ,
   extractRadialToolProfile,
-} from './stock-sim-tool-profile';
+} from '@kmxcnc/machining-geometry/tools';
 import { simulateStockRemoval } from './builtin/heightmap-25d/stock-sim-heightmap';
 import { createStockSimWorkerClient } from './stock-sim.worker';
 import type { MeshGeometryData } from './types';

@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractRadialToolProfile } from './stock-sim-tool-profile';
-import { normalizeToolMesh } from './tool-mesh-normalize';
-import type { MeshGeometryData } from './types';
+import { extractRadialToolProfile, normalizeToolMesh, type ToolMesh } from './index';
 
 /** Helper to build a simple non-indexed box mesh covering [x0..x1, y0..y1, z0..z1]. */
 function makeBoxMesh(
@@ -11,7 +9,7 @@ function makeBoxMesh(
   y1: number,
   z0: number,
   z1: number,
-): MeshGeometryData {
+): ToolMesh {
   const verts: number[] = [];
   const norms: number[] = [];
   const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number], n: [number, number, number]) => {
@@ -33,7 +31,7 @@ function makeBoxMesh(
   return { positions: new Float32Array(verts), normals: new Float32Array(norms) };
 }
 
-function mergeMeshes(a: MeshGeometryData, b: MeshGeometryData): MeshGeometryData {
+function mergeMeshes(a: ToolMesh, b: ToolMesh): ToolMesh {
   const positions = new Float32Array(a.positions.length + b.positions.length);
   positions.set(a.positions, 0);
   positions.set(b.positions, a.positions.length);

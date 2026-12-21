@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyDocument } from '@kmxcnc/igm';
 import { extractBRepToolVolumesFromIgm } from './brep-cut-extract';
-import { buildParametricAxialProfile, evaluateToolProfileZ } from './stock-sim-tool-profile';
+import { buildParametricAxialProfile, evaluateToolProfileZ } from '@kmxcnc/machining-geometry/tools';
 
 describe('extractBRepToolVolumesFromIgm', () => {
   it('retains the included angle through a partial V-cut and matches both simulation profiles', () => {

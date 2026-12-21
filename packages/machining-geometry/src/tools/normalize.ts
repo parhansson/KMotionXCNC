@@ -1,11 +1,11 @@
 import type { IgmTool, IgmToolShapeTransform } from '@kmxcnc/igm';
-import type { MeshGeometryData } from './types';
+import type { ToolMesh } from './mesh';
 
 const MM_PER_INCH = 25.4;
 
 export interface NormalizedToolMeshResult {
   /** Normalized mesh with tip at z = 0, spindle axis along +Z centered at (0, 0), scaled to canonical mm. */
-  mesh: MeshGeometryData;
+  mesh: ToolMesh;
   /** The resolved model axis that was mapped to +Z. */
   resolvedAxis: 'X' | 'Y' | 'Z';
   /** Measured cutting diameter (in mm) before applying `'match-diameter'` scaling (respects `raw-mm` / `raw-inch`). */
@@ -93,7 +93,7 @@ function detectSpindleAxis(pos: Float32Array): 'X' | 'Y' | 'Z' {
  *    optionally limiting diameter calibration to `fluteLengthMm` so wider holders don't skew tool diameter.
  */
 export function normalizeToolMesh(
-  rawMesh: MeshGeometryData,
+  rawMesh: ToolMesh,
   tool?: Pick<IgmTool, 'diameter' | 'length' | 'shapeTransform'> | null,
   overrideTransform?: IgmToolShapeTransform,
 ): NormalizedToolMeshResult {
@@ -235,6 +235,7 @@ export function normalizeToolMesh(
       positions,
       normals: rotatedNorm,
       indices: rawMesh.indices ? new Uint32Array(rawMesh.indices) : undefined,
+      ...(rawMesh.faceIds ? { faceIds: rawMesh.faceIds.slice() } : {}),
     },
     resolvedAxis,
     measuredDiameterMm,

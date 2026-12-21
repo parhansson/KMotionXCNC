@@ -1,9 +1,6 @@
 import { sampleBezier, sampleSpline, type IgmDocument } from '@kmxcnc/igm';
 import { HEIGHTMAP_25D_ENGINE } from './builtin/heightmap-25d/stock-sim-heightmap';
-import {
-  buildParametricAxialProfile,
-  evaluateAxialProfileRadius,
-} from './stock-sim-tool-profile';
+import * as machiningGeometry from '@kmxcnc/machining-geometry/tools';
 import {
   getStockSimEngine,
   listStockSimEngines,
@@ -67,13 +64,14 @@ async function ensureExternalEngineLoaded(
       const exported = mod?.default;
       const workerSdk = {
         sdkVersion: 1 as const,
+        machiningGeometry,
         igm: {
           sampleBezier,
           sampleSpline,
         },
         viewer3d: {
-          buildParametricAxialProfile,
-          evaluateAxialProfileRadius,
+          buildParametricAxialProfile: machiningGeometry.buildParametricAxialProfile,
+          evaluateAxialProfileRadius: machiningGeometry.evaluateAxialProfileRadius,
           heightmap25dEngine: HEIGHTMAP_25D_ENGINE,
         },
       };
