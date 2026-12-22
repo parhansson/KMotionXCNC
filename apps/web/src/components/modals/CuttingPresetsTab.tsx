@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { LibraryTextSelect } from '../cam/LibrarySelect';
+import { LibraryTextSelect } from '../ui/LibrarySelect';
 import { cuttingPresetSchema, DEFAULT_MILL_PRESETS, type CuttingPreset, type CuttingPresetProcessType } from '@kmxcnc/cam-engine';
 import { useCncRuntime } from '../../context/CncContext';
 import { loadJobLibrary } from '../cam/JobLibraryPicker';

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Settings } from 'lucide-react';
-import { LibrarySelect } from './LibrarySelect';
+import { LibrarySelect } from '../ui/LibrarySelect';
 import { calculateMilling, machineWarnings, recipeConflicts } from '@kmxcnc/cam-engine';
 import type { IgmTool, MachiningSetup, MillingCalculation } from '@kmxcnc/igm';
 import type { PluginRegistry } from '@kmxcnc/plugin-sdk';

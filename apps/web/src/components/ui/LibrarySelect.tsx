@@ -48,7 +48,7 @@ export function LibrarySelect({ label, options, value, choose, allowCustom }: {
       onFocus={() => reset('')} onClick={() => { if (!open) reset(''); }}
       onBlur={() => reset(null)} onChange={e => { e.stopPropagation(); reset(e.target.value); }}
       onKeyDown={e => {
-        if (e.key === 'Escape' && open) { e.stopPropagation(); reset(null); e.currentTarget.select(); }
+        if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); reset(null); e.currentTarget.select(); }
         if (!open && e.key.length === 1) e.currentTarget.select();
         if (e.key === 'Enter' && open) {
           e.preventDefault();

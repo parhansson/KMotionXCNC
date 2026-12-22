@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Settings } from 'lucide-react';
-import { LibrarySelect } from './LibrarySelect';
+import { LibrarySelect } from '../ui/LibrarySelect';
 import { parseMachiningRecord, recipeConflicts } from '@kmxcnc/cam-engine';
 import type { IgmTool, MachiningDataKind, MachiningSetup, MachiningSnapshot } from '@kmxcnc/igm';
 import type { PluginRegistry } from '@kmxcnc/plugin-sdk';

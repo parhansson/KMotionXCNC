@@ -1,7 +1,7 @@
 import React from 'react';
 import { Save, Settings, Trash2 } from 'lucide-react';
 import { MillingCalculator, SourceMode } from './CuttingSource';
-import { LibrarySelect } from './LibrarySelect';
+import { LibrarySelect } from '../ui/LibrarySelect';
 import { undercutHead, type CamCoolantMode, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
 import {
   resolveToolNumberForSpec,

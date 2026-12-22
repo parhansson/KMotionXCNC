@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { LibraryTextSelect } from '../cam/LibrarySelect';
+import { LibraryTextSelect } from '../ui/LibrarySelect';
 import { ZodError } from 'zod';
 import { parseMachiningRecord } from '@kmxcnc/cam-engine';
 import type { MachiningRecord } from '@kmxcnc/igm';

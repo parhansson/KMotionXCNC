@@ -1,5 +1,9 @@
 # KMotionXCNC – Systemarkitektur
 
+**Gemensamma GUI-regler för utvecklare och agenter:** När ett interaktionsmönster ändras, inventera motsvarande kontroller i hela produkten, även inställningar, dialoger och pluginvyer. Samma krav gäller delegerat arbete. Återanvänd komponenter, testa beteendet och redovisa vad som verifierats, återstående luckor och användarskälet för varje avsiktligt undantag.
+
+Sökbara val använder `apps/web/src/components/ui/LibrarySelect.tsx`. Visa alla alternativ vid öppning, filtrera bara på ny söktext och spara först vid klick på ett alternativ eller Enter. Piltangenter navigerar. Esc och förlorat fokus avbryter utan att spara. Korta fasta val behöver inget sökfält.
+
 [Machining Data](machining-data-architecture.md) beskriver bibliotek, maskinprofiler, Job Setup och gränsen mellan externa rekommendationer och sparad CAM.
 
 **Regel vid kontraktsändringar:** Följ det gemensamma kontraktet eller ändra det där det definieras. Migrera berörda anropare, ta bort ersatta kodvägar och uppdatera tester och dokumentation i samma ändring. Behåll nödvändig filkompatibilitet vid en testad inläsningsgräns, inte som en parallell modell. För CAM gäller [operationskontraktet](core/cam-core.md#kontrakt-för-cam-operationer).

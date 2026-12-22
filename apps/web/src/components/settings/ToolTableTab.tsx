@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LibraryTextSelect } from '../ui/LibrarySelect';
 import {
   CheckCircle2,
   Copy,
@@ -506,14 +507,11 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
                         />
                       </td>
                       <td className="py-1.5 pr-2">
-                        <input
-                          type="text"
-                          list="kmx-tool-images-list"
-                          value={tool.shapeFile ?? ''}
-                          placeholder="EndMill-z.wrl"
-                          onChange={(e) => updateToolAt(idx, { shapeFile: e.target.value })}
-                          className="w-36 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
-                        />
+                        <div className="w-36">
+                          <LibraryTextSelect label={`T${tool.number} 3D model`} optional="No model"
+                            suggestions={availableToolImages} value={tool.shapeFile ?? ''}
+                            choose={shapeFile => updateToolAt(idx, { shapeFile })} />
+                        </div>
                       </td>
                       <td className="py-1.5 text-right">
                         <div className="inline-flex items-center gap-1">
@@ -646,11 +644,6 @@ export const ToolTableTab: React.FC<ToolTableTabProps> = ({
             />
           )}
 
-          <datalist id="kmx-tool-images-list">
-            {availableToolImages.map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
 
           {selectedTool && normalizedMesh && safeSelectedIdx >= 0 && (
             <ToolMeshSetupControls

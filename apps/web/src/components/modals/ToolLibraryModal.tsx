@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LibraryTextSelect } from '../ui/LibrarySelect';
 import { editLibraryTool, isUndercut, undercutOptions } from '../../lib/undercut-tools';
 import {
   ArrowLeftRight,
@@ -712,15 +713,11 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                           />
                         </td>
                         <td className="py-1.5 pr-2">
-                          <input
-                            type="text"
-                            list="kmx-library-tool-meshes"
-                            disabled={isUndercut(tool.type)}
-                            value={tool.shapeFile ?? ''}
-                            placeholder="EndMill-z.wrl"
-                            onChange={(e) => updateToolAt(idx, { shapeFile: e.target.value })}
-                            className="w-32 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
-                          />
+                          <fieldset className="w-32 min-w-0" disabled={isUndercut(tool.type)}>
+                            <LibraryTextSelect label={`T${tool.number} 3D model`} optional="No model"
+                              suggestions={allMeshNames} value={tool.shapeFile ?? ''}
+                              choose={shapeFile => updateToolAt(idx, { shapeFile })} />
+                          </fieldset>
                         </td>
                         <td className="py-1.5 text-right">
                           <div className="inline-flex items-center gap-1">
@@ -843,11 +840,6 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
               )}
             </div>
 
-            <datalist id="kmx-library-tool-meshes">
-              {allMeshNames.map((name) => (
-                <option key={name} value={name} />
-              ))}
-            </datalist>
 
             {selectedTool && normalizedMesh && safeIdx >= 0 && (
               <ToolMeshSetupControls
