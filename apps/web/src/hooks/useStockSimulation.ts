@@ -162,10 +162,12 @@ export function useStockSimulation({
   useEffect(() => {
     const seq = ++simSeqRef.current;
     setSimError(undefined);
+    // Neither a scrub preview nor the previous job's results attest to this prefix.
+    setSimCollisions([]);
+    setSimCollisionIdx(0);
     if (!cutSimEnabled || !igm || !hasCutSegments) {
       setSimProgressPct(null);
       setSimMesh(null);
-      setSimCollisions([]);
       setSimToolLegend([]);
       rendererRef.current?.setSdfVolume?.(null);
       lastGpuSimRef.current = null;
@@ -201,6 +203,7 @@ export function useStockSimulation({
     const debounceMs = hasGpuDirectRenderer ? (isScrubbing ? 0 : 16) : isScrubbing ? 25 : 60;
 
     const baseOpts = {
+      detectCollisions: !isScrubbing,
       poseModel,
       stock: effectiveStock ?? undefined,
       tools: igm.tools,
@@ -302,12 +305,11 @@ export function useStockSimulation({
       }
 
       rendererRef.current?.setSdfVolume?.(null);
-      setSimCollisions([]);
       setSimToolLegend([]);
       if (useProgressiveRefine) {
         const previewRes = Math.min(80, presets.scrub + 16);
         void client
-          .simulate(igm, { ...runOpts, resolution: previewRes }, targetEngineId, targetEntryUrl)
+          .simulate(igm, { ...runOpts, resolution: previewRes, detectCollisions: false }, targetEngineId, targetEntryUrl)
           .then((previewMesh) => {
             if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
             if (simSeqRef.current !== seq) return;
@@ -322,6 +324,7 @@ export function useStockSimulation({
           .then((fullMesh) => {
             if (fullMesh && simSeqRef.current === seq) {
               setSimMesh(fullMesh);
+              setSimCollisions(fullMesh.collisions ?? []);
               setSimulating(false);
               setSimProgressPct(null);
             }
@@ -344,6 +347,7 @@ export function useStockSimulation({
             if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
             if (simSeqRef.current === seq) {
               setSimMesh(mesh);
+              if (!isScrubbing) setSimCollisions(mesh.collisions ?? []);
               setSimulating(false);
               setSimProgressPct(null);
             }

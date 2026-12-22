@@ -1,4 +1,6 @@
 import type { RadialToolProfile } from '@kmxcnc/machining-geometry/tools';
+import type { StockSimCollision } from '@kmxcnc/machining-geometry';
+export type { StockSimCollision, StockSimCollisionKind } from '@kmxcnc/machining-geometry';
 import type {
   IgmDocument,
   ToolPose,
@@ -69,6 +71,8 @@ export interface ViewerDatumInfo {
 }
 
 export interface MeshGeometryData {
+  /** Optional simulation diagnostics transferred with the mesh from the worker. */
+  collisions?: StockSimCollision[];
   positions: Float32Array;
   normals: Float32Array;
   /** Optional triangle vertex indices for compact indexed BufferGeometry. */
@@ -248,24 +252,6 @@ export interface StockSimOptions {
   onProgress?: (fraction: number) => void;
   /** When true, reads back detected G0 rapid crashes & non-cutting shank collisions (disable while scrubbing for 0-readback 60 fps). */
   detectCollisions?: boolean;
-}
-
-export type StockSimCollisionKind =
-  | 'rapid-crash'
-  | 'shank-collision'
-  | 'holder-collision'
-  | 'fixture-collision';
-
-export interface StockSimCollision {
-  kind: StockSimCollisionKind;
-  /** G-code / IGM source reference for highlighting the offending line. */
-  source?: SourceRef;
-  /** Tool number active during the collision. */
-  toolNumber?: number;
-  /** Optional human-readable target label (e.g. `"Movable Jaw"`, `"ER25 Holder"`). */
-  detail?: string;
-  /** Approximate 3D work coordinate of the collision. */
-  position: Vec3;
 }
 
 export type BuiltinStockSimEngineId = 'heightmap-25d';

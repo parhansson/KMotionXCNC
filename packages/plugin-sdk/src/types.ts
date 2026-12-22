@@ -214,6 +214,7 @@ export interface PluginStockSimQualityPresets {
 }
 
 export interface PluginStockSimMeshData {
+  collisions?: import('@kmxcnc/machining-geometry').StockSimCollision[];
   positions: Float32Array;
   normals: Float32Array;
   indices?: Uint32Array;

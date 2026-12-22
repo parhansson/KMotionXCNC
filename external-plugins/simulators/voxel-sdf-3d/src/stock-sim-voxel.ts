@@ -1,6 +1,5 @@
 import type {
   IgmDocument,
-  IgmSegment,
   IgmStock,
   IgmTool,
   KmxExternalPluginSdk,
@@ -10,6 +9,7 @@ import type {
   MeshGeometryData,
   RadialToolProfile,
   RotaryAxisAOptions,
+  StockSimCollision,
   StockSimOptions,
   Vec3,
 } from '@kmxcnc/viewer-3d';
@@ -587,14 +587,15 @@ class SparseSdfGrid {
     return chunk;
   }
 
-  carveSweptPose(
+  sweepPose(
     pose0: ToolPose3D,
     pose1: ToolPose3D,
     tool: IgmTool,
     radius: number,
     length: number,
     profile?: RadialToolProfile,
-  ): void {
+    probe?: 'head' | 'body',
+  ): Vec3 | undefined {
     const h = this.voxelSize;
     const pad = radius + h * 1.5;
 
@@ -650,7 +651,9 @@ class SparseSdfGrid {
     const ay = axisMid.y;
     const az = axisMid.z;
     const segDotAx = segDx * ax + segDy * ay + segDz * az;
-    const head = this.geometry.undercutHead(tool);
+    const head = probe === 'body' ? undefined : this.geometry.undercutHead(tool);
+    const transverseSq = segLenSq - segDotAx * segDotAx;
+    const eps = h * 1e-6;
     const isAxialPlunge =
       segLenSq > 1e-8 && Math.abs(segDotAx) >= (head ? 1 - 1e-10 : 0.999) * Math.sqrt(segLenSq);
     // On a ramp the closest tip is not necessarily the closest cutting edge.
@@ -695,7 +698,7 @@ class SparseSdfGrid {
           if (chunk === null || chunk === undefined) {
             const centerSdf = initialStockSdf(this.shape, chunkCenterX, chunkCenterY, chunkCenterZ);
             if (centerSdf > chunkHalfDiag) continue;
-            chunk = this.getOrCreateChunk(cx, cy, cz);
+            if (!probe) chunk = this.getOrCreateChunk(cx, cy, cz);
           }
 
           for (let iz = zStart; iz <= zEnd; iz++) {
@@ -711,10 +714,27 @@ class SparseSdfGrid {
 
               for (let ix = xStart; ix <= xEnd; ix++) {
                 const idx = lyOff | (ix & CHUNK_MASK);
-                const curSdf = chunk[idx]!;
-                if (curSdf > skipThreshold) continue;
+                const curSdf = chunk ? chunk[idx]! : this.getSdf(ix, iy, iz);
+                if (probe ? curSdf >= -eps : curSdf > skipThreshold) continue;
 
                 const wx = this.originX + ix * h;
+                if (probe === 'body' || (probe && isFlat)) {
+                  // Closest transverse approach while this voxel lies between the end planes.
+                  const x = wx - p0x;
+                  const a = x * ax + dyt * ay + dzt * az;
+                  let lo = 0, hi = 1;
+                  if (Math.abs(segDotAx) > 1e-12) {
+                    const u = (a - eps) / segDotAx, v = (a - length + eps) / segDotAx;
+                    lo = Math.max(0, Math.min(u, v));
+                    hi = Math.min(1, Math.max(u, v));
+                    if (lo > hi) continue;
+                  } else if (a <= eps || a >= length - eps) continue;
+                  const dot = x * segDx + dotYZ - a * segDotAx;
+                  const t = transverseSq > 1e-12 ? Math.max(lo, Math.min(hi, dot / transverseSq)) : lo;
+                  const r2 = x*x + dyt*dyt + dzt*dzt - a*a + t*(t*transverseSq - 2*dot);
+                  if (r2 < (radius - eps) ** 2) return { x: wx, y: wy, z: wz };
+                  continue;
+                }
                 let t = 0;
                 if (invSegLenSq > 0) {
                   t = ((wx - p0x) * segDx + dotYZ) * invSegLenSq;
@@ -824,9 +844,13 @@ class SparseSdfGrid {
                   }
                 }
 
+                if (probe) {
+                  if (toolDist < -eps) return { x: wx, y: wy, z: wz };
+                  continue;
+                }
                 const carved = -toolDist;
                 if (carved > curSdf) {
-                  chunk[idx] = carved;
+                  chunk![idx] = carved;
                 }
               }
             }
@@ -1129,29 +1153,31 @@ export function simulateVoxelStockRemoval(
 
   const { toolMap, fallbackTool } = geometry.simulationTools(doc.tools, options?.tools, options?.defaultTool);
 
-  const cutSegments: IgmSegment[] = [];
+  const collisions: StockSimCollision[] | undefined = options?.detectCollisions === false ? undefined : [];
+  let cuts = 0;
   for (const layer of doc.layers) {
     if (!layer.visible) continue;
     for (const seg of layer.segments) {
-      if (seg.kind === 'cut') {
-        cutSegments.push(seg);
-      }
+      if (seg.kind === 'cut') cuts++;
     }
   }
 
-  const { cutLimit, index, fraction } = geometry.cutProgress(cutSegments.length, options?.progress ?? 1);
+  const progress = options?.progress ?? 1;
+  const { cutLimit, index, fraction } = geometry.cutProgress(cuts, progress);
   const arcToleranceMm = options?.arcToleranceMm ?? DEFAULT_ARC_TOLERANCE_MM;
 
   if (options?.poseModel && !options.evaluatePose) throw new Error('Unresolved simulation model');
   const pose = options?.evaluatePose ?? ((pt: Vec8) =>
     projectedPose(geometry, pt, options?.rotaryAxisA));
-  const carveLineVec8 = (
+  const sweepLine = (
     p0: Vec8,
     p1: Vec8,
     tool: IgmTool,
     radius: number,
     length: number,
-    profile?: RadialToolProfile,
+    profile: RadialToolProfile | undefined,
+    rapid: boolean,
+    check?: (from: ToolPose3D, to: ToolPose3D) => void,
   ) => {
     const maxRotDelta = geometry.rotarySpan(p0, p1);
 
@@ -1162,21 +1188,36 @@ export function simulateVoxelStockRemoval(
     for (let s = 1; s <= steps; s++) {
       const pt = s === steps ? p1 : geometry.interpolateAxes(p0, p1, s / steps);
       const nextPose = pose(pt);
-      grid.carveSweptPose(prevPose, nextPose, tool, radius, length, profile);
+      // In the sweep's midpoint frame each voxel moves monotonically along
+      // the axis. On descent the head reaches it before the body; on ascent
+      // the body arrives first. Lateral sweeps have disjoint axial zones.
+      const a = prevPose.axis, b = nextPose.axis;
+      const p = prevPose.tip, q = nextPose.tip;
+      const descending = (q.x-p.x)*(a.x+b.x) + (q.y-p.y)*(a.y+b.y) + (q.z-p.z)*(a.z+b.z) < 0;
+      if (!descending) check?.(prevPose, nextPose);
+      if (!rapid) grid.sweepPose(prevPose, nextPose, tool, radius, length, profile);
+      if (descending) check?.(prevPose, nextPose);
       prevPose = nextPose;
     }
   };
 
-  if (cutLimit > 0) {
-    for (let sIdx = 0; sIdx < cutLimit; sIdx++) {
-      const seg = cutSegments[sIdx]!;
+  let completed = 0;
+  layers: for (const layer of doc.layers) {
+    if (!layer.visible) continue;
+    for (const seg of layer.segments) {
+      if (completed >= cutLimit && progress < 1) break layers;
+      const rapid = seg.kind === 'rapid';
+      if (seg.kind !== 'cut' && !(rapid && collisions)) continue;
+      const segFraction = !rapid && completed === index ? fraction : 1;
+      if (!rapid) completed++;
+      if (seg.type === 'point') continue;
       const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
       const tool = mappedTool ?? fallbackTool;
       const usedFallbackTool = mappedTool === undefined;
       const sourceProfile =
         options?.toolProfiles?.[tool.number] ??
         (usedFallbackTool ? options?.defaultToolProfile : undefined);
-      const { radius, fluteLength } = geometry.toolDimensions(tool);
+      const { radius, fluteLength, stickout } = geometry.toolDimensions(tool);
       const head = geometry.undercutHead(tool);
       const profile = head ? {
         radius, height: fluteLength, samples: new Float32Array(0),
@@ -1186,22 +1227,55 @@ export function simulateVoxelStockRemoval(
         profile?.axialRadiusSamples && (profile.height ?? 0) > 0
           ? geometry.toolDimensions(tool, Math.max(0.1, profile.height!)).fluteLength
           : fluteLength;
-      const segFraction = sIdx === index ? fraction : 1;
+      const zones: { role: 'neck' | 'shank' | 'holder'; z0: number; z1: number; radius: number }[] =
+        collisions && head ? geometry.undercutBody(head) : [];
+      if (collisions && tool.holder) {
+        let z0 = stickout;
+        for (const section of tool.holder.segments) {
+          const envelope = geometry.holderEnvelope(section);
+          zones.push({ role: 'holder', z0, z1: z0 + envelope.height, radius: envelope.radius });
+          z0 += envelope.height;
+        }
+      }
+      const reported = new Set<string>();
+      const report = (role: string, position: Vec3) => {
+        reported.add(role);
+        const toolNumber = seg.toolNumber ?? tool.number;
+        collisions!.push({
+          kind: role === 'head' ? 'rapid-crash' : role === 'holder' ? 'holder-collision' : 'shank-collision',
+          source: seg.sourceRef, toolNumber, position, detail: `T${toolNumber} ${role} → stock`,
+        });
+      };
+      const check = collisions && (rapid || zones.length) ? (from: ToolPose3D, to: ToolPose3D) => {
+        if (rapid && !reported.has('head')) {
+          const hit = grid.sweepPose(from, to, tool, radius, length, profile, 'head');
+          if (hit) report('head', hit);
+        }
+        for (const { role, z0, z1, radius } of zones) {
+          if (reported.has(role)) continue;
+          const offset = ({ tip, axis }: ToolPose3D) => ({
+            axis, tip: { x: tip.x + axis.x*z0, y: tip.y + axis.y*z0, z: tip.z + axis.z*z0 },
+          });
+          const hit = grid.sweepPose(offset(from), offset(to), tool, radius, z1-z0, undefined, 'body');
+          if (hit) report(role, hit);
+        }
+      } : undefined;
 
-      if (seg.type === 'point') continue;
       if (seg.type === 'line') {
         const end = geometry.interpolateAxes(seg.start, seg.end, segFraction);
-        carveLineVec8(seg.start, end, tool, radius, length, profile);
+        sweepLine(seg.start, end, tool, radius, length, profile, rapid, check);
         continue;
       }
       const points = seg.type === 'arc'
         ? geometry.samplePreviewArc(seg, arcToleranceMm, Math.PI / 8, segFraction, MAX_ARC_STEPS)
         : geometry.samplePreviewCurve(seg, arcToleranceMm, segFraction);
       for (let i = 1; i < points.length; i++) {
-        carveLineVec8(points[i - 1]!, points[i]!, tool, radius, length, profile);
+        sweepLine(points[i - 1]!, points[i]!, tool, radius, length, profile, rapid, check);
       }
     }
   }
 
-  return extractSharpDualMesh(grid);
+  const mesh = extractSharpDualMesh(grid);
+  if (collisions) mesh.collisions = collisions;
+  return mesh;
 }

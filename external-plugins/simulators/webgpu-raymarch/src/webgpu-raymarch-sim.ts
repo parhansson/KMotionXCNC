@@ -73,7 +73,6 @@ function getMaxSparseBricksForDevice(device: GpuDeviceLike): number {
 }
 const AXIAL_PROFILE_BINS = 64;
 const BATCH_UNIFORM_STRIDE = 256;
-const MAX_CHRONO_EPOCHS = 64;
 
 interface StockDomain {
   minX: number;
@@ -147,7 +146,6 @@ interface IncrementalSimState {
   detectCollisions: boolean;
   fullCutCount: number;
   partial: number;
-  checkedUpToCutCount: number;
   toolLegend: Array<{ slot: number; toolNumber: number }>;
   collisions: StockSimCollision[];
 }
@@ -737,13 +735,13 @@ export function collectSimulationWork(
 
   const segs: EncodedSeg[] = [];
   const checks: CollisionCandidate[] = [];
-  const deferredShankChecks: CollisionCandidate[] = [];
   const steps: ChronoStep[] = [];
   const detectCollisions = options?.detectCollisions !== false;
   let lastShankCheckPos: Vec3 | null = null;
   let lastHolderCheckPos: Vec3 | null = null;
   let cutBatchStart = 0;
-  let chronoSplits = 0;
+  let checkStart = 0;
+  let pendingPlane: { tool: IgmTool; z: number } | undefined;
 
   const flushCutBatch = () => {
     const count = segs.length - cutBatchStart;
@@ -751,6 +749,17 @@ export function collectSimulationWork(
       steps.push({ kind: 'carve', startIdx: cutBatchStart, count });
       cutBatchStart = segs.length;
     }
+  };
+
+  // Never test against a later tool's stock. Coplanar passes by the same
+  // vertical cutter can share a batch: they cannot remove material above
+  // their flute plane. G0, changes of plane and tilted chords are barriers.
+  const flushChecks = () => {
+    if (checks.length === checkStart) return;
+    flushCutBatch();
+    steps.push({ kind: 'check', startIdx: checkStart, count: checks.length - checkStart });
+    checkStart = checks.length;
+    pendingPlane = undefined;
   };
 
   const evaluate = options?.evaluatePose;
@@ -791,6 +800,15 @@ export function collectSimulationWork(
     const len = Math.hypot(axMid.x, axMid.y, axMid.z) || 1;
     const axis = { x: axMid.x / len, y: axMid.y / len, z: axMid.z / len };
     const tilted = !!evaluate && axis.z < 0.999999;
+    // On withdrawal the neck reaches the roof before the cutting head.
+    const bodyLeads = head && detectCollisions &&
+      (p1.x - p0.x) * axis.x + (p1.y - p0.y) * axis.y + (p1.z - p0.z) * axis.z > 0;
+    if (detectCollisions) {
+      const horizontal = axis.z === 1 && p0.z === p1.z;
+      if (!horizontal || pendingPlane?.tool !== tool || pendingPlane.z !== p0.z) flushChecks();
+      if (bodyLeads) flushCutBatch();
+      pendingPlane = horizontal ? { tool, z: p0.z } : undefined;
+    }
     const segLen = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
     // Subdivide long cuts so no single GPU thread loops over huge AABBs at 512³
     // (prevents GPU watchdog timeouts AND maximizes GPU thread parallelism)
@@ -840,7 +858,7 @@ export function collectSimulationWork(
       for (const zone of geometry.undercutBody(head)) {
         if (!tilted && (Math.min(p0.z, p1.z) + zone.z0 >= stock.maxZ ||
             !overlapsStockXY(p0, p1, zone.radius, stock))) continue;
-        deferredShankChecks.push({
+        checks.push({
           p0, p1, axis, radius: zone.radius, axialStart: zone.z0, axialEnd: zone.z1,
           detail: `T${tool.number} ${zone.role} → stock`, checkKind: 2, source, toolNumber: tool.number,
         });
@@ -859,7 +877,7 @@ export function collectSimulationWork(
         Math.hypot(p1.x - lastShankCheckPos.x, p1.y - lastShankCheckPos.y) >= minShankStepXY ||
         Math.abs(p1.z - lastShankCheckPos.z) >= 0.5;
       if (tilted || shankMoved) {
-        deferredShankChecks.push({
+        checks.push({
           p0,
           p1,
           axis,
@@ -886,18 +904,18 @@ export function collectSimulationWork(
         !lastHolderCheckPos ||
         Math.hypot(p1.x - lastHolderCheckPos.x, p1.y - lastHolderCheckPos.y) >= minStepXY ||
         Math.abs(p1.z - lastHolderCheckPos.z) >= 0.5;
-      if (tilted || movedEnough) {
+      if (head || tilted || movedEnough) {
         const holderName = tool.holder.preset ? tool.holder.preset.toUpperCase() : 'Holder';
         let emittedAny = false;
         for (const hSeg of tool.holder.segments) {
           const { height: hLen, radius: hRad } = holderEnvelope(hSeg);
           const hBotZ = Math.min(p0.z, p1.z) + curZ * Math.max(0.1, axis.z);
-          if (tilted || (hBotZ < stock.maxZ - 0.25 && overlapsStockXY(p0, p1, hRad, stock))) {
-            deferredShankChecks.push({
+          if (tilted || (hBotZ < stock.maxZ - (head ? 0 : 0.25) && overlapsStockXY(p0, p1, hRad, stock))) {
+            checks.push({
               p0,
               p1,
               axis,
-              radius: hRad * 0.96,
+              radius: head ? hRad : hRad * 0.96,
               axialStart: curZ,
               axialEnd: curZ + hLen,
               checkKind: 2,
@@ -914,6 +932,10 @@ export function collectSimulationWork(
           lastHolderCheckPos = p1;
         }
       }
+    }
+    if (bodyLeads && checks.length > checkStart) {
+      steps.push({ kind: 'check', startIdx: checkStart, count: checks.length - checkStart });
+      checkStart = checks.length;
     }
   };
 
@@ -938,22 +960,30 @@ export function collectSimulationWork(
   let tailStart: number | undefined;
   let cutsSeen = 0;
   for (const move of visibleMoves) {
-    if (cutsSeen >= cutLimit) break;
+    if (cutsSeen >= cutLimit && progress < 1) break;
 
     const mappedTool = move.toolNumber !== undefined ? toolMap.get(move.toolNumber) : undefined;
     const tool = mappedTool ?? fallbackTool;
     const usedFallbackTool = mappedTool === undefined;
 
     if (move.kind === 'rapid') {
-      if (cutsSeen < startCutIdx) continue;
+      if (!detectCollisions || cutsSeen < startCutIdx) continue;
       if (move.type !== 'line') continue;
       const head = geometry.undercutHead(tool);
       const { radius, fluteLength: fluteLen } = toolDimensions(tool);
-      const body = head ? geometry.undercutBody(head) : [];
-      const bodyRadius = Math.max(radius, head?.shankRadius ?? 0);
+      const body: { role: string; radius: number; z0: number; z1: number }[] =
+        head ? geometry.undercutBody(head) : [];
+      if (head && tool.holder) {
+        let z0 = head.stickout;
+        for (const section of tool.holder.segments) {
+          const envelope = holderEnvelope(section);
+          body.push({ role: 'holder', radius: envelope.radius, z0, z1: z0 + envelope.height });
+          z0 += envelope.height;
+        }
+      }
+      const bodyRadius = body.reduce((r, zone) => Math.max(r, zone.radius), radius);
       const count = pieces(move.start, move.end);
-      const checkStart = checks.length;
-      const chronological = chronoSplits < MAX_CHRONO_EPOCHS;
+      flushChecks();
       for (let i = 0; i < count; i++) {
         const { tip: p0, axis: ax0 } = pose(i ? interpolateAxes(move.start, move.end, i / count) : move.start);
         const { tip: p1, axis: ax1 } = pose(interpolateAxes(move.start, move.end, (i + 1) / count));
@@ -968,25 +998,20 @@ export function collectSimulationWork(
         // Slightly inset radius & tip clearance so conical drill tips / ball-nose corners don't false-positive on walls
         const rapidRadius = Math.max(0.05, radius * 0.82);
         const rapidStart = tool.type === 'drill' || tool.type === 'ball' || tool.type === 'vbit' ? radius * 0.5 : 0;
-        const candidates = chronological ? checks : deferredShankChecks;
         for (const zone of body) {
-          candidates.push({
+          checks.push({
             p0, p1, axis, radius: zone.radius, axialStart: zone.z0, axialEnd: zone.z1,
             detail: `G0 T${tool.number} ${zone.role} → stock`,
             checkKind: 1, source: move.sourceRef, toolNumber: tool.number,
           });
         }
-        candidates.push({
+        checks.push({
           p0, p1, axis, radius: head?.radius ?? rapidRadius, topRadius: head?.topRadius,
           axialStart: rapidStart, axialEnd: head?.height ?? fluteLen + 25,
           checkKind: 1, source: move.sourceRef, toolNumber: tool.number,
         });
       }
-      if (checks.length > checkStart) {
-        flushCutBatch();
-        steps.push({ kind: 'check', startIdx: checkStart, count: checks.length - checkStart });
-        chronoSplits++;
-      }
+      flushChecks();
       continue;
     }
 
@@ -1032,12 +1057,7 @@ export function collectSimulationWork(
   }
 
   flushCutBatch();
-
-  if (deferredShankChecks.length > 0) {
-    const startIdx = checks.length;
-    for (const c of deferredShankChecks) checks.push(c);
-    steps.push({ kind: 'check', startIdx, count: deferredShankChecks.length });
-  }
+  flushChecks();
 
   const profileRadii = new Float32Array(Math.max(1, packedProfiles.length) * AXIAL_PROFILE_BINS);
   for (let i = 0; i < packedProfiles.length; i++) {
@@ -1132,7 +1152,6 @@ async function simulateWebGpuRaymarchVolumeInner(
     inc.defaultToolProfileRef === options?.defaultToolProfile;
 
   let isIncremental = false;
-  let collisionsOnly = false;
   let startCutIdx = 0;
   if (incMatches && inc) {
     // Count total visible cuts to compare target cut position against cached progress
@@ -1160,7 +1179,7 @@ async function simulateWebGpuRaymarchVolumeInner(
           sdfScale: SDF_SCALE,
         },
         toolLegend: inc.toolLegend,
-        collisions: inc.collisions,
+        collisions: detectCollisions ? inc.collisions : [],
         origin,
         extent: {
           x: (nx - 1) * voxelSize,
@@ -1177,14 +1196,11 @@ async function simulateWebGpuRaymarchVolumeInner(
       };
     }
 
-    if (sameProgress && !inc.detectCollisions && detectCollisions) {
-      // Mouse-up after forward scrubbing: keep the carved 512³ volume intact and run ONLY
-      // collision checks for the newly carved range [checkedUpToCutCount .. fullCutCount]!
-      isIncremental = true;
-      collisionsOnly = true;
-      startCutIdx = inc.checkedUpToCutCount;
-    } else if (
-      (inc.detectCollisions === detectCollisions || !detectCollisions) &&
+    // On release an unchecked preview has already removed later stock.
+    // Replay the prefix instead of testing historical moves against that volume.
+    // Only resume a checked run at a completed motion boundary.
+    if (
+      (!detectCollisions || (inc.detectCollisions && inc.partial === 0)) &&
       (!inc.partialRequiresReplay || inc.savedTail) &&
       (targetFull > inc.fullCutCount ||
         (targetFull === inc.fullCutCount && targetPartial > inc.partial))
@@ -1195,8 +1211,7 @@ async function simulateWebGpuRaymarchVolumeInner(
   }
 
   // Invalidate incremental state until this run finishes cleanly (protects against mid-run aborts)
-  const prevCollisions = isIncremental && inc ? inc.collisions : [];
-  const prevCheckedUpTo = isIncremental && inc ? inc.checkedUpToCutCount : 0;
+  const prevCollisions = detectCollisions && isIncremental && inc ? inc.collisions : [];
   const prevLegend = isIncremental && inc ? inc.toolLegend : undefined;
   volBufs.incremental = null;
 
@@ -1209,13 +1224,11 @@ async function simulateWebGpuRaymarchVolumeInner(
     startCutIdx,
     prevLegend,
   );
-  const segs = collisionsOnly ? [] : collected.segs;
-  const savedTail = collected.tailStart === undefined || collisionsOnly ? undefined
+  const segs = collected.segs;
+  const savedTail = collected.tailStart === undefined ? undefined
     : tailBox(segs, collected.tailStart, origin, voxelSize, gx, gy, gz);
   const checks = collected.checks;
-  const steps = collisionsOnly
-    ? collected.steps.filter((s) => s.kind === 'check')
-    : collected.steps;
+  const steps = collected.steps;
   const { profileRadii, toolLegend, fullCount, partial } = collected;
 
   // SparseGridUniforms: 80 bytes
@@ -1402,7 +1415,7 @@ async function simulateWebGpuRaymarchVolumeInner(
   const encoder = device.createCommandEncoder();
 
   // 1. Clear indirection grid & reset brick allocator counter (skipped on forward-incremental runs!)
-  if (isIncremental && !collisionsOnly && inc?.savedTail) {
+  if (isIncremental && inc?.savedTail) {
     copyTail(volBufs, encoder, inc.savedTail, gx, gy, true);
   }
   if (!isIncremental) {
@@ -1646,16 +1659,14 @@ async function simulateWebGpuRaymarchVolumeInner(
       );
       collisionReadBuf.unmap();
 
-      const seen = new Set<string>(
-        collisions.map((col, idx) => `${col.kind}:${col.source?.line ?? idx}`),
-      );
+      const seen = new Set<string>();
       for (let i = 0; i < checks.length; i++) {
         const flag = flags[i] ?? 0;
         if (flag === 0) continue;
         const c = checks[i]!;
         const kind =
           flag === 1 ? 'rapid-crash' : c.isHolder ? 'holder-collision' : 'shank-collision';
-        const dedupKey = `${kind}:${c.source?.line ?? i}`;
+        const dedupKey = `${kind}:${c.toolNumber}:${c.detail}:${c.source?.line ?? i}`;
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
         collisions.push({
@@ -1669,10 +1680,6 @@ async function simulateWebGpuRaymarchVolumeInner(
             z: (c.p0.z + c.p1.z) * 0.5,
           },
         });
-      }
-    } catch (err) {
-      if (!options?.signal?.aborted) {
-        console.warn('[webgpu-raymarch] Collision readback failed:', err);
       }
     } finally {
       collisionReadBuf.destroy?.();
@@ -1693,7 +1700,6 @@ async function simulateWebGpuRaymarchVolumeInner(
     detectCollisions,
     fullCutCount: fullCount,
     partial,
-    checkedUpToCutCount: detectCollisions ? fullCount : prevCheckedUpTo,
     toolLegend,
     collisions,
   };

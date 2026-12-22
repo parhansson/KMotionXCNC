@@ -947,14 +947,41 @@ var<workgroup> sharedCheckHitVal : u32;
 var<workgroup> sharedCheckIds : array<u32, 64>;
 var<workgroup> sharedChecks : array<CollisionCheckSeg, 64>;
 
-fn sdBody(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, topR : f32, a0 : f32, a1 : f32) -> f32 {
-  let rel = p - tip;
-  let axial = dot(rel, axis);
-  let radial = length(rel - axis * axial);
-  let t = clamp((axial - a0) / max(a1 - a0, 1e-6), 0.0, 1.0);
-  let dRad = radial - mix(r, topR, t);
-  let dAx = max(a0 - axial, axial - a1);
-  return length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
+// Clip motion time to the body's axial interval, not the closest tip.
+// In particular a vertical G0 can cross a roof and finish entirely in air.
+// The squared radial clearance of a translating frustum is quadratic in t.
+fn sweptBody(p : vec3<f32>, c : CollisionCheckSeg, axis : vec3<f32>) -> f32 {
+  let rel = p - c.p0;
+  let v = c.p1 - c.p0;
+  let z = dot(rel, axis);
+  let dz = dot(v, axis);
+  let a0 = c.axialStart;
+  let a1 = c.axialEnd;
+  var lo = 0.0;
+  var hi = 1.0;
+  if (abs(dz) > 1e-7) {
+    let t0 = (z - a0) / dz;
+    let t1 = (z - a1) / dz;
+    lo = max(lo, min(t0, t1));
+    hi = min(hi, max(t0, t1));
+    if (hi <= lo) { return 1e9; }
+  } else if (z <= a0 || z >= a1) {
+    return 1e9;
+  }
+  let radial = rel - axis * z;
+  let travel = v - axis * dz;
+  let slope = (c.topRadius - c.radius) / max(a1 - a0, 1e-6);
+  let r0 = c.radius + (z - a0) * slope;
+  let dr = dz * slope;
+  let a = dot(travel, travel) - dr * dr;
+  let b = dot(radial, travel) - r0 * dr;
+  var t = lo;
+  if (a > 1e-9) {
+    t = clamp(b / a, lo, hi);
+  } else if (a * (hi + lo) < 2.0 * b) {
+    t = hi;
+  }
+  return length(radial - travel * t) - (r0 - dr * t);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -1048,10 +1075,7 @@ fn cs_gather_check_collisions(
 
     for (var ci : u32 = 0u; ci < tileCount; ci = ci + 1u) {
       let c = sharedChecks[ci];
-      let r = max(c.radius, 0.05);
       let axis = normalize(c.axis);
-      let segVec = c.p1 - c.p0;
-      let segLenSq = dot(segVec, segVec);
 
       var dBodies : array<f32, 8>;
       var threadHit = false;
@@ -1060,13 +1084,7 @@ fn cs_gather_check_collisions(
           dBodies[k] = 1e9;
           continue;
         }
-        let wp = localPos[k];
-        var t : f32 = 0.0;
-        if (segLenSq > 1e-8) {
-          t = clamp(dot(wp - c.p0, segVec) / segLenSq, 0.0, 1.0);
-        }
-        let tip = c.p0 + segVec * t;
-        let dBody = sdBody(wp, tip, axis, r, c.topRadius, c.axialStart, c.axialEnd);
+        let dBody = sweptBody(localPos[k], c, axis);
         dBodies[k] = dBody;
         if (dBody < 0.0 && localDist[k] < crashThreshold) {
           threadHit = true;

@@ -24,7 +24,7 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 
 Välj **Center cutting** enligt verktygets datablad. Vid **No** eller **Unknown** varnar CAM för raka vertikala instick utan att stoppa genereringen. Varningen visas också för det aktuella steget i Cut Sim med fast XYZ. Ett tidigare snitt kan redan ha frigjort materialet. Detta är inte en uppmätt kollision. Se [delplan 4C](./step-export-plan.md#how-to-continue).
 
-Välj **Auto** för att använda en volymmotor med `undercuts`. Höjdkarta och cylindrisk projektion kan inte bevara material ovanför snittet. Raymarch kan kontrollera halsen mot kvarvarande material; Voxel visar avverkning men kontrollerar inte halsen mot råämnet. STEP stöder raka horisontella och vertikala rörelser i fast XYZ, inte ramper, bågar eller roterande axlar.
+Välj **Auto** för att använda en volymmotor med `undercuts`. Höjdkarta och cylindrisk projektion kan inte bevara material ovanför snittet. Raymarch och Voxel kontrollerar hals, exponerat skaft och hållare mot kvarvarande material samt huvudet vid G0. Spola ända till slutet för att kontrollera sista retraktionen. Resultatet beror på upplösningen och hållarens förenklade omslutning. Utebliven träff garanterar inte frigång. STEP stöder raka horisontella och vertikala rörelser i fast XYZ, inte ramper, bågar eller roterande axlar.
 
 | Motor / Algoritm | Status | Axlar & Undercuts | Max upplösning | Renderarkrav | GPU/CPU |
 | :--- | :---: | :--- | :--- | :--- | :--- |
