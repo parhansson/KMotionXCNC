@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 
-const engine = await readFile(new URL('../apps/web/public/plugins/simulators/webgpu-raymarch/webgpu-raymarch.mjs', import.meta.url));
+// Optional local baseline bundle for interleaved comparisons on the same host.
+const engine = await readFile(process.argv[2] ?? new URL('../apps/web/public/plugins/simulators/webgpu-raymarch/webgpu-raymarch.mjs', import.meta.url));
+const baseline = process.env.RAYMARCH_BASELINE ? await readFile(process.env.RAYMARCH_BASELINE) : null;
 const harness = await readFile(new URL('./raymarch-browser.mjs', import.meta.url));
 const [{ output }] = await build({
   configFile: false, publicDir: false, logLevel: 'error',
@@ -27,9 +29,12 @@ const server = createServer(async (req, res) => {
   if (req.url === route) {
     res.setHeader('Content-Type', 'text/html');
     res.end(`<script type="module">
-      import('./bench.mjs').then(m => m.run()).catch(e => ({error:String(e), stack:e.stack}))
+      import('./bench.mjs').then(m => m.run(${Boolean(baseline)})).catch(e => ({error:String(e), stack:e.stack}))
         .then(data => fetch('./result', {method:'POST', body:JSON.stringify(data)}));
     </script>`);
+  } else if (baseline && req.url === route + 'baseline.mjs') {
+    res.setHeader('Content-Type', 'text/javascript');
+    res.end(baseline);
   } else if (req.url === route + 'renderer.mjs') {
     res.setHeader('Content-Type', 'text/javascript');
     res.end(output[0].code);
@@ -59,6 +64,7 @@ try {
   const result = await promise;
   if (result.error) throw new Error(`${result.error}\n${result.stack}`);
   console.log(JSON.stringify({ sha256: createHash('sha256').update(engine).digest('hex'),
+    baselineSha256: baseline && createHash('sha256').update(baseline).digest('hex'),
     hostSha256: createHash('sha256').update(output[0].code).digest('hex'), ...result }, null, 2));
 } finally {
   clearTimeout(timeout);

@@ -89,6 +89,12 @@ Vilka modeller återger kontrollerns interpolation och rotationscentrum tillräc
 2. Voxel har inte längre någon egen tolkning av maskinklasser eller ABC-rotationer. [Jämförelseprovet](../packages/viewer-3d/src/stock-sim-engines.test.ts) kontrollerar sex femaxliga modellpar mot CNC-kärnans referens i testkod. Cylindrisk A-projektion flyttar även spetsen och är fortfarande separat.
 3. Anslut befintliga svep till samma underlag. Mät tid, minne, antal subtraktioner och geometri enligt [STEP-planen](./step-export-plan.md). CAM-användaren granskar resultatet före nästa etapp.
 
+**4B.3f – efter bytet.** Raymarch och verktygsmarkören använder nu `preparePreviewArc` och `evaluateMotion`. ZX följer högerhandsregeln och polära bågar kan ändra radie. Raymarch behåller sin segmentindelning, ABC-tolkning och GPU-kod. Detta ger inte stöd för valbara kinematikmodeller i GPU-motorn.
+
+Tre körningar per version gav identiska giltiga voxlar för linjer, XY-helixar och XY-helixar med ABC vid 128, 224, 384 och 512. Testet jämför inte oanvänd utfyllnad i kantblock. ZX och ändrad radie verifieras separat i enhetstester.
+
+Kör `RAYMARCH_BASELINE=./original.mjs node scripts/bench-raymarch.mjs` med den sparade äldre modulen för växelvis mätning på samma GPU-enhet. Alla åtta bågfallen hade byteidentiska uppladdningar. Den stora tidsskillnaden för helix vid 224 i separata processer återkom inte: medianen för 60 omberäkningar per version var 4,85 → 4,95 ms. För ABC vid 512 var motsvarande tid 59,30 → 59,50 ms och separat uppspelning 39,99 → 40,03 bilder/s.
+
 ### References
 
 [Systemarkitektur](./architecture.md) · [Maskinkonfiguration](./guides/cnc-and-machine-guide.md) · [Voxelmodell](./core/voxel-cut-sim.md) · [NC-rekonstruktion](./nc-to-cam-reconstruction.md)

@@ -41,6 +41,7 @@ export default function createWebGpuRaymarchPlugin(sdk?: KmxExternalPluginSdk): 
       'Zero-triangle, zero-readback Direct GPU Raymarching (Sphere Tracing) 3D SDF stock simulator for Native WebGPU.',
     stockSimEngines: [
       createWebGpuRaymarchEngine({
+        motion: sdk?.machiningGeometry,
         sampleBezier: sdk?.igm?.sampleBezier,
         sampleSpline: sdk?.igm?.sampleSpline,
         buildParametricAxialProfile: sdk?.viewer3d?.buildParametricAxialProfile,

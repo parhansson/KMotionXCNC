@@ -96,10 +96,14 @@ export function previewChordSteps(radius: number, sweep: number, toleranceMm: nu
   return Math.max(2, Math.min(4096, Math.ceil(Math.abs(sweep) / maxAngle)));
 }
 
-export function samplePreviewArc(segment: ArcSegment, toleranceMm: number, maxAngle?: number, fraction = 1): Vec8[] {
-  // Preserve the legacy preview convention for incomplete non-XY centres.
-  const m = prepareMotion(segment.plane !== 'XY' && segment.center.z === undefined
+/** Preserve the legacy preview convention for incomplete non-XY centres. */
+export function preparePreviewArc(segment: ArcSegment): Motion {
+  return prepareMotion(segment.plane !== 'XY' && segment.center.z === undefined
     ? { ...segment, center: { ...segment.center, z: segment.start.z } } : segment);
+}
+
+export function samplePreviewArc(segment: ArcSegment, toleranceMm: number, maxAngle?: number, fraction = 1): Vec8[] {
+  const m = preparePreviewArc(segment);
   const end = fraction === 1 ? segment.end : evaluateMotion(m, fraction);
   const { radius, endRadius, sweep } = m.arc!;
   const r = Math.max(radius, endRadius);

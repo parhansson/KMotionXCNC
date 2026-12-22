@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { evaluateMotion, prepareMotion, preparePreviewArc } from '@kmxcnc/machining-geometry/motion';
 import { KinematicsDialog } from '../kinematics/KinematicsDialog';
 import { useKinematicsModels } from '../kinematics/useKinematicsModels';
 import { useKinematicsModel } from '../kinematics/useKinematicsModel';
@@ -808,59 +809,17 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       igm?.tools?.[0] ??
       null;
 
-    let position: Vec3;
-    if (seg.type === 'arc') {
-      const { start, end, center, clockwise, plane } = seg;
-      const get2 = (pt: Vec3): [number, number] =>
-        plane === 'ZX' ? [pt.x, pt.z] : plane === 'YZ' ? [pt.y, pt.z] : [pt.x, pt.y];
-      const [sx, sy] = get2(start);
-      const [ex, ey] = get2(end);
-      const [cx, cy] =
-        plane === 'ZX'
-          ? [center.x, center.z ?? start.z]
-          : plane === 'YZ'
-            ? [center.y, center.z ?? start.z]
-            : [center.x, center.y];
-      const r = Math.hypot(sx - cx, sy - cy);
-      if (r > 1e-5) {
-        const a0 = Math.atan2(sy - cy, sx - cx);
-        const a1 = Math.atan2(ey - cy, ex - cx);
-        let sweep = a1 - a0;
-        const fullCircle = Math.hypot(sx - ex, sy - ey) < 1e-4;
-        if (fullCircle) sweep = clockwise ? -Math.PI * 2 : Math.PI * 2;
-        else if (clockwise && sweep >= 0) sweep -= Math.PI * 2;
-        else if (!clockwise && sweep <= 0) sweep += Math.PI * 2;
-        const a = a0 + sweep * frac;
-        const u = cx + Math.cos(a) * r;
-        const v = cy + Math.sin(a) * r;
-        position =
-          plane === 'ZX'
-            ? { x: u, y: start.y + (end.y - start.y) * frac, z: v }
-            : plane === 'YZ'
-              ? { x: start.x + (end.x - start.x) * frac, y: u, z: v }
-              : { x: u, y: v, z: start.z + (end.z - start.z) * frac };
-      } else {
-        position = {
-          x: start.x + (end.x - start.x) * frac,
-          y: start.y + (end.y - start.y) * frac,
-          z: start.z + (end.z - start.z) * frac,
-        };
-      }
-    } else if (seg.type === 'point') {
-      position = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
-    } else {
-      position = {
-        x: seg.start.x + (seg.end.x - seg.start.x) * frac,
-        y: seg.start.y + (seg.end.y - seg.start.y) * frac,
-        z: seg.start.z + (seg.end.z - seg.start.z) * frac,
-      };
+    if (seg.type === 'point') return { tool: segTool, position: seg.start };
+    // Keep the marker's existing linear approximation for non-arc curves.
+    const motion = seg.type === 'arc' ? preparePreviewArc(seg) : prepareMotion({
+      type: 'line', start: seg.start, end: seg.end, kind: seg.kind, layer: seg.layer,
+    });
+    const position = evaluateMotion(motion, frac);
+    // Omitted rotary endpoints in older previews mean hold, not a return to zero.
+    for (const axis of ['a', 'b', 'c'] as const) {
+      if (seg.end[axis] === undefined && seg.start[axis] !== undefined) position[axis] = seg.start[axis];
     }
-
-    const axisAt = (name: 'a' | 'b' | 'c') => {
-      const start = seg.start[name] ?? 0;
-      return start + ((seg.end[name] ?? start) - start) * frac;
-    };
-    return { tool: segTool, position: { ...position, a: axisAt('a'), b: axisAt('b'), c: axisAt('c') } };
+    return { tool: segTool, position };
   }, [igm, visibleCutSegments, cutSimEnabled, isRunning, effectiveProgress, activeTool]);
 
   const displayedTool = scrubToolState.tool;

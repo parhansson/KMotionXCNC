@@ -18,6 +18,7 @@ import type {
 } from '@kmxcnc/viewer-3d';
 
 export interface WebGpuRaymarchDeps {
+  motion?: Pick<NonNullable<KmxExternalPluginSdk['machiningGeometry']>, 'preparePreviewArc' | 'evaluateMotion'>;
   sampleBezier?: KmxExternalPluginSdk['igm']['sampleBezier'];
   sampleSpline?: KmxExternalPluginSdk['igm']['sampleSpline'];
   buildParametricAxialProfile?: NonNullable<KmxExternalPluginSdk['viewer3d']>['buildParametricAxialProfile'];
@@ -562,48 +563,21 @@ function computeToolAxisFromAngles(p: Vec8): Vec3 {
   return { x: ax / len, y: ay / len, z: az / len };
 }
 
-function tessellateArc3D(arc: ArcSegment, tolMm: number): Vec8[] {
-  const { start, end, center, clockwise, plane } = arc;
-  const get2 = (p: Vec8): [number, number] =>
-    plane === 'ZX' ? [p.x, p.z] : plane === 'YZ' ? [p.y, p.z] : [p.x, p.y];
-  const [sx, sy] = get2(start);
-  const [ex, ey] = get2(end);
-  const [cx, cy] =
-    plane === 'ZX'
-      ? [center.x, center.z ?? start.z]
-      : plane === 'YZ'
-        ? [center.y, center.z ?? start.z]
-        : [center.x, center.y];
-  const r = Math.hypot(sx - cx, sy - cy);
-  if (r < 1e-5) return [start, end];
-
-  const a0 = Math.atan2(sy - cy, sx - cx);
-  const a1 = Math.atan2(ey - cy, ex - cx);
-  let sweep = a1 - a0;
-  const full = Math.hypot(sx - ex, sy - ey) < 1e-4;
-  if (full) sweep = clockwise ? -Math.PI * 2 : Math.PI * 2;
-  else if (clockwise && sweep >= 0) sweep -= Math.PI * 2;
-  else if (!clockwise && sweep <= 0) sweep += Math.PI * 2;
-
-  const maxStep = 2 * Math.acos(Math.max(-1, Math.min(1, 1 - tolMm / Math.max(r, tolMm))));
-  const steps = Math.max(4, Math.min(1024, Math.ceil(Math.abs(sweep) / Math.max(maxStep, 0.03))));
-  const pts: Vec8[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const a = a0 + sweep * t;
-    const u = cx + Math.cos(a) * r;
-    const v = cy + Math.sin(a) * r;
-    const base: Vec8 =
-      plane === 'ZX'
-        ? { x: u, y: start.y + (end.y - start.y) * t, z: v }
-        : plane === 'YZ'
-          ? { x: start.x + (end.x - start.x) * t, y: u, z: v }
-          : { x: u, y: v, z: start.z + (end.z - start.z) * t };
-    if (start.a !== undefined || end.a !== undefined) base.a = (start.a ?? 0) + ((end.a ?? 0) - (start.a ?? 0)) * t;
-    if (start.b !== undefined || end.b !== undefined) base.b = (start.b ?? 0) + ((end.b ?? 0) - (start.b ?? 0)) * t;
-    if (start.c !== undefined || end.c !== undefined) base.c = (start.c ?? 0) + ((end.c ?? 0) - (start.c ?? 0)) * t;
-    pts.push(base);
-  }
+/** The GPU limits chord counts; the shared evaluator owns planes, pitch and axis interpolation. */
+export function sampleRaymarchArc(
+  arc: ArcSegment, tolMm: number, fraction: number, motion: WebGpuRaymarchDeps['motion'],
+): Vec8[] {
+  if (!motion?.preparePreviewArc) throw new Error('Raymarch arcs require sdk.machiningGeometry.preparePreviewArc');
+  const m = motion.preparePreviewArc(arc);
+  const { radius, endRadius, sweep } = m.arc!;
+  const r = Math.max(radius, endRadius);
+  const maxStep = 2 * Math.acos(1 - tolMm / Math.max(r, tolMm));
+  const steps = r < 1e-5 ? 1 : Math.max(4, Math.min(1024, Math.ceil(Math.abs(sweep) / Math.max(maxStep, 0.03))));
+  // Keep the same chord grid on every incremental pass. Clipping a chord at
+  // the slider position would permanently carve a different midpoint axis.
+  const count = Math.ceil(steps * fraction);
+  const pts = [arc.start];
+  for (let i = 1; i <= count; i++) pts.push(i === steps ? arc.end : motion.evaluateMotion(m, i / steps));
   return pts;
 }
 
@@ -985,9 +959,8 @@ function collectSimulationWork(
         move.sourceRef,
       );
     } else if (move.type === 'arc') {
-      const pts = tessellateArc3D(move, tol);
-      const maxK = segFrac < 1 ? Math.max(1, Math.ceil((pts.length - 1) * segFrac)) : pts.length - 1;
-      for (let k = 0; k < maxK; k++) {
+      const pts = sampleRaymarchArc(move, tol, segFrac, deps?.motion);
+      for (let k = 0; k + 1 < pts.length; k++) {
         pushCutPair(pts[k]!, pts[k + 1]!, tool, usedFallbackTool, move.sourceRef);
       }
     } else if (move.type === 'bezier' || move.type === 'spline') {

@@ -157,7 +157,51 @@ function instrument(device) {
   };
 }
 
-export async function run() {
+// Control for browser/GPU state: alternate engines on one device, swapping the
+// order each round. Inspect upload bytes separately, outside the timed rounds.
+async function paired(device, engine, measure) {
+  const { default: createBaseline } = await import('./baseline.mjs');
+  const old = createBaseline({ machiningGeometry, igm: {}, viewer3d: {} }).stockSimEngines[0];
+  const pairs = [];
+  for (const path of ['helical', 'rotary']) for (const resolution of [128, 224, 384, 512]) {
+    const doc = fixture(path);
+    const simulate = target => target.simulateGpuVolume(device, { ...doc },
+      { resolution, progress: 1, detectCollisions: false });
+    const capture = async target => {
+      const writes = [];
+      const write = device.queue.writeBuffer;
+      device.queue.writeBuffer = (buffer, offset, data, ...rest) => {
+        const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : new Uint8Array(data);
+        writes.push(bytes.slice());
+        return write(buffer, offset, data, ...rest);
+      };
+      try {
+        const volume = await simulate(target);
+        await device.queue.onSubmittedWorkDone();
+        volume.onBindSwapped?.();
+        return await Promise.all(writes.map(hash));
+      } finally { device.queue.writeBuffer = write; }
+    };
+    const before = [], after = [];
+    for (let i = 0; i < 24; i++) {
+      const order = [[old, before], [engine, after]];
+      if (i % 2) order.reverse();
+      for (const [target, samples] of order) {
+        const result = await measure(() => simulate(target));
+        if (i >= 4) samples.push(result);
+      }
+    }
+    const original = await capture(old);
+    const current = await capture(engine);
+    pairs.push({ path, resolution, identicalUploads: original.length > 0 &&
+      JSON.stringify(original) === JSON.stringify(current), before, after });
+  }
+  old.dispose();
+  return pairs;
+}
+
+export async function run(compare = false) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter || adapter.info.isFallbackAdapter || /swiftshader/i.test(adapter.info.description))
     throw new Error('Hardware WebGPU adapter required');
@@ -168,6 +212,14 @@ export async function run() {
   device.pushErrorScope('validation');
   const measure = instrument(device);
   const engine = createPlugin({ machiningGeometry, igm: {}, viewer3d: {} }).stockSimEngines[0];
+  if (compare) {
+    const pairs = await paired(device, engine, measure);
+    const error = await device.popErrorScope();
+    if (error) throw new Error(error.message);
+    engine.dispose();
+    device.destroy();
+    return { browser: navigator.userAgent, pairs };
+  }
   const results = [];
   const resolutions = [128, 224, 384, 512];
   for (const resolution of resolutions) for (const path of ['linear', 'helical', 'rotary']) {

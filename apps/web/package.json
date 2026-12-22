@@ -20,6 +20,7 @@
     "@kmxcnc/cnc-core": "*",
     "@kmxcnc/igm": "*",
     "@kmxcnc/kmx-protocol": "*",
+    "@kmxcnc/machining-geometry": "*",
     "@kmxcnc/plugin-kflop": "*",
     "@kmxcnc/dialect-rs274": "*",
     "@kmxcnc/plugin-sdk": "*",
