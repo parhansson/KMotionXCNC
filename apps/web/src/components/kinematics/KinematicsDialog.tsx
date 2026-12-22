@@ -2,7 +2,7 @@ import React, { useId, useRef } from 'react';
 import { KinematicsSelector, type KinematicsSelectorProps } from './KinematicsSelector';
 
 /** Use the browser top layer so a narrow dock or clipped toolbar cannot crop the controls. */
-export function KinematicsDialog({ temporary, ...props }: KinematicsSelectorProps & { temporary?: boolean }) {
+export function KinematicsDialog(props: KinematicsSelectorProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const selected = props.models.find(m => m.pluginId === props.value?.pluginId && m.id === props.value.id);
@@ -17,7 +17,7 @@ export function KinematicsDialog({ temporary, ...props }: KinematicsSelectorProp
         <h2 id={title} className="text-base font-semibold">CAD/CAM · Cut Sim</h2>
         <KinematicsSelector {...props} />
         <p className="text-xs text-[var(--text-muted)]">
-          {temporary ? 'Only applies to this demo.' : 'Applies immediately to playback and Cut Sim across jobs in this browser.'}{' '}
+          Applies immediately to playback and Cut Sim across jobs in this browser.
           Uses workpiece XYZ, not cylindrical wrapping. Machine settings and STEP are unchanged.
         </p>
         <form method="dialog" className="flex justify-end">

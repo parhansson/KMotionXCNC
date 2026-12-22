@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { KinematicsDialog } from '../kinematics/KinematicsDialog';
-import { rotaryDemo } from './rotary-demo';
 import { useKinematicsModels } from '../kinematics/useKinematicsModels';
 import { useKinematicsModel } from '../kinematics/useKinematicsModel';
 import {
@@ -144,32 +143,7 @@ function sourceRefMatches(a: SourceRef | undefined, b: SourceRef): boolean {
   return sourceRefEquals(a, b);
 }
 
-export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = props => {
-  const [open, setOpen] = useState(false);
-  if (props.mode !== 'cam') return <ViewerContent {...props} />;
-  return <div className="relative h-full w-full">
-    <div className="h-full w-full" inert={open}>
-      <ViewerContent {...props} openDemo={() => setOpen(true)} />
-    </div>
-    {open && <section aria-label="B-axis simulation"
-      className="absolute inset-0 z-30 flex flex-col bg-[var(--bg-panel)] text-[var(--text-primary)]">
-        <div className="flex items-center justify-between gap-2 p-3 text-sm">
-          <span><strong>B 0° → 90° · Simulation only</strong> · Choose a B head or table in Model, then drag Cut Progress.</span>
-          <button type="button" className="rounded border px-3 py-2" onClick={() => setOpen(false)}>Close</button>
-        </div>
-        <div className="min-h-0 flex-1">
-          <ViewerContent demo mode="cam" igm={rotaryDemo} activeTool={rotaryDemo.tools![0]}
-            machineBounds={{ minX: -26, maxX: 26, minY: -22, maxY: 22, minZ: -18, maxZ: 24 }}
-            theme={props.theme} toolPosition={{ x: 0, y: -6, z: -8 }}
-            highlight={null} rotary4thAxis={false} />
-        </div>
-    </section>}
-  </div>;
-};
-
-const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: () => void }> = ({
-  demo = false,
-  openDemo,
+export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   mode = 'cam',
   igm,
   rawIgm = null,
@@ -206,14 +180,10 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
   onHoverSource,
 }) => {
   const viewId: Viewer3dViewId = mode === 'run' ? 'cnc' : 'cadcam';
-  const initialPrefs = useMemo(() => demo
-    ? { rendererId: loadViewer3dPrefs().rendererId, cutSimEnabled: true, simQuality: 'fast' as const }
-    : loadViewer3dPrefs(), [demo]);
+  const initialPrefs = useMemo(() => loadViewer3dPrefs(), []);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<ToolpathRenderer | null>(null);
-  const savedCameraRef = useRef<CameraViewState | null>(demo
-    ? { position: { x: 46, y: -68, z: 38 }, target: { x: 0, y: 0, z: -2 } }
-    : initialPrefs.cameras?.[viewId] ?? null);
+  const savedCameraRef = useRef<CameraViewState | null>(initialPrefs.cameras?.[viewId] ?? null);
   const simClientRef = useRef<StockSimWorkerClient | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -240,7 +210,7 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
   );
   const [simQuality, setSimQuality] = useState<SimQuality>(initialPrefs.simQuality ?? 'high');
   const [isScrubbing, setIsScrubbing] = useState(false);
-  const [simProgress, setSimProgress] = useState(demo ? 0.5 : 1);
+  const [simProgress, setSimProgress] = useState(1);
   const [clipAxis, setClipAxis] = useState<'off' | 'X' | 'Y' | 'Z'>(initialPrefs.clipAxis ?? 'off');
   const [clipFraction, setClipFraction] = useState(initialPrefs.clipFraction ?? 0.5);
   const [clipFlip, setClipFlip] = useState(initialPrefs.clipFlip ?? false);
@@ -255,7 +225,6 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
   }, []);
 
   useEffect(() => {
-    if (demo) return;
     saveViewer3dPrefs({
       rendererId: selectedRendererId,
       cutSimEnabled,
@@ -583,13 +552,15 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
     return chosen;
   }, [selection, simEngineId, igm, rotary4thAxis, rotaryRadiusMm, simEngines, rendererEpoch]);
   const rotary = useMemo(() => igm && cutSimEnabled ? rotaryCutAxes(igm) : [], [igm, cutSimEnabled]);
-  const blocked = !selection ? rotaryModelError(rotary, rotary4thAxis ? [{ name: 'a', kind: 'rotary' }] : [])
+  const axisError = rotaryModelError(rotary, selection ? preview.model?.capabilities.axes
+    : rotary4thAxis ? [{ name: 'a', kind: 'rotary' }] : []);
+  const blocked = !selection ? axisError
     : !poseModel || preview.status !== 'ready' ? `Simulation model: ${poseModel ? preview.status : 'unavailable'}`
-    : rotaryModelError(rotary, preview.model?.capabilities.axes) ??
-    (rotary4thAxis ? 'Disable cylindrical A wrapping to use workpiece XYZ.'
+    : axisError ? axisError
+    : rotary4thAxis ? 'Disable cylindrical A wrapping to use workpiece XYZ.'
     : (simEngineId !== 'auto' && simEngineId !== resolvedSimEngine.id) ||
       !resolvedSimEngine.capabilities.includes('tool-pose') || resolvedSimEngine.capabilities.includes('gpu-volume')
-      ? 'This engine cannot use a simulation model. Choose Auto or clear the model.' : undefined);
+      ? 'This engine cannot use a simulation model. Choose Auto or clear the model.' : undefined;
 
   // Mount pluggable ToolpathRenderer (built-in WebGPU default / lazy external WebGL fallback)
   useEffect(() => {
@@ -650,7 +621,7 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
         const snap = renderer?.getCameraState?.();
         if (snap) {
           savedCameraRef.current = snap;
-          if (!demo) saveViewer3dCamera(viewId, snap);
+          saveViewer3dCamera(viewId, snap);
         }
       }, 250);
     });
@@ -674,7 +645,7 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
       const snap = renderer?.getCameraState?.();
       if (snap) {
         savedCameraRef.current = snap;
-        if (!demo) saveViewer3dCamera(viewId, snap);
+        saveViewer3dCamera(viewId, snap);
       }
       renderer?.unmount();
       rendererRef.current = null;
@@ -1236,11 +1207,8 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
           {/* Stock, Cut Sim, Renderer & 3D Reference Model tools (CAM verification mode only) */}
           {mode === 'cam' && (
             <>
-              {openDemo && <button type="button" onClick={openDemo}
-                className="rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-xs">
-                B-axis demo
-              </button>}
-              {!demo && <button
+              {/* Stock Popover Trigger */}
+              <button
                 type="button"
                 onClick={() => {
                   if (stockPopoverOpen) {
@@ -1260,12 +1228,12 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
               >
                 <Box className="h-3.5 w-3.5" />
                 Stock
-              </button>}
+              </button>
 
               {/* Stock / Cut Sim Toggle */}
               <button
                 type="button"
-                disabled={demo || !hasCutSegments}
+                disabled={!hasCutSegments}
                 onClick={() => setCutSimEnabled((v) => !v)}
                 title={
                   hasCutSegments
@@ -1293,8 +1261,7 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
               {cutSimEnabled && (
                 <>
                   <KinematicsDialog label="Simulation model" models={models} value={selection}
-                    onChange={camModel => { setCamModel(camModel); if (!demo) saveViewer3dPrefs({ camModel }); }}
-                    temporary={demo} />
+                    onChange={camModel => { setCamModel(camModel); saveViewer3dPrefs({ camModel }); }} />
                   <select
                     aria-label="Cut simulation engine"
                     value={simEngineId}
@@ -1345,7 +1312,7 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
               )}
 
               {/* Load 3D Reference Model (.step / .stl / .3mf / .wrl / .obj) */}
-              {demo ? null : loadedModel ? (
+              {loadedModel ? (
                 <div className="flex items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-300 backdrop-blur-sm">
                   <span className="max-w-[110px] truncate" title={loadedModel.filename}>
                     {loadedModel.filename}
@@ -1965,7 +1932,7 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
         <div className="pointer-events-auto absolute bottom-10 left-2 right-2 z-10 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-3 py-1.5 text-[11px] shadow backdrop-blur-sm">
           <div className="flex min-w-[200px] flex-1 items-center gap-2">
             <span className="shrink-0 font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              {demo ? `Cut Progress · B${(effectiveProgress * 90).toFixed(1)}°` : isRunning ? 'Live Cut' : 'Cut Progress'}
+              {isRunning ? 'Live Cut' : 'Cut Progress'}
             </span>
             <input
               type="range"
@@ -2122,7 +2089,7 @@ const ViewerContent: React.FC<Viewer3DPanelProps & { demo?: boolean; openDemo?: 
           )}
 
           {cutSimEnabled && (blocked || simError) && <span role="alert" className="text-xs text-amber-400">{blocked || simError}</span>}
-          {!demo && cutSimEnabled && hasCutSegments && !blocked && !simError && (
+          {cutSimEnabled && hasCutSegments && !blocked && !simError && (
             <div className="flex items-center gap-1">
               <button
                 type="button"

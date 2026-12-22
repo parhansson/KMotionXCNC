@@ -6,7 +6,7 @@
 
 I **CAD/CAM → Cut Sim → Model** finns ett separat val för avverkning och verktygsriktning vid uppspelning. Webbläsaren minns valet mellan jobb, inte i projektfilen. Kontrollera därför modellen när du byter jobb. Rotationsaxlar i synliga snitt kräver en modell som deklarerar dem, förutom explicit cylindrisk A-projektion. STEP använder inte valet.
 
-**CAM → 3D Toolpath & Sim → B-axis demo** visar ett syntetiskt snitt utan maskinprogram. Välj **Head AB** och dra reglaget från 0 till 100 %. Verktyget lutar mot +X. Jämför med **Table B** där riktningen i arbetsstyckets ram lutar mot −X. Demons val sparas inte.
+[Regressionstestet för B0° → B90°](../packages/viewer-3d/src/rotary-sweep.test.ts) kontrollerar att Head AB skär mot +X, Table B mot −X och att XYZ avvisas. Den tillfälliga demonstrationen finns inte i CAM.
 
 - Beskriv verktyget en gång och skilj skärande delar från hållare och skaft.
 - Låt maskinmodellen beräkna verktygets läge, inte varje simulator för sig.
