@@ -154,6 +154,10 @@ export function createOcctWorkerKernelService(
       return call<BRepImportResult>('importStep', [copy, opts], { transfer: [copy] });
     },
 
+    tessellateDisplay(solidId, linearDeflectionMm) {
+      return call<Pick<BRepImportResult, 'mesh' | 'edges'>>('tessellateDisplay', [solidId, linearDeflectionMm]);
+    },
+
     exportStep(solidId: string): Promise<Uint8Array> {
       return call<Uint8Array>('exportStep', [solidId]);
     },

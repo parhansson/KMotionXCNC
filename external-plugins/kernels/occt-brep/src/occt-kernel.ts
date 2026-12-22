@@ -126,6 +126,7 @@ function tessellateShapeWithFaces(
   oc: OcctInstance,
   shape: OcctShape,
   linearDeflectionMm = 0.1,
+  angularDeflection = 0.35,
 ): {
   mesh: PluginStockSimMeshData;
   edges: BRepImportResult['edges'];
@@ -133,7 +134,7 @@ function tessellateShapeWithFaces(
   bounds: { min: Vec3; max: Vec3 };
 } {
   const deflection = Math.max(0.005, linearDeflectionMm);
-  const mesher = new oc.BRepMesh_IncrementalMesh_2(shape, deflection, false, 0.35, false);
+  const mesher = new oc.BRepMesh_IncrementalMesh_2(shape, deflection, false, angularDeflection, false);
   const edges = new DisplayEdges(oc);
   try {
     const positions: number[] = [];
@@ -761,6 +762,32 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         } catch {
           // ignore
         }
+      }
+    },
+
+    async tessellateDisplay(solidId, linearDeflectionMm) {
+      if (!Number.isFinite(linearDeflectionMm) || linearDeflectionMm <= 0) {
+        throw new RangeError('Display deflection must be finite and positive.');
+      }
+      const oc = await loadOcctInstance(options.wasmUrl);
+      const source = getSolidOrThrow(solidId);
+      // This binding lacks BRepBuilderAPI_Copy. Force an identity transform
+      // copy to retain explorer order (face IDs) with independent topology.
+      const identity = new oc.gp_Trsf_1();
+      let transform: OcctShape | undefined;
+      let copy: OcctShape | undefined;
+      try {
+        transform = new oc.BRepBuilderAPI_Transform_2(source, identity, true);
+        copy = transform.Shape();
+        oc.BRepTools.Clean(copy, true);
+        const { mesh, edges } = tessellateShapeWithFaces(
+          oc, copy, linearDeflectionMm, linearDeflectionMm <= 0.02 ? 0.1 : linearDeflectionMm >= 0.4 ? 0.6 : 0.35,
+        );
+        return { mesh, edges };
+      } finally {
+        copy?.delete();
+        transform?.delete();
+        identity.delete();
       }
     },
 

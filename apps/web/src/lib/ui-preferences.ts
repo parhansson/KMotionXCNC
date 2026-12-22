@@ -7,6 +7,8 @@ export const CADCAM_UI_PREFS_STORAGE_KEY = 'kmxcnc:cadcam-ui-prefs';
 
 export type Viewer3dViewId = 'cnc' | 'cadcam' | 'default';
 export type Viewer3dSimQuality = 'fast' | 'high' | 'ultra';
+export type CadDisplayMode = 'shaded' | 'edges' | 'wireframe' | 'mesh';
+export type CadDisplayQuality = 'low' | 'medium' | 'high';
 export type Viewer3dCompViewMode = 'both' | 'compensated' | 'original';
 export type Viewer3dClipAxis = 'off' | 'X' | 'Y' | 'Z';
 
@@ -24,7 +26,8 @@ export interface Viewer3dPreferences {
   clipFraction?: number;
   clipFlip?: boolean;
   showAxes?: boolean;
-  showCadEdges?: boolean;
+  cadMode?: CadDisplayMode;
+  cadQuality?: CadDisplayQuality;
   compViewMode?: Viewer3dCompViewMode;
   cameras?: Partial<Record<Viewer3dViewId, CameraViewState>>;
 }
@@ -130,7 +133,10 @@ export function loadViewer3dPrefs(): Viewer3dPreferences {
     if (typeof parsed.clipFlip === 'boolean') {
       out.clipFlip = parsed.clipFlip;
     }
-    if (typeof parsed.showCadEdges === 'boolean') out.showCadEdges = parsed.showCadEdges;
+    const { cadMode, cadQuality } = parsed;
+    if (cadMode === 'shaded' || cadMode === 'edges' || cadMode === 'wireframe' || cadMode === 'mesh') out.cadMode = cadMode;
+    else if (typeof parsed.showCadEdges === 'boolean') out.cadMode = parsed.showCadEdges ? 'edges' : 'shaded';
+    if (cadQuality === 'low' || cadQuality === 'medium' || cadQuality === 'high') out.cadQuality = cadQuality;
     if (typeof parsed.showAxes === 'boolean') {
       out.showAxes = parsed.showAxes;
     }

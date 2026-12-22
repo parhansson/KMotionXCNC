@@ -17,6 +17,7 @@ type WorkerRequest =
       id: number;
       method:
         | 'importStep'
+        | 'tessellateDisplay'
         | 'exportStep'
         | 'extrudeIgmToSolid'
         | 'extractFaceContours'
@@ -72,9 +73,11 @@ ctx.addEventListener('message', (ev: MessageEvent<WorkerRequest>) => {
       const transfer: Transferable[] = [];
 
       switch (method) {
-        case 'importStep': {
-          const [bytes, opts] = args as [ArrayBuffer, { linearDeflectionMm?: number } | undefined];
-          const res = await k.importStep(bytes, opts);
+        case 'importStep':
+        case 'tessellateDisplay': {
+          const res = method === 'importStep'
+            ? await k.importStep(...args as [ArrayBuffer, { linearDeflectionMm?: number }?])
+            : await k.tessellateDisplay!(...args as [string, number]);
           result = res;
           if (res.edges) {
             const { positions, segmentOffsets, faceOffsets, faceIds, kinds } = res.edges;

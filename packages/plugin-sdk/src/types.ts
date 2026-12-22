@@ -344,6 +344,11 @@ export interface CadKernelService {
     bytes: ArrayBuffer,
     options?: { linearDeflectionMm?: number },
   ): Promise<BRepImportResult>;
+  /** Rebuild display buffers without changing the solid or its face IDs. */
+  tessellateDisplay?(
+    solidId: string,
+    linearDeflectionMm: number,
+  ): Promise<Pick<BRepImportResult, 'mesh' | 'edges'>>;
   exportStep(solidId: string): Promise<Uint8Array>;
   extrudeIgmToSolid(
     doc: IgmDocument,

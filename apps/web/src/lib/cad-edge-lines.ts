@@ -3,7 +3,7 @@ import type { ViewerReferenceModelOptions } from '@kmxcnc/viewer-3d';
 
 /** Shared selection policy: a selected face owns its whole perimeter, including
  * tangent boundaries that are otherwise hidden. Never draw a shared line twice. */
-export function cadEdgeLines(edges: BRepEdgeData, face: number | null, showEdges: boolean):
+export function cadEdgeLines(edges: BRepEdgeData, face: number | null, showEdges: boolean, includeTangent = false):
   ViewerReferenceModelOptions['edgeLines'] {
   if (!showEdges && face === null) return;
   const { kinds, segmentOffsets, faceOffsets, faceIds, positions } = edges;
@@ -20,7 +20,7 @@ export function cadEdgeLines(edges: BRepEdgeData, face: number | null, showEdges
         }
       }
     }
-    if (!groups[i] && showEdges && kinds[i] !== 3) {
+    if (!groups[i] && showEdges && (includeTangent || kinds[i] !== 3)) {
       groups[i] = 1;
       normalSize += size;
     }

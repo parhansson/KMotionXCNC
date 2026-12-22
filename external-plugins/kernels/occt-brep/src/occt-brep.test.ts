@@ -12,6 +12,60 @@ const wasmPath = path.join(
 );
 
 describe('occt-brep CadKernelService', () => {
+  it('remeshes a cylinder at independent display qualities without refining the imported shape', async () => {
+    let originalTriangles!: () => number;
+    const kernel = createOcctCadKernelService({ wasmUrl: wasmPath, sweepProbe: {
+      rowSize: 1, buildMs: 0, booleanMs: 0, checkMs: 0, attempts: 0, coreFuses: 0, reversedRamps: 0, wasmBytes: 0,
+      inspectImport(oc, shape) {
+        originalTriangles = () => {
+          const exp = new oc.TopExp_Explorer_2(shape, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+          const loc = new oc.TopLoc_Location_1();
+          let count = 0;
+          while (exp.More()) {
+            const current = exp.Current();
+            const face = oc.TopoDS.Face_1(current);
+            const tri = oc.BRep_Tool.Triangulation(face, loc, 0);
+            count += tri.get().NbTriangles();
+            tri.delete();
+            face.delete();
+            current.delete();
+            exp.Next();
+          }
+          loc.delete();
+          exp.delete();
+          return count;
+        };
+      },
+    } });
+    const stock = await kernel.createStockSolid!({
+      type: 'cylinder', center: { x: 0, y: 0, z: 0 }, radius: 1, height: 5,
+    });
+    const solid = await kernel.importStep(new Uint8Array(await kernel.exportStep(stock)).buffer);
+    try {
+      const before = originalTriangles();
+      const high = await kernel.tessellateDisplay!(solid.solidId, 0.02);
+      expect(originalTriangles()).toBe(before);
+      const low = await kernel.tessellateDisplay!(solid.solidId, 0.4);
+      expect(low.mesh.faceIds!.length).toBeLessThan(before);
+      expect(high.mesh.faceIds!.length).toBeGreaterThan(before);
+      expect(high.edges!.positions.length).toBeGreaterThan(low.edges!.positions.length);
+      for (const { mesh, edges } of [high, low]) {
+        expect(edges!.faceIds).toEqual(solid.edges!.faceIds);
+        expect(new Set(mesh.faceIds)).toEqual(new Set(solid.mesh.faceIds));
+        mesh.faceIds!.forEach((id, t) => {
+          const face = solid.faces[id]!;
+          if (face.surfaceType === 'plane') {
+            expect(mesh.positions[mesh.indices![3 * t]! * 3 + 2]).toBeCloseTo(face.minZ);
+          }
+        });
+      }
+      expect(originalTriangles()).toBe(before);
+    } finally {
+      kernel.disposeSolid(solid.solidId);
+      kernel.disposeSolid(stock);
+    }
+  }, 30000);
+
   it('transfers all five edge buffers on STEP import through the worker', async () => {
     const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
     const stock = await kernel.createStockSolid!({

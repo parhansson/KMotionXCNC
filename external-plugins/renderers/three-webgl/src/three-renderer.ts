@@ -138,6 +138,8 @@ function disposeGroupResources(group: Group): void {
  */
 export class ThreeToolpathRenderer implements ToolpathRenderer {
   readonly supportsCadEdges = true;
+  readonly supportsCadWireframe = true;
+  private referenceLinesOnly = false;
   private container: HTMLElement | null = null;
   private renderer: ThreeRendererBackend | null = null;
   private rendererReady = true;
@@ -591,6 +593,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   ): void {
     this.currentReferenceMesh = mesh;
     this.currentEdgeLines = options?.edgeLines;
+    this.referenceLinesOnly = options?.linesOnly === true;
     if (options?.opacity !== undefined) {
       this.currentReferenceOpacity = Math.max(0.05, Math.min(1, options.opacity));
     }
@@ -1514,8 +1517,9 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     }
 
     const opacity = this.currentReferenceOpacity;
-    const isTransparent = opacity < 0.99;
+    const isTransparent = !this.referenceLinesOnly && opacity < 0.99;
     const mat = new MeshStandardMaterial({
+      colorWrite: !this.referenceLinesOnly,
       color: palette.referenceModel,
       metalness: 0.25,
       roughness: 0.45,
@@ -1535,7 +1539,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     group.add(mesh);
 
     // Optional highlighted B-Rep face overlay
-    const submesh = this.sdk?.viewer3d?.extractFaceSubmesh
+    const submesh = !this.referenceLinesOnly && this.sdk?.viewer3d?.extractFaceSubmesh
       ? (this.sdk.viewer3d.extractFaceSubmesh(
           meshData,
           this.currentSelectedFaceId,
@@ -1584,7 +1588,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       if (!positions?.length) continue;
       const selected = kind === 'selected';
       const lines = new LineSegments2(new LineSegmentsGeometry().setPositions(positions), new LineMaterial({
-        color: selected ? palette.highlight : palette.cadEdge,
+        color: selected ? palette.highlight : this.referenceLinesOnly ? palette.geometry : palette.cadEdge,
         ...(this.sdk?.viewer3d?.cadEdgeWidthPx && { linewidth: this.sdk.viewer3d.cadEdgeWidthPx[kind] }),
         transparent: true,
         opacity,

@@ -40,6 +40,14 @@ describe('ui-preferences', () => {
     (globalThis as { window?: unknown }).window = originalWindow;
   });
 
+  it('migrates the edge toggle and keeps display quality independent of simulation', () => {
+    window.localStorage.setItem(VIEWER3D_PREFS_STORAGE_KEY, JSON.stringify({ showCadEdges: false, cadQuality: 'ultra' }));
+    expect(loadViewer3dPrefs()).toEqual({ cadMode: 'shaded' });
+    saveViewer3dPrefs({ cadMode: 'wireframe', cadQuality: 'high' });
+    saveViewer3dPrefs({ simQuality: 'fast' });
+    expect(loadViewer3dPrefs()).toMatchObject({ cadMode: 'wireframe', cadQuality: 'high', simQuality: 'fast' });
+  });
+
   it('keeps only provider and model ids across unrelated viewer preference writes', () => {
     const ref = { pluginId: 'offline', id: 'table' };
     window.localStorage.setItem(VIEWER3D_PREFS_STORAGE_KEY, JSON.stringify({

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
+import type { CadDisplayQuality } from '../lib/ui-preferences';
 import type { IgmSegment, IgmSolidRef, IgmStock, Vec3 } from '@kmxcnc/igm';
 import type { BRepEdgeData, BRepFaceInfo, CadKernelService, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import {
@@ -28,6 +29,7 @@ export interface Loaded3dModel {
   filename: string;
   geometry: MeshGeometryData;
   edges?: BRepEdgeData;
+  displayKernel?: CadKernelService;
   bounds: { min: Vec3; max: Vec3 } | null;
   /** Optional B-Rep face metadata populated when importing `.step` / `.stp`. */
   faces?: BRepFaceInfo[];
@@ -38,6 +40,7 @@ export interface Loaded3dModel {
 }
 
 export interface Use3dModelLoaderOptions {
+  cadQuality?: CadDisplayQuality;
   enabled: boolean;
   pluginRegistry: PluginRegistry;
   /** Persisted `IgmDocument.solids` references to auto-restore from IndexedDB across reloads. */
@@ -104,6 +107,7 @@ export function formatBRepFaceSummary(face: BRepFaceInfo): string {
  * generation, and viewport drag-and-drop.
  */
 export function use3dModelLoader({
+  cadQuality = 'medium',
   enabled,
   pluginRegistry,
   persistedSolids,
@@ -148,6 +152,32 @@ export function use3dModelLoader({
     };
   }, [rawModel, setupTransform]);
 
+  // Never replace loadedModel: setup, stock and CAM consume that stable mesh.
+  const [detail, setDetail] = useState<{
+    source: Loaded3dModel; quality: CadDisplayQuality;
+    mesh?: MeshGeometryData; edges?: BRepEdgeData;
+  }>();
+  const custom = cadQuality !== 'medium' && !!rawModel?.displayKernel?.tessellateDisplay;
+  useEffect(() => {
+    setDetail(undefined);
+    if (!custom || !rawModel?.solidId || !rawModel.displayKernel?.tessellateDisplay) return;
+    let active = true;
+    const request = { source: rawModel, quality: cadQuality };
+    void rawModel.displayKernel.tessellateDisplay(rawModel.solidId, cadQuality === 'high' ? 0.02 : 0.4)
+      .then(result => { if (active) setDetail({ ...request, ...result }); })
+      .catch(() => { if (active) setDetail(request); });
+    return () => { active = false; };
+  }, [rawModel, cadQuality, custom]);
+  const current = custom && detail?.source === rawModel && detail?.quality === cadQuality ? detail : undefined;
+  const display = useMemo(() => {
+    if (!current?.mesh) return loadedModel;
+    const { mesh, edges } = current;
+    return {
+      geometry: transformMeshGeometry(mesh, setupTransform),
+      edges: edges && { ...edges, positions: transformModelPositions(edges.positions, setupTransform) },
+    };
+  }, [current, loadedModel, setupTransform]);
+
   const disposeActiveSolid = useCallback(() => {
     const id = activeSolidRef.current;
     if (!id) return;
@@ -185,6 +215,7 @@ export function use3dModelLoader({
         const model: Loaded3dModel = {
           filename,
           geometry: imported.mesh,
+          displayKernel: kernel,
           edges: imported.edges,
           bounds: imported.bounds,
           faces: imported.faces,
@@ -434,6 +465,8 @@ export function use3dModelLoader({
 
   return {
     loadedModel,
+    display,
+    displayStatus: !custom || current?.mesh ? '' : current ? 'Display failed — using Medium' : 'Preparing display…',
     exportOriginalStep,
     selectedFaceId,
     setSelectedFaceId,

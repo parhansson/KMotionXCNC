@@ -122,6 +122,8 @@ function sourceRefMatches(a: SourceRef | null, b: SourceRef | null): boolean {
  */
 export class NativeWebGpuRenderer implements ToolpathRenderer {
   readonly supportsCadEdges = true;
+  readonly supportsCadWireframe = true;
+  private referenceLinesOnly = false;
   private edgePipeline: GpuPipelineLike | null = null;
   private referenceDepthPipeline: GpuPipelineLike | null = null;
   private edgeLines?: ViewerReferenceModelOptions['edgeLines'];
@@ -413,12 +415,13 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   ): void {
     const meshChanged = this.currentReferenceMesh !== mesh;
     this.currentReferenceMesh = mesh;
+    this.referenceLinesOnly = options?.linesOnly === true;
     this.edgeLines = mesh ? options?.edgeLines : undefined;
     if (this.ready) this.syncEdgeBuffers();
     if (options?.opacity !== undefined) {
       this.currentReferenceOpacity = Math.max(0.05, Math.min(1, options.opacity));
     }
-    const nextFaceId = options?.selectedFaceId !== undefined ? options.selectedFaceId : null;
+    const nextFaceId = this.referenceLinesOnly ? null : options?.selectedFaceId ?? null;
     const faceChanged = this.currentSelectedFaceId !== nextFaceId;
     this.currentSelectedFaceId = nextFaceId;
     if (this.ready) {
@@ -1730,7 +1733,9 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     // 2b. Opaque Reference Part Model (if opacity >= 0.99)
     const refAlpha = this.currentReferenceOpacity;
     const refColor = hexToRgba(this.palette.referenceModel, refAlpha);
-    if (this.referenceMeshGpu && refAlpha >= 0.99 && this.meshPipelineOpaque) {
+    const refPipeline = this.referenceLinesOnly ? this.referenceDepthPipeline : this.meshPipelineOpaque;
+    const refWritesDepth = this.referenceLinesOnly || refAlpha >= 0.99;
+    if (this.referenceMeshGpu && refWritesDepth && refPipeline) {
       this.writeMeshUniforms(
         this.referenceMeshGpu,
         viewProj,
@@ -1741,7 +1746,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
         0.45,
         true,
       );
-      pass.setPipeline(this.meshPipelineOpaque);
+      pass.setPipeline(refPipeline);
       pass.setBindGroup(0, this.referenceMeshGpu.bindGroup);
       pass.setVertexBuffer(0, this.referenceMeshGpu.vertexBuffer);
       if (this.referenceMeshGpu.indexBuffer) {
@@ -1922,7 +1927,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
 
     // 5b. Translucent Reference Part Model (e.g. imported .stl / .step alongside Cut Sim)
-    if (this.referenceMeshGpu && refAlpha < 0.99 && this.meshPipelineAlpha) {
+    if (this.referenceMeshGpu && !refWritesDepth && this.meshPipelineAlpha) {
       this.writeMeshUniforms(
         this.referenceMeshGpu,
         viewProj,
@@ -2034,7 +2039,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     // depth only after scene compositing, so hidden contours stay hidden.
     const ref = this.referenceMeshGpu;
     if (ref && this.edgeBuffers.size && this.edgePipeline) {
-      if (refAlpha < 0.99 && this.referenceDepthPipeline) {
+      if (!refWritesDepth && this.referenceDepthPipeline) {
         pass.setPipeline(this.referenceDepthPipeline);
         pass.setBindGroup(0, ref.bindGroup);
         pass.setVertexBuffer(0, ref.vertexBuffer);
@@ -2053,7 +2058,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       for (const kind of ['normal', 'selected'] as const) {
         const edge = this.edgeBuffers.get(kind);
         if (!edge) continue;
-        data.set(hexToRgba(kind === 'selected' ? themePal.highlight : themePal.cadEdge, refAlpha), 20);
+        const stroke = this.referenceLinesOnly ? themePal.geometry : themePal.cadEdge;
+        data.set(hexToRgba(kind === 'selected' ? themePal.highlight : stroke, refAlpha), 20);
         data.set([this.texWidth, this.texHeight, CAD_EDGE_WIDTH_PX[kind] * dpr], 24);
         this.device.queue.writeBuffer(edge.uniforms, 0, data);
         pass.setBindGroup(0, edge.group);

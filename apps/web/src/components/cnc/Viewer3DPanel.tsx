@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { collisionReview } from '../../lib/collision-review';
 import { cadEdgeLines } from '../../lib/cad-edge-lines';
+import { useMeshLines } from '../../hooks/useMeshLines';
 import { cutProgress, cylindricalPose, evaluateMotion, prepareMotion, preparePreviewArc } from '@kmxcnc/machining-geometry/motion';
 import { centerPlungeWarning, simulationTools, usesUndercut } from '@kmxcnc/machining-geometry/tools';
 import { KinematicsDialog } from '../kinematics/KinematicsDialog';
@@ -53,6 +54,8 @@ import {
   saveViewer3dPrefs,
   subscribeViewer3dPrefs,
   type Viewer3dViewId,
+  type CadDisplayMode,
+  type CadDisplayQuality,
 } from '../../lib/ui-preferences';
 import { ViewerScreenLabelsOverlay } from './ViewerScreenLabelsOverlay';
 import {
@@ -205,7 +208,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   // Stock cut simulation & reference 3D model state (hydrated from localStorage)
   const [showAxes, setShowAxes] = useState(initialPrefs.showAxes ?? true);
-  const [showCadEdges, setShowCadEdges] = useState(initialPrefs.showCadEdges ?? true);
+  const [cadMode, setCadMode] = useState<CadDisplayMode>(initialPrefs.cadMode ?? 'edges');
+  const [cadQuality, setCadQuality] = useState<CadDisplayQuality>(initialPrefs.cadQuality ?? 'medium');
   const [compViewMode, setCompViewMode] = useState<CompViewMode>(
     initialPrefs.compViewMode ?? 'both',
   );
@@ -246,7 +250,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       clipFraction,
       clipFlip,
       showAxes,
-      showCadEdges,
+      cadMode, cadQuality,
       compViewMode,
     });
   }, [
@@ -260,7 +264,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     clipFraction,
     clipFlip,
     showAxes,
-    showCadEdges,
+    cadMode, cadQuality,
     compViewMode,
   ]);
   const [compWarningsDismissed, setCompWarningsDismissed] = useState(false);
@@ -848,6 +852,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   const {
     loadedModel,
+    display, displayStatus,
     exportOriginalStep,
     selectedFaceId,
     setSelectedFaceId,
@@ -869,6 +874,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     applyModelDatum,
     resetModelSetup,
   } = use3dModelLoader({
+    cadQuality,
     enabled: mode === 'cam',
     pluginRegistry,
     persistedSolids: persistedSolids ?? igm?.solids,
@@ -1064,17 +1070,29 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [rendererEpoch, setSelectedFaceId]);
 
   const supportsCadEdges = rendererRef.current?.supportsCadEdges === true;
-  const edgeLines = useMemo(() => supportsCadEdges && loadedModel?.edges
-    ? cadEdgeLines(loadedModel.edges, selectedFaceId, showCadEdges) : undefined,
-    [supportsCadEdges, loadedModel?.edges, selectedFaceId, showCadEdges]);
+  const wireCapable = supportsCadEdges && rendererRef.current?.supportsCadWireframe === true;
+  const hasEdges = supportsCadEdges && !!display?.edges?.kinds.length;
+  const mode3d = cadMode === 'mesh' && wireCapable && loadedModel?.solidId ? 'mesh'
+    : cadMode === 'wireframe' && wireCapable && hasEdges ? 'wireframe'
+    : cadMode === 'edges' && hasEdges ? 'edges' : 'shaded';
+  const diagnostic = useMeshLines(mode3d === 'mesh' ? display?.geometry : undefined);
+  const edgeLines = useMemo(() => {
+    const contours = supportsCadEdges && display?.edges
+      ? cadEdgeLines(display.edges, selectedFaceId, mode3d === 'edges' || mode3d === 'wireframe', mode3d === 'wireframe')
+      : undefined;
+    return diagnostic?.lines
+      ? { normal: diagnostic.lines, selected: contours?.selected ?? new Float32Array() }
+      : contours;
+  }, [supportsCadEdges, display?.edges, selectedFaceId, mode3d, diagnostic]);
   // Keep the Cut Sim overlay translucent, but occlude rear edges in the CAD view.
   useEffect(() => {
-    rendererRef.current?.setReferenceModel?.(loadedModel?.geometry ?? null, {
+    rendererRef.current?.setReferenceModel?.(display?.geometry ?? null, {
+      linesOnly: mode3d === 'wireframe' || !!diagnostic?.lines,
       opacity: loadedModel?.solidId && !cutSimEnabled ? 1 : 0.45,
       selectedFaceId,
       edgeLines,
     });
-  }, [loadedModel, selectedFaceId, edgeLines, cutSimEnabled, rendererEpoch]);
+  }, [loadedModel, display, mode3d, diagnostic, selectedFaceId, edgeLines, cutSimEnabled, rendererEpoch]);
 
   // Sync executed toolpath progress overlay
   useEffect(() => {
@@ -1311,14 +1329,26 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                       <Download className="h-3 w-3" /> Original STEP
                     </button>
                   )}
-                  {supportsCadEdges && !!loadedModel.edges?.kinds.length && (
-                    <button type="button" aria-pressed={showCadEdges}
-                      title="Show topological STEP edges, not triangle edges"
-                      onClick={() => setShowCadEdges(value => !value)}
-                      className="rounded border border-cyan-400/40 px-1.5 py-0.5 text-[10px] aria-pressed:bg-cyan-500/25">
-                      Edges
-                    </button>
+                  {loadedModel.solidId && (hasEdges || wireCapable) && (
+                    <select aria-label="STEP display mode" value={mode3d}
+                      className="rounded border border-cyan-400/40 bg-inherit text-[10px]"
+                      onChange={e => setCadMode(e.target.value as CadDisplayMode)}>
+                      <option value="shaded">Shaded</option>
+                      {hasEdges && <option value="edges">Shaded with Edges</option>}
+                      {hasEdges && wireCapable && <option value="wireframe">Wireframe</option>}
+                      {wireCapable && <option value="mesh">Mesh</option>}
+                    </select>
                   )}
+                  {loadedModel.displayKernel?.tessellateDisplay && rendererRef.current?.setReferenceModel && (
+                    <select aria-label="STEP display quality" title="Display only — does not affect CAM or export"
+                      className="rounded border border-cyan-400/40 bg-inherit text-[10px]" value={cadQuality}
+                      onChange={e => setCadQuality(e.target.value as CadDisplayQuality)}>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  )}
+                  {displayStatus || (diagnostic && !diagnostic.lines && 'Mesh unavailable — showing Shaded')}
                   <ModelSetupControls
                     hasTransform={hasSetupTransform}
                     onRotateAxis={rotateModelAxis}
