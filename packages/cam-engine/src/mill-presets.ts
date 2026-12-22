@@ -19,6 +19,9 @@ export const cuttingPresetSchema = z.object({
   processType: cuttingPresetProcessTypeSchema.default('mill'),
   toolDiameter: z.number().positive().default(6),
   toolNumber: z.number().int().positive().optional(),
+  cutterMaterial: z.enum(['hss', 'carbide', 'ceramic', 'pcd', 'other']).optional(),
+  flutes: z.number().int().positive().optional(),
+  coating: z.string().trim().min(1).max(128).optional(),
   /** Feed rate in mm/min. */
   feedRate: z.number().positive(),
   /** Optional coolant / air-assist mode (`'off'` M9, `'mist'` M7, `'flood'` M8). */

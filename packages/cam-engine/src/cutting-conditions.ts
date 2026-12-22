@@ -1,6 +1,6 @@
 import type {
   CamCoolantMode, CamCuttingConditions, CamFeedsAndSpeeds, CamOperation,
-  CamOperationKind, CamHeights,
+  CamOperationKind, CamHeights, IgmProjectJobDefaults,
 } from '@kmxcnc/igm';
 import type { CuttingPreset } from './mill-presets';
 import { normalizeOperationCutting } from '@kmxcnc/igm';
@@ -61,15 +61,40 @@ export function operationCutting(op: CamOperation): CamCuttingConditions {
   return op.cutting ?? normalizeOperationCutting(op).cutting ?? {};
 }
 
-export function resolveOperationCutting(op: CamOperation, job: CamFeedsAndSpeeds = {}) {
+/** With a recipe the job's numeric fields are sparse manual overrides. */
+export function resolveJobDefaults<T extends IgmProjectJobDefaults>(job: T) {
+  const recipe = job.setup?.recipe?.data;
+  if (!recipe) return job;
+  return { ...job, feedRate: job.feedRate ?? recipe.feedRate,
+    plungeFeedRate: job.plungeFeedRate ?? recipe.plungeFeed,
+    spindleSpeed: job.spindleSpeed ?? recipe.spindleSpeed, coolant: job.coolant ?? recipe.coolant };
+}
+
+export function jobCuttingFields(job: IgmProjectJobDefaults, fallback: Required<CamFeedsAndSpeeds>) {
+  const recipe = job.setup?.recipe?.data;
+  const resolved = resolveJobDefaults(job);
+  const source = (key: Key) => job[key] !== undefined ? 'override' : recipe ? 'preset' : 'default';
+  return {
+    values: { feedRate: resolved.feedRate ?? fallback.feedRate,
+      plungeFeedRate: resolved.plungeFeedRate ?? fallback.plungeFeedRate,
+      spindleSpeed: resolved.spindleSpeed ?? fallback.spindleSpeed },
+    sources: { feedRate: source('feedRate'), plungeFeedRate: source('plungeFeedRate'),
+      spindleSpeed: source('spindleSpeed') } as Record<Key, Source>,
+    coolant: resolved.coolant,
+    coolantSource: job.coolant !== undefined ? 'override' : recipe?.coolant ? 'preset' : 'default',
+  };
+}
+
+export function resolveOperationCutting(op: CamOperation, job: IgmProjectJobDefaults = {}) {
+  job = resolveJobDefaults(job);
   const cutting = operationCutting(op);
   const fallback = op.kind === 'surface3d' ? { ...defaults, feedRate: 800, plungeFeedRate: 200 } :
     op.kind === 'helix' ? { ...defaults, plungeFeedRate: 100 } : defaults;
   return {
     ...resolveFeedsAndSpeeds(job, cutting.snapshot, cutting.overrides, fallback),
-    coolant: cutting.coolant ?? cutting.snapshotCoolant,
+    coolant: cutting.coolant ?? cutting.snapshotCoolant ?? job.coolant,
     coolantSource: cutting.coolant !== undefined ? 'override' :
-      cutting.snapshotCoolant !== undefined ? 'preset' : 'default',
+      cutting.snapshotCoolant !== undefined ? 'preset' : job.coolant !== undefined ? 'job' : 'default',
   };
 }
 
@@ -107,7 +132,7 @@ export function snapshotOperationPreset(op: CamOperation, preset: CuttingPreset)
 }
 
 /** Adapt once at the strategy boundary. Never persist resolved job defaults. */
-export function withResolvedCutting(op: CamOperation, job: CamFeedsAndSpeeds = {}): CamOperation {
+export function withResolvedCutting(op: CamOperation, job: IgmProjectJobDefaults = {}): CamOperation {
   if (op.kind === 'move' || !op.enabled) return op;
   const { values, sources, coolant } = resolveOperationCutting(op, job);
   const { feedRate, plungeFeedRate: plungeFeed, spindleSpeed } = values;

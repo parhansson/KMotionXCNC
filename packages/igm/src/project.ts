@@ -224,6 +224,8 @@ export interface CamOperation extends Partial<CamOperationParams> {
   presetId?: string;
   /** Authoritative when present. Older files use per-strategy feed fields. */
   cutting?: CamCuttingConditions;
+  /** Opt-in only: imported and existing operations keep their tool binding. */
+  useJobTool?: boolean;
   /** Optional per-operation spindle speed override (RPM); inherits job default if omitted. */
   spindleSpeed?: number;
   /** Optional per-operation coolant mode (`'off'`, `'flood'` M8, `'mist'` M7). */
@@ -232,6 +234,8 @@ export interface CamOperation extends Partial<CamOperationParams> {
 
 export interface IgmProjectJobDefaults extends CamFeedsAndSpeeds, Pick<CamHeights, 'clearanceZ' | 'cutZ'> {
   passCount?: number;
+  coolant?: CamCoolantMode;
+  setup?: import('./machining-data').MachiningSetup;
 }
 
 export type CamWorkOriginPreset =

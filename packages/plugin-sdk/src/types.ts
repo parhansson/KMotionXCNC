@@ -8,7 +8,7 @@ import type {
   StockBounds,
 } from '@kmxcnc/igm';
 import type { RadiusCompStrategy } from '@kmxcnc/cam-engine';
-import type { AxisName, ToolPose, Vec3, Vec8 } from '@kmxcnc/igm';
+import type { AxisName, MachiningDataKind, ToolPose, Vec3, Vec8 } from '@kmxcnc/igm';
 import type { FlavourManifest } from './flavour-manifest.js';
 
 export type FormFieldType = 'number' | 'string' | 'boolean' | 'select' | 'textarea';
@@ -453,6 +453,20 @@ export interface KinematicsModelRef {
   id: string;
 }
 
+export interface PluginMachiningDataManifest {
+  id: string;
+  name: string;
+  kinds: readonly MachiningDataKind[];
+  offline: boolean;
+  /** Subset of kinds accepted by save. Omit for read-only providers. */
+  writable?: readonly MachiningDataKind[];
+}
+
+export interface PluginMachiningDataProvider extends PluginMachiningDataManifest {
+  list(kind: MachiningDataKind, signal?: AbortSignal): Promise<readonly unknown[]>;
+  save?(kind: MachiningDataKind, record: unknown): Promise<void>;
+}
+
 export interface KmxPluginManifest {
   id: string;
   name: string;
@@ -468,6 +482,7 @@ export interface KmxPluginManifest {
   exporters?: readonly PluginExporterManifest[];
   stockSimEngines?: readonly PluginStockSimManifest[];
   kinematicsModels?: readonly PluginKinematicsManifest[];
+  machiningDataProviders?: readonly PluginMachiningDataManifest[];
   renderers?: readonly PluginRendererManifest[];
   /** Service names provided by this plugin when loaded (e.g. `['cad-kernel']`). */
   services?: readonly string[];
@@ -637,6 +652,7 @@ export interface KmxPlugin {
   dialects?: PluginDialect[];
   stockSimEngines?: PluginStockSimEngine[];
   kinematicsModels?: readonly PluginKinematicsModel[];
+  machiningDataProviders?: readonly PluginMachiningDataProvider[];
   renderers?: PluginRendererProvider[];
   /** Named shared services contributed by this plugin (e.g. `{ 'cad-kernel': occtKernel }`). */
   services?: Record<string, unknown>;

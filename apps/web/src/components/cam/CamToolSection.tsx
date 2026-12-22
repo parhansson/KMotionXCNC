@@ -33,6 +33,8 @@ export const CamSection: React.FC<{
   </div>
 );
 
+export const InheritedTool = React.createContext<IgmTool | undefined>(undefined);
+
 export interface CamToolSectionProps {
   toolNumber: number | undefined;
   toolDiameter: number | undefined;
@@ -73,6 +75,10 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
   const typeOptions = allowedTypes
     ? ALL_TOOL_TYPES.filter((o) => allowedTypes.includes(o.value))
     : ALL_TOOL_TYPES;
+  const inherited = React.useContext(InheritedTool);
+  if (inherited) return <CamSection title="Tool">
+    T{inherited.number} · {inherited.type} Ø{inherited.diameter} mm · Job
+  </CamSection>;
   const selected = toolTable.find((t) => t.number === toolNumber);
   const undercut = isUndercut(toolType) || isUndercut(selected?.type ?? resolvedTool?.type ?? toolType);
   const validHeads = toolTable.filter((tool) => {
@@ -246,11 +252,6 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
   const { values, sources, coolant, coolantSource } = resolveOperationCutting(op, jobDefaults);
   const update = (patch: Parameters<typeof updateOperationCutting>[1]) =>
     onUpdateOperation(op.id, cur => updateOperationCutting(cur, patch));
-  const fields = [
-    ['feedRate', caps.feed, 'Feed (mm/min)', 50],
-    ['plungeFeedRate', caps.plunge, 'Plunge (mm/min)', 25],
-    ['spindleSpeed', caps.spindle, 'Spindle RPM', 500],
-  ] as const;
   const presets = millPresets.filter(pr => (pr.processType ?? 'mill') === postProcessType &&
     !(pr.processType === 'laser' && (op.kind === 'helix' || op.kind === 'surface3d')));
   const activePreset = presets.find(pr => pr.id === op.presetId);
@@ -298,7 +299,22 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-1.5">
+      <CuttingFields {...{ values, sources, coolant, coolantSource, update, caps }} />
+    </CamSection>
+  );
+};
+
+export function CuttingFields({ values, sources, coolant, coolantSource, update, caps }:
+  ReturnType<typeof resolveOperationCutting> & {
+    update: (patch: Parameters<typeof updateOperationCutting>[1]) => void;
+    caps: { feed: boolean; plunge: boolean; spindle: boolean; coolant: boolean };
+  }) {
+  const fields = [
+    ['feedRate', caps.feed, 'Feed (mm/min)', 50],
+    ['plungeFeedRate', caps.plunge, 'Plunge (mm/min)', 25],
+    ['spindleSpeed', caps.spindle, 'Spindle RPM', 500],
+  ] as const;
+  return <div className="grid grid-cols-2 gap-1.5">
         {fields.map(([key, enabled, label, step]) => enabled && (
           <div key={key} className="min-w-0">
             <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
@@ -333,7 +349,5 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
             <FieldSource source={coolantSource} label="Coolant" reset={() => update({ coolant: undefined })} />
           </div>
         )}
-      </div>
-    </CamSection>
-  );
-};
+      </div>;
+}

@@ -32,6 +32,7 @@ export type {
   IgmTool,
   IgmToolType,
   LineSegment,
+  MachiningDataKind,
   MoveKind,
   PostCapabilities,
   RadiusCompMode,

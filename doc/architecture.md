@@ -1,5 +1,7 @@
 # KMotionXCNC – Systemarkitektur
 
+[Machining Data](machining-data-architecture.md) beskriver bibliotek, maskinprofiler, Job Setup och gränsen mellan externa rekommendationer och sparad CAM.
+
 **Regel vid kontraktsändringar:** Följ det gemensamma kontraktet eller ändra det där det definieras. Migrera berörda anropare, ta bort ersatta kodvägar och uppdatera tester och dokumentation i samma ändring. Behåll nödvändig filkompatibilitet vid en testad inläsningsgräns, inte som en parallell modell. För CAM gäller [operationskontraktet](core/cam-core.md#kontrakt-för-cam-operationer).
 
 Detta dokument beskriver den övergripande systemarkitekturen för **KMotionXCNC** — ett modulärt CNC-styrnings-, CAD-, CAM-, visualiserings- och diagnostiksystem för **KMotionX** (Dynomotion KFLOP/Kogna).

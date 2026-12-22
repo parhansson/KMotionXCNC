@@ -32,6 +32,7 @@ import { CuttingPresetsTab } from './CuttingPresetsTab';
 import {
   deleteLibraryToolMesh,
   getLibraryToolMesh,
+  cutterMaterials,
   listLibraryToolMeshes,
   loadGlobalToolLibrary,
   parseToolLibraryFile,
@@ -864,6 +865,51 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
             {/* Type-specific parameters */}
             {selectedTool && safeIdx >= 0 && (
               <div className="space-y-2 text-xs">
+                {selectedTool.type !== 'laser' && (
+                  <>
+                    <label className="flex items-center justify-between gap-2">
+                      Cutter material
+                      <select
+                        className="w-28 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1"
+                        value={selectedTool.cutterMaterial ?? ''}
+                        onChange={e => updateToolAt(safeIdx, {
+                          cutterMaterial: cutterMaterials.find(m => m === e.target.value),
+                        })}
+                      >
+                        <option value="">Unknown</option>
+                        {cutterMaterials.map(m => (
+                          <option key={m} value={m}>{m === 'hss' || m === 'pcd' ? m.toUpperCase() : m}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex items-center justify-between gap-2">
+                      Coating
+                      <input
+                        className="w-28 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1"
+                        placeholder="Unknown"
+                        value={selectedTool.coating ?? ''}
+                        onChange={e => updateToolAt(safeIdx, { coating: e.target.value || undefined })}
+                        onBlur={e => {
+                          const coating = e.target.value.trim() || undefined;
+                          if (coating !== selectedTool.coating) updateToolAt(safeIdx, { coating });
+                        }}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2">
+                      Flutes
+                      <input
+                        className="w-28 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1"
+                        type="number" min={1} step={1} placeholder="Unknown"
+                        value={selectedTool.flutes ?? ''}
+                        onChange={e => {
+                          const flutes = e.target.valueAsNumber;
+                          if (!e.target.value) updateToolAt(safeIdx, { flutes: undefined });
+                          else if (Number.isSafeInteger(flutes) && flutes > 0) updateToolAt(safeIdx, { flutes });
+                        }}
+                      />
+                    </label>
+                  </>
+                )}
                 {(selectedTool.type === 'vbit' || selectedTool.type === 'drill') && (
                   <label className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[var(--text-secondary)]">

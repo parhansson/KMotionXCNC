@@ -139,6 +139,11 @@ export interface IgmToolHolder {
 
 export interface IgmTool {
   number: number;
+  /** Optional library metadata. Omitted values are unknown; never encoded in NC tool tables. */
+  cutterMaterial?: 'hss' | 'carbide' | 'ceramic' | 'pcd' | 'other';
+  coating?: string;
+  /** Positive integer cutting edge count, when known. */
+  flutes?: number;
   /** Optional controller tool ID (KMotionX `Default.tbl` `ID` column). */
   id?: number;
   type: IgmToolType;

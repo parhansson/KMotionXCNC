@@ -7,7 +7,8 @@ export interface OperationEditorContext {
   resolvedToolsByOpId?: Record<string, IgmTool>;
   toolTable: readonly IgmTool[];
   onSaveProjectTool?: (tool: IgmTool) => void;
-  jobDefaults: Required<Omit<IgmProjectJobDefaults, 'spindleSpeed'>> & Pick<IgmProjectJobDefaults, 'spindleSpeed'>;
+  jobDefaults: IgmProjectJobDefaults & Required<Pick<IgmProjectJobDefaults,
+    'clearanceZ' | 'cutZ' | 'passCount' | 'feedRate' | 'plungeFeedRate'>>;
   onUpdateOperation: (opId: string, updater: (op: CamOperation) => CamOperation) => void;
   onStartCamPick?: (mode: 'start' | 'approach' | 'exit') => void;
 }

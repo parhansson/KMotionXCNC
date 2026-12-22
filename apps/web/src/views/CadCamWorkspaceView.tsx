@@ -23,6 +23,7 @@ import {
   buildCamTargetFromSelection,
   buildParametricPocketContour,
   createCamOperation,
+  type CamJobDefaults, canUseJobTool, withJobTool, resolveJobDefaults, jobWarnings, jobCuttingFields,
   createPresetFromCamOperation,
   DEFAULT_MILL_PRESETS,
   defaultPostProcessorRegistry,
@@ -117,6 +118,8 @@ import {
 } from '@kmxcnc/cad-editor';
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
+import { JobLibraryPicker } from '../components/cam/JobLibraryPicker';
+import { CuttingFields } from '../components/cam/CamToolSection';
 import { ProgramToolsCard } from '../components/cam/ProgramToolsCard';
 import { isUndercut, syncHeadAssignments } from '../lib/undercut-tools';
 import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
@@ -561,7 +564,15 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const [cadInteractiveAction, setCadInteractiveAction] = useState<
     { kind: 'move-2pt' } | { kind: 'mirror-line'; keepOriginal: boolean } | null
   >(null);
-  const [jobDefaults, setJobDefaults] = useState(DEFAULT_JOB_DEFAULTS);
+  const [jobInput, setJobDefaults] = useState<CamJobDefaults>({});
+  const jobDefaults = useMemo(() => ({
+    ...DEFAULT_JOB_DEFAULTS, ...resolveJobDefaults(jobInput),
+  }), [jobInput]);
+  // Persist concrete defaults for headless consumers, but never flatten a recipe into overrides.
+  const savedDefaults = jobInput.setup?.recipe ? jobInput : jobDefaults;
+  const jobTool = jobDefaults.setup?.tool?.data;
+  const newOperation = (op: CamOperation) => jobTool && canUseJobTool(op, jobTool)
+    ? { ...op, useJobTool: true } : op;
   const [workOrigin, setWorkOrigin] = useState<CamWorkOriginPreset>('cad');
   const translateToOrigin = workOrigin !== 'cad';
   const setTranslateToOrigin = (enabled: boolean) =>
@@ -612,7 +623,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           if (project.cam.selectedPostId) setSelectedPostId(project.cam.selectedPostId);
           if (project.cam.postParamsById) setPostParamsById(project.cam.postParamsById);
           if (project.cam.jobDefaults) {
-            setJobDefaults({ ...DEFAULT_JOB_DEFAULTS, ...project.cam.jobDefaults });
+            setJobDefaults(project.cam.jobDefaults);
           } else if (project.cam.postParamsById) {
             setJobDefaults(
               extractLegacyJobDefaults(project.cam.postParamsById, project.cam.selectedPostId),
@@ -669,7 +680,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       document: workingIgm,
       cam: {
         selectedPostId,
-        jobDefaults,
+        jobDefaults: savedDefaults,
         postParamsById,
         layerPresetIds,
         operations,
@@ -724,7 +735,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     projectName,
     workingIgm,
     selectedPostId,
-    jobDefaults,
+    savedDefaults,
     postParamsById,
     layerPresetIds,
     operations,
@@ -796,6 +807,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     setSelectedOpId(null);
     setParseError(null);
     setViewportMode('2d');
+    setJobDefaults({});
     flashNotice('Created new blank IGM model');
   };
 
@@ -805,7 +817,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       document: workingIgm,
       cam: {
         selectedPostId,
-        jobDefaults,
+        jobDefaults: savedDefaults,
         postParamsById,
         layerPresetIds,
         operations,
@@ -863,13 +875,13 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           preserveImportedCoordinates();
         }
         setSelectedOpId(importedOps[0]?.id ?? null);
-        setJobDefaults((prev) => ({
-          ...prev,
+        setJobDefaults({
+          ...DEFAULT_JOB_DEFAULTS,
           clearanceZ: extracted.jobDefaults.clearanceZ,
           cutZ: extracted.jobDefaults.cutZ,
           feedRate: extracted.jobDefaults.feedRate,
           plungeFeedRate: extracted.jobDefaults.plungeFeedRate,
-        }));
+        });
         flashNotice(
           importedOps[0]?.kind === 'helix'
             ? 'Created editable Helix linked to CAD geometry.'
@@ -918,6 +930,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   };
 
   const applyOpenedProject = (proj: IgmProjectFile) => {
+    setJobDefaults({});
     setProjectName(proj.name);
     setHistory(createHistory(proj.document));
     setSelectedIds(new Set());
@@ -926,7 +939,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       if (proj.cam.selectedPostId) setSelectedPostId(proj.cam.selectedPostId);
       if (proj.cam.postParamsById) setPostParamsById(proj.cam.postParamsById);
       if (proj.cam.jobDefaults) {
-        setJobDefaults({ ...DEFAULT_JOB_DEFAULTS, ...proj.cam.jobDefaults });
+        setJobDefaults(proj.cam.jobDefaults);
       } else if (proj.cam.postParamsById) {
         setJobDefaults(
           extractLegacyJobDefaults(proj.cam.postParamsById, proj.cam.selectedPostId),
@@ -1095,7 +1108,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       jobDefaults,
       defaultPocketConfig: makeDefaultPocketConfig(),
     });
-    setOperations((prev) => [...prev, newOp]);
+    setOperations((prev) => [...prev, newOperation(newOp)]);
     setSelectedOpId(id);
     if (kind === 'helix') {
       flashNotice('Added Helix operation in absolute CAM coordinates');
@@ -1202,12 +1215,13 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   };
 
   const handleSavePresetFromOp = (opId: string) => {
-    const op = operations.find((o) => o.id === opId);
-    if (!op) return;
+    const raw = operations.find((o) => o.id === opId);
+    if (!raw) return;
+    const op = withJobTool(raw, jobTool);
     const procType = selectedPost?.processType ?? 'mill';
     if (op.kind === 'move') return;
     const opToolNum = op[op.kind]?.toolNumber;
-    const activeOpTool =
+    const activeOpTool = op.useJobTool ? jobTool :
       opToolNum !== undefined ? projectTools.find((t) => t.number === opToolNum) : undefined;
     const dia = activeOpTool?.diameter ?? op[op.kind]?.toolDiameter ?? defaultToolDia;
     const defaultLabel =
@@ -1223,6 +1237,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       name,
       processType: procType,
       tool: activeOpTool,
+      material: jobDefaults.setup?.material?.name,
       defaultToolDiameter: defaultToolDia,
       jobDefaults,
     });
@@ -1390,7 +1405,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         toolDiameter: defaultPocket.toolDiameter,
         toolNumber: defaultPocket.toolNumber,
       });
-      setOperations((prev) => [...prev, operation]);
+      setOperations((prev) => [...prev, newOperation(operation)]);
       setSelectedOpId(opId);
       flashNotice(
         `Created ${request.kind === 'surface-rough' ? '3D Roughing' : '3D Finishing'} operation`,
@@ -1409,7 +1424,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       if (holeCount === 0) return;
       const nextLayers = [...workingIgm.layers, layer];
       commitDoc({ ...workingIgm, layers: nextLayers, bounds: computeBounds(nextLayers) });
-      setOperations((prev) => [...prev, operation]);
+      setOperations((prev) => [...prev, newOperation(operation)]);
       setSelectedOpId(opId);
       flashNotice(`Created Drill operation for ${holeCount} STEP hole(s)`);
       return;
@@ -1429,7 +1444,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     });
     const nextLayers = [...workingIgm.layers, layer];
     commitDoc({ ...workingIgm, layers: nextLayers, bounds: computeBounds(nextLayers) });
-    setOperations((prev) => [...prev, operation]);
+    setOperations((prev) => [...prev, newOperation(operation)]);
     setSelectedOpId(opId);
     flashNotice(
       `Created ${request.kind === 'pocket' ? 'Pocket' : 'Contour'} from STEP Face #${request.face.faceId + 1}`,
@@ -1942,7 +1957,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   ) : (
                     <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                   )}
-                  <span>Job Defaults</span>
+                  <span>Job Setup</span>
                 </span>
                 <span className="truncate font-mono-tabular text-[10px] text-[var(--text-muted)]">
                   Z{jobDefaults.clearanceZ >= 0 ? '+' : ''}
@@ -1951,6 +1966,24 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               </button>
               {jobDefaultsOpen && (
                 <div className="mt-2 space-y-2">
+                  <JobLibraryPicker registry={pluginRegistry} revision={pluginRev}
+                    setup={jobInput.setup ?? {}}
+                    onChange={setup => setJobDefaults(prev => {
+                      if (setup.recipe === prev.setup?.recipe) return { ...prev, setup };
+                      const { feedRate, plungeFeedRate, spindleSpeed, coolant, ...rest } = prev;
+                      return { ...rest, setup };
+                    })} />
+                  {jobWarnings(jobDefaults).map(warning =>
+                    <p className="text-xs text-amber-500" key={warning}>{warning}</p>)}
+                  <CuttingFields {...jobCuttingFields(jobInput, DEFAULT_JOB_DEFAULTS)}
+                    caps={{ feed: true, plunge: true, spindle: true, coolant: true }}
+                    update={patch => setJobDefaults(prev => {
+                      const next = { ...prev, ...patch };
+                      for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
+                        if (next[key] === undefined) delete next[key];
+                      }
+                      return next;
+                    })} />
                   <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[var(--text-muted)]">Clearance Z</span>
@@ -1977,38 +2010,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                         integer
                         value={jobDefaults.passCount}
                         onChange={(v) => setJobDefaults((prev) => ({ ...prev, passCount: v }))}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Feed</span>
-                      <NumberInput
-                        min={1}
-                        step={50}
-                        value={jobDefaults.feedRate}
-                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, feedRate: v }))}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Plunge</span>
-                      <NumberInput
-                        min={1}
-                        step={25}
-                        value={jobDefaults.plungeFeedRate}
-                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, plungeFeedRate: v }))}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Spindle</span>
-                      <NumberInput
-                        min={0}
-                        step={500}
-                        integer
-                        placeholder="Off"
-                        value={jobDefaults.spindleSpeed}
-                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, spindleSpeed: v }))}
                         className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                       />
                     </label>

@@ -1,4 +1,5 @@
 export * from './program-evaluator';
+export * from './machining-data';
 export * from './radius-comp';
 export * from './optimizer';
 export * from './post-sdk';

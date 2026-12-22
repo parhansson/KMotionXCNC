@@ -6,6 +6,8 @@ import type {
   KinematicsModelRef,
   PluginKinematicsManifest,
   PluginKinematicsModel,
+  PluginMachiningDataManifest,
+  PluginMachiningDataProvider,
   LazyPluginLoader,
   PluginDialect,
   PluginDialectManifest,
@@ -29,6 +31,39 @@ import type {
 import { parseFlavourManifest, type FlavourManifest } from './flavour-manifest.js';
 
 export type WithPluginId<T> = T & { pluginId: string };
+
+const machiningKinds = new Set<PluginMachiningDataManifest['kinds'][number]>([
+  'material', 'machine', 'tool', 'recipe',
+]);
+
+function checkMachiningData(plugin: KmxPluginManifest | KmxPlugin, loaded: boolean) {
+  const ids = new Set<string>();
+  for (const p of plugin.machiningDataProviders ?? []) {
+    if (!p.id.trim() || ids.has(p.id)) {
+      throw new Error(`Invalid or duplicate machining data id: ${plugin.id}/${p.id}`);
+    }
+    ids.add(p.id);
+    const { kinds, writable = [] } = p;
+    const hasSave = 'save' in p && typeof p.save === 'function';
+    if (!p.name.trim() || typeof p.offline !== 'boolean' ||
+        !Array.isArray(kinds) || !kinds.length || kinds.some(k => !machiningKinds.has(k)) ||
+        new Set(kinds).size !== kinds.length || !Array.isArray(writable) ||
+        new Set(writable).size !== writable.length || writable.some(k => !kinds.includes(k)) ||
+        (loaded && (!('list' in p) || typeof p.list !== 'function' || hasSave !== !!writable.length))) {
+      throw new Error(`Invalid machining data capabilities: ${plugin.id}/${p.id}`);
+    }
+  }
+}
+
+function sameCapabilities(a: readonly string[] = [], b: readonly string[] = []) {
+  return a.length === b.length && a.every(kind => b.includes(kind));
+}
+
+function matchesFilter(plugin: KmxPluginManifest | KmxPlugin, filter?: PluginFilterOptions) {
+  const { enabledPluginIds, capabilities } = filter ?? {};
+  return (!enabledPluginIds || enabledPluginIds.includes(plugin.id)) &&
+    (!capabilities || !plugin.capabilities || plugin.capabilities.every(cap => capabilities.includes(cap)));
+}
 
 function checkModels(plugin: KmxPluginManifest | KmxPlugin, loaded: boolean) {
   if (!plugin.kinematicsModels) return;
@@ -86,6 +121,7 @@ export class PluginRegistry {
       throw new Error('Plugin id must be a non-empty string');
     }
     checkModels(plugin, true);
+    checkMachiningData(plugin, true);
     this.plugins.set(plugin.id, plugin);
     this.lazyPlugins.delete(plugin.id);
     if (plugin.flavourBases) {
@@ -111,6 +147,7 @@ export class PluginRegistry {
     }
     if (this.plugins.has(manifest.id)) return;
     checkModels(manifest, false);
+    checkMachiningData(manifest, false);
     this.lazyPlugins.set(manifest.id, { manifest, loader });
     this.notify();
   }
@@ -123,6 +160,21 @@ export class PluginRegistry {
     if (!entry) return undefined;
     if (!entry.inflight) {
       entry.inflight = entry.loader().then((loaded) => {
+        const declaredProviders = entry.manifest.machiningDataProviders ?? [];
+        const providers = loaded.machiningDataProviders ?? [];
+        if (declaredProviders.length || providers.length) {
+          if (loaded.id !== pluginId || providers.length !== declaredProviders.length ||
+              !sameCapabilities(entry.manifest.capabilities, loaded.capabilities)) {
+            throw new Error(`Machining data manifest mismatch: ${pluginId}`);
+          }
+          for (const declared of declaredProviders) {
+            const p = providers.find(candidate => candidate.id === declared.id);
+            if (!p || p.name !== declared.name || p.offline !== declared.offline ||
+                !sameCapabilities(declared.kinds, p.kinds) || !sameCapabilities(declared.writable, p.writable)) {
+              throw new Error(`Machining data manifest mismatch: ${pluginId}/${declared.id}`);
+            }
+          }
+        }
         if (entry.manifest.kinematicsModels || loaded.kinematicsModels) {
           if (loaded.id !== pluginId) throw new Error(`Unexpected kinematics provider: ${loaded.id}`);
           for (const declared of entry.manifest.kinematicsModels ?? []) {
@@ -263,20 +315,7 @@ export class PluginRegistry {
       return all;
     }
 
-    const enabledSet = filter.enabledPluginIds
-      ? new Set(filter.enabledPluginIds)
-      : null;
-    const capSet = filter.capabilities ? new Set(filter.capabilities) : null;
-
-    return all.filter((plugin) => {
-      if (enabledSet && !enabledSet.has(plugin.id)) {
-        return false;
-      }
-      if (capSet && plugin.capabilities && plugin.capabilities.length > 0) {
-        return plugin.capabilities.every((cap) => capSet.has(cap));
-      }
-      return true;
-    });
+    return all.filter(plugin => matchesFilter(plugin, filter));
   }
 
   getRoutes(filter?: PluginFilterOptions): WithPluginId<PluginRoute>[] {
@@ -603,6 +642,30 @@ export class PluginRegistry {
     if (!manifest) return undefined;
     await this.ensurePluginLoaded(manifest.pluginId);
     return this.getPostProcessors().find((p) => p.id === id);
+  }
+
+  getMachiningDataManifests(filter?: PluginFilterOptions): WithPluginId<PluginMachiningDataManifest>[] {
+    const out: WithPluginId<PluginMachiningDataManifest>[] = [];
+    const append = (plugin: KmxPlugin | KmxPluginManifest) => {
+      if (!matchesFilter(plugin, filter)) return;
+      for (const { id, name, kinds, offline, writable } of plugin.machiningDataProviders ?? []) {
+        out.push({ pluginId: plugin.id, id, name, kinds, offline, ...(writable ? { writable } : {}) });
+      }
+    };
+    for (const plugin of this.plugins.values()) append(plugin);
+    for (const { manifest } of this.lazyPlugins.values()) append(manifest);
+    return out;
+  }
+
+  async loadMachiningDataProvider(
+    { pluginId, id }: { pluginId: string; id: string },
+    filter?: PluginFilterOptions,
+  ): Promise<PluginMachiningDataProvider | undefined> {
+    const plugin = this.plugins.get(pluginId) ?? this.lazyPlugins.get(pluginId)?.manifest;
+    if (!plugin || !matchesFilter(plugin, filter) ||
+        !plugin.machiningDataProviders?.some(p => p.id === id)) return undefined;
+    const loaded = await this.ensurePluginLoaded(pluginId);
+    return loaded?.machiningDataProviders?.find(p => p.id === id);
   }
 
   /** Metadata only, including unloaded models. Never copy callbacks into worker messages. */

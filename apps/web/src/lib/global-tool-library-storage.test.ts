@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { serializeToolTable } from '@kmxcnc/cnc-core';
 import type { IgmTool } from '@kmxcnc/igm';
 import type { CuttingPreset } from '@kmxcnc/cam-engine';
 import {
+  loadGlobalToolLibrary,
+  saveGlobalToolLibrary,
   parseCuttingPresetsFile,
   parseToolLibraryFile,
   serializeCuttingPresetsJson,
@@ -9,6 +12,52 @@ import {
 } from './global-tool-library-storage';
 
 describe('global-tool-library-storage serialization', () => {
+  const legacy: IgmTool = { number: 1, type: 'flat', diameter: 6, length: 50 };
+  const cutter: IgmTool = { ...legacy, number: 2, cutterMaterial: 'carbide', coating: 'TiAlN', flutes: 4 };
+
+  it('round-trips cutter metadata without inventing legacy values or changing NC tables', () => {
+    const tools = [legacy, cutter];
+    expect(parseToolLibraryFile(serializeToolLibraryJson(tools), 'tools.json')).toStrictEqual(tools);
+    expect(serializeToolTable([cutter])).toBe(serializeToolTable([{ ...legacy, number: 2 }]));
+  });
+
+  it.each([0, -1, 1.5, '4', null])('drops invalid optional metadata (flutes: %j)', flutes => {
+    const raw = [{ ...legacy, cutterMaterial: 'unknown', coating: '  ', flutes }];
+    expect(parseToolLibraryFile(JSON.stringify(raw), 'tools.json')).toStrictEqual([legacy]);
+  });
+
+  it('round-trips known and unknown cutter properties through the IndexedDB adapter', async () => {
+    // Simulate asynchronous IDB requests and structured cloning in Node.
+    const records = new Map<string, unknown>();
+    function request(result: unknown) {
+      const req = { result, onsuccess: () => {} };
+      queueMicrotask(() => req.onsuccess());
+      return req;
+    }
+    const db = {
+      transaction(store: string) {
+        const tx = {
+          oncomplete: () => {},
+          objectStore: () => ({
+            put(value: unknown, key: string) {
+              records.set(`${store}:${key}`, structuredClone(value));
+              queueMicrotask(() => tx.oncomplete());
+            },
+            get: (key: string) => request(records.get(`${store}:${key}`)),
+          }),
+        };
+        return tx;
+      },
+    };
+    vi.stubGlobal('indexedDB', { open: () => request(db) });
+    try {
+      await saveGlobalToolLibrary([cutter, legacy, { ...legacy, number: 3, flutes: Infinity }]);
+      expect(await loadGlobalToolLibrary()).toStrictEqual([legacy, cutter, { ...legacy, number: 3 }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('round-trips .tools.json preserving shapeFile refs and laser parameters', () => {
     const tools: IgmTool[] = [
       {

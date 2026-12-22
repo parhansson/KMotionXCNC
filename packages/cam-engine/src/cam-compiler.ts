@@ -14,7 +14,8 @@ import {
   type IgmTool,
   type IgmProjectJobDefaults,
 } from '@kmxcnc/igm';
-import { withResolvedCutting } from './cutting-conditions';
+import { resolveJobDefaults, resolveOperationCutting, withResolvedCutting } from './cutting-conditions';
+import { canUseJobTool, withJobTool } from './machining-data';
 import type { CompiledCamLayer } from './cam-to-program';
 import { helixError, helixSegments, resolveHelix, type Helix } from './helix';
 import type { ContourLeadPreview } from './contour-lead';
@@ -176,7 +177,11 @@ export function compileCamOperations(
   toolTable?: readonly IgmTool[],
   surface3dMesh?: Surface3dMeshInput | null,
 ): CompileCamOperationsResult {
-  operations = operations.map(op => withResolvedCutting(op, jobDefaults));
+  jobDefaults = resolveJobDefaults(jobDefaults ?? {});
+  const jobTool = jobDefaults.setup?.tool?.data;
+  const usesJobTool = operations.some(op => op.enabled && op.useJobTool && op.kind !== 'move');
+  const originals = operations;
+  operations = operations.map(op => withResolvedCutting(withJobTool(op, jobTool), jobDefaults));
   const warnings: string[] = [];
   const warningsByOpId: Record<string, string[]> = {};
   const previewsByOpId: Record<string, ContourLeadPreview[]> = {};
@@ -215,6 +220,28 @@ export function compileCamOperations(
   // Older projects could select a V-bit while retaining the previous ball
   // profile. Do not emit a partial job or relabel the physical tool.
   let incompatibleTool = false;
+  for (const op of originals) {
+    if (!op.enabled || op.kind === 'move') continue;
+    if (op.useJobTool && (!jobTool || !canUseJobTool(op, jobTool))) {
+      incompatibleTool = true;
+      pushWarning(op.id, op.name, 'CAM stopped: select a compatible job tool or disable inheritance.');
+    } else if (jobTool && !op.useJobTool) {
+      const spec = op[op.kind];
+      const explicitTool = tableByNum.get(jobTool.number);
+      if (usesJobTool && spec?.toolNumber === jobTool.number &&
+          ((spec.toolDiameter ?? explicitTool?.diameter) !== jobTool.diameter ||
+            explicitTool?.type !== jobTool.type || explicitTool.length !== jobTool.length ||
+            explicitTool.cornerRadius !== jobTool.cornerRadius)) {
+        incompatibleTool = true;
+        pushWarning(op.id, op.name, `CAM stopped: conflicting job tool T${jobTool.number}.`);
+      }
+      if (spec?.toolNumber !== jobTool.number &&
+          Object.values(resolveOperationCutting(op, jobDefaults).sources).includes('job')) {
+        pushWarning(op.id, op.name, 'Different tool: verify inherited job feeds and speeds.');
+      }
+    }
+  }
+  if (usesJobTool && jobTool) tableByNum.set(jobTool.number, jobTool);
   const undercuts = new Map<string, IgmTool>();
   const helices = new Map<string, Helix>();
   for (const op of operations) {

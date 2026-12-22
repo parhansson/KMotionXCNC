@@ -49,6 +49,7 @@ import {
 } from '@kmxcnc/plugin-sdk';
 import { rs274Plugin, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { kflopPlugin } from '@kmxcnc/plugin-kflop';
+import { localMachiningDataPlugin } from '../lib/local-machining-data';
 import { registerBuiltinLazyPlugins } from '../lib/builtin-lazy-plugins';
 import type { ConnectionSettings } from '../components/modals/ConnectionModal';
 
@@ -258,6 +259,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const reg = new PluginRegistry();
     reg.register(rs274Plugin);
     reg.register(kflopPlugin);
+    reg.register(localMachiningDataPlugin);
     registerBuiltinLazyPlugins(reg);
     return reg;
   }, []);

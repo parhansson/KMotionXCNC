@@ -4,8 +4,8 @@ import { AlertCircle, ArrowDown, ArrowUp, CheckSquare, ChevronDown, ChevronRight
 import type { CamOperation, CamOperationKind, CamOperationTarget, IgmDocument } from '@kmxcnc/igm';
 import { Surface3dOperationEditor } from './Surface3dOperationEditor';
 import { HelixOperationEditor } from './HelixOperationEditor';
-import { CamFeedsSection } from './CamToolSection';
-import { updateCamOperationTarget } from '@kmxcnc/cam-engine';
+import { CamFeedsSection, InheritedTool } from './CamToolSection';
+import { canUseJobTool, updateCamOperationTarget, withJobTool } from '@kmxcnc/cam-engine';
 import type { OperationEditorContext, OperationEditorOptions, OperationEditorProps, OperationPresetActions } from './OperationEditorProps';
 import { MoveOperationEditor } from './MoveOperationEditor';
 import { ContourOperationEditor } from './ContourOperationEditor';
@@ -190,7 +190,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
           {operations.map((op, index) => {
             const isSelected = op.id === selectedOpId;
             const opWarnings = warningsByOpId[op.id] ?? [];
-            const tool = op.kind === 'move' ? undefined : op[op.kind];
+            const tool = op.kind === 'move' ? undefined : withJobTool(op, jobDefaults.setup?.tool?.data)[op.kind];
             const toolNum = tool?.toolNumber;
             const toolDia = tool?.toolDiameter;
             const movePts = op.move?.waypoints ?? [];
@@ -355,6 +355,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
       {selectedOp && (() => {
         const op = selectedOp;
         const Editor = editors[op.kind];
+        const jobTool = jobDefaults.setup?.tool?.data;
+        const compatible = jobTool && canUseJobTool(op, jobTool);
         const opWarnings = warningsByOpId[op.id] ?? [];
 
         const targetSelectValue =
@@ -449,9 +451,17 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               </div>
             )}
 
+            {op.kind !== 'move' && (compatible || op.useJobTool) && <label className="text-xs">
+              <input type="checkbox" checked={!!op.useJobTool}
+                onChange={e => {
+                  const useJobTool = e.currentTarget.checked;
+                  onUpdateOperation(op.id, cur => ({ ...cur, useJobTool }));
+                }} /> Use job tool {compatible ? `T${jobTool.number}` : '(missing or incompatible)'}
+            </label>}
+            <InheritedTool.Provider value={compatible && op.useJobTool ? jobTool : undefined}>
             <Editor
               key={op.id}
-              op={op}
+              op={withJobTool(op, jobTool)}
               defaultTool={defaultTool}
               defaultToolDia={defaultToolDia}
               doc={doc}
@@ -464,6 +474,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               onStartCamPick={onStartCamPick}
               arcFormatOptions={arcFormatOptions}
             />
+            </InheritedTool.Provider>
 
             <CamFeedsSection
               key={`cutting-${op.id}`}

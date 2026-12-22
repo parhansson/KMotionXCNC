@@ -11,6 +11,10 @@ const PRESETS_STORE = 'presets';
 const GLOBAL_TOOLS_KEY = 'global';
 const GLOBAL_PRESETS_KEY = 'global';
 
+export const cutterMaterials: readonly NonNullable<IgmTool['cutterMaterial']>[] = [
+  'hss', 'carbide', 'ceramic', 'pcd', 'other',
+];
+
 const VALID_TOOL_TYPES = new Set<IgmToolType>([
   'flat',
   'ball',
@@ -105,6 +109,12 @@ function sanitizeTool(raw: unknown): IgmTool | null {
       ? { shapeFile: obj.shapeFile.trim() }
       : {}),
   };
+  const material = cutterMaterials.find(value => value === obj.cutterMaterial);
+  if (material) tool.cutterMaterial = material;
+  if (typeof obj.coating === 'string' && obj.coating.trim()) tool.coating = obj.coating.trim();
+  if (typeof obj.flutes === 'number' && Number.isSafeInteger(obj.flutes) && obj.flutes > 0) {
+    tool.flutes = obj.flutes;
+  }
   if (isUndercut(type)) {
     // Never substitute legacy diameter/length defaults for a missing head dimension.
     if (typeof obj.diameter !== 'number' || typeof obj.length !== 'number' ||

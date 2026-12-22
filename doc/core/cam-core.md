@@ -94,6 +94,8 @@ Round-trippar den faktiska emitterade NC-koden tillbaka till ett verifierbart 3D
 
 #### Feeds & Speeds
 
+[Job Setup](machining-data.md) lägger till manuella jobbvärden före jobbets recept. `CuttingFields` delas mellan jobb och operation. Använd `withJobTool` för ärvda verktyg, aldrig en biblioteksuppslagning i en strategi.
+
 `CamFeedsAndSpeeds` delar `feedRate`, `plungeFeedRate` (mm/min) och `spindleSpeed` (rpm) mellan jobb och operationer. `resolveOperationCutting` väljer varje värde separat: manuellt värde → sparad presetkopia → jobbets standardvärde → systemvärde. `updateOperationCutting` med `undefined` återställer bara valt fält. Kylning har separat överstyrning och presetvärde. Drill använder nedmatning, Helix båda matningarna och Move enbart sina waypoints.
 
 `cutting.snapshot` lagrar applicerade skärdata, inte en levande länk. En preset får inte ändra andra operationers jobbvärden. Verktyg och strategiparametrar kopieras vid applicering. `presetId` identifierar källan, aldrig en instruktion att hämta aktuella biblioteksdata vid öppning. Presetschemat använder `plungeFeed` vid in- och utläsning.

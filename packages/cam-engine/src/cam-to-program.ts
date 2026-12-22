@@ -1,3 +1,4 @@
+import { resolveJobDefaults } from './cutting-conditions';
 import {
   flattenSegment,
   numExpr,
@@ -96,6 +97,7 @@ export function compiledDocumentToProgram(
   jobDefaults: CamJobDefaults = {},
   options: CompileCamToProgramOptions = {},
 ): IgmProgram {
+  jobDefaults = resolveJobDefaults(jobDefaults);
   const clearanceZ = jobDefaults.clearanceZ ?? 5;
   const defaultCutZ = jobDefaults.cutZ ?? -1;
   const defaultPassCount = Math.max(1, Math.floor(jobDefaults.passCount ?? 1));

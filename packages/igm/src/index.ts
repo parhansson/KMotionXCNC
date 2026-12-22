@@ -9,4 +9,5 @@ export * from './preflight';
 export * from './modals';
 export * from './program';
 export * from './project';
+export * from './machining-data';
 export * from './tool-holders';
