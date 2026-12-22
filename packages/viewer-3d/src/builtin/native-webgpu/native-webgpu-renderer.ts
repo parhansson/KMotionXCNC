@@ -22,6 +22,7 @@ import type {
   ViewerTheme,
 } from '../../types';
 import {
+  CAD_EDGE_WIDTH_PX,
   VIEWER_TOOL_SLOT_PALETTE,
   buildToolRenderParts,
   extractFaceSubmesh,
@@ -54,6 +55,7 @@ import {
   type OrbitCameraState,
 } from './math';
 import {
+  CAD_EDGE_WGSL,
   CLIP_CAP_WGSL,
   RAYMARCH_SDF_WGSL,
   SHADED_MESH_WGSL,
@@ -119,6 +121,16 @@ function sourceRefMatches(a: SourceRef | null, b: SourceRef | null): boolean {
  * execution progress, and 3-point shaded CNC stock/tool meshes.
  */
 export class NativeWebGpuRenderer implements ToolpathRenderer {
+  readonly supportsCadEdges = true;
+  private edgePipeline: GpuPipelineLike | null = null;
+  private referenceDepthPipeline: GpuPipelineLike | null = null;
+  private edgeLines?: ViewerReferenceModelOptions['edgeLines'];
+  private edgeBuffers = new Map<'normal' | 'selected', {
+    positions: Float32Array;
+    vertices: GpuBufferLike;
+    uniforms: GpuBufferLike;
+    group: GpuBindGroupLike;
+  }>();
   private container: HTMLElement | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private device: GpuDeviceLike | null = null;
@@ -401,6 +413,8 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
   ): void {
     const meshChanged = this.currentReferenceMesh !== mesh;
     this.currentReferenceMesh = mesh;
+    this.edgeLines = mesh ? options?.edgeLines : undefined;
+    if (this.ready) this.syncEdgeBuffers();
     if (options?.opacity !== undefined) {
       this.currentReferenceOpacity = Math.max(0.05, Math.min(1, options.opacity));
     }
@@ -659,6 +673,7 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       this.uploadHighlight();
       this.uploadStockMesh();
       this.uploadReferenceMesh();
+      this.syncEdgeBuffers();
       this.uploadFixtureMesh();
       this.uploadFixtureCollisionMesh();
       this.uploadSelectedFaceMesh();
@@ -731,6 +746,31 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare: 'less' },
+      multisample: { count: MSAA_SAMPLES },
+    });
+
+    this.referenceDepthPipeline = device.createRenderPipeline({
+      layout: meshPipelineLayout,
+      vertex: { module: meshMod, entryPoint: 'vs_main', buffers: meshVertexLayout },
+      fragment: { module: meshMod, entryPoint: 'fs_stencil', targets: [{ format: this.format, writeMask: 0 }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less' },
+      multisample: { count: MSAA_SAMPLES },
+    });
+    const edgeMod = device.createShaderModule({ code: CAD_EDGE_WGSL });
+    this.edgePipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: {
+        module: edgeMod, entryPoint: 'vs_main',
+        buffers: [{ ...meshVertexLayout[0], stepMode: 'instance' }],
+      },
+      fragment: { module: edgeMod, entryPoint: 'fs_main', targets: [{ format: this.format, blend: blendAlpha }] },
+      primitive: { topology: 'triangle-strip' },
+      depthStencil: {
+        format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less-equal',
+        // Resolve coplanar strokes without pulling distant edges through the part.
+        depthBias: -2, depthBiasSlopeScale: -1, depthBiasClamp: -0.00001,
+      },
       multisample: { count: MSAA_SAMPLES },
     });
 
@@ -1216,6 +1256,30 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     }
   }
 
+  private syncEdgeBuffers(): void {
+    for (const kind of ['normal', 'selected'] as const) {
+      const positions = this.edgeLines?.[kind];
+      const old = this.edgeBuffers.get(kind);
+      if (old && old.positions === positions) continue;
+      old?.vertices.destroy();
+      old?.uniforms.destroy();
+      this.edgeBuffers.delete(kind);
+      if (!positions?.length || positions.length % 6 || !this.device || !this.edgePipeline) continue;
+      const vertices = this.device.createBuffer({
+        size: positions.byteLength, usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST,
+      });
+      this.device.queue.writeBuffer(vertices, 0, positions);
+      const uniforms = this.device.createBuffer({
+        size: 112, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+      });
+      const group = this.device.createBindGroup({
+        layout: this.edgePipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: uniforms } }],
+      });
+      this.edgeBuffers.set(kind, { positions, vertices, uniforms, group });
+    }
+  }
+
   private uploadReferenceMesh(): void {
     if (this.referenceMeshGpu) {
       this.referenceMeshGpu.vertexBuffer.destroy?.();
@@ -1365,6 +1429,11 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
     this.stockMeshGpu?.indexBuffer?.destroy?.();
     this.stockMeshGpu?.uniformBuffer.destroy?.();
     this.stockMeshGpu = null;
+    for (const edge of this.edgeBuffers.values()) {
+      edge.vertices.destroy();
+      edge.uniforms.destroy();
+    }
+    this.edgeBuffers.clear();
     this.referenceMeshGpu?.vertexBuffer.destroy?.();
     this.referenceMeshGpu?.indexBuffer?.destroy?.();
     this.referenceMeshGpu?.uniformBuffer.destroy?.();
@@ -1961,6 +2030,37 @@ export class NativeWebGpuRenderer implements ToolpathRenderer {
       }
     }
 
+    // Translucent faces blend without writing depth. Restore their clipped
+    // depth only after scene compositing, so hidden contours stay hidden.
+    const ref = this.referenceMeshGpu;
+    if (ref && this.edgeBuffers.size && this.edgePipeline) {
+      if (refAlpha < 0.99 && this.referenceDepthPipeline) {
+        pass.setPipeline(this.referenceDepthPipeline);
+        pass.setBindGroup(0, ref.bindGroup);
+        pass.setVertexBuffer(0, ref.vertexBuffer);
+        if (ref.indexBuffer) {
+          pass.setIndexBuffer(ref.indexBuffer, 'uint32');
+          pass.drawIndexed(ref.indexCount);
+        } else {
+          pass.draw(ref.vertexCount);
+        }
+      }
+      pass.setPipeline(this.edgePipeline);
+      const data = new Float32Array(28);
+      data.set(workVP);
+      data.set(this.encodeClipPlaneVec4(true), 16);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      for (const kind of ['normal', 'selected'] as const) {
+        const edge = this.edgeBuffers.get(kind);
+        if (!edge) continue;
+        data.set(hexToRgba(kind === 'selected' ? themePal.highlight : themePal.cadEdge, refAlpha), 20);
+        data.set([this.texWidth, this.texHeight, CAD_EDGE_WIDTH_PX[kind] * dpr], 24);
+        this.device.queue.writeBuffer(edge.uniforms, 0, data);
+        pass.setBindGroup(0, edge.group);
+        pass.setVertexBuffer(0, edge.vertices);
+        pass.draw(4, edge.positions.length / 6);
+      }
+    }
     pass.end();
     this.device.queue.submit([encoder.finish()]);
     for (const h of this.cameraChangeHandlers) {

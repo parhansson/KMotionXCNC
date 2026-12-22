@@ -274,23 +274,10 @@ export function transformMeshGeometry(
   tr: ModelRigidTransform,
 ): MeshGeometryData {
   if (isIdentityTransform(tr)) return mesh;
-  const srcPos = mesh.positions;
+  const positions = transformModelPositions(mesh.positions, tr);
   const srcNorm = mesh.normals;
-  const positions = new Float32Array(srcPos.length);
   const normals = new Float32Array(srcNorm.length);
   const r = tr.rot;
-  const tx = tr.trans.x;
-  const ty = tr.trans.y;
-  const tz = tr.trans.z;
-
-  for (let i = 0; i < srcPos.length; i += 3) {
-    const x = srcPos[i]!;
-    const y = srcPos[i + 1]!;
-    const z = srcPos[i + 2]!;
-    positions[i] = r[0] * x + r[1] * y + r[2] * z + tx;
-    positions[i + 1] = r[3] * x + r[4] * y + r[5] * z + ty;
-    positions[i + 2] = r[6] * x + r[7] * y + r[8] * z + tz;
-  }
   for (let i = 0; i < srcNorm.length; i += 3) {
     const nx = srcNorm[i]!;
     const ny = srcNorm[i + 1]!;
@@ -305,6 +292,20 @@ export function transformMeshGeometry(
     ...(mesh.indices ? { indices: mesh.indices } : {}),
     ...(mesh.faceIds ? { faceIds: mesh.faceIds } : {}),
   };
+}
+
+/** Place packed XYZ vertices and CAD line endpoints in exactly the same frame. */
+export function transformModelPositions(src: Float32Array, tr: ModelRigidTransform): Float32Array {
+  if (isIdentityTransform(tr)) return src;
+  const positions = new Float32Array(src.length);
+  const { rot: r, trans } = tr;
+  for (let i = 0; i < src.length; i += 3) {
+    const x = src[i]!, y = src[i + 1]!, z = src[i + 2]!;
+    positions[i] = r[0] * x + r[1] * y + r[2] * z + trans.x;
+    positions[i + 1] = r[3] * x + r[4] * y + r[5] * z + trans.y;
+    positions[i + 2] = r[6] * x + r[7] * y + r[8] * z + trans.z;
+  }
+  return positions;
 }
 
 /**

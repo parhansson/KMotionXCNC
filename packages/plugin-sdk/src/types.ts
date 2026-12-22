@@ -244,7 +244,22 @@ export interface BRepFaceInfo {
   maxZ: number;
 }
 
+/** Display-only topology in the imported solid's coordinate system (mm).
+ * Offsets have one terminal entry, so edge i owns [offset[i], offset[i+1]). */
+export interface BRepEdgeData {
+  /** Independent line segments: x0,y0,z0,x1,y1,z1. */
+  positions: Float32Array;
+  /** Offsets in segments, not floats. */
+  segmentOffsets: Uint32Array;
+  /** Offsets into the adjacent face IDs for this solid revision. */
+  faceOffsets: Uint32Array;
+  faceIds: Uint32Array;
+  /** One per edge: 0 unknown, 1 boundary, 2 sharp, 3 tangent. */
+  kinds: Uint8Array;
+}
+
 export interface BRepImportResult {
+  edges?: BRepEdgeData;
   /** Opaque handle owned by the CAD kernel (release with `disposeSolid`). */
   solidId: string;
   /** Per-face tessellated triangle mesh (`faceIds` maps triangle index -> `faceId`). */

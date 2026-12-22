@@ -76,6 +76,12 @@ ctx.addEventListener('message', (ev: MessageEvent<WorkerRequest>) => {
           const [bytes, opts] = args as [ArrayBuffer, { linearDeflectionMm?: number } | undefined];
           const res = await k.importStep(bytes, opts);
           result = res;
+          if (res.edges) {
+            const { positions, segmentOffsets, faceOffsets, faceIds, kinds } = res.edges;
+            for (const view of [positions, segmentOffsets, faceOffsets, faceIds, kinds]) {
+              if (view.buffer instanceof ArrayBuffer) transfer.push(view.buffer);
+            }
+          }
           if (res.mesh.positions.buffer instanceof ArrayBuffer) transfer.push(res.mesh.positions.buffer);
           if (res.mesh.normals.buffer instanceof ArrayBuffer) transfer.push(res.mesh.normals.buffer);
           if (res.mesh.indices && res.mesh.indices.buffer instanceof ArrayBuffer) {

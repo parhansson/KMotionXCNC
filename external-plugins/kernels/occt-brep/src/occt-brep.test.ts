@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { BRepImportResult } from '@kmxcnc/plugin-sdk';
 import { createEmptyDocument } from '@kmxcnc/igm';
 import { createOcctCadKernelService } from './occt-kernel.js';
 
@@ -11,6 +12,42 @@ const wasmPath = path.join(
 );
 
 describe('occt-brep CadKernelService', () => {
+  it('transfers all five edge buffers on STEP import through the worker', async () => {
+    const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
+    const stock = await kernel.createStockSolid!({
+      type: 'box', min: { x: 1, y: 2, z: 3 }, max: { x: 11, y: 22, z: 33 },
+    });
+    const send = new EventTarget();
+    const call = (data: unknown) => send.dispatchEvent(new MessageEvent('message', { data }));
+    try {
+      const bytes = new Uint8Array(await kernel.exportStep(stock)).buffer;
+      const received = new Promise<BRepImportResult>((resolve, reject) => {
+        vi.stubGlobal('self', Object.assign(send, {
+          postMessage(msg: { id: number; result: BRepImportResult; message?: string }, transfer: ArrayBuffer[]) {
+            if (msg.id !== 1) return;
+            if (msg.message) return reject(new Error(msg.message));
+            const copy = structuredClone(msg.result, { transfer });
+            for (const view of Object.values(msg.result.edges!)) {
+              if (view.byteLength !== 0) return reject(new Error('Edge buffer was copied'));
+            }
+            resolve(copy);
+          },
+        }));
+      });
+      await import('./occt-brep.worker.js');
+      call({ type: 'init', wasmUrl: wasmPath });
+      call({ type: 'call', id: 1, method: 'importStep', args: [bytes] });
+      const { solidId, edges } = await received;
+      call({ type: 'call', id: 2, method: 'disposeSolid', args: [solidId] });
+      expect(edges!.kinds).toEqual(new Uint8Array(12).fill(2));
+      expect(edges!.positions).toHaveLength(12 * 6);
+      expect(new Set(edges!.positions)).toEqual(new Set([1, 2, 3, 11, 22, 33]));
+    } finally {
+      vi.unstubAllGlobals();
+      kernel.disposeSolid(stock);
+    }
+  }, 30000);
+
   it('shades a ball-ended bore inward down to its pole, without rounding the rim', async () => {
     const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
     const stock = await kernel.createStockSolid!({
@@ -48,6 +85,23 @@ describe('occt-brep CadKernelService', () => {
       }
       expect(seen).toEqual(new Set(['sphere', 'cylinder', 'pole', 'rim']));
       expect(error).toBeLessThan(1e-5);
+      const { positions, faceIds: adjacent, kinds, segmentOffsets, faceOffsets } = solid.edges!;
+      expect(kinds).toHaveLength(14);
+      expect(faceOffsets).toEqual(Uint32Array.from({ length: 15 }, (_, i) => 2 * i));
+      expect(segmentOffsets[0]).toBe(0);
+      expect(segmentOffsets[14]! * 6).toBe(positions.length);
+      for (let i = 0; i < kinds.length; i++) {
+        const a = adjacent[2 * i]!, b = adjacent[2 * i + 1]!;
+        expect(a).not.toBe(b);
+        const types = [solid.faces[a]!.surfaceType, solid.faces[b]!.surfaceType];
+        expect(kinds[i], types.join('/')).toBe(types.includes('sphere') ? 3 : 2);
+        const count = segmentOffsets[i + 1]! - segmentOffsets[i]!;
+        if (types.includes('cylinder')) expect(count).toBeGreaterThan(8);
+        else expect(count).toBe(1);
+      }
+      for (let i = 0; i < positions.length; i += 6) {
+        expect(positions.slice(i, i + 3)).not.toEqual(positions.slice(i + 3, i + 6));
+      }
     } finally {
       for (const id of handles) kernel.disposeSolid(id);
     }

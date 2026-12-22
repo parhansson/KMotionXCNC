@@ -30,6 +30,7 @@ import {
   VIEWER_LIGHTING,
   VIEWER_LINE_STYLE,
   VIEWER_THEME_PALETTES,
+  CAD_EDGE_WIDTH_PX,
   buildParametricAxialProfile,
   buildToolRenderParts,
   computeViewerGridSpec,
@@ -233,6 +234,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           evaluateAxialProfileRadius,
           heightmap25dEngine: HEIGHTMAP_25D_ENGINE,
           themePalettes: VIEWER_THEME_PALETTES,
+          cadEdgeWidthPx: CAD_EDGE_WIDTH_PX,
           lighting: VIEWER_LIGHTING,
           lineStyle: VIEWER_LINE_STYLE,
           buildToolRenderParts: buildToolRenderParts as NonNullable<

@@ -39,6 +39,9 @@ import {
   ZeroStencilOp,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import type {
   IgmStock,
   IgmTool,
@@ -134,6 +137,7 @@ function disposeGroupResources(group: Group): void {
  * SourceRef raycast picking.
  */
 export class ThreeToolpathRenderer implements ToolpathRenderer {
+  readonly supportsCadEdges = true;
   private container: HTMLElement | null = null;
   private renderer: ThreeRendererBackend | null = null;
   private rendererReady = true;
@@ -185,6 +189,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
   private currentStock: IgmStock | null = null;
   private currentStockMesh: MeshGeometryData | null = null;
   private currentReferenceMesh: MeshGeometryData | null = null;
+  private currentEdgeLines?: ViewerReferenceModelOptions['edgeLines'];
   private currentReferenceOpacity = 0.45;
   private currentFixtureMesh: MeshGeometryData | null = null;
   private currentFixtureCollisionMesh: MeshGeometryData | null = null;
@@ -267,6 +272,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
       cut: 0x22d3ee,
       geometry: 0xa78bfa,
       highlight: 0xf43f5e,
+      cadEdge: 0x0f172a,
       executed: 0x10b981,
       tool: 0x10b981,
       toolShank: 0xcbd5e1,
@@ -584,6 +590,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     options?: ViewerReferenceModelOptions,
   ): void {
     this.currentReferenceMesh = mesh;
+    this.currentEdgeLines = options?.edgeLines;
     if (options?.opacity !== undefined) {
       this.currentReferenceOpacity = Math.max(0.05, Math.min(1, options.opacity));
     }
@@ -667,7 +674,7 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
     const active = Boolean(this.threeClipPlane);
     if (this.referenceGroup) {
       this.referenceGroup.traverse((obj) => {
-        if (obj instanceof Mesh && obj.material instanceof MeshStandardMaterial) {
+        if (obj instanceof Mesh && (obj.material instanceof MeshStandardMaterial || obj.material instanceof LineMaterial)) {
           obj.material.clippingPlanes = planes;
           obj.material.needsUpdate = true;
         }
@@ -1558,6 +1565,38 @@ export class ThreeToolpathRenderer implements ToolpathRenderer {
         selMat.clippingPlanes = [this.threeClipPlane];
       }
       group.add(new Mesh(selGeom, selMat));
+    }
+
+    // After translucent surfaces, populate depth for hidden-line removal.
+    if (isTransparent && this.currentEdgeLines) {
+      const depth = mat.clone();
+      depth.colorWrite = false;
+      depth.depthWrite = true;
+      const occluder = new Mesh(geom, depth);
+      occluder.renderOrder = 1;
+      group.add(occluder);
+    }
+
+    // Wide lines use screen-space triangles (WebGL lineWidth is often fixed
+    // at 1). Keep depth testing, including against other solids and fixtures.
+    for (const kind of ['normal', 'selected'] as const) {
+      const positions = this.currentEdgeLines?.[kind];
+      if (!positions?.length) continue;
+      const selected = kind === 'selected';
+      const lines = new LineSegments2(new LineSegmentsGeometry().setPositions(positions), new LineMaterial({
+        color: selected ? palette.highlight : palette.cadEdge,
+        ...(this.sdk?.viewer3d?.cadEdgeWidthPx && { linewidth: this.sdk.viewer3d.cadEdgeWidthPx[kind] }),
+        transparent: true,
+        opacity,
+        depthTest: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -3,
+        clippingPlanes: this.threeClipPlane ? [this.threeClipPlane] : [],
+      }));
+      lines.renderOrder = selected ? 3 : 2;
+      group.add(lines);
     }
 
     this.workRoot.add(group);

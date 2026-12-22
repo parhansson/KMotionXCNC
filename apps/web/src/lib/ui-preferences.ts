@@ -24,6 +24,7 @@ export interface Viewer3dPreferences {
   clipFraction?: number;
   clipFlip?: boolean;
   showAxes?: boolean;
+  showCadEdges?: boolean;
   compViewMode?: Viewer3dCompViewMode;
   cameras?: Partial<Record<Viewer3dViewId, CameraViewState>>;
 }
@@ -129,6 +130,7 @@ export function loadViewer3dPrefs(): Viewer3dPreferences {
     if (typeof parsed.clipFlip === 'boolean') {
       out.clipFlip = parsed.clipFlip;
     }
+    if (typeof parsed.showCadEdges === 'boolean') out.showCadEdges = parsed.showCadEdges;
     if (typeof parsed.showAxes === 'boolean') {
       out.showAxes = parsed.showAxes;
     }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import type { IgmSegment, IgmSolidRef, IgmStock, Vec3 } from '@kmxcnc/igm';
-import type { BRepFaceInfo, CadKernelService, PluginRegistry } from '@kmxcnc/plugin-sdk';
+import type { BRepEdgeData, BRepFaceInfo, CadKernelService, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import {
   IDENTITY_MODEL_TRANSFORM,
   applyDatumPreset,
@@ -15,6 +15,7 @@ import {
   transformBRepFaces,
   transformIgmSegments,
   transformMeshGeometry,
+  transformModelPositions,
   type MeshGeometryData,
   type ModelDatumPreset,
   type ModelRigidTransform,
@@ -26,6 +27,7 @@ import { downloadStep, originalCadStep } from '../lib/step-export';
 export interface Loaded3dModel {
   filename: string;
   geometry: MeshGeometryData;
+  edges?: BRepEdgeData;
   bounds: { min: Vec3; max: Vec3 } | null;
   /** Optional B-Rep face metadata populated when importing `.step` / `.stp`. */
   faces?: BRepFaceInfo[];
@@ -139,6 +141,7 @@ export function use3dModelLoader({
     const faces = transformBRepFaces(rawModel.faces, geometry, setupTransform);
     return {
       ...rawModel,
+      edges: rawModel.edges && { ...rawModel.edges, positions: transformModelPositions(rawModel.edges.positions, setupTransform) },
       geometry,
       bounds,
       faces,
@@ -182,6 +185,7 @@ export function use3dModelLoader({
         const model: Loaded3dModel = {
           filename,
           geometry: imported.mesh,
+          edges: imported.edges,
           bounds: imported.bounds,
           faces: imported.faces,
           solidId: imported.solidId,

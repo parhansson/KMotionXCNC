@@ -151,6 +151,8 @@ export interface ViewerClipPlane {
 }
 
 export interface ViewerReferenceModelOptions {
+  /** Independent XYZ line pairs, transformed into the same frame as the mesh. */
+  edgeLines?: { normal: Float32Array; selected: Float32Array };
   /** Surface opacity in `[0, 1]` (default `0.45`). */
   opacity?: number;
   /** Optional highlighted B-Rep face ID when `mesh.faceIds` is present. */
@@ -167,6 +169,8 @@ export interface ViewerFixtureRenderOptions {
 }
 
 export interface ToolpathRenderer {
+  /** Draws topological CAD lines supplied with a reference model. */
+  readonly supportsCadEdges?: boolean;
   mount(container: HTMLElement): void;
   unmount(): void;
   resize(width: number, height: number): void;

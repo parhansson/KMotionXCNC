@@ -16,6 +16,7 @@ import type {
 } from '@kmxcnc/plugin-sdk';
 import initOpenCascade from 'replicad-opencascadejs/src/replicad_single.js';
 import { makeProfileSweep } from './profile-sweep.js';
+import { DisplayEdges } from './display-edges.js';
 import { createBallRasterIndex, isBallLine } from './ball-raster.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -127,11 +128,13 @@ function tessellateShapeWithFaces(
   linearDeflectionMm = 0.1,
 ): {
   mesh: PluginStockSimMeshData;
+  edges: BRepImportResult['edges'];
   faces: BRepFaceInfo[];
   bounds: { min: Vec3; max: Vec3 };
 } {
   const deflection = Math.max(0.005, linearDeflectionMm);
   const mesher = new oc.BRepMesh_IncrementalMesh_2(shape, deflection, false, 0.35, false);
+  const edges = new DisplayEdges(oc);
   try {
     const positions: number[] = [];
     const normals: number[] = [];
@@ -310,6 +313,7 @@ function tessellateShapeWithFaces(
             faceIds.push(faceId);
           }
 
+          edges.addFace(face, faceId, triHandle, location, localVerts);
           trsf.delete();
         }
         adaptor.delete();
@@ -354,6 +358,7 @@ function tessellateShapeWithFaces(
     }
 
     return {
+      edges: edges.pack(),
       mesh: {
         positions: new Float32Array(positions),
         normals: new Float32Array(normals),
@@ -367,6 +372,7 @@ function tessellateShapeWithFaces(
       },
     };
   } finally {
+    edges.dispose();
     mesher.delete();
   }
 }
@@ -741,12 +747,12 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         const solidId = allocSolidId();
         solids.set(solidId, shape);
 
-        const { mesh, faces, bounds } = tessellateShapeWithFaces(
+        const display = tessellateShapeWithFaces(
           oc,
           shape,
           opts?.linearDeflectionMm ?? 0.1,
         );
-        return { solidId, mesh, faces, bounds };
+        return { solidId, ...display };
       } finally {
         progress.delete();
         reader.delete();

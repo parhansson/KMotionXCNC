@@ -247,6 +247,47 @@ fn fs_stencil(in : VSOut) {
 }
 `;
 
+// One instance per packed CAD segment. Clip the centreline before expanding
+// in screen space so neither section cuts nor near-plane crossings stretch it.
+export const CAD_EDGE_WGSL = /* wgsl */ `
+struct EdgeUniforms {
+  workVP: mat4x4<f32>,
+  plane: vec4<f32>,
+  color: vec4<f32>,
+  viewportWidth: vec4<f32>, // framebuffer xy, stroke width z
+}
+@group(0) @binding(0) var<uniform> u: EdgeUniforms;
+
+@vertex
+fn vs_main(@location(0) start: vec3<f32>, @location(1) end: vec3<f32>,
+           @builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  let hidden = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  let da = dot(start, u.plane.xyz) - u.plane.w;
+  let db = dot(end, u.plane.xyz) - u.plane.w;
+  if (da > 0.0 && db > 0.0) { return hidden; }
+  var a = u.workVP * vec4<f32>(start, 1.0);
+  var b = u.workVP * vec4<f32>(end, 1.0);
+  if (da > 0.0) { a = mix(a, b, da / (da - db)); }
+  if (db > 0.0) { b = mix(b, a, db / (db - da)); }
+  if (a.z < 0.0 && b.z < 0.0) { return hidden; }
+  if (a.z < 0.0) { a = mix(a, b, a.z / (a.z - b.z)); }
+  if (b.z < 0.0) { b = mix(b, a, b.z / (b.z - a.z)); }
+  if (min(a.w, b.w) <= 0.0) { return hidden; }
+  let delta = (b.xy / b.w - a.xy / a.w) * u.viewportWidth.xy;
+  if (length(delta) < 0.00001) { return hidden; }
+  let normal = normalize(vec2<f32>(-delta.y, delta.x));
+  let side = select(-1.0, 1.0, (i & 1u) != 0u);
+  let p = select(a, b, i >= 2u);
+  let offset = normal * side * u.viewportWidth.z / u.viewportWidth.xy;
+  return p + vec4<f32>(offset * p.w, 0.0, 0.0);
+}
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+  return u.color;
+}
+`;
+
 export const SIMPLE_LINE_WGSL = /* wgsl */ `
 struct SimpleUniforms {
   viewProj : mat4x4<f32>,

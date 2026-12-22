@@ -85,6 +85,7 @@ export interface KmxExternalViewer3dSdk {
   heightmap25dEngine?: unknown;
   /** Shared dark/light theme palettes from `@kmxcnc/viewer-3d/theme`. */
   themePalettes?: Record<'dark' | 'light', unknown>;
+  cadEdgeWidthPx?: Readonly<{ normal: number; selected: number }>;
   /** Shared 3-point CNC workshop lighting config from `@kmxcnc/viewer-3d/theme`. */
   lighting?: unknown;
   /** Shared toolpath line style config from `@kmxcnc/viewer-3d/theme`. */

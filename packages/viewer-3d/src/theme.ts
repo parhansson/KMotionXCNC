@@ -5,6 +5,8 @@ import type {
   ViewerTheme,
 } from './types';
 
+export const CAD_EDGE_WIDTH_PX = { normal: 1, selected: 2 } as const;
+
 /** Shared color palette for all 3D toolpath renderers (WebGL, WebGPU, custom plugins). */
 export interface ViewerThemePalette {
   background: number;
@@ -15,6 +17,7 @@ export interface ViewerThemePalette {
   cut: number;
   geometry: number;
   highlight: number;
+  cadEdge: number;
   executed: number;
   tool: number;
   toolShank: number;
@@ -59,6 +62,7 @@ export const VIEWER_THEME_PALETTES: Record<ViewerTheme, ViewerThemePalette> = {
     cut: 0x22d3ee,
     geometry: 0xa78bfa,
     highlight: 0xf43f5e,
+    cadEdge: 0x07121d,
     executed: 0x10b981,
     tool: 0x10b981,
     toolShank: 0xcbd5e1,
@@ -78,6 +82,7 @@ export const VIEWER_THEME_PALETTES: Record<ViewerTheme, ViewerThemePalette> = {
     cut: 0x0284c7,
     geometry: 0x7c3aed,
     highlight: 0xe11d48,
+    cadEdge: 0x17212b,
     executed: 0x059669,
     tool: 0x059669,
     toolShank: 0x64748b,

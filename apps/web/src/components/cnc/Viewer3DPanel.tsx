@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { collisionReview } from '../../lib/collision-review';
+import { cadEdgeLines } from '../../lib/cad-edge-lines';
 import { cutProgress, cylindricalPose, evaluateMotion, prepareMotion, preparePreviewArc } from '@kmxcnc/machining-geometry/motion';
 import { centerPlungeWarning, simulationTools, usesUndercut } from '@kmxcnc/machining-geometry/tools';
 import { KinematicsDialog } from '../kinematics/KinematicsDialog';
@@ -204,6 +205,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   // Stock cut simulation & reference 3D model state (hydrated from localStorage)
   const [showAxes, setShowAxes] = useState(initialPrefs.showAxes ?? true);
+  const [showCadEdges, setShowCadEdges] = useState(initialPrefs.showCadEdges ?? true);
   const [compViewMode, setCompViewMode] = useState<CompViewMode>(
     initialPrefs.compViewMode ?? 'both',
   );
@@ -244,6 +246,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       clipFraction,
       clipFlip,
       showAxes,
+      showCadEdges,
       compViewMode,
     });
   }, [
@@ -257,6 +260,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     clipFraction,
     clipFlip,
     showAxes,
+    showCadEdges,
     compViewMode,
   ]);
   const [compWarningsDismissed, setCompWarningsDismissed] = useState(false);
@@ -1059,13 +1063,18 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     });
   }, [rendererEpoch, setSelectedFaceId]);
 
-  // Sync loaded 3D reference part model (.step / .stl / .3mf / .wrl / .obj) alongside Cut Sim stock
+  const supportsCadEdges = rendererRef.current?.supportsCadEdges === true;
+  const edgeLines = useMemo(() => supportsCadEdges && loadedModel?.edges
+    ? cadEdgeLines(loadedModel.edges, selectedFaceId, showCadEdges) : undefined,
+    [supportsCadEdges, loadedModel?.edges, selectedFaceId, showCadEdges]);
+  // Keep the Cut Sim overlay translucent, but occlude rear edges in the CAD view.
   useEffect(() => {
     rendererRef.current?.setReferenceModel?.(loadedModel?.geometry ?? null, {
-      opacity: 0.45,
+      opacity: loadedModel?.solidId && !cutSimEnabled ? 1 : 0.45,
       selectedFaceId,
+      edgeLines,
     });
-  }, [loadedModel, selectedFaceId, rendererEpoch]);
+  }, [loadedModel, selectedFaceId, edgeLines, cutSimEnabled, rendererEpoch]);
 
   // Sync executed toolpath progress overlay
   useEffect(() => {
@@ -1300,6 +1309,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
                       className="inline-flex items-center gap-1 rounded border border-cyan-400/40 px-1.5 py-0.5 text-[10px] hover:bg-cyan-500/35"
                     >
                       <Download className="h-3 w-3" /> Original STEP
+                    </button>
+                  )}
+                  {supportsCadEdges && !!loadedModel.edges?.kinds.length && (
+                    <button type="button" aria-pressed={showCadEdges}
+                      title="Show topological STEP edges, not triangle edges"
+                      onClick={() => setShowCadEdges(value => !value)}
+                      className="rounded border border-cyan-400/40 px-1.5 py-0.5 text-[10px] aria-pressed:bg-cyan-500/25">
+                      Edges
                     </button>
                   )}
                   <ModelSetupControls
