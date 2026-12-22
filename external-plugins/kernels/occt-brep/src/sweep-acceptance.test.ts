@@ -36,6 +36,54 @@ const paths = [
 ];
 
 describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → STEP', () => {
+  it.each(['tslot', 'dovetail'] as const)('measures circular %s roofs, walls and partial caps on reimport', async type => {
+    const doc = createEmptyDocument(true);
+    doc.stock = { type: 'box', min: point(-20, -20, -12), max: point(20, 20, 0) };
+    doc.tools = [{ number: 1, type, diameter: 8, headHeight: 3, neckDiameter: 4, length: 25 }];
+    const start = point(10, 0, -8);
+    for (const clockwise of [false, true]) {
+      doc.layers = [{ id: 'ring', name: 'ring', visible: true, segments: [{
+        type: 'arc', kind: 'cut', layer: 'ring', toolNumber: 1, start, end: start,
+        center: { x: 0, y: 0 }, plane: 'XY', clockwise,
+      }] }];
+      for (const progress of [0.5, 1]) {
+        const { stock, cuts } = extractBRepToolVolumesFromIgm(doc, { strict: true, progress });
+        const job = optimizeBRepCuts25D(cuts, { fidelity: 'exact', stockMaxZ: 0 });
+        expect(job.cuts).toHaveLength(1);
+        const sign = clockwise ? -1 : 1;
+        let inspected = false;
+        const reader = createOcctCadKernelService({ wasmUrl, sweepProbe: {
+          rowSize: 1, buildMs: 0, booleanMs: 0, checkMs: 0, attempts: 0, coreFuses: 0, reversedRamps: 0, wasmBytes: 0,
+          inspectImport(oc, shape) {
+            const wall = type === 'tslot' ? 4 : 3;
+            for (const side of [-1, 1]) {
+              const y = sign * (10 + side * 3);
+              checkBoundary(oc, shape, point(0, y, -8), 'z', -7);
+              checkBoundary(oc, shape, point(0, y, type === 'tslot' ? -5 : -6.5), 'z', -7);
+              checkBoundary(oc, shape, point(0, y, 0), 'z', 1);
+              checkBoundary(oc, shape, point(0, sign * (10 + side * wall), -6.5), 'y', sign * 10);
+              if (progress === 0.5) {
+                checkBoundary(oc, shape, point(side * 10, -sign * wall, -6.5), 'y', 0);
+              }
+            }
+            if (progress === 1) checkBoundary(oc, shape, point(0, -sign * 10, -8), 'z', -7);
+            inspected = true;
+          },
+        } });
+        const ids = [await kernel.createStockSolid!(stock)];
+        try {
+          const id = await kernel.booleanSubtract!(ids[0]!, job.cuts, { strict: true, unifySameDomain: true });
+          ids.push(id);
+          const result = await reader.importStep(new Uint8Array(await kernel.exportStep(id)).buffer);
+          reader.disposeSolid(result.solidId);
+          expect(inspected).toBe(true);
+        } finally {
+          for (const id of ids.reverse()) kernel.disposeSolid(id);
+        }
+      }
+    }
+  }, 30000);
+
   it.each(['mid-cut', 'final'])('undercut demo → mill NC → Exact STEP: %s', async stage => {
     const { document, cam } = parseIgmProject(demo);
     const operations = cam!.operations!;

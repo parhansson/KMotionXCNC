@@ -859,7 +859,8 @@ describe('occt-brep CadKernelService', () => {
       }
       for (const invalid of [
         { ...head, p1: { ...p0, x: 20, z: -6 } },
-        { ...head, p1: p0, arc: { center: { ...p0, x: 20 }, clockwise: true } },
+        { ...head, p1: p0, arc: { center: { ...p0, x: p0.x + 3 }, clockwise: true } },
+        { ...head, p1: { ...p0, z: -6 }, arc: { center: { ...p0, x: 20 }, clockwise: true } },
         { ...head, p1: p0, headHeightMm: 0 },
       ]) {
         await expect(kernel.booleanSubtract!(stock, [invalid], { strict: true })).rejects.toThrow(/Unsupported|Invalid/);

@@ -4,7 +4,7 @@ import { extractBRepToolVolumesFromIgm } from './brep-cut-extract';
 import { buildParametricAxialProfile, evaluateToolProfileZ } from '@kmxcnc/machining-geometry/tools';
 
 describe('extractBRepToolVolumesFromIgm', () => {
-  it.each(['tslot', 'dovetail'] as const)('extracts only the %s head and rejects ramps and arcs', type => {
+  it.each(['tslot', 'dovetail'] as const)('extracts the %s head on lines and partial arcs but rejects ramps and tight arcs', type => {
     const doc = createEmptyDocument(true);
     doc.stock = { type: 'box', min: { x: -10, y: -10, z: -10 }, max: { x: 10, y: 10, z: 0 } };
     doc.tools = [{ number: 1, type, diameter: 8, length: 30, headHeight: 3, neckDiameter: 4 }];
@@ -17,6 +17,14 @@ describe('extractBRepToolVolumesFromIgm', () => {
     doc.layers[0]!.segments = [{ ...line, end: { ...line.end, z: -4 } }];
     expect(run).toThrow(/Unsupported/);
     doc.layers[0]!.segments = [{ ...line, type: 'arc', plane: 'XY', center: { x: 0, y: 0 }, clockwise: true }];
+    expect(run).toThrow(/Unsupported/);
+    const start = { x: 7, y: 0, z: -6 };
+    const circle = { ...line, type: 'arc' as const, plane: 'XY' as const, center: { x: 0, y: 0 },
+      clockwise: true, start, end: start };
+    doc.layers[0]!.segments = [circle];
+    expect(run().cuts[0]).toMatchObject({ p1: { x: -7, z: -6 }, arc: { clockwise: true },
+      headHeightMm: 3, lengthMm: 3, topRadiusMm: type === 'tslot' ? 4 : 2 });
+    doc.layers[0]!.segments = [{ ...circle, end: { ...start, z: -5 } }];
     expect(run).toThrow(/Unsupported/);
   });
   it('stops Standard at the native cubic parameter and rejects unsupported orientations', () => {

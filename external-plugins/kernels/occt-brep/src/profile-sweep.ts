@@ -28,7 +28,12 @@ export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec, conti
   const topRadius = move.topRadiusMm ?? NaN;
   const top = high + height;
   if (undercut) {
-    if (arc || move.region2d || (distance > 0 && a.z !== b.z)) throw new Error(`Unsupported ${toolType} sweep`);
+    if (move.region2d || ((arc || distance > 0) && a.z !== b.z)) throw new Error(`Unsupported ${toolType} sweep`);
+    if (arc) {
+      const r0 = Math.hypot(a.x - arc.center.x, a.y - arc.center.y);
+      const r1 = Math.hypot(b.x - arc.center.x, b.y - arc.center.y);
+      if (!(r0 > radius && Math.abs(r0 - r1) < 1e-8)) throw new Error(`Unsupported ${toolType} arc radius`);
+    }
     if (![radius, height, topRadius, distance, z, top].every(Number.isFinite) ||
         !(height > 0 && topRadius > 0 && (toolType === 'tslot' ? topRadius === radius : topRadius < radius))) {
       throw new Error(`Invalid ${toolType} head dimensions`);
@@ -148,7 +153,7 @@ export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec, conti
         const pathRadius = Math.hypot(a.x - arc.center.x, a.y - arc.center.y);
         const angle = full ? 2 * Math.PI : end - start + (end <= start ? 2 * Math.PI : 0);
         if (pathRadius <= radius || (!full && angle > Math.PI && distance <= 2 * radius)) {
-          throw new Error('Overlapping bullnose arc caps require a split sweep');
+          throw new Error(`Unsupported ${toolType} sweep: overlapping arc caps require a split sweep`);
         }
         for (const sign of [-1, 1]) {
           revolve(section(a, sign * Math.cos(start), sign * Math.sin(start), sign < 0), arc.center, angle);

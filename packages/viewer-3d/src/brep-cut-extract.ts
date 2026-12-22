@@ -257,12 +257,13 @@ export function extractBRepToolVolumesFromIgm(
       options.onWarning?.('Missing bullnose radius; assumed 25% of tool radius.');
     }
 
-    if (toolType === 'tslot' || toolType === 'dovetail') {
-      const head = undercutHead(tool);
-      if (!head) throw new Error(`Invalid ${toolType} head dimensions`);
+    const undercut = toolType === 'tslot' || toolType === 'dovetail';
+    const head = undercut ? undercutHead(tool) : undefined;
+    if (undercut && !head) throw new Error(`Invalid ${toolType} head dimensions`);
+    if (head && seg.type !== 'arc') {
       const { x, y, z } = seg.start;
       if (seg.type !== 'line' || (z !== seg.end.z && (x !== seg.end.x || y !== seg.end.y))) {
-        throw new Error(`Unsupported ${toolType} sweep: use horizontal lines or vertical moves.`);
+        throw new Error(`Unsupported ${toolType} sweep: use horizontal lines, level XY arcs or vertical moves.`);
       }
       const p0 = { x, y, z };
       const end = isLastPartial ? evaluateMotion(prepareMotion(seg), partial) : seg.end;
@@ -282,7 +283,7 @@ export function extractBRepToolVolumesFromIgm(
       (!seg.plane || seg.plane === 'XY') &&
       Math.abs(Math.hypot(seg.start.x - seg.center.x, seg.start.y - seg.center.y) -
         Math.hypot(seg.end.x - seg.center.x, seg.end.y - seg.center.y)) < 1e-8 &&
-      Math.abs(seg.end.z - seg.start.z) < (options.strict ? 1e-8 : 1e-4)
+      (head ? seg.end.z === seg.start.z : Math.abs(seg.end.z - seg.start.z) < (options.strict ? 1e-8 : 1e-4))
     ) {
       const p0: Vec3 = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
       const p1: Vec3 = { x: seg.end.x, y: seg.end.y, z: seg.end.z };
@@ -297,12 +298,17 @@ export function extractBRepToolVolumesFromIgm(
           throw new Error('Partial arc is too close to a full circle. Move the simulation slider slightly.');
         }
       }
-      if (intersectsStock(p0, p1, radiusMm, bboxMin, bboxMax, center)) {
+      if (head && Math.hypot(p0.x - center.x, p0.y - center.y) <= head.radius) {
+        throw new Error(`Unsupported ${toolType} arc: path radius must exceed head radius.`);
+      }
+      if ((!head || p0.z + head.height > bboxMin.z) &&
+          intersectsStock(p0, p1, head?.radius ?? radiusMm, bboxMin, bboxMax, center)) {
         cuts.push({
           p0,
           p1,
-          radiusMm,
-          lengthMm,
+          radiusMm: head?.radius ?? radiusMm,
+          lengthMm: head?.height ?? lengthMm,
+          ...(head ? { headHeightMm: head.height, topRadiusMm: head.topRadius } : {}),
           toolType,
           ...(tipAngleDeg !== undefined ? { tipAngleDeg } : {}),
           ...(cornerRadiusMm !== undefined ? { cornerRadiusMm } : {}),
@@ -310,6 +316,7 @@ export function extractBRepToolVolumesFromIgm(
         });
       }
     } else {
+      if (head) throw new Error(`Unsupported ${toolType} arc: requires constant radius and constant Z in XY.`);
       if (toolType === 'vbit' || toolType === 'drill') {
         throw new Error(`Unsupported ${toolType} curve: use vertical plunges or horizontal lines.`);
       }
