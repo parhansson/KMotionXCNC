@@ -12,7 +12,7 @@ it('round-trips the editable demo with all three fault cases disabled', () => {
   expect(cam?.operations).toEqual(demo.cam?.operations);
   const stock = document.stock;
   if (stock?.type !== 'box') throw new Error('Missing stock');
-  expect(document.layers).toHaveLength(7);
+  expect(document.layers).toHaveLength(10);
   for (const layer of document.layers.filter(l => ['t-slot', 'dovetail', 'collision'].includes(l.id))) {
     const [slot, cut] = cam!.operations!.filter(op =>
       op.target.type === 'layer' && op.target.layerId === layer.id);
@@ -40,6 +40,14 @@ it('preserves the comparison profiles and blind-slot return through mill NC prev
     toolTable: document.tools, parseOutputToIgm: parseGcodeToIgm,
   });
   const moves = previewIgm.layers.flatMap(layer => layer.segments);
+  const arcs = moves.filter(m => m.type === 'arc' && m.center.y === 160);
+  expect(arcs.filter(m => m.toolNumber === 2 || m.toolNumber === 3)).toMatchObject([
+    { toolNumber: 2, clockwise: false, center: { x: 0 } },
+    { toolNumber: 3, clockwise: true, center: { x: 60 } },
+  ]);
+  const helix = arcs.filter(m => m.start.z !== m.end.z);
+  expect(helix.map(m => m.end.z)).toEqual([-0.75, -2, -2.75, -4, -4.75, -6]);
+  expect(helix.map(m => m.end.x)).toEqual([27.5, 32.5, 27.5, 32.5, 27.5, 32.5]);
   for (const [number, type, y] of [[5, 'ball', 90], [6, 'bullnose', 110]] as const) {
     expect(previewIgm.tools?.find(t => t.number === number)).toMatchObject({
       type, diameter: 10, ...(number === 6 ? { cornerRadius: 2 } : {}),

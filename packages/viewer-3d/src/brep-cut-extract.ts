@@ -1,4 +1,4 @@
-import { cutProgress, evaluateMotion, prepareMotion, preparePreviewArc, samplePreviewArc, samplePreviewCurve } from '@kmxcnc/machining-geometry/motion';
+import { cutProgress, evaluateMotion, prepareMotion, preparePreviewArc, sampleHelix, samplePreviewArc, samplePreviewCurve, sliceMotion } from '@kmxcnc/machining-geometry/motion';
 import { simulationTools } from '@kmxcnc/machining-geometry/tools';
 import {
   coneRise,
@@ -46,7 +46,7 @@ export interface ExtractedBRepToolVolume {
 }
 
 export interface ExtractBRepCutsOptions {
-  /** Preserve individual moves and reject paths requiring linearization. */
+  /** Preserve individual moves; only flat XY helices allow bounded chord subdivision. */
   strict?: boolean;
   onWarning?: (message: string) => void;
   stock?: IgmStock | null;
@@ -278,6 +278,14 @@ export function extractBRepToolVolumesFromIgm(
       const { x, y, z } = isLastPartial ? evaluateMotion(prepareMotion(seg), partial) : seg.end;
       const p1: Vec3 = { x, y, z };
       pushLinear(p0, p1, radiusMm, lengthMm, toolType, cornerRadiusMm, tipAngleDeg);
+    } else if (options.strict && toolType === 'flat' && seg.type === 'arc' &&
+        (!seg.plane || seg.plane === 'XY') && seg.start.z !== seg.end.z) {
+      const motion = preparePreviewArc({ ...seg, plane: 'XY' });
+      const points = sampleHelix(sliceMotion(motion, 0, isLastPartial ? partial : 1), 0.004);
+      options.onWarning?.('Flat helix: ramp sweeps with ≤0.004 mm centreline chord error.');
+      for (let j = 1; j < points.length; j++) {
+        pushLinear(points[j - 1]!, points[j]!, radiusMm, lengthMm, toolType);
+      }
     } else if (
       seg.type === 'arc' &&
       (!seg.plane || seg.plane === 'XY') &&

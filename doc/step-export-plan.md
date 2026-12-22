@@ -2,7 +2,7 @@
 
 **In short:** Exportera antingen den konstruerade detaljen eller materialet som verktygsbanorna lämnar kvar. Använd aldrig CAD-modellen för att dölja avvikelser i bearbetningen.
 
-**Status:** 4C.7 verifierad vid delskär och slutläge på demoprojektet. [V1–V3](#cad-visning-och-beräkningsgeometri) införda för STEP-import, manuell visuell kontroll återstår. Nästa bearbetningssteg är utökade svep i 4D. En genererad bana eller godkänd STEP-export är inget körgodkännande.
+**Status:** 4D.1 och första delen av 4D.2 verifierade på [demoprojektet](./samples/undercut-demo.igm.json). Gängprofil och lutande verktyg återstår. [V1–V3](#cad-visning-och-beräkningsgeometri) införda för STEP-import, manuell visuell kontroll återstår. En genererad bana eller godkänd STEP-export är inget körgodkännande.
 
 | Etapp | Resultat |
 |---|---|
@@ -125,6 +125,8 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 | 4C.7 | [Acceptanstestet](../external-plugins/kernels/occt-brep/src/sweep-acceptance.test.ts) kör [demoprojektet](./samples/undercut-demo.igm.json) med felproven avstängda via fräspost, återläst RS274, Exact och STEP-återimport. 33 gränslägen mitt i det blinda spåret (verktygscentrum X21) och 45 i slutläget. [Mätning på B-Rep](../external-plugins/kernels/occt-brep/src/step-section.test-helper.ts) före tessellering: ±0,009 mm vid provpunkterna för bland annat tak, öppningar, spårände, kulfräs och bullnose. Inte en global felgräns för hela soliden. |
 | 4D | Utöka **avverkningen**, inte CAD:s segmenttyper. Verifiera bågar, flera varv, delskär, fast lutning och därefter varierande orientering. |
 | 4D.1 | Exact STEP: cirkulära T-spår och laxstjärt i XY vid konstant Z. [Återimportstest](../external-plugins/kernels/occt-brep/src/sweep-acceptance.test.ts) för halv- och helvarv åt båda håll mäter tak, botten, sidoväggar och ändar på B-Rep. Provet isolerar skärhuvudet, inte en körbar insticksbana. Banradien måste överstiga huvudradien. Överlappande ändar på långa delbågar, helixar och lutande verktyg stöds inte här. |
+| 4D.2a | Plan ändfräs, fast Z-axel, konstant banradie i XY. Exact använder [linjära ramper](../packages/machining-geometry/src/motion/index.ts) med högst 0,004 mm kordfel på centrumlinjen, inte en analytisk skruvyta. Varning vid export, stopp över 1 024 delsteg per båge. En polar rörelse på ±720° utvärderas till två varv med samma källreferens. B-Rep-prov efter 1 respektive 1¼ varv vid 2 mm stigning, inklusive överlapp och ändläge. ±0,009 mm vid provpunkterna är inte en global ytgaranti. |
+| 4D.2b | Återstår: enkelprofilgängfräs, in- och utgång, invändig och utvändig gänga, kontroll av flankprofil och stigning. En helix med plan ändfräs skapar inte en gänga. |
 | 4E | Jämför mot referensjobben. Testa även reglaget mitt i en rörelse, avbrott och tidig avvisning av geometri som motorn inte stöder. |
 
 **Delplan 4C – underskär.** CAM beskriver begärd rörelse, simuleringen visar följderna. Skilj på en ogiltig verktygsdefinition (stoppa), en riskabel bana (generera med varning) och geometri som en viss motor inte kan återge (välj kompatibel motor eller avvisa just den beräkningen). Ändra aldrig importerad NC i tysthet.
@@ -138,6 +140,7 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 | 4C.4 | **Review collisions** stannar vid det kontrollerade rörelsestegets slut. **Previous/Next** bläddrar mellan träffarna och **Return** återgår till ursprunglig position. Visar rörelsenummer, skärförlopp, verktygsdel och NC-rad när tillgänglig. Källraden markerar banan i 3D. Genererad RS274 visar operationsnamn om markörerna stämmer, annars lagernamn. G0 visar föregående skärläge. Ingen exakt kontakttid eller automatisk uppspelningspaus. Påverkar inte maskinkörning. |
 | 4C.5 | Infört i **Contour → Advanced**. För sidoingång välj Lead-In, **Cut Plane** och **Pick Approach**. **Reverse path** följer skärbanan bakåt före lyft, inklusive ingången bara om den kördes på skärdjup. **Return to approach** går rakt till vald eller beräknad ingångspunkt. **Pick Exit** väljer en egen rak utgång. Rosa ruta visar lyftpunkten. Kontrollera raka genvägar i Cut Sim. Använd CAM-offset för återgång i samma spår, inte G41/G42. |
 | 4C.6 | Öppna [testprojektet](./samples/undercut-demo.igm.json) med mappikonen i CAD/CAM. Endast simulering. Kör Cut Sim till 100 %. Välj **Section → X** vid X30 för att jämföra T-spår (Y10), laxstjärt (Y30), blint T-spår med retur (Y70), kulfräs Ø10 R5 (Y90) och bullnose Ø10 R2 (Y110). De två sista har samma djup, 6 mm. |
+| 4D.1–2 | Välj **Section → Y** vid Y160. Från vänster: T-spår (X12, G3), ficka (X30), laxstjärt (X48, G2). Båda spåren har banradie 12 och förfräst öppning Ø6. Fickan Ø11 har tre separata spiralnedgångar med Ø6-fräs och plana rensvarv vid Z−2, −4 och −6. Granska `helix-1` ¾ varv in i första nedgången: Z−1,375. Ett avslutat rensvarv i två komplementära bågar som når centrum kan ersättas med en solid cylinder vid Exact-export. Stopp mitt i ett sådant snävt plant rensvarv stöds ännu inte. |
 
 **Kontroll av exemplet:** Med fräsposten, återläst RS274 och Raymarch vid 224³ gav grundläget inga träffar. Aktivera en av de tre sista operationerna i taget. Vid Y130 varnar CAM för instick med icke centrumskärande T2 och simuleringen visar halskollision på sidoförflyttningen. Vid Y70 går T2 in i det redan frästa spåret men lyfter med G0 genom taket i stället för att backa ut. Vid Y50 träffar T4:s Ø8-hals Ø6-spårets vägg. Frånvaro av träff är inte en garanti för frigång.
 
@@ -148,7 +151,7 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 | L1 | `npm run test:sweep:math` | Profiler, kontaktpunkter, överlapp och oberoende referenshöjder utan OCCT | < 1 s |
 | L2 | `npm run test:sweep` | L1, extraktion, optimering och små OCCT-fall med STEP-återimport | < 10 s |
 | L3 | `npm run test:sweep:integration` | Syntetiska jobb med flera pass, utan projektfiler | < 30 s |
-| L4 | `npm run test:sweep:acceptance` | Genererad lutande yta, positiva svep och 4C.7. Kör enbart demoprojektet med `-- -t 'undercut demo'`. | < 10 s (uppmätt 22,8 s för hela sviten) |
+| L4 | `npm run test:sweep:acceptance` | Genererad lutande yta, positiva svep, 4C.7 och 4D. Kör enbart demoprojektet med `-- -t 'undercut demo'`. | < 10 s (uppmätt 66,9 s med helixprov) |
 
 Testerna använder syntetisk geometri och det incheckade demoprojektet. Använd inte privata projektfiler eller utdrag ur deras banor som testdata. `npm run test:sweep:vbit` väljer V-bit-fallen i L3 och L4. L4 har även ett negativt test: en plan radövergång på en sluttning ger ogiltig topologi med Ø3-kulfräs. Exact ska stoppa exporten. Detta är en känd begränsning, inte ett lyckat skär.
 

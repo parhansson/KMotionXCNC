@@ -70,7 +70,11 @@ describe('extractBRepToolVolumesFromIgm', () => {
     const part = extractBRepToolVolumesFromIgm(doc, { progress: 0.25 });
     expect(part.cuts.at(-1)!.p1.y).toBeCloseTo(5);
     expect(part.cuts.at(-1)!.p1.z).toBeCloseTo(-2);
-    expect(() => extractBRepToolVolumesFromIgm(doc, { strict: true })).toThrow(/Exact STEP/);
+    const strict = extractBRepToolVolumesFromIgm(doc, { strict: true, progress: 0.25 });
+    expect(strict.cuts.at(-1)!.p1).toEqual(part.cuts.at(-1)!.p1);
+    for (const { p0, p1 } of strict.cuts) {
+      expect(5 - Math.hypot(p0.x + p1.x, p0.y + p1.y) / 2).toBeLessThanOrEqual(0.004);
+    }
   });
 
   it('retains the included angle through a partial V-cut and matches both simulation profiles', () => {

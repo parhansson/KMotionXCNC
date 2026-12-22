@@ -135,6 +135,22 @@ export function evaluateMotion(m: Motion, fraction: number): Vec8 {
   return p;
 }
 
+/** Constant-radius XY helix. The linear Z interpolation is exact; the
+ * maximum XY displacement from each chord is R*(1-cos(delta/2)).
+ * Unlike preview, never clamp the count and silently lose accuracy. */
+export function sampleHelix(m: Motion, toleranceMm: number, budget = 1024): Vec8[] {
+  const arc = m.arc;
+  if (!arc || arc.axes.u !== 'x' || arc.axes.v !== 'y' ||
+      !(arc.radius > 0 && Math.abs(arc.endRadius - arc.radius) < 1e-8) ||
+      !(toleranceMm > 0 && Number.isFinite(toleranceMm))) {
+    throw new RangeError('Expected constant-radius XY helix and positive tolerance');
+  }
+  const angle = Math.min(Math.PI / 4, 4 * Math.asin(Math.sqrt(Math.min(1, toleranceMm / (2 * arc.radius)))));
+  const count = Math.max(1, Math.ceil(Math.abs(arc.sweep * (m.to - m.from)) / angle));
+  if (!Number.isSafeInteger(count) || count > budget) throw new RangeError('Helix exceeds STEP subdivision budget');
+  return Array.from({ length: count + 1 }, (_, i) => evaluateMotion(m, i / count));
+}
+
 /** Bounded preview subdivision, not an exact machining tolerance guarantee. */
 export function previewChordSteps(radius: number, sweep: number, toleranceMm: number, maxAngle = Math.PI / 36) {
   if (Math.abs(sweep) < 1e-9) return 1;

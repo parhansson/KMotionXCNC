@@ -16,7 +16,7 @@ import {
  * Fidelity level for B-Rep STEP export optimization:
  * - `'fast'`: 2.5D union + subsumption; skips 3D bottom filleting on complex (>12-edge) regions.
  * - `'standard'` (default): group by (Z, corner radius), attempt fillets up to 250 edges.
- * - `'exact'`: preserve individual cuts; the kernel must reject unsupported sweeps.
+ * - `'exact'`: preserve individual cuts except proven full-disk cleanup; reject unsupported sweeps.
  */
 export type BRepExportFidelity = 'fast' | 'standard' | 'exact';
 
@@ -284,7 +284,11 @@ export function optimizeBRepCuts25D(
   absorbDrillsUpToZ(Infinity);
 
   // The final 2D mask includes shallower passes and cannot prove a ramp is redundant.
-  for (const vol of remaining3d) outCuts.push(vol);
+  for (const vol of remaining3d) {
+    const prev = outCuts.at(-1);
+    if (fidelity === 'exact' && prev && appendFlatCleanup(outCuts, prev, vol, stockMaxZ)) continue;
+    outCuts.push(vol);
+  }
 
   let region2dCount = 0;
   let drillCount = 0;
@@ -306,4 +310,32 @@ export function optimizeBRepCuts25D(
       uniqueZLevels: uniqueZCount,
     },
   };
+}
+
+/** Two complementary level XY arcs of a flat cutter reaching the pole
+ * remove one disk. Only consider already executed cuts in this snapshot.
+ * A linear ramp is contained if both endpoint disks fit (convexity). */
+function appendFlatCleanup(out: OptimizableBRepToolVolume[], a: OptimizableBRepToolVolume,
+  b: OptimizableBRepToolVolume, stockTop: number): boolean {
+  if (!a.arc || !b.arc || a.toolType !== 'flat' || b.toolType !== 'flat' ||
+      a.region2d || b.region2d || a.radiusMm !== b.radiusMm || a.arc.clockwise !== b.arc.clockwise) return false;
+  const { x, y } = a.arc.center;
+  const z = a.p0.z;
+  if (x !== b.arc.center.x || y !== b.arc.center.y || a.p1.z !== z || b.p0.z !== z || b.p1.z !== z ||
+      a.p0.x !== b.p1.x || a.p0.y !== b.p1.y || a.p1.x !== b.p0.x || a.p1.y !== b.p0.y ||
+      z + Math.min(a.lengthMm, b.lengthMm) <= stockTop) return false;
+  const dist = (p: Vec3) => Math.hypot(p.x - x, p.y - y);
+  const path = dist(a.p0);
+  if (!(path > 0 && path <= a.radiusMm && path === dist(a.p1))) return false;
+  const radiusMm = path + a.radiusMm;
+  out.pop();
+  while (out.length) {
+    const ramp = out.at(-1)!;
+    if (ramp.toolType !== 'flat' || ramp.arc || ramp.region2d || ramp.p0.z === ramp.p1.z ||
+        ![ramp.p0, ramp.p1].every(p => p.z >= z && dist(p) + ramp.radiusMm <= radiusMm + 1e-10)) break;
+    out.pop();
+  }
+  const center = { x, y, z };
+  out.push({ p0: center, p1: center, toolType: 'flat', radiusMm, lengthMm: Math.min(a.lengthMm, b.lengthMm) });
+  return true;
 }

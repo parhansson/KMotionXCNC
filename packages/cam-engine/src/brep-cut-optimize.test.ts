@@ -2,6 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { optimizeBRepCuts25D, type OptimizableBRepToolVolume } from './brep-cut-optimize';
 
 describe('optimizeBRepCuts25D', () => {
+  it('only subsumes contained ramps after the entire flat cleanup disk has been cut', () => {
+    const p0 = { x: 2.5, y: 0, z: -2 }, p1 = { ...p0, x: -2.5 };
+    const arc = { center: { x: 0, y: 0, z: -2 }, clockwise: false };
+    const a = { p0, p1, arc, toolType: 'flat' as const, radiusMm: 3, lengthMm: 10 };
+    const b = { ...a, p0: p1, p1: p0 };
+    const ramp = { ...a, arc: undefined, p0: { ...p0, z: -1 } };
+    const run = (...cuts: OptimizableBRepToolVolume[]) =>
+      optimizeBRepCuts25D(cuts, { fidelity: 'exact', stockMaxZ: 0 }).cuts;
+    expect(run(ramp, a)).toEqual([ramp, a]);
+    expect(run(ramp, a, b)).toMatchObject([{ radiusMm: 5.5, p0: arc.center, p1: arc.center }]);
+    for (const other of [{ ...b, arc: { ...arc, clockwise: true } }, { ...b, lengthMm: 1 },
+      { ...b, radiusMm: 2 }, { ...b, p1: { ...p0, z: -3 } }]) {
+      expect(run(ramp, a, other)).toEqual([ramp, a, other]);
+    }
+    for (const left of [{ ...ramp, p0: { ...ramp.p0, x: 2.51 } }, { ...ramp, p1: { ...p1, z: -2.01 } }]) {
+      expect(run(left, a, b)).toMatchObject([left, { radiusMm: 5.5 }]);
+    }
+  });
+
   const slot: OptimizableBRepToolVolume = {
     p0: { x: 10, y: 10, z: -2 }, p1: { x: 30, y: 10, z: -2 },
     radiusMm: 3, lengthMm: 20, toolType: 'bullnose', cornerRadiusMm: 1.234,

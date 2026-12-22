@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { ArcSegment } from '@kmxcnc/igm';
-import { cutProgress, cylindricalPose, evaluateMotion, interpolateAxes, prepareMotion, rotarySpan, samplePreviewCurve, sliceMotion } from './index';
+import { cutProgress, cylindricalPose, evaluateMotion, interpolateAxes, prepareMotion, rotarySpan, sampleHelix, samplePreviewCurve, sliceMotion } from './index';
 
 const start = { x: 2, y: 0, z: 0, a: 0, b: -10, u: 1 };
 const end = { ...start, z: -6, a: 1080, b: 10, c: -720, u: 5, v: 8 };
@@ -19,6 +19,19 @@ it('retains the original block and unwrapped axes through nested slices and work
   expect(evaluateMotion(copy, 0).y).toBeCloseTo(-2);
   expect(evaluateMotion(copy, 1)).toMatchObject({ x: -2, z: -3, a: 540, b: 0, c: -360, u: 3, v: 4 });
   expect(evaluateMotion(motion, 1)).toEqual(end);
+});
+
+it.each([true, false])('keeps pitch and direction through a partial three-turn helix (CW=%s)', clockwise => {
+  const m = prepareMotion({ ...arc, clockwise }, 2);
+  const points = sampleHelix(sliceMotion(m, 0, 0.75), 0.004);
+  expect(points.at(-1)!.y).toBeCloseTo(clockwise ? -2 : 2);
+  expect(points.at(-1)!.z).toBeCloseTo(-4.5);
+  for (const p of points) {
+    const angle = (clockwise ? 1 : -1) * Math.PI * p.z;
+    expect(p.x).toBeCloseTo(2 * Math.cos(angle), 9);
+    expect(p.y).toBeCloseTo(2 * Math.sin(angle), 9);
+  }
+  expect(() => sampleHelix(m, 0.004, 3)).toThrow(/budget/);
 });
 
 it('keeps a pure rotary line and rejects invalid intervals', () => {

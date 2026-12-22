@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { evaluateCamGeometry, evaluateCamPreview, generateCamCode, generateSurface3dIgm, optimizeBRepCuts25D } from '@kmxcnc/cam-engine';
+import { evaluateCamGeometry, evaluateCamPreview, evaluateIgmProgram, generateCamCode, generateSurface3dIgm, optimizeBRepCuts25D } from '@kmxcnc/cam-engine';
 import { createEmptyDocument, parseIgmProject } from '@kmxcnc/igm';
 import { MillPostProcessor, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import demo from '../../../../doc/samples/undercut-demo.igm.json?raw';
@@ -36,6 +36,52 @@ const paths = [
 ];
 
 describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → STEP', () => {
+  it.each([1, 1.25])('measures %s turns of a descending flat helix after STEP reimport', async turns => {
+    const sign = turns === 1 ? 1 : -1;
+    const axis = (value: number) => ({ value: { type: 'number' as const, value } });
+    const sourceRef = { source: 'heidenhain', key: 'CP', line: 42 };
+    const { document: doc } = evaluateIgmProgram({
+      version: 1, units: 'mm', subroutines: [],
+      tools: [{ number: 1, type: 'flat', diameter: 2, length: 20 }],
+      stock: { type: 'box', min: point(-10, -10, -10), max: point(10, 10, 0) },
+      main: [
+        { type: 'tool_change', tool: 1 },
+        { type: 'rapid', axes: { x: axis(3), y: axis(0), z: axis(-1) } },
+        { type: 'pole', x: axis(0), y: axis(0) },
+        { type: 'polar_arc', angle: { ...axis(sign * 720), incremental: true },
+          z: axis(-5), clockwise: sign < 0, sourceRef },
+      ],
+    });
+    const arcs = doc.layers.flatMap(l => l.segments.filter(s => s.type === 'arc'));
+    expect(arcs.map(s => s.end.z)).toEqual([-3, -5]);
+    expect(arcs.map(s => s.sourceRef)).toEqual([sourceRef, sourceRef]);
+    const { stock, cuts } = extractBRepToolVolumesFromIgm(doc, { strict: true, progress: turns / 2 });
+    const ids = [await kernel.createStockSolid!(stock)];
+    let inspected = false;
+    const reader = createOcctCadKernelService({ wasmUrl, sweepProbe: {
+      rowSize: 1, buildMs: 0, booleanMs: 0, checkMs: 0, attempts: 0, coreFuses: 0, reversedRamps: 0, wasmBytes: 0,
+      inspectImport(oc, shape) {
+        // At radius 3 the last contact is 2 asin(1/6) beyond the radial ray.
+        for (const t of [turns > 1 ? 1.125 : 0.125, 0.5, 0.75, turns]) {
+          const a = sign * 2 * Math.PI * t;
+          const z = -1 - 2 * Math.min(turns, t + Math.asin(1 / 6) / Math.PI);
+          checkBoundary(oc, shape, point(3 * Math.cos(a), 3 * Math.sin(a), z), 'z', 1);
+        }
+        for (const x of [-4, -2]) checkBoundary(oc, shape, point(x, 0, -0.5), 'x', -3);
+        inspected = true;
+      },
+    } });
+    try {
+      const id = await kernel.booleanSubtract!(ids[0]!, cuts, { strict: true, unifySameDomain: true });
+      ids.push(id);
+      const result = await reader.importStep(new Uint8Array(await kernel.exportStep(id)).buffer);
+      reader.disposeSolid(result.solidId);
+      expect(inspected).toBe(true);
+    } finally {
+      for (const id of ids.reverse()) kernel.disposeSolid(id);
+    }
+  }, 90000);
+
   it.each(['tslot', 'dovetail'] as const)('measures circular %s roofs, walls and partial caps on reimport', async type => {
     const doc = createEmptyDocument(true);
     doc.stock = { type: 'box', min: point(-20, -20, -12), max: point(20, 20, 0) };
@@ -84,7 +130,7 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
     }
   }, 30000);
 
-  it.each(['mid-cut', 'final'])('undercut demo → mill NC → Exact STEP: %s', async stage => {
+  it.each(['mid-cut', 'mid-helix', 'final'])('undercut demo → mill NC → Exact STEP: %s', async stage => {
     const { document, cam } = parseIgmProject(demo);
     const operations = cam!.operations!;
     const jobDefaults = { clearanceZ: 5, cutZ: -1, passCount: 1, feedRate: 600, plungeFeedRate: 120,
@@ -99,7 +145,9 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
     const blind = moves.findIndex(m => m.toolNumber === 2 && m.start.y === 70 && m.start.x === 0 && m.end.x === 42);
     expect(blind).toBeGreaterThan(0);
     const final = stage === 'final';
-    const progress = final ? 1 : (blind + 0.5) / moves.length;
+    const helix = moves.findIndex(m => m.type === 'arc' && m.center.y === 160 && m.end.z === -2 && m.start.z > -2);
+    expect(helix).toBeGreaterThan(blind);
+    const progress = final ? 1 : ((stage === 'mid-helix' ? helix : blind) + 0.5) / moves.length;
     const { stock, cuts } = extractBRepToolVolumesFromIgm(previewIgm, { progress, strict: true });
     const optimized = optimizeBRepCuts25D(cuts, { stockMaxZ: 0, fidelity: 'exact' });
     const ids = [await kernel.createStockSolid!(stock)];
@@ -112,6 +160,13 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
         inspected = true;
         const height = (y: number, z: number, air = 1, x = 30) =>
           checkBoundary(oc, shape, { x, y, z }, 'z', air);
+        if (stage === 'mid-helix') {
+          // 3/4 of the first turn. R3 covers the pole throughout the R2.5 path.
+          height(160, -1.375);
+          height(157.5, -1.375);
+          height(160, 0, 1, 35);
+          return;
+        }
         for (const sign of [-1, 1]) {
           for (const y of [10, 30, 50, 70]) {
             checkBoundary(oc, shape, { x: 15, y: y + sign * 3, z: -2 }, 'y', y);
@@ -137,6 +192,14 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
         height(90, final ? -6 : 0);
         height(110, final ? -6 : 0);
         height(130, 0);
+        height(160, final ? -6 : 0);
+        if (final) {
+          for (const sign of [-1, 1]) {
+            checkBoundary(oc, shape, point(30 + sign * 5.5, 160, -3), 'x', 30);
+            height(160, -5, -7, 12 + sign * 4);
+            height(160, -6.5, -7, 48 + sign * 4);
+          }
+        }
       },
     } });
     try {
@@ -149,7 +212,7 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
     } finally {
       for (const id of ids.reverse()) kernel.disposeSolid(id);
     }
-  }, 30000);
+  }, 90000);
 
   const profiles = ['flat', 'ball', 'bullnose'] as const;
   it.each(paths.flatMap(path => profiles.map(type => ({ ...path, type }))))(

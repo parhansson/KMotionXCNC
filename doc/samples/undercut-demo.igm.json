@@ -104,6 +104,41 @@
           "id": "plunge-line", "type": "line", "kind": "geometry", "layer": "plunge",
           "start": { "x": 20, "y": 130, "z": 0 }, "end": { "x": 70, "y": 130, "z": 0 }
         }]
+      },
+      {
+        "id": "arc-t-slot", "name": "4D.1 · T-slot R12 CCW", "visible": true,
+        "segments": [
+          { "id": "ts-in", "type": "line", "kind": "geometry", "layer": "arc-t-slot",
+            "start": { "x": -10, "y": 148, "z": 0 }, "end": { "x": 0, "y": 148, "z": 0 } },
+          { "id": "ts-arc", "type": "arc", "kind": "geometry", "layer": "arc-t-slot",
+            "start": { "x": 0, "y": 148, "z": 0 }, "end": { "x": 0, "y": 172, "z": 0 },
+            "center": { "x": 0, "y": 160, "z": 0 }, "plane": "XY", "clockwise": false },
+          { "id": "ts-out", "type": "line", "kind": "geometry", "layer": "arc-t-slot",
+            "start": { "x": 0, "y": 172, "z": 0 }, "end": { "x": -10, "y": 172, "z": 0 } }
+        ]
+      },
+      {
+        "id": "arc-dovetail", "name": "4D.1 · Dovetail R12 CW", "visible": true,
+        "segments": [
+          { "id": "dt-in", "type": "line", "kind": "geometry", "layer": "arc-dovetail",
+            "start": { "x": 70, "y": 148, "z": 0 }, "end": { "x": 60, "y": 148, "z": 0 } },
+          { "id": "dt-arc", "type": "arc", "kind": "geometry", "layer": "arc-dovetail",
+            "start": { "x": 60, "y": 148, "z": 0 }, "end": { "x": 60, "y": 172, "z": 0 },
+            "center": { "x": 60, "y": 160, "z": 0 }, "plane": "XY", "clockwise": true },
+          { "id": "dt-out", "type": "line", "kind": "geometry", "layer": "arc-dovetail",
+            "start": { "x": 60, "y": 172, "z": 0 }, "end": { "x": 70, "y": 172, "z": 0 } }
+        ]
+      },
+      {
+        "id": "helix", "name": "4D.2 · Ø11 pocket", "visible": true,
+        "segments": [
+          { "id": "helix-a", "type": "arc", "kind": "geometry", "layer": "helix",
+            "start": { "x": 35.5, "y": 160, "z": 0 }, "end": { "x": 24.5, "y": 160, "z": 0 },
+            "center": { "x": 30, "y": 160, "z": 0 }, "plane": "XY", "clockwise": false },
+          { "id": "helix-b", "type": "arc", "kind": "geometry", "layer": "helix",
+            "start": { "x": 24.5, "y": 160, "z": 0 }, "end": { "x": 35.5, "y": 160, "z": 0 },
+            "center": { "x": 30, "y": 160, "z": 0 }, "plane": "XY", "clockwise": false }
+        ]
       }
     ],
     "bounds": {
@@ -114,7 +149,7 @@
       },
       "max": {
         "x": 70,
-        "y": 130,
+        "y": 172,
         "z": 0
       },
       "empty": false
@@ -128,7 +163,7 @@
       },
       "max": {
         "x": 60,
-        "y": 140,
+        "y": 180,
         "z": 0
       }
     },
@@ -360,6 +395,36 @@
           "clearanceZ": 5,
           "passCount": 1
         }
+      },
+      {
+        "id": "arc-t-slot-1", "kind": "contour", "enabled": true, "name": "4D.1 · T-slot pre-slot Ø6",
+        "target": { "type": "layer", "layerId": "arc-t-slot" },
+        "contour": { "toolNumber": 1, "toolType": "flat", "toolDiameter": 6, "cutSide": "on", "compMode": "cam",
+          "topZ": 0, "cutZ": -8, "retractZ": 2, "clearanceZ": 5, "passCount": 2 }
+      },
+      {
+        "id": "arc-t-slot-2", "kind": "contour", "enabled": true, "name": "4D.1 · T-slot R12 CCW",
+        "target": { "type": "layer", "layerId": "arc-t-slot" },
+        "contour": { "toolNumber": 2, "toolType": "tslot", "toolDiameter": 12, "cutSide": "on", "compMode": "cam",
+          "topZ": 0, "cutZ": -8, "retractZ": 2, "clearanceZ": 5, "passCount": 1 }
+      },
+      {
+        "id": "arc-dovetail-1", "kind": "contour", "enabled": true, "name": "4D.1 · Dovetail pre-slot Ø6",
+        "target": { "type": "layer", "layerId": "arc-dovetail" },
+        "contour": { "toolNumber": 1, "toolType": "flat", "toolDiameter": 6, "cutSide": "on", "compMode": "cam",
+          "topZ": 0, "cutZ": -8, "retractZ": 2, "clearanceZ": 5, "passCount": 2 }
+      },
+      {
+        "id": "arc-dovetail-3", "kind": "contour", "enabled": true, "name": "4D.1 · Dovetail R12 CW",
+        "target": { "type": "layer", "layerId": "arc-dovetail" },
+        "contour": { "toolNumber": 3, "toolType": "dovetail", "toolDiameter": 12, "cutSide": "on", "compMode": "cam",
+          "topZ": 0, "cutZ": -8, "retractZ": 2, "clearanceZ": 5, "passCount": 1 }
+      },
+      {
+        "id": "helix-1", "kind": "pocket", "enabled": true, "name": "4D.2 · Ø11 pocket · three helical entries",
+        "target": { "type": "layer", "layerId": "helix" },
+        "pocket": { "toolNumber": 1, "toolDiameter": 6, "strategy": "offset", "entry": "helix",
+          "depth": 6, "stepDown": 2, "stepOverPct": 50, "retractZ": 2, "clearanceZ": 5, "clockwise": false }
       }
     ],
     "selectedPostId": "mill",
