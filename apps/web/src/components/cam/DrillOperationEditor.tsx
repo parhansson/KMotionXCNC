@@ -1,6 +1,6 @@
 import type { OperationEditorProps } from './OperationEditorProps';
 import type { IgmToolType } from '@kmxcnc/igm';
-import { CamFeedsSection, CamSection, CamToolSection } from './CamToolSection';
+import { CamSection, CamToolSection } from './CamToolSection';
 import { NumberInput } from '../ui/NumberInput';
 import { extractDrillCenters, resolveOperationSegments } from '@kmxcnc/cam-engine';
 
@@ -12,7 +12,6 @@ export function DrillOperationEditor({
   resolvedToolsByOpId,
   toolTable,
   onSaveProjectTool,
-  feedControls,
   jobDefaults,
   onUpdateOperation,
 }: OperationEditorProps) {
@@ -22,7 +21,6 @@ export function DrillOperationEditor({
     depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
     cycle: 'peck' as const,
     peckDepth: 2,
-    plungeFeed: jobDefaults.plungeFeedRate,
   };
   const resolvedOpTool = resolvedToolsByOpId?.[op.id];
   const effectiveToolType: IgmToolType =
@@ -239,17 +237,6 @@ export function DrillOperationEditor({
         </div>
       </CamSection>
 
-      <CamFeedsSection
-        {...feedControls}
-        showFeed={false}
-        plungeFeed={d.plungeFeed ?? jobDefaults.plungeFeedRate}
-        onPlungeChange={(v) =>
-          onUpdateOperation(op.id, (cur) => ({
-            ...cur,
-            drill: { ...d, plungeFeed: v },
-          }))
-        }
-      />
     </div>
   );
 }

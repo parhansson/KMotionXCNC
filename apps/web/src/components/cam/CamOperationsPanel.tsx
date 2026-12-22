@@ -4,6 +4,7 @@ import { AlertCircle, ArrowDown, ArrowUp, CheckSquare, ChevronDown, ChevronRight
 import type { CamOperation, CamOperationKind, CamOperationTarget, IgmDocument } from '@kmxcnc/igm';
 import { Surface3dOperationEditor } from './Surface3dOperationEditor';
 import { HelixOperationEditor } from './HelixOperationEditor';
+import { CamFeedsSection } from './CamToolSection';
 import { updateCamOperationTarget } from '@kmxcnc/cam-engine';
 import type { OperationEditorContext, OperationEditorOptions, OperationEditorProps, OperationPresetActions } from './OperationEditorProps';
 import { MoveOperationEditor } from './MoveOperationEditor';
@@ -457,22 +458,23 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               resolvedToolsByOpId={resolvedToolsByOpId}
               toolTable={toolTable}
               onSaveProjectTool={onSaveProjectTool}
-              feedControls={{
-                presetId: op.presetId, millPresets, postProcessType,
-                onApplyPreset: (id) => onApplyPresetToOp(op.id, id),
-                onSavePreset: () => onSavePresetFromOp(op.id),
-                onDeletePreset,
-                spindleSpeed: op.spindleSpeed,
-                onSpindleChange: (spindleSpeed) => onUpdateOperation(op.id, cur => ({ ...cur, spindleSpeed })),
-                onSpindleClear: () => onUpdateOperation(op.id, cur => ({ ...cur, spindleSpeed: undefined })),
-                coolant: op.coolant,
-                onCoolantChange: (coolant) => onUpdateOperation(op.id, cur => ({ ...cur, coolant })),
-              }}
               jobDefaults={jobDefaults}
               onUpdateOperation={onUpdateOperation}
               camPickMode={camPickMode}
               onStartCamPick={onStartCamPick}
               arcFormatOptions={arcFormatOptions}
+            />
+
+            <CamFeedsSection
+              key={`cutting-${op.id}`}
+              op={op}
+              jobDefaults={jobDefaults}
+              onUpdateOperation={onUpdateOperation}
+              millPresets={millPresets}
+              postProcessType={postProcessType}
+              onApplyPresetToOp={onApplyPresetToOp}
+              onSavePresetFromOp={onSavePresetFromOp}
+              onDeletePreset={onDeletePreset}
             />
 
             {opWarnings.map((w, idx) => (

@@ -459,7 +459,7 @@ export function extractCamFromIgm(
       }] }];
       return { document: { ...doc, executable: false, layers, bounds: computeBounds(layers) },
         operations: [op], warnings: [],
-        jobDefaults: { clearanceZ, cutZ: op.helix.endZ, passCount: 1, feedRate: op.helix.feed,
+        jobDefaults: { clearanceZ, cutZ: op.helix.endZ, passCount: 1, feedRate: op.helix.feed ?? defaultFeed,
           plungeFeedRate: defaultPlungeFeed } };
     }
     return {

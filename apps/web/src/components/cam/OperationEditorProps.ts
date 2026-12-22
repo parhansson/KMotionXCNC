@@ -1,6 +1,5 @@
-import type { CamOperation, IgmDocument, IgmTool } from '@kmxcnc/igm';
+import type { CamOperation, IgmDocument, IgmTool, IgmProjectJobDefaults } from '@kmxcnc/igm';
 import type { CuttingPreset, CuttingPresetProcessType } from '@kmxcnc/cam-engine';
-import type { CamFeedsSectionProps } from './CamToolSection';
 
 /** Host services shared by the panel and operation-specific editors. */
 export interface OperationEditorContext {
@@ -8,13 +7,7 @@ export interface OperationEditorContext {
   resolvedToolsByOpId?: Record<string, IgmTool>;
   toolTable: readonly IgmTool[];
   onSaveProjectTool?: (tool: IgmTool) => void;
-  jobDefaults: {
-    clearanceZ: number;
-    cutZ: number;
-    passCount: number;
-    feedRate: number;
-    plungeFeedRate: number;
-  };
+  jobDefaults: Required<Omit<IgmProjectJobDefaults, 'spindleSpeed'>> & Pick<IgmProjectJobDefaults, 'spindleSpeed'>;
   onUpdateOperation: (opId: string, updater: (op: CamOperation) => CamOperation) => void;
   onStartCamPick?: (mode: 'start' | 'approach' | 'exit') => void;
 }
@@ -34,11 +27,6 @@ export interface OperationEditorOptions {
 }
 
 export interface OperationEditorProps extends OperationEditorContext, OperationEditorOptions {
-  /** Editors supply only the feed/plunge fields specific to their strategy. */
-  feedControls: Pick<CamFeedsSectionProps,
-    | 'presetId' | 'millPresets' | 'postProcessType' | 'onApplyPreset' | 'onSavePreset'
-    | 'onDeletePreset' | 'spindleSpeed' | 'onSpindleChange' | 'onSpindleClear'
-    | 'coolant' | 'onCoolantChange'>;
   op: CamOperation;
   defaultTool?: IgmTool;
   defaultToolDia: number;

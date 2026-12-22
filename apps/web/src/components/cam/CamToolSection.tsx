@@ -3,9 +3,11 @@ import { Save, Trash2 } from 'lucide-react';
 import { undercutHead, type CamCoolantMode, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
 import {
   resolveToolNumberForSpec,
-  type CuttingPreset,
-  type CuttingPresetProcessType,
+  CAM_OPERATION_CAPABILITIES,
+  resolveOperationCutting,
+  updateOperationCutting,
 } from '@kmxcnc/cam-engine';
+import type { OperationEditorProps, OperationPresetActions } from './OperationEditorProps';
 import { NumberInput } from '../ui/NumberInput';
 import { isUndercut, undercutOptions } from '../../lib/undercut-tools';
 
@@ -213,67 +215,59 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
   );
 };
 
-export interface CamFeedsSectionProps {
-  presetId?: string;
-  millPresets: readonly CuttingPreset[];
-  postProcessType: CuttingPresetProcessType;
-  onApplyPreset: (presetId: string) => void;
-  onSavePreset: () => void;
-  onDeletePreset?: (presetId: string) => void;
-  showFeed?: boolean;
-  feed?: number;
-  feedPlaceholder?: string;
-  onFeedChange?: (v: number) => void;
-  onFeedClear?: () => void;
-  plungeFeed?: number;
-  plungePlaceholder?: string;
-  onPlungeChange: (v: number) => void;
-  onPlungeClear?: () => void;
-  spindleSpeed?: number;
-  onSpindleChange: (v: number) => void;
-  onSpindleClear: () => void;
-  coolant?: CamCoolantMode;
-  onCoolantChange: (c: CamCoolantMode) => void;
+export type CamFeedsSectionProps = OperationPresetActions &
+  Pick<OperationEditorProps, 'op' | 'jobDefaults' | 'onUpdateOperation'>;
+
+function FieldSource({ source, label, reset }: { source: string; label: string; reset: () => void }) {
+  return (
+    <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+      <span>{source}</span>
+      {source === 'override' && (
+        <button type="button" aria-label={`Reset ${label}`} className="underline" onClick={reset}>
+          Reset
+        </button>
+      )}
+    </div>
+  );
 }
 
 export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
-  presetId,
+  op,
+  jobDefaults,
+  onUpdateOperation,
   millPresets,
-  postProcessType,
-  onApplyPreset,
-  onSavePreset,
+  postProcessType = 'mill',
+  onApplyPresetToOp,
+  onSavePresetFromOp,
   onDeletePreset,
-  showFeed = true,
-  feed,
-  feedPlaceholder,
-  onFeedChange,
-  onFeedClear,
-  plungeFeed,
-  plungePlaceholder,
-  onPlungeChange,
-  onPlungeClear,
-  spindleSpeed,
-  onSpindleChange,
-  onSpindleClear,
-  coolant,
-  onCoolantChange,
 }) => {
-  const activePreset = presetId ? millPresets.find((pr) => pr.id === presetId) : undefined;
+  const caps = CAM_OPERATION_CAPABILITIES[op.kind];
+  if (!caps.feed && !caps.plunge && !caps.spindle && !caps.coolant && !caps.preset) return null;
+  const { values, sources, coolant, coolantSource } = resolveOperationCutting(op, jobDefaults);
+  const update = (patch: Parameters<typeof updateOperationCutting>[1]) =>
+    onUpdateOperation(op.id, cur => updateOperationCutting(cur, patch));
+  const fields = [
+    ['feedRate', caps.feed, 'Feed (mm/min)', 50],
+    ['plungeFeedRate', caps.plunge, 'Plunge (mm/min)', 25],
+    ['spindleSpeed', caps.spindle, 'Spindle RPM', 500],
+  ] as const;
+  const presets = millPresets.filter(pr => (pr.processType ?? 'mill') === postProcessType &&
+    !(pr.processType === 'laser' && (op.kind === 'helix' || op.kind === 'surface3d')));
+  const activePreset = presets.find(pr => pr.id === op.presetId);
   return (
-    <CamSection title="Feeds, Speeds & Preset">
-      <div className="flex items-center gap-1.5">
-        <select
-          value={presetId ?? ''}
-          onChange={(e) => {
-            if (e.target.value) onApplyPreset(e.target.value);
-          }}
-          title="Apply Cutting Preset to this operation"
-          className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-        >
-          <option value="">Cutting Preset…</option>
-          {millPresets
-            .filter((pr) => (pr.processType ?? 'mill') === postProcessType)
-            .map((pr) => (
+    <CamSection title="Feeds & Speeds">
+      {caps.preset && (
+        <div className="flex items-center gap-1.5">
+          <select
+            value={activePreset?.id ?? ''}
+            onChange={(e) => {
+              if (e.target.value) onApplyPresetToOp(op.id, e.target.value);
+            }}
+            title="Apply Cutting Preset to this operation"
+            className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+          >
+            <option value="">{op.cutting?.snapshot ? 'Saved project settings' : 'Cutting Preset…'}</option>
+            {presets.map((pr) => (
               <option key={pr.id} value={pr.id}>
                 {pr.processType === 'laser'
                   ? `${pr.name} · P${pr.laserPpi ?? 0} Q${pr.laserPowerPct ?? 100}% · F${pr.feedRate}${
@@ -282,79 +276,63 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
                   : `${pr.name} · Ø${pr.toolDiameter} · F${pr.feedRate}`}
               </option>
             ))}
-        </select>
-        <button
-          type="button"
-          onClick={onSavePreset}
-          title="Save current settings as a custom Cutting Preset"
-          className="btn-workshop !min-h-6 !px-1.5 !text-[10px]"
-        >
-          <Save className="h-3 w-3" />
-        </button>
-        {activePreset && activePreset.id.startsWith('custom-') && onDeletePreset && (
+          </select>
           <button
             type="button"
-            onClick={() => onDeletePreset(activePreset.id)}
-            title="Delete selected custom preset"
-            className="btn-workshop !min-h-6 !px-1.5 !text-[10px] text-red-400"
+            onClick={() => onSavePresetFromOp(op.id)}
+            title="Save current settings as a custom Cutting Preset"
+            className="btn-workshop !min-h-6 !px-1.5 !text-[10px]"
           >
-            <Trash2 className="h-3 w-3" />
+            <Save className="h-3 w-3" />
           </button>
-        )}
-      </div>
+          {activePreset && activePreset.id.startsWith('custom-') && (
+            <button
+              type="button"
+              onClick={() => onDeletePreset(activePreset.id)}
+              title="Delete selected custom preset"
+              className="btn-workshop !min-h-6 !px-1.5 !text-[10px] text-red-400"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-1.5">
-        {showFeed && onFeedChange && (
-          <label className="flex flex-col gap-0.5">
-            <span className="text-[var(--text-muted)]">Feed (mm/min)</span>
-            <NumberInput
-              min={1}
-              step={50}
-              placeholder={feedPlaceholder}
-              value={feed ?? ''}
-              onChange={onFeedChange}
-              onClear={onFeedClear}
-              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-            />
-          </label>
+        {fields.map(([key, enabled, label, step]) => enabled && (
+          <div key={key} className="min-w-0">
+            <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
+              {label}
+              <NumberInput
+                min={key === 'spindleSpeed' ? 0 : 1}
+                step={step}
+                integer={key === 'spindleSpeed'}
+                value={values[key]}
+                onChange={value => update({ [key]: value })}
+                onClear={() => update({ [key]: undefined })}
+                className="min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+              />
+            </label>
+            <FieldSource source={sources[key]} label={label} reset={() => update({ [key]: undefined })} />
+          </div>
+        ))}
+        {caps.coolant && (
+          <div>
+            <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
+              Coolant
+              <select
+                value={coolant ?? 'off'}
+                onChange={(e) => update({ coolant: e.target.value as CamCoolantMode })}
+                className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
+              >
+                <option value="off">Off</option>
+                <option value="flood">Flood (M8)</option>
+                <option value="mist">Mist (M7)</option>
+              </select>
+            </label>
+            <FieldSource source={coolantSource} label="Coolant" reset={() => update({ coolant: undefined })} />
+          </div>
         )}
-        <label className={`flex flex-col gap-0.5 ${showFeed ? '' : 'col-span-2'}`}>
-          <span className="text-[var(--text-muted)]">Plunge (mm/min)</span>
-          <NumberInput
-            min={1}
-            step={25}
-            placeholder={plungePlaceholder}
-            value={plungeFeed ?? ''}
-            onChange={onPlungeChange}
-            onClear={onPlungeClear}
-            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-          />
-        </label>
-        <label className="flex flex-col gap-0.5">
-          <span className="text-[var(--text-muted)]">Spindle RPM</span>
-          <NumberInput
-            min={0}
-            step={500}
-            integer
-            placeholder="Job default"
-            value={spindleSpeed ?? ''}
-            onChange={onSpindleChange}
-            onClear={onSpindleClear}
-            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-          />
-        </label>
-        <label className="flex flex-col gap-0.5">
-          <span className="text-[var(--text-muted)]">Coolant</span>
-          <select
-            value={coolant ?? 'off'}
-            onChange={(e) => onCoolantChange(e.target.value as CamCoolantMode)}
-            className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-          >
-            <option value="off">Off</option>
-            <option value="flood">Flood (M8)</option>
-            <option value="mist">Mist (M7)</option>
-          </select>
-        </label>
       </div>
     </CamSection>
   );

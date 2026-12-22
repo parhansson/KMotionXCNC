@@ -47,7 +47,28 @@ export interface CamTypedToolSelection extends CamToolSelection {
   toolType?: IgmToolType;
 }
 
-export interface CamOperationContourParams extends CamTypedToolSelection {
+/** Feed rates in mm/min; spindle speed in RPM. */
+export interface CamFeedsAndSpeeds {
+  feedRate?: number;
+  plungeFeedRate?: number;
+  spindleSpeed?: number;
+}
+
+export interface CamCuttingConditions {
+  snapshot?: CamFeedsAndSpeeds;
+  snapshotCoolant?: CamCoolantMode;
+  overrides?: CamFeedsAndSpeeds;
+  coolant?: CamCoolantMode;
+}
+
+export interface CamHeights {
+  clearanceZ?: number;
+  retractZ?: number;
+  topZ?: number;
+  cutZ?: number;
+}
+
+export interface CamOperationContourParams extends CamTypedToolSelection, CamHeights {
   feed?: number;
   plungeFeed?: number;
   clockwise?: boolean;
@@ -55,14 +76,6 @@ export interface CamOperationContourParams extends CamTypedToolSelection {
   compMode?: 'cam' | 'controller';
   /** Reverses cut direction for open paths (useful to switch climb vs. conventional milling). */
   reverse?: boolean;
-  /** Material top surface Z in mm for this feature (default: 0). Passes are distributed from topZ to cutZ. */
-  topZ?: number;
-  /** Target final cut depth Z in mm (default: jobDefaults.cutZ). */
-  cutZ?: number;
-  /** Local retract / approach plane Z in mm between passes & for `above-part` lead-in (default: topZ + 2). */
-  retractZ?: number;
-  /** Safe clearance Z in mm for operation entry/exit moves (default: jobDefaults.clearanceZ). */
-  clearanceZ?: number;
   passCount?: number;
   /**
    * Plane where cutter radius compensation / lead-in activates:
@@ -96,15 +109,15 @@ export interface CamOperationContourParams extends CamTypedToolSelection {
   arcFormat?: 'auto' | 'cartesian' | 'polar' | 'ijk' | 'r';
 }
 
-export interface CamOperationPocketParams extends CamTypedToolSelection {
+export interface CamDepthHeights extends Pick<CamHeights, 'clearanceZ' | 'retractZ'> {
+  surfaceZ?: number;
+  /** Positive depth below surfaceZ. */
+  depth: number;
+}
+
+export interface CamOperationPocketParams extends CamTypedToolSelection, CamDepthHeights {
   toolDiameter: number;
   strategy?: 'offset' | 'zigzag';
-  surfaceZ?: number;
-  depth: number;
-  /** Safe clearance Z in mm for operation entry/exit moves (default: jobDefaults.clearanceZ). */
-  clearanceZ?: number;
-  /** Local retract / approach plane Z in mm above surfaceZ (default: surfaceZ + 2). */
-  retractZ?: number;
   stepDown?: number;
   stepOverPct?: number;
   finishAllowance?: number;
@@ -128,15 +141,7 @@ export interface CamOperationMoveParams {
   waypoints: CamMoveWaypoint[];
 }
 
-export interface CamOperationDrillParams extends CamTypedToolSelection {
-  /** Top surface Z in mm (default: 0). */
-  surfaceZ?: number;
-  /** Positive total drill depth below surfaceZ in mm (e.g. 8 drills down to surfaceZ - 8). */
-  depth: number;
-  /** Safe clearance Z in mm between holes / initial Z plane (default: jobDefaults.clearanceZ). */
-  clearanceZ?: number;
-  /** Local R-plane / approach Z in mm above surfaceZ where drilling feed begins (default: surfaceZ + 2). */
-  retractZ?: number;
+export interface CamOperationDrillParams extends CamTypedToolSelection, CamDepthHeights {
   /** 'simple' = single plunge, 'peck' = chip-breaking peck drill (default: 'peck'). */
   cycle?: 'simple' | 'peck';
   /** Max depth per peck in mm when cycle === 'peck' (default: 2). */
@@ -180,7 +185,7 @@ export interface CamOperationSurface3dParams extends CamToolSelection {
   faceIds?: number[];
 }
 
-export interface CamOperationHelixParams extends CamTypedToolSelection {
+export interface CamOperationHelixParams extends CamTypedToolSelection, Required<Pick<CamHeights, 'clearanceZ'>> {
   /** Only for standalone operations without a CAD target. */
   centerX?: number;
   centerY?: number;
@@ -190,8 +195,8 @@ export interface CamOperationHelixParams extends CamTypedToolSelection {
   clockwise: boolean;
   startZ: number;
   endZ: number;
-  clearanceZ: number;
-  feed: number;
+  feed?: number;
+  plungeFeed?: number;
   sourceRef?: import('./types').SourceRef;
   originalProgram?: import('./program').IgmProgram;
 }
@@ -217,19 +222,16 @@ export interface CamOperation extends Partial<CamOperationParams> {
   kind: CamOperationKind;
   target: CamOperationTarget;
   presetId?: string;
+  /** Authoritative when present. Older files use per-strategy feed fields. */
+  cutting?: CamCuttingConditions;
   /** Optional per-operation spindle speed override (RPM); inherits job default if omitted. */
   spindleSpeed?: number;
   /** Optional per-operation coolant mode (`'off'`, `'flood'` M8, `'mist'` M7). */
   coolant?: CamCoolantMode;
 }
 
-export interface IgmProjectJobDefaults {
-  clearanceZ?: number;
-  cutZ?: number;
+export interface IgmProjectJobDefaults extends CamFeedsAndSpeeds, Pick<CamHeights, 'clearanceZ' | 'cutZ'> {
   passCount?: number;
-  feedRate?: number;
-  plungeFeedRate?: number;
-  spindleSpeed?: number;
 }
 
 export type CamWorkOriginPreset =
@@ -261,6 +263,30 @@ export interface IgmProjectCamSettings {
     mirrorX?: boolean;
     mirrorY?: boolean;
   };
+}
+
+/** Migrate v1 saved numbers without consulting a mutable preset library.
+ * Old strategy fields are inputs to geometry generators, not a second store. */
+export function normalizeOperationCutting(op: CamOperation): CamOperation {
+  if (op.kind === 'move') return op;
+  const { spindleSpeed, coolant, ...base } = op;
+  const params = op[op.kind];
+  const feedRate = op.kind === 'surface3d' ? op.surface3d?.feedRate :
+    op.kind === 'drill' ? undefined : op[op.kind]?.feed;
+  const cutting = op.cutting ?? {
+    overrides: { feedRate, plungeFeedRate: params?.plungeFeed, spindleSpeed }, coolant,
+  };
+  if (!params) return { ...base, cutting };
+  const strategy = { ...params };
+  delete strategy.plungeFeed;
+  if ('feed' in strategy) delete strategy.feed;
+  if ('feedRate' in strategy) delete strategy.feedRate;
+  return { ...base, [op.kind]: strategy, cutting };
+}
+
+function normalizeCam(cam: IgmProjectCamSettings): IgmProjectCamSettings {
+  return Array.isArray(cam.operations)
+    ? { ...cam, operations: cam.operations.map(normalizeOperationCutting) } : cam;
 }
 
 export interface IgmProjectFile {
@@ -389,7 +415,7 @@ export function serializeIgmProject(
     name: input.name || 'untitled',
     savedAt: input.savedAt ?? new Date().toISOString(),
     document: normalizedDoc,
-    ...(input.cam ? { cam: input.cam } : {}),
+    ...(input.cam ? { cam: normalizeCam(input.cam) } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -537,7 +563,7 @@ export function parseIgmProject(json: string, fallbackName = 'imported-project')
       name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name : fallbackName,
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : undefined,
       document,
-      cam: isRecord(parsed.cam) ? (parsed.cam as IgmProjectCamSettings) : undefined,
+      cam: isRecord(parsed.cam) ? normalizeCam(parsed.cam as IgmProjectCamSettings) : undefined,
     };
   }
 

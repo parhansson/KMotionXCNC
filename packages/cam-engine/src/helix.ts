@@ -2,20 +2,20 @@ import { getArcGeometry, type CamOperation, type CamOperationHelixParams as Para
   type IgmProgram, type IgmSegment } from '@kmxcnc/igm';
 
 const deg = Math.PI / 180;
-export type Helix = Params & { centerX: number; centerY: number; radius: number };
+export type Helix = Params & { centerX: number; centerY: number; radius: number; feed: number };
 
 export function resolveHelix(op: CamOperation, segments: IgmSegment[]): Helix | undefined {
   const h = op.helix;
-  if (!h) return;
+  if (!h || h.feed === undefined) return;
   if (op.target.type === 'segments' && !op.target.segmentIds.length) {
     const { centerX, centerY, radius } = h;
     if (centerX === undefined || centerY === undefined || radius === undefined) return;
-    return { ...h, centerX, centerY, radius };
+    return { ...h, centerX, centerY, radius, feed: h.feed };
   }
   const arc = segments[0];
   if (segments.length !== 1 || arc?.type !== 'arc' || arc.plane !== 'XY') return;
   const { cu, cv, radius } = getArcGeometry(arc);
-  return { ...h, centerX: cu, centerY: cv, radius };
+  return { ...h, centerX: cu, centerY: cv, radius, feed: h.feed };
 }
 
 export function helixError(h?: Helix): string | undefined {

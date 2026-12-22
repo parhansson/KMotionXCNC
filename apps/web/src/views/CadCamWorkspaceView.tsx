@@ -19,6 +19,7 @@ import {
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
   applyPresetToCamOperation,
+  snapshotOperationPreset,
   buildCamTargetFromSelection,
   buildParametricPocketContour,
   createCamOperation,
@@ -51,6 +52,7 @@ import {
   createExtrudedFixture,
   createSegmentId,
   ensureSegmentIds,
+  normalizeOperationCutting,
   parseIgmProject,
   serializeIgmProject,
   type CamOperation,
@@ -846,7 +848,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       if (extracted.preservedPath) {
         pathNotice = extracted.warnings[0] ?? 'Kept the original NC path';
       } else if (extracted.operations.length > 0) {
-        const importedOps = extracted.operations;
+        const importedOps = extracted.operations.map(normalizeOperationCutting);
         const importedDoc = extracted.document;
         const extractedTools = extractDocumentTools(doc, machineToolTable);
         commitDoc({
@@ -1192,9 +1194,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     handleUpdateOperation(opId, (current) =>
       applyPresetToCamOperation(current, preset, makeDefaultPocketConfig(), resolvedToolNumber),
     );
-    if (preset.processType !== 'laser' && preset.spindleSpeed > 0) {
-      setJobDefaults((prev) => ({ ...prev, spindleSpeed: preset.spindleSpeed }));
-    }
     flashNotice(
       preset.processType === 'laser'
         ? `Applied "${preset.name}" (T${resolvedToolNumber ?? '?'} P${preset.laserPpi ?? 0} Q${preset.laserPowerPct ?? 100}% · F${preset.feedRate})`
@@ -1206,21 +1205,11 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     const op = operations.find((o) => o.id === opId);
     if (!op) return;
     const procType = selectedPost?.processType ?? 'mill';
-    const opToolNum =
-      op.kind === 'pocket'
-        ? op.pocket?.toolNumber
-        : op.kind === 'drill'
-          ? op.drill?.toolNumber
-          : op.contour?.toolNumber;
+    if (op.kind === 'move') return;
+    const opToolNum = op[op.kind]?.toolNumber;
     const activeOpTool =
       opToolNum !== undefined ? projectTools.find((t) => t.number === opToolNum) : undefined;
-    const dia =
-      activeOpTool?.diameter ??
-      (op.kind === 'pocket'
-        ? (op.pocket?.toolDiameter ?? defaultToolDia)
-        : op.kind === 'drill'
-          ? (op.drill?.toolDiameter ?? defaultToolDia)
-          : (op.contour?.toolDiameter ?? defaultToolDia));
+    const dia = activeOpTool?.diameter ?? op[op.kind]?.toolDiameter ?? defaultToolDia;
     const defaultLabel =
       procType === 'laser'
         ? `${op.name} P${activeOpTool?.laserPpi ?? 300} Q${activeOpTool?.laserPowerPct ?? 100}`
@@ -1238,16 +1227,13 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       jobDefaults,
     });
     updateCuttingPresets([...millPresets, nextPreset]);
-    handleUpdateOperation(opId, (cur) => ({ ...cur, presetId: id }));
+    handleUpdateOperation(opId, (cur) => snapshotOperationPreset(cur, nextPreset));
     flashNotice(`Saved cutting preset "${name}"`);
   };
 
   const handleDeleteMillPreset = (presetId: string) => {
     const updated = millPresets.filter((item) => item.id !== presetId);
     updateCuttingPresets(updated);
-    setOperations((prev) =>
-      prev.map((op) => (op.presetId === presetId ? { ...op, presetId: undefined } : op)),
-    );
     flashNotice('Removed cutting preset');
   };
 
@@ -1403,7 +1389,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           : request.modelName?.replace(/\.[^.]+$/, ''),
         toolDiameter: defaultPocket.toolDiameter,
         toolNumber: defaultPocket.toolNumber,
-        feedRate: jobDefaults.feedRate,
       });
       setOperations((prev) => [...prev, operation]);
       setSelectedOpId(opId);
@@ -1420,7 +1405,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         layerId,
         opId,
         toolNumber: defaultPocket.toolNumber,
-        plungeFeed: jobDefaults.plungeFeedRate,
       });
       if (holeCount === 0) return;
       const nextLayers = [...workingIgm.layers, layer];
@@ -1442,8 +1426,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       opId,
       toolDiameter: defaultPocket.toolDiameter,
       toolNumber: defaultPocket.toolNumber,
-      feedRate: jobDefaults.feedRate,
-      plungeFeed: jobDefaults.plungeFeedRate,
     });
     const nextLayers = [...workingIgm.layers, layer];
     commitDoc({ ...workingIgm, layers: nextLayers, bounds: computeBounds(nextLayers) });

@@ -12,7 +12,9 @@ import {
   type IgmLayer,
   type IgmSegment,
   type IgmTool,
+  type IgmProjectJobDefaults,
 } from '@kmxcnc/igm';
+import { withResolvedCutting } from './cutting-conditions';
 import type { CompiledCamLayer } from './cam-to-program';
 import { helixError, helixSegments, resolveHelix, type Helix } from './helix';
 import type { ContourLeadPreview } from './contour-lead';
@@ -23,14 +25,7 @@ import { detectSemanticPocketCycle } from './pocket-detect';
 
 const EPS = 1e-6;
 
-export interface CamJobDefaults {
-  clearanceZ?: number;
-  cutZ?: number;
-  passCount?: number;
-  feedRate?: number;
-  plungeFeedRate?: number;
-  spindleSpeed?: number;
-}
+export type CamJobDefaults = IgmProjectJobDefaults;
 
 export interface CompileCamOperationsResult {
   document: IgmDocument;
@@ -181,6 +176,7 @@ export function compileCamOperations(
   toolTable?: readonly IgmTool[],
   surface3dMesh?: Surface3dMeshInput | null,
 ): CompileCamOperationsResult {
+  operations = operations.map(op => withResolvedCutting(op, jobDefaults));
   const warnings: string[] = [];
   const warningsByOpId: Record<string, string[]> = {};
   const previewsByOpId: Record<string, ContourLeadPreview[]> = {};
@@ -423,7 +419,7 @@ export function compileCamOperations(
 
     if (op.kind === 'helix' && op.helix) {
       const h = { ...helices.get(op.id)!, toolNumber: op.helix.toolNumber ?? resolvedToolNumByOpId.get(op.id) };
-      const segments = helixSegments(op.id, h, jobDefaults?.plungeFeedRate ?? 100);
+      const segments = helixSegments(op.id, h, h.plungeFeed!);
       const layer: CompiledCamLayer = { id: op.id, name: opName, visible: true,
         segments, semanticHelix: h, ...opLayerMeta };
       outLayers.push(layer);
@@ -660,7 +656,8 @@ export function compileCamOperations(
         res.layer.segments,
         res.executable ? undefined : (jobDefaults?.clearanceZ ?? 5),
       );
-      outLayers.push(res.layer);
+      const layer: CompiledCamLayer = { ...res.layer, plungeFeedRate: effectiveContour.plungeFeed };
+      outLayers.push(layer);
       continue;
     }
 

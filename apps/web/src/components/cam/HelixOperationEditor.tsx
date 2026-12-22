@@ -14,7 +14,6 @@ const fields = [
   ['clearanceZ', 'Clearance Z (mm)', 0.1],
   ['startZ', 'Start Z (mm)', 0.1],
   ['endZ', 'End Z (mm)', 0.1],
-  ['feed', 'Feed (mm/min)', 10],
 ] as const;
 
 const inputClass = 'min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]';

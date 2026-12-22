@@ -14,6 +14,7 @@ export * from './cam-compiler';
 export * from './mill-presets';
 export * from './tool-merge';
 export * from './cam-operations';
+export * from './cutting-conditions';
 export * from './cam-to-program';
 export * from './cam-pipeline';
 export * from './nc-to-cam';

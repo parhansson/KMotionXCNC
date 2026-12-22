@@ -1,6 +1,6 @@
 import type { OperationEditorProps } from './OperationEditorProps';
 import type { IgmToolType } from '@kmxcnc/igm';
-import { CamFeedsSection, CamSection, CamToolSection } from './CamToolSection';
+import { CamSection, CamToolSection } from './CamToolSection';
 import { NumberInput } from '../ui/NumberInput';
 
 export function PocketOperationEditor({
@@ -10,7 +10,6 @@ export function PocketOperationEditor({
   resolvedToolsByOpId,
   toolTable,
   onSaveProjectTool,
-  feedControls,
   jobDefaults,
   onUpdateOperation,
 }: OperationEditorProps) {
@@ -24,8 +23,6 @@ export function PocketOperationEditor({
     finishAllowance: 0,
     entry: 'plunge' as const,
     clockwise: false,
-    feed: jobDefaults.feedRate,
-    plungeFeed: jobDefaults.plungeFeedRate,
   };
   const resolvedOpTool = resolvedToolsByOpId?.[op.id];
   const effectiveToolType: IgmToolType =
@@ -251,20 +248,6 @@ export function PocketOperationEditor({
         </div>
       </CamSection>
 
-      <CamFeedsSection
-        {...feedControls}
-        feed={p.feed ?? jobDefaults.feedRate}
-        onFeedChange={(v) =>
-          onUpdateOperation(op.id, (cur) => ({ ...cur, pocket: { ...p, feed: v } }))
-        }
-        plungeFeed={p.plungeFeed ?? jobDefaults.plungeFeedRate}
-        onPlungeChange={(v) =>
-          onUpdateOperation(op.id, (cur) => ({
-            ...cur,
-            pocket: { ...p, plungeFeed: v },
-          }))
-        }
-      />
     </div>
   );
 }

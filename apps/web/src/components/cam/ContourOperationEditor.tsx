@@ -1,6 +1,6 @@
 import type { OperationEditorProps } from './OperationEditorProps';
 import type { ContourEntryPlane, ContourLeadMode, ContourLeadOutMode, IgmToolType } from '@kmxcnc/igm';
-import { CamFeedsSection, CamSection, CamToolSection } from './CamToolSection';
+import { CamSection, CamToolSection } from './CamToolSection';
 import { NumberInput } from '../ui/NumberInput';
 import { chainContourSegments, resolveOperationSegments, type ContourCompMode, type ContourCutSide } from '@kmxcnc/cam-engine';
 
@@ -11,7 +11,6 @@ export function ContourOperationEditor({
   resolvedToolsByOpId,
   toolTable,
   onSaveProjectTool,
-  feedControls,
   jobDefaults,
   onUpdateOperation,
   camPickMode,
@@ -720,34 +719,6 @@ export function ContourOperationEditor({
         </div>
       </CamSection>
 
-      <CamFeedsSection
-        {...feedControls}
-        feed={c.feed}
-        feedPlaceholder={String(jobDefaults.feedRate)}
-        onFeedChange={(v) =>
-          onUpdateOperation(op.id, (cur) => ({ ...cur, contour: { ...c, feed: v } }))
-        }
-        onFeedClear={() =>
-          onUpdateOperation(op.id, (cur) => ({
-            ...cur,
-            contour: { ...c, feed: undefined },
-          }))
-        }
-        plungeFeed={c.plungeFeed}
-        plungePlaceholder={String(jobDefaults.plungeFeedRate)}
-        onPlungeChange={(v) =>
-          onUpdateOperation(op.id, (cur) => ({
-            ...cur,
-            contour: { ...c, plungeFeed: v },
-          }))
-        }
-        onPlungeClear={() =>
-          onUpdateOperation(op.id, (cur) => ({
-            ...cur,
-            contour: { ...c, plungeFeed: undefined },
-          }))
-        }
-      />
     </div>
   );
 }

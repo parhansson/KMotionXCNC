@@ -142,8 +142,8 @@ export function buildStepPlanarCamFeature(options: BuildPlanarStepCamOptions): {
     opId,
     toolDiameter = 6,
     toolNumber,
-    feedRate = 600,
-    plungeFeed = 200,
+    feedRate,
+    plungeFeed,
   } = options;
 
   const faceZ = Number(face.maxZ.toFixed(3));
@@ -178,6 +178,7 @@ export function buildStepPlanarCamFeature(options: BuildPlanarStepCamOptions): {
       name: `${layerName} Pocket`,
       enabled: true,
       kind: 'pocket',
+      cutting: { overrides: { feedRate, plungeFeedRate: plungeFeed } },
       target: { type: 'layer', layerId },
       pocket: {
         toolDiameter,
@@ -186,7 +187,6 @@ export function buildStepPlanarCamFeature(options: BuildPlanarStepCamOptions): {
         stepDown: Math.min(2, depth),
         depth,
         surfaceZ: stockTopZ,
-        plungeFeed,
         strategy: 'offset',
         finishAllowance: 0,
       },
@@ -199,6 +199,7 @@ export function buildStepPlanarCamFeature(options: BuildPlanarStepCamOptions): {
     name: `${layerName} Contour`,
     enabled: true,
     kind: 'contour',
+    cutting: { overrides: { feedRate, plungeFeedRate: plungeFeed } },
     target: { type: 'layer', layerId },
     contour: {
       cutSide: 'outside',
@@ -207,7 +208,6 @@ export function buildStepPlanarCamFeature(options: BuildPlanarStepCamOptions): {
       ...(toolNumber !== undefined ? { toolNumber } : {}),
       topZ: stockTopZ,
       cutZ,
-      plungeFeed,
     },
   };
   return { layer, operation };
@@ -231,7 +231,7 @@ export function buildStepDrillCamFeature(options: BuildDrillStepCamOptions): {
   operation: CamOperation;
   holeCount: number;
 } {
-  const { holeFaces, stockTopZ, layerId, opId, toolNumber, plungeFeed = 180 } = options;
+  const { holeFaces, stockTopZ, layerId, opId, toolNumber, plungeFeed } = options;
   const holes = deduplicateVerticalCylinderHoles(holeFaces);
   const firstHole = holes[0];
   const diameter = Number(((firstHole?.radius ?? 3) * 2).toFixed(3));
@@ -268,6 +268,7 @@ export function buildStepDrillCamFeature(options: BuildDrillStepCamOptions): {
     name: `${label} Drill`,
     enabled: true,
     kind: 'drill',
+    cutting: { overrides: { plungeFeedRate: plungeFeed } },
     target: { type: 'layer', layerId },
     drill: {
       toolDiameter: diameter,
@@ -276,7 +277,6 @@ export function buildStepDrillCamFeature(options: BuildDrillStepCamOptions): {
       depth,
       cycle: depth > diameter * 1.5 ? 'peck' : 'simple',
       peckDepth: Math.max(1, Number((diameter * 0.5).toFixed(2))),
-      plungeFeed,
     },
   };
 
@@ -308,7 +308,7 @@ export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptio
     label,
     toolDiameter = 6,
     toolNumber,
-    feedRate = 800,
+    feedRate,
   } = options;
 
   const isRough = mode === 'surface-rough';
@@ -325,8 +325,6 @@ export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptio
     angleDeg: 0,
     crossPass: false,
     finishAllowanceMm: isRough ? 0.3 : 0,
-    feedRate,
-    plungeFeed: Math.min(240, Math.round(feedRate * 0.35)),
     ...(faceIds && faceIds.length > 0 ? { faceIds: [...faceIds] } : {}),
   };
 
@@ -338,6 +336,7 @@ export function buildStepSurface3dCamFeature(options: BuildSurface3dStepCamOptio
     name: opName,
     enabled: true,
     kind: 'surface3d',
+    cutting: { overrides: { feedRate } },
     target: { type: 'solid' },
     surface3d: surface3dParams,
   };

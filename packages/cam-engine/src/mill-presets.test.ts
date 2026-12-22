@@ -6,6 +6,7 @@ import {
   millCuttingPresetSchema,
 } from './mill-presets';
 import { applyPresetToCamOperation } from './cam-operations';
+import { resolveOperationCutting } from './cutting-conditions';
 
 describe('CuttingPreset', () => {
   it('validates all DEFAULT_MILL_PRESETS against the Zod schema', () => {
@@ -38,8 +39,8 @@ describe('CuttingPreset', () => {
       contour: {},
     };
     const nextContour = applyPresetToCamOperation(contourOp, aluPreset, fallbackPocket);
-    expect(nextContour.coolant).toBe('mist');
-    expect(nextContour.contour?.plungeFeed).toBe(aluPreset.plungeFeed);
+    expect(resolveOperationCutting(nextContour).coolant).toBe('mist');
+    expect(resolveOperationCutting(nextContour).values.plungeFeedRate).toBe(aluPreset.plungeFeed);
     expect(nextContour.contour?.finishAllowance).toBe(aluPreset.finishAllowance);
 
     const pocketOp: CamOperation = {
@@ -51,7 +52,7 @@ describe('CuttingPreset', () => {
       pocket: { toolDiameter: 6, depth: 4 },
     };
     const nextPocket = applyPresetToCamOperation(pocketOp, aluPreset, fallbackPocket);
-    expect(nextPocket.coolant).toBe('mist');
+    expect(resolveOperationCutting(nextPocket).coolant).toBe('mist');
     expect(nextPocket.pocket?.entry).toBe('helix');
 
     const drillOp: CamOperation = {
@@ -63,9 +64,10 @@ describe('CuttingPreset', () => {
       drill: { depth: 10 },
     };
     const nextDrill = applyPresetToCamOperation(drillOp, aluPreset, fallbackPocket);
-    expect(nextDrill.coolant).toBe('mist');
-    expect(nextDrill.spindleSpeed).toBe(aluPreset.spindleSpeed);
-    expect(nextDrill.drill?.plungeFeed).toBe(aluPreset.plungeFeed);
+    const drillCutting = resolveOperationCutting(nextDrill);
+    expect(drillCutting.coolant).toBe('mist');
+    expect(drillCutting.values.spindleSpeed).toBe(aluPreset.spindleSpeed);
+    expect(drillCutting.values.plungeFeedRate).toBe(aluPreset.plungeFeed);
     expect(nextDrill.drill?.peckDepth).toBe(aluPreset.peckDepth);
   });
 });

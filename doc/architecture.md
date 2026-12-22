@@ -1,5 +1,7 @@
 # KMotionXCNC – Systemarkitektur
 
+**Regel vid kontraktsändringar:** Följ det gemensamma kontraktet eller ändra det där det definieras. Migrera berörda anropare, ta bort ersatta kodvägar och uppdatera tester och dokumentation i samma ändring. Behåll nödvändig filkompatibilitet vid en testad inläsningsgräns, inte som en parallell modell. För CAM gäller [operationskontraktet](core/cam-core.md#kontrakt-för-cam-operationer).
+
 Detta dokument beskriver den övergripande systemarkitekturen för **KMotionXCNC** — ett modulärt CNC-styrnings-, CAD-, CAM-, visualiserings- och diagnostiksystem för **KMotionX** (Dynomotion KFLOP/Kogna).
 
 Arkitekturen är **språk-, ramverks-, plattforms-, transport- och grafikmotoroberoende**. Den beskriver *hur systemet är uppdelat*, *vilka gränssnitt och datakontrakt som binder ihop delarna*, samt *vad som hör till kärnan respektive plugins*. Utifrån detta dokument tillsammans med funktionsspecifikationen i [features.md](./features.md) ska man kunna bygga en ny implementation på valfri plattform (webb, desktop, inbyggt eller CLI).

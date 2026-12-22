@@ -7,6 +7,7 @@ import type {
 } from '@kmxcnc/igm';
 import type { CuttingPreset, CuttingPresetProcessType } from './mill-presets';
 import type { CamJobDefaults } from './cam-compiler';
+import { resolveOperationCutting, snapshotOperationPreset } from './cutting-conditions';
 
 /**
  * Resolves the 2.5D CAD `elevationZ` of the layer containing the given CAM operation target.
@@ -63,8 +64,7 @@ export function createCamOperation(options: CreateCamOperationOptions): CamOpera
       target,
       helix: { ...(target.type === 'segments' && !target.segmentIds.length
         ? { centerX: 0, centerY: 0, radius: 5 } : {}), startAngleDeg: 0, sweepDeg: 360,
-        clockwise: false, startZ: 0, endZ: jobDefaults.cutZ, clearanceZ: jobDefaults.clearanceZ,
-        feed: jobDefaults.feedRate } };
+        clockwise: false, startZ: 0, endZ: jobDefaults.cutZ, clearanceZ: jobDefaults.clearanceZ } };
   }
   if (kind === 'move') {
     const safeLiftZ = Math.max(jobDefaults.clearanceZ, 15);
@@ -82,6 +82,7 @@ export function createCamOperation(options: CreateCamOperationOptions): CamOpera
 
   const elevationZ = resolveTargetElevationZ(doc, target);
   if (kind === 'pocket') {
+    const { feed: _feed, plungeFeed: _plunge, ...strategy } = defaultPocketConfig;
     return {
       id,
       name: `${label} Pocket`,
@@ -89,7 +90,7 @@ export function createCamOperation(options: CreateCamOperationOptions): CamOpera
       kind: 'pocket',
       target,
       pocket: {
-        ...defaultPocketConfig,
+        ...strategy,
         ...(elevationZ !== undefined ? { surfaceZ: elevationZ } : {}),
       },
     };
@@ -111,7 +112,6 @@ export function createCamOperation(options: CreateCamOperationOptions): CamOpera
         depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
         cycle: 'peck',
         peckDepth: 2,
-        plungeFeed: jobDefaults.plungeFeedRate,
       },
     };
   }
@@ -165,16 +165,9 @@ export function duplicateCamOperation(
   if (idx < 0) return { operations: [...operations], duplicated: null };
   const orig = operations[idx]!;
   const clone: CamOperation = {
-    ...orig,
+    ...structuredClone(orig),
     id: newId,
     name: `${orig.name} Copy`,
-    ...(orig.pocket ? { pocket: { ...orig.pocket } } : {}),
-    ...(orig.contour ? { contour: { ...orig.contour } } : {}),
-    ...(orig.drill ? { drill: { ...orig.drill } } : {}),
-    ...(orig.helix ? { helix: { ...orig.helix } } : {}),
-    ...(orig.move
-      ? { move: { waypoints: orig.move.waypoints.map((wp) => ({ ...wp })) } }
-      : {}),
   };
   const next = [...operations];
   next.splice(idx + 1, 0, clone);
@@ -209,134 +202,32 @@ export function applyPresetToCamOperation(
   fallbackPocketConfig: CamOperationPocketParams,
   overrideToolNumber?: number,
 ): CamOperation {
-  const resolvedToolNumber = overrideToolNumber ?? preset.toolNumber;
-  const coolantPatch = preset.coolant !== undefined ? { coolant: preset.coolant } : {};
-
-  if (preset.processType === 'laser') {
-    if (op.kind === 'pocket') {
-      const basePocket = op.pocket ?? fallbackPocketConfig;
-      return {
-        ...op,
-        presetId: preset.id,
-        ...coolantPatch,
-        pocket: {
-          ...basePocket,
-          ...(preset.toolDiameter > 0 ? { toolDiameter: preset.toolDiameter } : {}),
-          ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
-          feed: preset.feedRate,
-          ...(preset.stepOverPct ? { stepOverPct: preset.stepOverPct } : {}),
-        },
-      };
-    }
-    if (op.kind === 'drill') {
-      const baseDrill = op.drill ?? { depth: 1 };
-      return {
-        ...op,
-        presetId: preset.id,
-        ...coolantPatch,
-        drill: {
-          ...baseDrill,
-          ...(preset.toolDiameter > 0 ? { toolDiameter: preset.toolDiameter } : {}),
-          ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
-          plungeFeed: preset.feedRate,
-        },
-      };
-    }
-    const baseContour = op.contour ?? {};
-    return {
-      ...op,
-      presetId: preset.id,
-      ...coolantPatch,
-      contour: {
-        ...baseContour,
-        ...(preset.toolDiameter > 0 ? { toolDiameter: preset.toolDiameter } : {}),
-        ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
-        feed: preset.feedRate,
-        ...(preset.passes && preset.passes >= 1 ? { passCount: Math.trunc(preset.passes) } : {}),
-      },
-    };
-  }
-
-  const spindlePatch =
-    preset.spindleSpeed > 0 ? { spindleSpeed: preset.spindleSpeed } : {};
-  if (op.kind === 'pocket') {
-    const basePocket = op.pocket ?? fallbackPocketConfig;
-    return {
-      ...op,
-      presetId: preset.id,
-      ...spindlePatch,
-      ...coolantPatch,
-      pocket: {
-        ...basePocket,
-        toolDiameter: preset.toolDiameter,
-        ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
-        feed: preset.feedRate,
-        plungeFeed: preset.plungeFeed,
-        stepDown: preset.stepDown,
+  const laser = preset.processType === 'laser';
+  if (op.kind === 'move' || (laser && (op.kind === 'helix' || op.kind === 'surface3d'))) return op;
+  const number = overrideToolNumber ?? preset.toolNumber;
+  const tool = { toolDiameter: preset.toolDiameter, ...(number !== undefined ? { toolNumber: number } : {}) };
+  const milling = { clockwise: preset.clockwise ?? false, finishAllowance: preset.finishAllowance ?? 0 };
+  const apply = (next: CamOperation) => snapshotOperationPreset(next, preset);
+  switch (op.kind) {
+    case 'helix':
+      return op.helix ? apply({ ...op, helix: { ...op.helix, ...tool } }) : op;
+    case 'contour':
+      return apply({ ...op, contour: { ...op.contour, ...tool,
+        ...(laser ? (preset.passes ? { passCount: Math.trunc(preset.passes) } : {}) : milling) } });
+    case 'pocket':
+      return apply({ ...op, pocket: { ...(op.pocket ?? fallbackPocketConfig), ...tool,
         stepOverPct: preset.stepOverPct,
-        clockwise: preset.clockwise ?? false,
-        finishAllowance: preset.finishAllowance ?? 0,
-        ...(preset.entry !== undefined ? { entry: preset.entry } : {}),
-      },
-    };
-  }
-  if (op.kind === 'surface3d' && op.surface3d) {
-    const dia = preset.toolDiameter > 0 ? preset.toolDiameter : op.surface3d.toolDiameter;
-    const stepOver =
-      preset.stepOverPct > 0
-        ? Number(Math.max(0.15, (dia * preset.stepOverPct) / 100).toFixed(2))
-        : op.surface3d.stepOverMm;
-    return {
-      ...op,
-      presetId: preset.id,
-      ...spindlePatch,
-      ...coolantPatch,
-      surface3d: {
-        ...op.surface3d,
-        toolDiameter: dia,
-        ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
-        feedRate: preset.feedRate,
-        plungeFeed: preset.plungeFeed,
+        ...(!laser ? { ...milling, stepDown: preset.stepDown,
+          ...(preset.entry ? { entry: preset.entry } : {}) } : {}) } });
+    case 'drill':
+      return apply({ ...op, drill: { ...(op.drill ?? { depth: laser ? 1 : 6 }), ...tool,
+        ...(!laser ? { peckDepth: preset.peckDepth ?? preset.stepDown } : {}) } });
+    case 'surface3d':
+      return op.surface3d ? apply({ ...op, surface3d: { ...op.surface3d, ...tool,
         stepDownMm: Math.max(0.25, preset.stepDown),
-        stepOverMm: stepOver,
-        ...(preset.finishAllowance !== undefined
-          ? { finishAllowanceMm: preset.finishAllowance }
-          : {}),
-      },
-    };
+        stepOverMm: Number(Math.max(0.15, tool.toolDiameter * preset.stepOverPct / 100).toFixed(2)),
+        ...(preset.finishAllowance !== undefined ? { finishAllowanceMm: preset.finishAllowance } : {}) } }) : op;
   }
-  if (op.kind === 'drill') {
-    const baseDrill = op.drill ?? { depth: 6 };
-    return {
-      ...op,
-      presetId: preset.id,
-      ...spindlePatch,
-      ...coolantPatch,
-      drill: {
-        ...baseDrill,
-        toolDiameter: preset.toolDiameter,
-        ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
-        plungeFeed: preset.plungeFeed,
-        peckDepth: preset.peckDepth ?? preset.stepDown,
-      },
-    };
-  }
-  const baseContour = op.contour ?? {};
-  return {
-    ...op,
-    presetId: preset.id,
-    ...spindlePatch,
-    ...coolantPatch,
-    contour: {
-      ...baseContour,
-      toolDiameter: preset.toolDiameter,
-      ...(resolvedToolNumber !== undefined ? { toolNumber: resolvedToolNumber } : {}),
-      feed: preset.feedRate,
-      plungeFeed: preset.plungeFeed,
-      clockwise: preset.clockwise ?? false,
-      finishAllowance: preset.finishAllowance ?? 0,
-    },
-  };
 }
 
 /**
@@ -490,32 +381,11 @@ export function createPresetFromCamOperation(
   const c = op.contour;
   const d = op.drill;
   const s3d = op.surface3d;
-  const toolDiameter =
-    options.tool?.diameter && options.tool.diameter > 0
-      ? options.tool.diameter
-      : op.kind === 'pocket'
-        ? (p?.toolDiameter ?? defaultDia)
-        : op.kind === 'drill'
-          ? (d?.toolDiameter ?? defaultDia)
-          : op.kind === 'surface3d'
-            ? (s3d?.toolDiameter ?? defaultDia)
-            : (c?.toolDiameter ?? defaultDia);
-  const toolNumber =
-    op.kind === 'pocket'
-      ? p?.toolNumber
-      : op.kind === 'drill'
-        ? d?.toolNumber
-        : op.kind === 'surface3d'
-          ? s3d?.toolNumber
-          : c?.toolNumber;
-  const feedRate =
-    op.kind === 'pocket'
-      ? (p?.feed ?? options.jobDefaults.feedRate ?? 400)
-      : op.kind === 'drill'
-        ? (d?.plungeFeed ?? options.jobDefaults.plungeFeedRate ?? 120)
-        : op.kind === 'surface3d'
-          ? (s3d?.feedRate ?? options.jobDefaults.feedRate ?? 600)
-          : (c?.feed ?? options.jobDefaults.feedRate ?? 400);
+  if (op.kind === 'move') throw new Error('Transfer moves have no cutting preset');
+  const toolDiameter = options.tool?.diameter || op[op.kind]?.toolDiameter || defaultDia;
+  const toolNumber = op[op.kind]?.toolNumber;
+  const { values, coolant } = resolveOperationCutting(op, options.jobDefaults);
+  const feedRate = op.kind === 'drill' ? values.plungeFeedRate : values.feedRate;
 
   if (processType === 'laser') {
     return {
@@ -526,7 +396,7 @@ export function createPresetFromCamOperation(
       toolDiameter: Math.max(0.05, toolDiameter),
       ...(toolNumber && toolNumber > 0 ? { toolNumber: Math.floor(toolNumber) } : {}),
       feedRate: Math.max(1, feedRate),
-      ...(op.coolant !== undefined ? { coolant: op.coolant } : {}),
+      ...(coolant !== undefined ? { coolant } : {}),
       spindleSpeed: 0,
       plungeFeed: 120,
       stepDown: 1,
@@ -537,13 +407,6 @@ export function createPresetFromCamOperation(
     };
   }
 
-  const spindleSpeed =
-    op.spindleSpeed !== undefined && op.spindleSpeed > 0
-      ? op.spindleSpeed
-      : options.jobDefaults.spindleSpeed && options.jobDefaults.spindleSpeed > 0
-        ? options.jobDefaults.spindleSpeed
-        : 12000;
-
   return {
     id: options.id,
     name: options.name.trim() || op.name || 'Custom Preset',
@@ -551,18 +414,10 @@ export function createPresetFromCamOperation(
     processType,
     toolDiameter: Math.max(0.1, toolDiameter),
     ...(toolNumber && toolNumber > 0 ? { toolNumber: Math.floor(toolNumber) } : {}),
-    ...(op.coolant !== undefined ? { coolant: op.coolant } : {}),
-    spindleSpeed: Math.max(0, spindleSpeed),
+    ...(coolant !== undefined ? { coolant } : {}),
+    spindleSpeed: values.spindleSpeed,
     feedRate: Math.max(1, feedRate),
-    plungeFeed: Math.max(
-      1,
-      p?.plungeFeed ??
-        c?.plungeFeed ??
-        d?.plungeFeed ??
-        s3d?.plungeFeed ??
-        options.jobDefaults.plungeFeedRate ??
-        120,
-    ),
+    plungeFeed: values.plungeFeedRate,
     stepDown: Math.max(0.05, p?.stepDown ?? s3d?.stepDownMm ?? 2),
     stepOverPct: Math.min(
       95,

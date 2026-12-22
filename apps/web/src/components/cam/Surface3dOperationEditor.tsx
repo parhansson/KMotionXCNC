@@ -2,7 +2,7 @@ import type { OperationEditorProps } from './OperationEditorProps';
 import type { CamOperationSurface3dParams, IgmTool } from '@kmxcnc/igm';
 import { supportsSurfaceTool, surfaceToolTypes } from '@kmxcnc/cam-engine';
 import { NumberInput } from '../ui/NumberInput';
-import { CamFeedsSection, CamSection, CamToolSection } from './CamToolSection';
+import { CamSection, CamToolSection } from './CamToolSection';
 
 export interface Surface3dOperationEditorProps {
   params: CamOperationSurface3dParams;
@@ -208,8 +208,6 @@ export function Surface3dOperationEditor({
   resolvedToolsByOpId,
   toolTable,
   onSaveProjectTool,
-  feedControls,
-  jobDefaults,
   onUpdateOperation,
 }: OperationEditorProps) {
   if (!op.surface3d) return null;
@@ -224,25 +222,6 @@ export function Surface3dOperationEditor({
           onUpdateOperation(op.id, (cur) => ({
             ...cur,
             surface3d: cur.surface3d ? { ...cur.surface3d, ...patch } : undefined,
-          }))
-        }
-      />
-      <CamFeedsSection
-        {...feedControls}
-        feed={op.surface3d.feedRate ?? jobDefaults.feedRate}
-        onFeedChange={(v) =>
-          onUpdateOperation(op.id, (cur) => ({
-            ...cur,
-            surface3d: cur.surface3d ? { ...cur.surface3d, feedRate: v } : undefined,
-          }))
-        }
-        plungeFeed={op.surface3d.plungeFeed ?? jobDefaults.plungeFeedRate}
-        onPlungeChange={(v) =>
-          onUpdateOperation(op.id, (cur) => ({
-            ...cur,
-            surface3d: cur.surface3d
-              ? { ...cur.surface3d, plungeFeed: v }
-              : undefined,
           }))
         }
       />

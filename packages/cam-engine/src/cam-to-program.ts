@@ -18,6 +18,7 @@ import {
  * Pure CAD `IgmLayer`s in `@kmxcnc/igm` do NOT carry these fields.
  */
 export interface CompiledCamLayer extends IgmLayer {
+  plungeFeedRate?: number;
   semanticHelix?: import('./helix').Helix;
   cutZ?: number;
   clearanceZ?: number;
@@ -100,6 +101,7 @@ export function compiledDocumentToProgram(
   const defaultPassCount = Math.max(1, Math.floor(jobDefaults.passCount ?? 1));
   const defaultFeed = jobDefaults.feedRate ?? 400;
   const defaultPlungeFeed = jobDefaults.plungeFeedRate ?? defaultFeed;
+  let layerPlungeFeed: number | undefined;
   const defaultSpindle = jobDefaults.spindleSpeed ?? 0;
   const preserveExecutableZ = options.preserveExecutableZ ?? true;
   const emitSemanticDrillCycles = options.emitSemanticDrillCycles ?? true;
@@ -270,7 +272,7 @@ export function compiledDocumentToProgram(
         main.push({
           type: 'linear',
           axes: { z: axisAbs(sz) },
-          feed: numExpr(defaultPlungeFeed),
+          feed: numExpr(layerPlungeFeed ?? defaultPlungeFeed),
         });
         curZ = sz;
         hasZ = true;
@@ -279,7 +281,7 @@ export function compiledDocumentToProgram(
       main.push({
         type: 'linear',
         axes: { z: axisAbs(sz) },
-        feed: numExpr(seg.feedRate ?? defaultPlungeFeed),
+        feed: numExpr(layerPlungeFeed ?? seg.feedRate ?? defaultPlungeFeed),
       });
       curZ = sz;
       hasZ = true;
@@ -413,6 +415,7 @@ export function compiledDocumentToProgram(
 
   for (const rawLayer of doc.layers) {
     const layer = rawLayer as CompiledCamLayer;
+    layerPlungeFeed = layer.plungeFeedRate;
     if (!layer.visible || layer.role === 'reference') continue;
     if (layer.segments.length === 0 && !layer.semanticCycle) continue;
 

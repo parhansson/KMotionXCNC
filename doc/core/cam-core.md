@@ -88,7 +88,17 @@ Round-trippar den faktiska emitterade NC-koden tillbaka till ett verifierbart 3D
 
 1. Registrera strategins parametrar i `CamOperationParams` i `packages/igm/src/project.ts`. `CamOperationKind` härleds från nycklarna. Komponera verktygsfält med `CamTypedToolSelection` eller `CamToolSelection` när strategin har egen profiltyp som `surface3d`. Behåll obligatoriska diametrar där beräkningen kräver dem.
 2. Skapa en egen `<Namn>OperationEditor.tsx` i `apps/web/src/components/cam/` med `OperationEditorProps`. Registrera editorn i `editors` i `CamOperationsPanel.tsx`. TypeScript kontrollerar att alla operationstyper finns med. Panelen äger listan, målvalet, namn och varningar. Editorn äger strategins inställningar.
-3. Skicka `feedControls` till `CamFeedsSection` för gemensamma preset-, spindel- och kylmedelsreglage. Lägg till de matningsfält som strategin stöder. Lägg ett exempel i `CamOperationsPanel.test.tsx` och verifiera även kompileringen separat.
+3. Deklarera stödda funktioner i `CAM_OPERATION_CAPABILITIES` i `cutting-conditions.ts`. Panelen monterar `CamFeedsSection` en gång. Skapa inga egna skärdatafält i strategins editor. Lägg ett exempel i `CamOperationsPanel.test.tsx` och verifiera kompileringen separat.
+
+**Ändra hellre kontraktet än att kringgå det.** Om det inte räcker: refaktorera kontrakt och berörda konsumenter tillsammans, ta bort ersatt kod och uppdatera kontraktstesterna. Undvik parallella beslutsvägar för UI, simulering och NC.
+
+#### Feeds & Speeds
+
+`CamFeedsAndSpeeds` delar `feedRate`, `plungeFeedRate` (mm/min) och `spindleSpeed` (rpm) mellan jobb och operationer. `resolveOperationCutting` väljer varje värde separat: manuellt värde → sparad presetkopia → jobbets standardvärde → systemvärde. `updateOperationCutting` med `undefined` återställer bara valt fält. Kylning har separat överstyrning och presetvärde. Drill använder nedmatning, Helix båda matningarna och Move enbart sina waypoints.
+
+`cutting.snapshot` lagrar applicerade skärdata, inte en levande länk. En preset får inte ändra andra operationers jobbvärden. Verktyg och strategiparametrar kopieras vid applicering. `presetId` identifierar källan, aldrig en instruktion att hämta aktuella biblioteksdata vid öppning. Presetschemat använder `plungeFeed` vid in- och utläsning.
+
+`normalizeOperationCutting` samlar äldre projektvärden i `cutting.overrides` och tar bort ersatta fält. `withResolvedCutting` förser geometrigeneratorerna med deras indata vid kompilering; dessa härledda värden ska inte sparas i projektet. `CamHeights` beskriver absoluta plan, `CamDepthHeights` positivt djup från ytan. Helix har egna ändpunkter, inte en konturs skärdjup.
 
 - **Gemensamt:** identitet, namn, aktivering, ordning, mål och relevanta inställningar för spindel, kylning och skärdata. Lägg bara strategispecifika fält i operationens egen sektion. Återanvänd `CamFeedsSection` för gemensamma skärdata när fälten passar.
 - **Verktyg:** använd `CamToolSection` i `apps/web/src/components/cam/`, inte en egen nummerlista. Koppla verktygstabell, Auto, T-nummer, typ, diameter, upplöst verktyg och sparande till projektet. Begränsa valen till stödda typer. `Move` är en förflyttning utan eget verktyg.
@@ -103,7 +113,7 @@ Före operationsloopen genomför kompilatorn en tvåpass-upplösning av verktyg 
 ### Headless operations-CRUD & presets (`cam-operations.ts`, `mill-presets.ts`)
 
 `cam-operations.ts` tillhandahåller rena, immutabla hjälpfunktioner utan UI-koppling:
-- `createCamOperation(options)`: Skapar `contour`, `pocket`, `drill` eller `move` med förnuftiga standardvärden och automatiskt 2.5D `elevationZ`-arv (se §3). För `move` skapas en initial lyft-waypoint `{ z: Math.max(clearanceZ, 15), rapid: true }`.
+- `createCamOperation(options)`: Skapar `contour`, `pocket`, `drill`, `helix` eller `move`. Nya operationer ärver jobbets skärdata. För `move` skapas en initial lyft-waypoint `{ z: Math.max(clearanceZ, 15), rapid: true }`.
 - `moveCamOperation(ops, opId, 'up' | 'down')` och `duplicateCamOperation(ops, opId, newId)`: Ordningsändring och djupkloning av parametrar/waypoints.
 - `updateCamOperationTarget(op, target)`: Byter mål och rensar automatiskt geometribundna konturöverstyrningar (`startHint`, `approachPoint`) så att föråldrade startpunkter inte ligger kvar på ny geometri.
 - `buildCamTargetFromSelection(doc, selectedIds, fallbackLayerId)`: Väljer den mest semantiska måltypen i prioritetsordning:
