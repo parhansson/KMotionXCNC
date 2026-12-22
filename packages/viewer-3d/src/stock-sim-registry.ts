@@ -29,8 +29,7 @@ export function resolveAutoStockSimEngineId(
   doc: IgmDocument,
   options?: StockSimOptions,
 ): Exclude<StockSimEngineId, 'auto'> {
-  const kinType = options?.kinematics?.type;
-  if (kinType && kinType !== 'Cartesian') {
+  if (options?.poseModel || options?.evaluatePose) {
     return 'voxel-sdf-3d';
   }
 
@@ -99,6 +98,9 @@ export class StockSimEngineRegistry {
     const targetId =
       !engineId || engineId === 'auto' ? resolveAutoStockSimEngineId(doc, options) : engineId;
     const found = this.engines.get(targetId);
+    if ((options?.poseModel || options?.evaluatePose) && !found?.capabilities.includes('tool-pose')) {
+      throw new Error('Engine does not support simulation models');
+    }
     if (found) return found;
     const fallback = this.engines.get('heightmap-25d');
     if (fallback) return fallback;

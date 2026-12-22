@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { getKinematicsToolPose } from '@kmxcnc/cnc-core';
 import type { IgmDocument, IgmSegment, IgmStock, IgmTool } from '@kmxcnc/igm';
 import {
   CYLINDRICAL_4AXIS_ENGINE,
@@ -92,7 +93,7 @@ describe('Pluggable StockSimEngineRegistry', () => {
     ).toBe('cylindrical-4axis');
     expect(
       resolveAutoStockSimEngineId(doc3Axis, {
-        kinematics: { type: '5AxisTableAC' },
+        poseModel: { pluginId: 'offline', id: 'test', entryUrl: './test.mjs' },
       }),
     ).toBe('voxel-sdf-3d');
 
@@ -182,14 +183,13 @@ describe('4-Axis Cylindrical Stock Simulator (cylindrical-4axis)', () => {
 
 describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
   it.each([
-    ['5AxisTableAC', 'table-ac'],
-    ['Kinematics5AxisTableAB', 'table-ab'],
-    ['5AxisTableBC', 'table-bc'],
-    ['Kinematics5AxisTableAGimbalB', 'table-a-head-b'],
-    ['5AxisGimbalAB', 'head-ab'],
-    ['5AxisGimbalCB', 'head-cb'],
-    ['Cartesian', 'xyz'],
-  ])('compares legacy %s and explicit %s over a simultaneous rotary cut', async (type, id) => {
+    ['5AxisTableAC', 'table-ac', 'b'],
+    ['Kinematics5AxisTableAB', 'table-ab', 'c'],
+    ['5AxisTableBC', 'table-bc', 'a'],
+    ['Kinematics5AxisTableAGimbalB', 'table-a-head-b', 'c'],
+    ['5AxisGimbalAB', 'head-ab', 'c'],
+    ['5AxisGimbalCB', 'head-cb', 'a'],
+  ] as const)('compares reference %s and explicit %s over a simultaneous rotary cut', async (type, id, unused) => {
     const doc = makeDoc([{
       type: 'line', kind: 'cut', layer: 'default',
       start: { x: 10, y: 8, z: -6, a: 12, b: -24, c: 32 },
@@ -197,7 +197,11 @@ describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
     }], { type: 'box', min: { x: 0, y: 0, z: -10 }, max: { x: 40, y: 20, z: 0 } },
     [{ number: 1, type: 'flat', diameter: 5, length: 25 }]);
     const resolution = 32;
-    const legacy = simulateVoxelStockRemoval(doc, { resolution, kinematics: { type } });
+    const segment = doc.layers[0]!.segments[0]!;
+    delete segment.start[unused];
+    delete segment.end[unused];
+    const legacy = simulateVoxelStockRemoval(doc, { resolution,
+      evaluatePose: pos => getKinematicsToolPose({ type, params: {} }, pos) });
     const client = createStockSimWorkerClient();
     const url = (file: string) => pathToFileURL(path.resolve('apps/web/public/plugins', file)).href;
     try {
@@ -205,18 +209,10 @@ describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
         resolution, poseModel: { pluginId: 'generic-kinematics', id, entryUrl: url('kinematics/generic/generic.mjs') },
       }, VOXEL_SDF_3D_ENGINE.id, url('simulators/voxel-sdf-3d/voxel-sdf-3d.mjs'));
       expect(current.positions.length).toBeGreaterThan(0);
-      if (type === 'Cartesian') {
-        // Legacy fallback applies ABC. Explicit XYZ must instead stay upright.
-        expect(current.positions).not.toEqual(legacy.positions);
-        const upright = simulateVoxelStockRemoval(doc, { resolution, evaluatePose: ({ x, y, z }) =>
-          ({ tip: { x, y, z }, axis: { x: 0, y: 0, z: 1 } }) });
-        expect(current.positions).toEqual(upright.positions);
-      } else {
-        expect(current.indices).toEqual(legacy.indices);
-        expect(current.positions.length).toBe(legacy.positions.length);
-        const maxMm = current.positions.reduce((max, v, i) => Math.max(max, Math.abs(v - legacy.positions[i]!)), 0);
-        expect(maxMm).toBeLessThan(1e-5);
-      }
+      expect(current.indices).toEqual(legacy.indices);
+      expect(current.positions.length).toBe(legacy.positions.length);
+      const maxMm = current.positions.reduce((max, v, i) => Math.max(max, Math.abs(v - legacy.positions[i]!)), 0);
+      expect(maxMm).toBeLessThan(1e-5);
     } finally { client.dispose(); }
   });
 
@@ -311,7 +307,7 @@ describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
 
     const mesh = simulateVoxelStockRemoval(doc, {
       resolution: 36,
-      kinematics: { type: '5AxisGimbalAB' },
+      evaluatePose: ({ x, y, z }) => ({ tip: { x, y, z }, axis: { x: 1, y: 0, z: 0 } }),
     });
     assertValidMesh(mesh);
 
@@ -375,9 +371,10 @@ describe('Sparse 3D-SDF Voxel Stock Simulator (voxel-sdf-3d)', () => {
     const segment = doc.layers[0]!.segments[0]!;
     segment.start.a = segment.end.a = 60;
     const tilted = await simulate();
-    const upright = await simulate({ ...poseModel, id: 'xyz' });
+    await expect(simulate({ ...poseModel, id: 'xyz' })).rejects.toThrow(/rotary A/);
+    expect(() => simulateVoxelStockRemoval(doc, { resolution: 24 })).toThrow(/explicit simulation model/);
     assertValidMesh(tilted);
-    expect(tilted.positions).not.toEqual(upright.positions);
+    expect(tilted.positions).not.toEqual(voxelMesh.positions);
     delete segment.start.a;
     delete segment.end.a;
 

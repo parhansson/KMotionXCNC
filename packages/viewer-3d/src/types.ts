@@ -217,15 +217,6 @@ export interface ToolpathRenderer {
 
 // --- Stock Material-Removal Simulation Contracts ---
 
-/**
- * Serializable kinematics specification passed to 4/5-axis stock simulation engines.
- * Matches KMotionX `KinematicsType` identifiers from `@kmxcnc/cnc-core`.
- */
-export interface StockSimKinematicsOptions {
-  type: string;
-  params?: Record<string, number>;
-}
-
 export type { RadialToolProfile } from '@kmxcnc/machining-geometry/tools';
 
 export interface StockSimOptions {
@@ -247,8 +238,6 @@ export interface StockSimOptions {
   arcToleranceMm?: number;
   /** Optional 4th-axis cylindrical rotary A projection parameters (used by cylindrical & voxel engines). */
   rotaryAxisA?: RotaryAxisAOptions;
-  /** Optional 4/5-axis machine kinematics model (used by the 3D voxel SDF engine). */
-  kinematics?: StockSimKinematicsOptions;
   /** Serializable job reference. Only use an entry resolved by the host registry. */
   poseModel?: { pluginId: string; id: string; entryUrl: string };
   /** Runtime only, created in the simulation worker. */

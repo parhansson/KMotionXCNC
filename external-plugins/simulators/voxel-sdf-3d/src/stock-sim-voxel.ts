@@ -11,7 +11,6 @@ import type {
   MeshGeometryData,
   RadialToolProfile,
   RotaryAxisAOptions,
-  StockSimKinematicsOptions,
   StockSimOptions,
   Vec3,
 } from '@kmxcnc/viewer-3d';
@@ -366,27 +365,6 @@ function initialStockSdf(shape: ResolvedStockShape, x: number, y: number, z: num
   return outDist + (maxQ < 0 ? maxQ : 0);
 }
 
-function rotateX(v: Vec3, deg: number): Vec3 {
-  const rad = deg * DEG_TO_RAD;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  return { x: v.x, y: v.y * c - v.z * s, z: v.y * s + v.z * c };
-}
-
-function rotateY(v: Vec3, deg: number): Vec3 {
-  const rad = deg * DEG_TO_RAD;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  return { x: v.x * c + v.z * s, y: v.y, z: -v.x * s + v.z * c };
-}
-
-function rotateZ(v: Vec3, deg: number): Vec3 {
-  const rad = deg * DEG_TO_RAD;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  return { x: v.x * c - v.y * s, y: v.x * s + v.y * c, z: v.z };
-}
-
 function normalizeVec3(v: Vec3): Vec3 {
   const len = Math.hypot(v.x, v.y, v.z);
   if (len < 1e-9) return { x: 0, y: 0, z: 1 };
@@ -400,12 +378,14 @@ interface ToolPose3D {
   axis: Vec3;
 }
 
-function evaluateToolPose3D(
+function projectedPose(
   pt: Vec8,
-  kinematics?: StockSimKinematicsOptions,
   rotaryAxisA?: RotaryAxisAOptions,
 ): ToolPose3D {
-  if (rotaryAxisA?.enabled && (!kinematics || kinematics.type === 'Cartesian')) {
+  if (pt.b || pt.c || (pt.a && !rotaryAxisA?.enabled)) {
+    throw new Error('Rotary cuts require an explicit simulation model');
+  }
+  if (rotaryAxisA?.enabled) {
     const theta = (pt.a ?? 0) * DEG_TO_RAD;
     const r = rotaryAxisA.radiusMm + pt.z;
     const cos = Math.cos(theta);
@@ -420,31 +400,7 @@ function evaluateToolPose3D(
     };
   }
 
-  const a = pt.a ?? 0;
-  const b = pt.b ?? 0;
-  const c = pt.c ?? 0;
-  const tip: Vec3 = { x: pt.x, y: pt.y, z: pt.z };
-
-  switch (kinematics?.type) {
-    case '5AxisTableAC':
-      return { tip, axis: normalizeVec3(rotateZ(rotateX(Z_UP, -a), -c)) };
-    case 'Kinematics5AxisTableAB':
-      return { tip, axis: normalizeVec3(rotateY(rotateX(Z_UP, -a), -b)) };
-    case '5AxisTableBC':
-      return { tip, axis: normalizeVec3(rotateZ(rotateY(Z_UP, -b), -c)) };
-    case 'Kinematics5AxisTableAGimbalB':
-      return { tip, axis: normalizeVec3(rotateX(rotateY(Z_UP, b), -a)) };
-    case '5AxisGimbalAB':
-      return { tip, axis: normalizeVec3(rotateX(rotateY(Z_UP, b), a)) };
-    case '5AxisGimbalCB':
-      return { tip, axis: normalizeVec3(rotateZ(rotateY(Z_UP, b), c)) };
-    default: {
-      if (Math.abs(a) > 1e-6 || Math.abs(b) > 1e-6 || Math.abs(c) > 1e-6) {
-        return { tip, axis: normalizeVec3(rotateZ(rotateY(rotateX(Z_UP, a), b), c)) };
-      }
-      return { tip, axis: Z_UP };
-    }
-  }
+  return { tip: { x: pt.x, y: pt.y, z: pt.z }, axis: Z_UP };
 }
 
 function evaluateToolSdf3D(
@@ -1311,7 +1267,7 @@ export function simulateVoxelStockRemoval(
 
   if (options?.poseModel && !options.evaluatePose) throw new Error('Unresolved simulation model');
   const pose = options?.evaluatePose ?? ((pt: Vec8) =>
-    evaluateToolPose3D(pt, options?.kinematics, options?.rotaryAxisA));
+    projectedPose(pt, options?.rotaryAxisA));
   const carveLineVec8 = (
     p0: Vec8,
     p1: Vec8,

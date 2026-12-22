@@ -28,7 +28,6 @@ export {
   type StockSimCollisionKind,
   type StockSimEngine,
   type StockSimEngineId,
-  type StockSimKinematicsOptions,
   type StockSimOptions,
   type StockSimQualityPresets,
   type TessellateOptions,
@@ -96,6 +95,7 @@ export {
   simulateStockWithEngine,
   simulateStockWithEngineAsync,
 } from './stock-sim-registry';
+export { rotaryCutAxes, rotaryModelError } from './rotary-cuts';
 
 export {
   createStockSimWorkerClient,

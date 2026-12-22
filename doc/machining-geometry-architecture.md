@@ -4,7 +4,9 @@
 
 **Status:** Välj själv en lokal modell för livevyn under maskinens kinematikinställningar. Kontrollera riktningen mot maskinen. Valet styr varken maskinen eller avverkningssimuleringen.
 
-I **CAD/CAM → Cut Sim → Model** finns ett separat val för avverkning och verktygsriktning vid uppspelning. Webbläsaren minns valet mellan jobb, inte i projektfilen. Kontrollera därför modellen när du byter jobb. Med **Unassigned** används motorns tidigare beteende. STEP använder inte valet.
+I **CAD/CAM → Cut Sim → Model** finns ett separat val för avverkning och verktygsriktning vid uppspelning. Webbläsaren minns valet mellan jobb, inte i projektfilen. Kontrollera därför modellen när du byter jobb. Rotationsaxlar i synliga snitt kräver en modell som deklarerar dem, förutom explicit cylindrisk A-projektion. STEP använder inte valet.
+
+**CAM → 3D Toolpath & Sim → B-axis demo** visar ett syntetiskt snitt utan maskinprogram. Välj **Head AB** och dra reglaget från 0 till 100 %. Verktyget lutar mot +X. Jämför med **Table B** där riktningen i arbetsstyckets ram lutar mot −X. Demons val sparas inte.
 
 - Beskriv verktyget en gång och skilj skärande delar från hållare och skaft.
 - Låt maskinmodellen beräkna verktygets läge, inte varje simulator för sig.
@@ -75,7 +77,7 @@ Vilka modeller återger kontrollerns interpolation och rotationscentrum tillräc
 **Prestandakrav före migrering av Raymarch:** Kör samma syntetiska banor med samma GPU, webbläsare, upplösning och verktyg före och efter ändringen. Mät efter uppvärmning: CPU-förberedelse, GPU-tid där den kan mätas, totaltid, buffertstorlekar, segmentantal, svarstid vid förflyttning av reglaget och bildfrekvens. Jämför upprepade körningar och geometriskt resultat. Utred reproducerbara försämringar före byte. Behåll WGSL, buffertlayout och rumslig uppdelning i pluginen. Vanliga enhetstester är inte GPU-mätningar.
 
 1. **4B.3e, explicit modell:** Auto väljer en CPU-motor med `tool-pose`. [Workern](../packages/viewer-3d/src/stock-sim.worker.ts) får leverantör, modell-ID och registerupplöst moduladress, inte funktionsobjekt eller maskinparametrar. Den laddar modellen med standardparametrar per jobb. Voxel använder den även mellan segmentändar. Okänd modell, inkompatibel motor och samtidig cylindrisk projektion ska stoppa körningen. [Testerna](../packages/viewer-3d/src/stock-sim-engines.test.ts) använder byggda moduler via klientens Node-reservväg.
-2. [Jämförelseprovet](../packages/viewer-3d/src/stock-sim-engines.test.ts) för Voxel ger samma index och mindre än 0,00001 mm koordinatskillnad för sex femaxliga modellpar i ett syntetiskt snitt med samtidig rotation. Äldre `Cartesian` roterar med ABC medan explicit XYZ behåller +Z. Cylindrisk A-projektion flyttar dessutom spetsen. Bevara dessa skillnader när den lokala beräkningen tas bort.
+2. Voxel har inte längre någon egen tolkning av maskinklasser eller ABC-rotationer. [Jämförelseprovet](../packages/viewer-3d/src/stock-sim-engines.test.ts) kontrollerar sex femaxliga modellpar mot CNC-kärnans referens i testkod. Cylindrisk A-projektion flyttar även spetsen och är fortfarande separat.
 3. Anslut befintliga svep till samma underlag. Mät tid, minne, antal subtraktioner och geometri enligt [STEP-planen](./step-export-plan.md). CAM-användaren granskar resultatet före nästa etapp.
 
 ### References

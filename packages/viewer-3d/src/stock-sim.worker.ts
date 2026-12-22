@@ -1,6 +1,7 @@
 import { sampleBezier, sampleSpline, type IgmDocument } from '@kmxcnc/igm';
 import { HEIGHTMAP_25D_ENGINE } from './builtin/heightmap-25d/stock-sim-heightmap';
 import * as machiningGeometry from '@kmxcnc/machining-geometry';
+import { rotaryCutAxes, rotaryModelError } from './rotary-cuts';
 import {
   getStockSimEngine,
   listStockSimEngines,
@@ -55,7 +56,7 @@ const workerSdk = {
   },
 };
 
-async function prepareJob(engineId?: StockSimEngineId, url?: string, options?: StockSimOptions) {
+async function prepareJob(doc: IgmDocument, engineId?: StockSimEngineId, url?: string, options?: StockSimOptions) {
   await ensureExternalEngineLoaded(engineId, url);
   const ref = options?.poseModel;
   if (!ref) return options;
@@ -63,7 +64,7 @@ async function prepareJob(engineId?: StockSimEngineId, url?: string, options?: S
   if (!engineId || !getStockSimEngine(engineId)?.capabilities.includes('tool-pose')) {
     throw new Error('Engine does not support simulation models');
   }
-  if (options.rotaryAxisA?.enabled || options.kinematics) throw new Error('Conflicting simulation frames');
+  if (options.rotaryAxisA?.enabled) throw new Error('Conflicting simulation frames');
   const { default: factory } = await import(/* @vite-ignore */ ref.entryUrl);
   const provider = typeof factory === 'function' ? await factory(workerSdk) : factory;
   if (options.signal?.aborted) throw new Error('Simulation aborted');
@@ -73,6 +74,8 @@ async function prepareJob(engineId?: StockSimEngineId, url?: string, options?: S
       typeof model.getToolPose !== 'function') {
     throw new Error(`Unavailable simulation model: ${ref.pluginId}/${ref.id}`);
   }
+  const error = rotaryModelError(rotaryCutAxes(doc), model.capabilities.axes);
+  if (error) throw new Error(error);
   const params = Object.fromEntries(model.parameterDefs.map((p: { key: string; defaultValue: number }) =>
     [p.key, p.defaultValue]));
   const evaluatePose: NonNullable<StockSimOptions['evaluatePose']> = position => {
@@ -171,7 +174,7 @@ if (isDedicatedWorkerContext()) {
 
     void (async () => {
       try {
-        const job = await prepareJob(engineId, engineEntryUrl, { ...options, signal: controller.signal });
+        const job = await prepareJob(doc, engineId, engineEntryUrl, { ...options, signal: controller.signal });
         if (controller.signal.aborted) {
           throw new Error('Simulation aborted');
         }
@@ -299,7 +302,7 @@ export function createStockSimWorkerClient(
       const resolvedUrl = resolveAbsoluteEntryUrl(engineEntryUrl);
       const activeWorker = tryInitWorker();
       if (!activeWorker) {
-        return prepareJob(engineId, resolvedUrl, options).then(job =>
+        return prepareJob(doc, engineId, resolvedUrl, options).then(job =>
           simulateStockWithEngineAsync(engineId, doc, job),
         );
       }
