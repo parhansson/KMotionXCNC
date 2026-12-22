@@ -2,7 +2,6 @@ import type {
   IgmDocument,
   IgmOp,
   IgmProgram,
-  IgmTool,
   KmxExternalPluginSdk,
   StockBounds,
 } from '@kmxcnc/plugin-sdk';
@@ -91,58 +90,6 @@ export function evalHeidenhainExpr(
       }
     }
   }
-}
-
-function collectProgramTools(ast: HeidenhainProgram, toolDiameterMm: number): IgmTool[] {
-  const toolsMap = new Map<number, IgmTool>();
-  const namedToolNumbers = new Map<string, number>();
-
-  // 1. Explicit TOOL DEF <n> L... R... declarations carry authoritative tool radius/length
-  for (const stmt of ast.statements) {
-    if (stmt.type !== 'tool_def') continue;
-    if (stmt.tool > 0) {
-      const diameter =
-        stmt.radius !== undefined && stmt.radius > 0 ? stmt.radius * 2 : toolDiameterMm;
-      const length = stmt.length !== undefined && stmt.length > 0 ? stmt.length : 40;
-      toolsMap.set(stmt.tool, {
-        number: stmt.tool,
-        type: 'flat',
-        diameter,
-        length,
-        name: `T${stmt.tool}`,
-        definedInProgram: true,
-      });
-    }
-  }
-
-  // 2. Fallback placeholder tools for TOOL CALL statements without a TOOL DEF
-  for (const stmt of ast.statements) {
-    if (stmt.type !== 'tool_call') continue;
-    if (typeof stmt.tool === 'number') {
-      if (stmt.tool > 0 && !toolsMap.has(stmt.tool)) {
-        toolsMap.set(stmt.tool, {
-          number: stmt.tool,
-          type: 'flat',
-          diameter: toolDiameterMm,
-          length: 40,
-          name: `T${stmt.tool}`,
-        });
-      }
-    } else if (!namedToolNumbers.has(stmt.tool)) {
-      let num = 1;
-      while (toolsMap.has(num)) num++;
-      namedToolNumbers.set(stmt.tool, num);
-      toolsMap.set(num, {
-        number: num,
-        type: 'flat',
-        diameter: toolDiameterMm,
-        length: 40,
-        name: stmt.tool,
-      });
-    }
-  }
-
-  return Array.from(toolsMap.values()).sort((a, b) => a.number - b.number);
 }
 
 /**
@@ -363,11 +310,6 @@ export function evaluateHeidenhainToIgm(
   const layerId = options.layerId ?? 'heidenhain';
 
   const program = heidenhainAstToProgram(ast, sdk);
-  const tools = collectProgramTools(ast, toolDiameterMm);
-  if (tools.length > 0) {
-    program.tools = tools;
-  }
-
   let stockBounds: StockBounds | undefined;
   if (program.stock?.type === 'box') {
     stockBounds = {

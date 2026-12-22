@@ -130,12 +130,12 @@ const EPS = 1e-6;
 
 function resolveToolRadius(
   seg: IgmSegment,
-  toolMap: Map<number, IgmTool>,
+  toolMap: Map<number, number>,
   defaultDiameterMm: number,
 ): number {
   const toolNum = seg.compToolNumber ?? seg.toolNumber;
-  const tool = toolNum !== undefined ? toolMap.get(toolNum) : undefined;
-  const dia = tool && tool.diameter > 0 ? tool.diameter : defaultDiameterMm;
+  const diameter = toolNum !== undefined ? toolMap.get(toolNum) : undefined;
+  const dia = diameter && diameter > 0 ? diameter : defaultDiameterMm;
   return Math.max(0, dia / 2);
 }
 
@@ -496,12 +496,15 @@ export function applyRadiusCompensation(
   const includeContour = options.includeProgrammedContourLayer ?? true;
   const defaultDiameterMm = options.defaultToolDiameterMm ?? 6;
   const strategy = options.strategy ?? DEFAULT_RADIUS_COMP_STRATEGY;
-  const toolMap = new Map<number, IgmTool>();
+  const toolMap = new Map<number, number>();
+  for (const t of doc.pendingTools ?? []) {
+    if (t.diameter) toolMap.set(t.number, t.diameter);
+  }
   if (doc.tools) {
-    for (const t of doc.tools) toolMap.set(t.number, t);
+    for (const t of doc.tools) toolMap.set(t.number, t.diameter);
   }
   if (options.tools) {
-    for (const t of options.tools) toolMap.set(t.number, t);
+    for (const t of options.tools) toolMap.set(t.number, t.diameter);
   }
 
   const newLayers: IgmLayer[] = [];

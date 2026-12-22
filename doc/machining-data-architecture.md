@@ -1,6 +1,10 @@
 # Machining Data
 
-Kugghjulet öppnar vald post via plugin, bibliotek och post-ID. Projektets T2 och det globala bibliotekets T2 är olika verktyg. Om du själv raderar det valda verktyget i Machining Library rensas jobbets verktygsval. Operationer med jobbverktyg behöver då ett nytt val. En otillgänglig källa eller en ändrad bibliotekspost ersätter däremot aldrig projektets sparade kopia automatiskt.
+**Job Setup väljer bara projektverktyg.** Standardverktyget är frivilligt. Kugghjulet vid T7 öppnar T7 i Project Tools. Ändringar av T7 gäller direkt i projektet. Raderar du T7 rensas jobbets val och operationer med jobbverktyg behöver ett nytt val.
+
+- **Nytt projekt:** skapa ett verktyg i Project Tools eller använd **Add from library**. Välj definition och ett ledigt T-nummer. Job Setup kan även lägga till det första verktyget direkt som standardverktyg.
+- **Importerad NC:** välj **Match T7…** för att fylla i en ofullständig plats eller ersätta geometrin. Jämför kända mått och typ. En maskinpost med samma nummer är bara ett förslag. Matchningen ändrar inte programmets T-nummer.
+- **Återanvändning:** kopiera ett projektverktyg till Tool Library för att skapa en fristående mall. Ändringar av mallen påverkar inte projekt som redan använt den.
 
 Job Setup använder bibliotek för att **välja** data. För att **köra om beräkningen** behövs bara projektet. Ett biblioteksbyte, en ny revision eller en frånkopplad server får aldrig ändra verktygsbanan.
 
@@ -11,7 +15,9 @@ Job Setup använder bibliotek för att **välja** data. För att **köra om ber�
 | Val | Innehåll | Ansvar |
 |---|---|---|
 | Material | Grupp och eventuell kvalitet | Arbetsstycket, inte verktyget |
-| Tool | `IgmTool`, inklusive skärmaterial, beläggning och antal skär | Fysisk geometri och identitet |
+| Tool Library | `ToolDefinition` i en post med eget ID | Geometri och skäregenskaper utan T-nummer |
+| Project Tools | `IgmTool` eller ofullständig `PendingTool` | Programmets numrerade verktyg |
+| Machine Tool Table | Styrenhetens `Default.tbl` | Monterade verktyg, offset och slitage |
 | Machine | Varvtalsområde, maxmatning, kylning och eventuell effekt | Fristående planeringsprofil, inte en ansluten styrenhet |
 | Recipe | Materialnamn, verktygsvillkor och färdiga skärdata | Värden för ett visst användningsfall, inte ett säkerhetsbesked |
 
@@ -23,7 +29,7 @@ Se [kontrakt](core/machining-data.md) och [utvecklingsplan](machining-data-plan.
 
 ## Agent context
 
-`JobLibraryPicker` validerar poster och kopierar vald revision till `cam.jobDefaults.setup`. Verktyget tillhör jobbets CAM-inställningar; ingen ändring av CAD-lager eller maskinens verktygstabell sker. `compileCamOperations` tar fram effektiva verktyg för geometri, förhandsvisning och NC. Ingen provider får anropas i kompilatorn.
+`JobLibraryPicker` sparar material, maskin och recept som kopior i `cam.jobDefaults.setup`. `setup.toolNumber` pekar däremot på `document.tools`. `withProjectTool` läser geometrin för både explicit och ärvt verktyg. Ingen provider får anropas i kompilatorn. Matchning kopierar geometrin utan styrenhetens ID, offset eller slitagevärden.
 
 Den lokala pluginen använder IndexedDB för material och maskiner. Verktyg och recept läses från befintliga globala bibliotek och redigeras där. Inga maskinbegränsningar antas vid första start. Lokala ändringar av biblioteket kräver ny listning och ett uttryckligt val för att nå projektet.
 

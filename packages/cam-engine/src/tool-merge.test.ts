@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { IgmDocument, IgmTool } from '@kmxcnc/igm';
-import { compareToolTables, extractDocumentTools } from './tool-merge';
+import { compareToolTables } from './tool-merge';
+import { ncTools } from './nc-tools';
 
-describe('extractDocumentTools & compareToolTables', () => {
-  it('synthesizes tools from bare segment toolNumbers and enriches from machine table when not definedInProgram', () => {
+describe('ncTools & compareToolTables', () => {
+  it('keeps bare segment toolNumbers unresolved instead of inventing geometry', () => {
     const doc: IgmDocument = {
       version: 1,
       units: 'mm',
@@ -33,21 +34,7 @@ describe('extractDocumentTools & compareToolTables', () => {
       bounds: { empty: false, min: { x: 0, y: 0, z: 0 }, max: { x: 10, y: 0, z: 0 } },
     };
 
-    const machineTools: IgmTool[] = [
-      { number: 1, type: 'flat', diameter: 12, length: 60, name: 'Machine T1' },
-      { number: 2, type: 'ball', diameter: 4, length: 45, name: '4mm Ball' },
-    ];
-
-    const extracted = extractDocumentTools(doc, machineTools);
-    expect(extracted.map((t) => t.number)).toEqual([1, 2, 3]);
-    // T1 was definedInProgram -> preserves program Ø8
-    expect(extracted[0]?.diameter).toBe(8);
-    // T2 was bare -> enriched from machine table Ø4 ball
-    expect(extracted[1]?.diameter).toBe(4);
-    expect(extracted[1]?.type).toBe('ball');
-    // T3 only appeared on segment -> synthesized placeholder
-    expect(extracted[2]?.number).toBe(3);
-    expect(extracted[2]?.name).toBe('Tool T3');
+    expect(ncTools(doc)).toEqual({ tools: doc.tools, pendingTools: [{ number: 3 }] });
   });
 
   it('detects missing tools and diameter mismatches against machine Default.tbl', () => {

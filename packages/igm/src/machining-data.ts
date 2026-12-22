@@ -1,4 +1,4 @@
-import type { IgmTool } from './types';
+import type { IgmTool, ToolDefinition } from './types';
 import type { CamCoolantMode } from './project';
 
 /** Machine limits are offline planning data, never a controller connection. */
@@ -51,7 +51,7 @@ export interface MachiningDataMap {
   recommendation: CuttingRecommendation;
   material: WorkpieceMaterial;
   machine: MachineProfile;
-  tool: IgmTool;
+  tool: ToolDefinition;
   recipe: MachiningRecipe;
 }
 
@@ -76,4 +76,7 @@ export interface MillingCalculation {
   spindleSpeed: number;
 }
 
-export type MachiningSetup = { [K in Exclude<MachiningDataKind, 'recommendation'>]?: MachiningSnapshot<K> };
+export type MachiningSetup = { [K in Exclude<MachiningDataKind, 'recommendation' | 'tool'>]?: MachiningSnapshot<K> } & {
+  /** References document.tools only. */
+  toolNumber?: number;
+};

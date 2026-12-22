@@ -1,3 +1,4 @@
+import { ncTools } from './nc-tools';
 import {
   type ArcPlane,
   type ArcSegment,
@@ -1665,6 +1666,8 @@ export function evaluateIgmProgram(
       ...(program.sourceDialect ? { sourceDialect: program.sourceDialect } : {}),
     },
   };
+  const { pendingTools } = ncTools(doc, program);
+  if (pendingTools.length) doc.pendingTools = pendingTools;
 
   return { document: doc, warnings };
 }

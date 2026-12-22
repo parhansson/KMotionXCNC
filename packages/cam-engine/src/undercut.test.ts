@@ -4,14 +4,13 @@ import { emitRs274FromProgram, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import { compiledDocumentToProgram } from './cam-to-program';
 import { evaluateCamPreview } from './cam-pipeline';
 import { compileCamOperations } from './cam-compiler';
-import { extractDocumentTools, mergeToolTables } from './tool-merge';
+import { mergeToolTables } from './tool-merge';
 
 it.each(['tslot', 'dovetail'] as const)('warns but preserves %s contour and pocket moves through RS274 preview', type => {
   const doc = createEmptyDocument(true);
   const cutter = { number: 7, type, diameter: 8, headHeight: 2, neckDiameter: 4, length: 25,
     neckLength: 4, shankDiameter: 8, centerCutting: false };
   doc.tools = [{ type: 'flat', number: 7, diameter: 8, length: 25, definedInProgram: true }];
-  expect(extractDocumentTools(doc, [cutter])[0]).toMatchObject(cutter);
   doc.tools = mergeToolTables({ parsedTools: doc.tools, compiledTools: [cutter] });
   expect(doc.tools[0]).toMatchObject(cutter);
   const points = [{ x: 0, y: 0, z: 0 }, { x: 40, y: 0, z: 0 },

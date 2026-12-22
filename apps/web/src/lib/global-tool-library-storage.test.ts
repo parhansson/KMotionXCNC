@@ -1,9 +1,12 @@
+import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
 import { serializeToolTable } from '@kmxcnc/cnc-core';
 import type { IgmTool } from '@kmxcnc/igm';
 import type { CuttingPreset } from '@kmxcnc/cam-engine';
 import {
   loadGlobalToolLibrary,
+  parseToolTemplates,
+  serializeToolTemplates,
   saveGlobalToolLibrary,
   parseCuttingPresetsFile,
   parseToolLibraryFile,
@@ -26,36 +29,39 @@ describe('global-tool-library-storage serialization', () => {
     expect(parseToolLibraryFile(JSON.stringify(raw), 'tools.json')).toStrictEqual([legacy]);
   });
 
-  it('round-trips known and unknown cutter properties through the IndexedDB adapter', async () => {
-    // Simulate asynchronous IDB requests and structured cloning in Node.
-    const records = new Map<string, unknown>();
-    function request(result: unknown) {
-      const req = { result, onsuccess: () => {} };
-      queueMicrotask(() => req.onsuccess());
-      return req;
-    }
-    const db = {
-      transaction(store: string) {
-        const tx = {
-          oncomplete: () => {},
-          objectStore: () => ({
-            put(value: unknown, key: string) {
-              records.set(`${store}:${key}`, structuredClone(value));
-              queueMicrotask(() => tx.oncomplete());
-            },
-            get: (key: string) => request(records.get(`${store}:${key}`)),
-          }),
-        };
-        return tx;
-      },
-    };
-    vi.stubGlobal('indexedDB', { open: () => request(db) });
+  it('migrates identical tools once across concurrent reads and retains edits and deletions', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
     try {
-      await saveGlobalToolLibrary([cutter, legacy, { ...legacy, number: 3, flutes: Infinity }]);
-      expect(await loadGlobalToolLibrary()).toStrictEqual([legacy, cutter, { ...legacy, number: 3 }]);
+      const row = { ...cutter, shapeTransform: { flip: true }, feedTime: 123 };
+      await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open('kmxcnc-tool-library', 3);
+        request.onupgradeneeded = () => request.result.createObjectStore('tools').put([row, row], 'global');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => { request.result.close(); resolve(); };
+      });
+      const [tools, concurrent] = await Promise.all([loadGlobalToolLibrary(), loadGlobalToolLibrary()]);
+      expect(concurrent).toStrictEqual(tools);
+      expect(new Set(tools.map(t => t.id)).size).toBe(2);
+      const { number: _slot, ...data } = row;
+      expect(tools.map(t => t.data)).toStrictEqual([data, data]);
+      const edited = { ...tools[1]!, revision: '2', name: 'Edited' };
+      await saveGlobalToolLibrary([edited]);
+      await expect(saveGlobalToolLibrary([edited, edited])).rejects.toThrow(/unique/);
+      expect(await loadGlobalToolLibrary()).toStrictEqual([edited]);
+      await saveGlobalToolLibrary([]);
+      expect(await loadGlobalToolLibrary()).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('imports numbered files and round-trips slot-free UUID templates', () => {
+    const tools = parseToolTemplates(serializeToolLibraryJson([cutter]), 'old.tools.json');
+    expect(tools[0]?.data).toMatchObject({ flutes: 4, diameter: 6 });
+    const json = serializeToolTemplates(tools);
+    expect(json).not.toContain('"number"');
+    expect(parseToolTemplates(json, 'library.tool-templates.json')).toStrictEqual(tools);
+    expect(() => parseToolTemplates(json.replace(tools[0]!.id, '2'), 'bad.json')).toThrow(/UUID/);
   });
 
   it('round-trips .tools.json preserving shapeFile refs and laser parameters', () => {
@@ -107,6 +113,9 @@ describe('global-tool-library-storage serialization', () => {
       '10 10 0.0 0.008 "Laser Cut [P300 Q80]" ""',
     ].join('\n');
 
+    const templates = parseToolTemplates(tbl, 'Default.tbl');
+    expect(templates[1]?.data).not.toHaveProperty('number');
+    expect(templates[1]?.data).toMatchObject({ length: 0, laserPpi: 300 });
     const parsed = parseToolLibraryFile(tbl, 'Default.tbl');
     expect(parsed).toHaveLength(2);
     expect(parsed[0]).toMatchObject({

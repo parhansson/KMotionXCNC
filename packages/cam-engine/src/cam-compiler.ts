@@ -15,7 +15,7 @@ import {
   type IgmProjectJobDefaults,
 } from '@kmxcnc/igm';
 import { resolveJobDefaults, resolveOperationCutting, withResolvedCutting } from './cutting-conditions';
-import { canUseJobTool, withJobTool } from './machining-data';
+import { canUseJobTool, resolveJobTool, withProjectTool } from './machining-data';
 import type { CompiledCamLayer } from './cam-to-program';
 import { helixError, helixSegments, resolveHelix, type Helix } from './helix';
 import type { ContourLeadPreview } from './contour-lead';
@@ -178,10 +178,12 @@ export function compileCamOperations(
   surface3dMesh?: Surface3dMeshInput | null,
 ): CompileCamOperationsResult {
   jobDefaults = resolveJobDefaults(jobDefaults ?? {});
-  const jobTool = jobDefaults.setup?.tool?.data;
-  const usesJobTool = operations.some(op => op.enabled && op.useJobTool && op.kind !== 'move');
-  const originals = operations;
-  operations = operations.map(op => withResolvedCutting(withJobTool(op, jobTool), jobDefaults));
+  const jobTool = resolveJobTool(jobDefaults.setup, doc.tools);
+  const projectTools = new Map(doc.tools?.map(t => [t.number, t]));
+  const tableByNum = new Map(toolTable?.map(t => [t.number, t]));
+  for (const [number, tool] of projectTools) tableByNum.set(number, tool);
+  operations = operations.map(op => withResolvedCutting(withProjectTool(op, jobTool, doc.tools ?? []), jobDefaults));
+  const pending = new Set(doc.pendingTools?.map(t => t.number));
   const warnings: string[] = [];
   const warningsByOpId: Record<string, string[]> = {};
   const previewsByOpId: Record<string, ContourLeadPreview[]> = {};
@@ -213,35 +215,26 @@ export function compileCamOperations(
   };
 
   // --- Per-operation tool resolution ---
-  const tableByNum = new Map<number, IgmTool>();
-  for (const t of doc.tools ?? []) tableByNum.set(t.number, t);
-  for (const t of toolTable ?? []) tableByNum.set(t.number, t);
-
   // Older projects could select a V-bit while retaining the previous ball
   // profile. Do not emit a partial job or relabel the physical tool.
   let incompatibleTool = false;
-  for (const op of originals) {
+  for (const op of operations) {
     if (!op.enabled || op.kind === 'move') continue;
-    if (op.useJobTool && (!jobTool || !canUseJobTool(op, jobTool))) {
+    const number = op[op.kind]?.toolNumber;
+    if (number && pending.has(number) && !projectTools.has(number)) {
+      incompatibleTool = true;
+      pushWarning(op.id, op.name, `CAM stopped: match incomplete T${number} in Project Tools.`);
+    } else if (op.useJobTool && (!jobTool || !canUseJobTool(op, jobTool))) {
       incompatibleTool = true;
       pushWarning(op.id, op.name, 'CAM stopped: select a compatible job tool or disable inheritance.');
     } else if (jobTool && !op.useJobTool) {
       const spec = op[op.kind];
-      const explicitTool = tableByNum.get(jobTool.number);
-      if (usesJobTool && spec?.toolNumber === jobTool.number &&
-          ((spec.toolDiameter ?? explicitTool?.diameter) !== jobTool.diameter ||
-            explicitTool?.type !== jobTool.type || explicitTool.length !== jobTool.length ||
-            explicitTool.cornerRadius !== jobTool.cornerRadius)) {
-        incompatibleTool = true;
-        pushWarning(op.id, op.name, `CAM stopped: conflicting job tool T${jobTool.number}.`);
-      }
       if (spec?.toolNumber !== jobTool.number &&
           Object.values(resolveOperationCutting(op, jobDefaults).sources).includes('job')) {
         pushWarning(op.id, op.name, 'Different tool: verify inherited job feeds and speeds.');
       }
     }
   }
-  if (usesJobTool && jobTool) tableByNum.set(jobTool.number, jobTool);
   const undercuts = new Map<string, IgmTool>();
   const helices = new Map<string, Helix>();
   for (const op of operations) {
@@ -310,7 +303,7 @@ export function compileCamOperations(
   });
 
   const resolvedToolsMap = new Map<number, IgmTool>();
-  const usedToolNums = new Set<number>();
+  const usedToolNums = new Set(pending);
   const explicitSeen = new Map<number, { diameter: number; opName: string }>();
   const distinctToolKeys = new Set<string>();
 
@@ -409,6 +402,7 @@ export function compileCamOperations(
       if (assigned === undefined) {
         const matchedTable = toolTable?.find(
           (t) =>
+            !projectTools.has(t.number) &&
             !explicitSeen.has(t.number) &&
             !usedToolNums.has(t.number) &&
             Math.abs(t.diameter - opDia) <= 0.05 &&

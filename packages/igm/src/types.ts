@@ -137,6 +137,18 @@ export interface IgmToolHolder {
   segments: IgmToolHolderSegment[];
 }
 
+/** Reusable geometry. A tool slot belongs to a project or a machine, never a template. */
+export type ToolDefinition = Omit<IgmTool, 'number'>;
+
+/** Referenced NC slot awaiting a project tool definition. Dimensions are mm. */
+export interface PendingTool {
+  number: number;
+  diameter?: number;
+  length?: number;
+  type?: IgmToolType;
+  name?: string;
+}
+
 export interface IgmTool {
   number: number;
   /** Optional library metadata. Omitted values are unknown; never encoded in NC tool tables. */
@@ -549,6 +561,7 @@ export interface IgmDocument {
   /** Optional workholding fixtures (e.g. parametric machine vise) for 3D display & crash detection. */
   fixtures?: IgmFixture[];
   tools?: IgmTool[];
+  pendingTools?: PendingTool[];
   metadata?: Record<string, unknown>;
 }
 

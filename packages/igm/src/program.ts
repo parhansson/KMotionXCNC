@@ -7,6 +7,7 @@ import type {
   IgmDocument,
   IgmStock,
   IgmTool,
+  PendingTool,
   RadiusCompMode,
   SourceRef,
 } from './types';
@@ -213,6 +214,7 @@ export type IgmOp =
   | { type: 'units'; unit: 'mm' | 'in'; sourceRef?: SourceRef }
   | { type: 'plane'; plane: ArcPlane; sourceRef?: SourceRef }
   | { type: 'distance_mode'; mode: 'absolute' | 'incremental'; sourceRef?: SourceRef }
+  | { type: 'tool_select'; tool: number; sourceRef?: SourceRef }
   | {
       type: 'tool_change';
       tool: number | string;
@@ -351,6 +353,7 @@ export interface IgmProgram {
   sourceDialect?: string;
   stock?: IgmStock;
   tools?: IgmTool[];
+  pendingTools?: PendingTool[];
   main: IgmOp[];
   subroutines: IgmSubroutine[];
   warnings?: string[];
@@ -828,6 +831,7 @@ export function documentToFlatProgram(doc: IgmDocument, name?: string): IgmProgr
     ...(name ? { name } : {}),
     units: 'mm',
     ...(doc.stock ? { stock: doc.stock } : {}),
+    ...(doc.pendingTools ? { pendingTools: doc.pendingTools } : {}),
     ...(doc.tools ? { tools: doc.tools } : {}),
     main,
     subroutines: [],

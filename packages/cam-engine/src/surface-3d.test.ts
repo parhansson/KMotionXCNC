@@ -85,8 +85,9 @@ describe('surface-3d Drop-Cutter & Waterline Roughing', () => {
     expect(result.warningsByOpId.finish?.[0]).toContain('T7 is vbit');
     expect(result.document).toMatchObject({ executable: false, layers: [] });
     expect(result.usedToolNumbers).toEqual([]);
-    const corrected = compileCamOperations(doc, [operation], undefined,
-      [{ number: 7, type: 'ball', diameter: 8, length: 60 }], mesh);
+    const corrected = compileCamOperations({
+      ...doc, tools: [{ number: 7, type: 'ball', diameter: 8, length: 60 }],
+    }, [operation], undefined, doc.tools, mesh);
     expect(corrected.document.tools?.[0]?.type).toBe('ball');
     expect(corrected.document.layers.length).toBeGreaterThan(0);
   });

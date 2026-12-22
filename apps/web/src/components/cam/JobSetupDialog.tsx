@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { jobCuttingFields, jobWarnings, resolveJobDefaults, type CamJobDefaults } from '@kmxcnc/cam-engine';
+import { jobCuttingFields, jobWarnings, resolveJobDefaults, resolveJobTool, type CamJobDefaults } from '@kmxcnc/cam-engine';
 import type { CamWorkOriginPreset, MachiningSetup } from '@kmxcnc/igm';
 import { JobLibraryPicker } from './JobLibraryPicker';
 import { CuttingFields } from './CamToolSection';
@@ -40,6 +40,7 @@ const input = 'rounded border border-[var(--border-default)] bg-[var(--bg-input)
 
 export function JobSetupDialog({ value, onChange, close, ...library }: Props) {
   const { job } = value;
+  const tool = resolveJobTool(job.setup, library.projectTools);
   const [mode, setMode] = useState<'manual' | 'calculated' | 'recipe'>(job.calculation ? 'calculated' : job.setup?.recipe ? 'recipe' : 'manual');
   const current = { ...DEFAULT_JOB_DEFAULTS, ...resolveJobDefaults(job) };
   const update = (patch: CamJobDefaults) => {
@@ -68,14 +69,14 @@ export function JobSetupDialog({ value, onChange, close, ...library }: Props) {
         <JobLibraryPicker {...library} showRecipe={mode === 'recipe'} setup={job.setup ?? {}}
           onChange={setup => onChange({ ...value, job: changeSetup(job, setup) })} />
         {mode === 'calculated' && <MillingCalculator registry={library.registry} setup={job.setup}
-          tool={job.setup?.tool?.data} saved={job.calculation} paused={library.paused}
+          tool={tool} saved={job.calculation} paused={library.paused}
           manage={target => library.manage('recommendation', target)}
           choose={calculation => update({ setup: withoutRecipe, calculation, feedRate: undefined,
             spindleSpeed: undefined, plungeFeedRate: current.plungeFeedRate,
             coolant: calculation.recommendation.data.coolant ? undefined : current.coolant })} />}
         {((mode === 'recipe' && !recipe) || (mode === 'calculated' && !job.calculation)) &&
           <p>Current values stay in effect until you select a recipe or use calculated speeds.</p>}
-        {jobWarnings(current).map(message => <p key={message} className="py-1 text-amber-500">{message}</p>)}
+        {jobWarnings(current, tool).map(message => <p key={message} className="py-1 text-amber-500">{message}</p>)}
         <h3 className="mt-4 font-bold">Feeds &amp; Speeds</h3>
         <CuttingFields rows {...jobCuttingFields(job, DEFAULT_JOB_DEFAULTS)} update={update}
           caps={{ feed: true, plunge: true, spindle: true, coolant: true }} />

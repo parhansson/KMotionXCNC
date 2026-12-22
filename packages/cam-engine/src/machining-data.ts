@@ -22,7 +22,7 @@ const schemas = {
   recipe: cuttingPresetSchema.omit({ id: true, name: true }).extend({ feedRate: positive, toolDiameter: positive,
     plungeFeed: positive, spindleSpeed: z.number().finite().nonnegative() }),
   tool: z.object({
-    number: positive.int(), type: recipeToolType,
+    type: recipeToolType,
     diameter: positive, length: z.number().finite().nonnegative(),
     ...cuttingPresetSchema.pick({ cutterMaterial: true, flutes: true, coating: true }).shape,
     id: optional, xOffset: optional, yOffset: optional, feedTime: optional, feedDist: optional,
@@ -43,6 +43,13 @@ export function parseMachiningRecord<K extends MachiningDataKind>(kind: K, raw: 
   return z.object({ id: text, revision: text, name: text, data: schemas[kind] }).parse(raw) as MachiningRecord<K>;
 }
 
+export function resolveJobTool(setup: MachiningSetup | undefined, tools: readonly IgmTool[] | undefined): IgmTool | undefined {
+  const number = setup?.toolNumber;
+  if (!number || !Number.isSafeInteger(number) || number < 1) return undefined;
+  const matches = tools?.filter(t => t.number === number);
+  return matches?.length === 1 ? matches[0] : undefined;
+}
+
 export function canUseJobTool(op: CamOperation, tool: IgmTool) {
   if (op.kind === 'move') return false;
   if (op.kind === 'surface3d') return op.surface3d?.toolShape === tool.type;
@@ -50,8 +57,11 @@ export function canUseJobTool(op: CamOperation, tool: IgmTool) {
   return tool.type === 'flat' || tool.type === 'ball' || tool.type === 'bullnose';
 }
 
-export function withJobTool(op: CamOperation, tool?: IgmTool): CamOperation {
-  if (!op.useJobTool || !tool || !canUseJobTool(op, tool) || op.kind === 'move') return op;
+export function withProjectTool(op: CamOperation, jobTool: IgmTool | undefined, tools: readonly IgmTool[]): CamOperation {
+  if (op.kind === 'move') return op;
+  const number = op[op.kind]?.toolNumber;
+  const tool = op.useJobTool ? jobTool : tools.find(t => t.number === number);
+  if (!tool || (op.useJobTool && !canUseJobTool(op, tool))) return op;
   return { ...op, [op.kind]: { ...op[op.kind], toolNumber: tool.number, toolDiameter: tool.diameter,
     ...(op.kind === 'surface3d' ? { cornerRadius: tool.cornerRadius } : { toolType: tool.type }) } };
 }
@@ -103,10 +113,11 @@ export function machineWarnings(job: IgmProjectJobDefaults) {
   return warnings;
 }
 
-export function jobWarnings(job: IgmProjectJobDefaults) {
-  const { tool, recipe } = job.setup ?? {};
-  const t = tool?.data, r = recipe?.data;
+export function jobWarnings(job: IgmProjectJobDefaults, tool?: IgmTool) {
+  const { toolNumber, recipe } = job.setup ?? {};
+  const t = tool?.number === toolNumber ? tool : undefined, r = recipe?.data;
   const warnings: string[] = [];
+  if (toolNumber !== undefined && !t) warnings.push(`Missing project tool T${toolNumber}.`);
   if (r) {
     const conflicts = recipeConflicts(r, job.setup, t);
     if (conflicts.length) warnings.push(`Recipe mismatch: ${conflicts.join(', ')}.`);

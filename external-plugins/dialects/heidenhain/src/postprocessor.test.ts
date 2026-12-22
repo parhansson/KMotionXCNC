@@ -218,7 +218,7 @@ describe('HeidenhainPostProcessor', () => {
       min: { x: 0, y: 0, z: -20 },
       max: { x: 100, y: 80, z: 0 },
     });
-    expect(rt.document.tools?.map((t) => t.number)).toEqual([1, 3]);
+    expect(rt.document.pendingTools?.map((t) => t.number)).toEqual([1, 3]);
     expect(rt.document.bounds.min.x).toBeCloseTo(execDoc.bounds.min.x, 3);
     expect(rt.document.bounds.max.x).toBeCloseTo(execDoc.bounds.max.x, 3);
     expect(rt.document.bounds.min.y).toBeCloseTo(execDoc.bounds.min.y, 3);
@@ -869,9 +869,9 @@ describe('HeidenhainPostProcessor', () => {
     const ast = parseHeidenhainToAst(res.code);
     expect(ast.warnings).toHaveLength(0);
     const ev = evaluateHeidenhainToIgm(ast);
-    expect(ev.document.tools?.map((t) => ({ number: t.number, diameter: t.diameter, definedInProgram: t.definedInProgram }))).toEqual([
-      { number: 1, diameter: 2, definedInProgram: true },
-      { number: 2, diameter: 10, definedInProgram: true },
+    expect(ev.document.pendingTools).toEqual([
+      { number: 1, diameter: 2 },
+      { number: 2, diameter: 10 },
     ]);
 
     const comp = applyRadiusCompensation(ev.document);
@@ -983,6 +983,12 @@ describe('HeidenhainPostProcessor', () => {
       (firstFillet.type === 'line' || firstFillet.type === 'arc') && firstFillet.cornerFeature,
     ).toMatchObject({ kind: 'fillet', radius: 2.6 });
 
+    expect(extracted.document.pendingTools).toEqual([{ number: 1, diameter: 5 }]);
+    expect(compileCamOperations(extracted.document, extracted.operations, extracted.jobDefaults)
+      .warnings.join(' ')).toContain('match incomplete T1');
+    // Complete the imported radius-only slot before regenerating machining instructions.
+    extracted.document.tools = [{ number: 1, diameter: 5, type: 'flat', length: 32 }];
+    extracted.document.pendingTools = [];
     const compiled = compileCamOperations(
       extracted.document,
       extracted.operations,

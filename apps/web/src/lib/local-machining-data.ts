@@ -82,7 +82,7 @@ async function transact<T>(
   }
 }
 
-// The global library has no revision column. Fingerprint the normalized payload.
+// The preset library has no revision column. Fingerprint the normalized payload.
 function revision(data: unknown): string {
   let hash = 2166136261;
   for (const char of JSON.stringify(data)) {
@@ -96,9 +96,7 @@ async function list(kind: MachiningDataKind, signal?: AbortSignal) {
   if (kind === 'tool') {
     const tools = await loadGlobalToolLibrary();
     signal?.throwIfAborted();
-    return tools.map(data => parseMachiningRecord(kind, {
-      id: String(data.number), name: data.name || `T${data.number}`, revision: revision(data), data,
-    }));
+    return tools.map(tool => parseMachiningRecord(kind, tool));
   }
   if (kind === 'recipe') {
     const presets = await loadCuttingPresets() ?? DEFAULT_MILL_PRESETS.map(p => cuttingPresetSchema.parse(p));

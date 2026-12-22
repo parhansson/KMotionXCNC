@@ -8,7 +8,6 @@ import {
   type IgmProgram,
   type IgmStock,
   type IgmSubroutine,
-  type IgmTool,
   type RadiusCompMode,
   type SourceRef,
   getMCodeTiming,
@@ -69,7 +68,6 @@ export function rs274AstToProgram(
   let activeComp: RadiusCompMode = 'none';
   let currentUnits: 'mm' | 'in' = options.defaultUnits ?? 'mm';
   let pendingTool: number | undefined;
-  const seenTools = new Set<number>();
   const warnings: string[] = [];
 
   const pushOp = (op: IgmOp) => {
@@ -397,7 +395,6 @@ export function rs274AstToProgram(
     // Tool change (T<n> M6 or standalone M6 with pending tool)
     if (mCodes.includes(6)) {
       const toolNum = tWord ?? pendingTool ?? 0;
-      if (toolNum > 0) seenTools.add(toolNum);
       pushOp({
         type: 'tool_change',
         tool: toolNum,
@@ -405,6 +402,8 @@ export function rs274AstToProgram(
         ...(fWord ? { feed: fWord } : {}),
         sourceRef,
       });
+    } else if (tWord !== undefined) {
+      pushOp({ type: 'tool_select', tool: tWord, sourceRef });
     }
 
     const hasMotionAxes = Object.keys(axisWords).length > 0;
@@ -619,19 +618,6 @@ export function rs274AstToProgram(
     );
   }
 
-  const tools: IgmTool[] | undefined =
-    seenTools.size > 0
-      ? [...seenTools]
-          .sort((a, b) => a - b)
-          .map((n) => ({
-            number: n,
-            type: 'flat' as const,
-            diameter: 6,
-            length: 40,
-            name: `T${n}`,
-          }))
-      : undefined;
-
   const resolvedName = options.programName ?? ast.name;
   return {
     version: 1,
@@ -639,7 +625,6 @@ export function rs274AstToProgram(
     units: detectedUnits,
     sourceDialect: 'rs274',
     ...(stock ? { stock } : {}),
-    ...(tools ? { tools } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
     main,
     subroutines,

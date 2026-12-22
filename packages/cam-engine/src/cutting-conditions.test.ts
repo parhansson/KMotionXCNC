@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { emitRs274FromProgram, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
+import { evaluateCamPreview } from './cam-pipeline';
 import {
   createEmptyDocument, parseIgmProject, serializeIgmProject, type CamOperation,
 } from '@kmxcnc/igm';
@@ -23,13 +25,50 @@ const pocket = { depth: 2, toolDiameter: 6 };
 
 describe('CAM cutting contract', () => {
   const source = { pluginId: 'shop', providerId: 'tools', revision: '2', name: 'Test', id: 'a' };
+  const projectTool = { number: 7, type: 'flat' as const, diameter: 6, length: 42, flutes: 3 };
   const setup = {
-    tool: { ...source, data: { number: 7, type: 'flat' as const, diameter: 6, length: 42, flutes: 3 } },
+    toolNumber: 7,
     recipe: { ...source, data: preset },
   };
+  it('imports unnumbered tool definitions and strips provider slot assignments', () => {
+    const { number, ...definition } = projectTool;
+    for (const data of [definition, projectTool]) {
+      expect(parseMachiningRecord('tool', { ...source, data }).data).toEqual(definition);
+    }
+  });
+
+  it('migrates a legacy snapshot without overwriting project or explicit slots', () => {
+    const original = { ...projectTool, diameter: 4 };
+    const document = { ...createEmptyDocument(false), tools: [original], pendingTools: [{ number: 2 }] };
+    const legacy = { ...setup, toolNumber: undefined, tool: { ...source, data: projectTool } };
+    const input = { name: 'legacy', document, cam: { jobDefaults: { setup: legacy },
+      operations: [{ ...helix, helix: { ...helix.helix!, toolNumber: 1 } }] } };
+    for (const json of [serializeIgmProject(input), JSON.stringify({ ...input, format: 'kmxcnc-igm-project', version: 1 })]) {
+      const restored = parseIgmProject(json);
+      expect(restored.document.pendingTools).toEqual([{ number: 2 }]);
+      expect(restored.document.tools).toEqual([original, { ...projectTool, number: 3 }]);
+      expect(restored.cam?.jobDefaults?.setup).toEqual({ ...setup, toolNumber: 3 });
+      expect(parseIgmProject(serializeIgmProject(restored)).document.tools).toEqual(restored.document.tools);
+    }
+    expect(document.tools).toEqual([original]);
+  });
+
+  it.each([true, false])('uses edited project geometry through RS274 preview (inherit=%s)', useJobTool => {
+    const edited = { ...projectTool, diameter: 8, length: 50, type: 'ball' as const };
+    const document = { ...createEmptyDocument(false), tools: [edited] };
+    const op = { ...helix, useJobTool, helix: { ...helix.helix!, toolNumber: useJobTool ? 3 : 7, toolDiameter: 6 } };
+    const result = compileCamOperations(document, [op], { setup }, [projectTool]);
+    expect(result.resolvedToolsByOpId.h).toEqual(edited);
+    const generatedCode = emitRs274FromProgram(compiledDocumentToProgram(result.document, { setup })).code;
+    expect(generatedCode).toMatch(/\bT7\b/);
+    const preview = evaluateCamPreview({ generatedCode, optimizedIgm: result.document, positionedIgm: document,
+      operations: [op], cutZ: -4.5, toolTable: [projectTool], parseOutputToIgm: parseGcodeToIgm });
+    expect(preview.previewActiveTool).toEqual(edited);
+    expect(preview.previewIgm.tools).toContainEqual(edited);
+  });
   it('calculates by material group, freezes the result and posts it offline', () => {
-    const tool = { ...setup.tool.data, cutterMaterial: 'carbide' as const };
-    const inputs = { material: { ...source, data: { group: 'Al' } }, tool: { ...source, data: tool } };
+    const tool = { ...projectTool, cutterMaterial: 'carbide' as const };
+    const inputs = { material: { ...source, data: { group: 'Al' } }, toolNumber: tool.number };
     const row = { ...source, data: { material: 'Al', materialGroup: true, minDiameter: 4, maxDiameter: 8,
       vc: 150, fz: 0.04, cutterMaterial: tool.cutterMaterial, toolType: tool.type } };
     const calculation = calculateMilling(row, inputs, tool);
@@ -40,7 +79,7 @@ describe('CAM cutting contract', () => {
     expect(calculation.recommendation.data.vc).toBe(150);
     const op = { ...helix, useJobTool: true, cutting: { calculation } };
     expect(resolveOperationCutting(updateOperationCutting(op, { feedRate: 42 }), job).values.feedRate).toBe(42);
-    const { document, cam } = parseIgmProject(serializeIgmProject({ document: createEmptyDocument(false),
+    const { document, cam } = parseIgmProject(serializeIgmProject({ document: { ...createEmptyDocument(false), tools: [tool] },
       name: 'calc', cam: { jobDefaults: { setup: inputs }, operations: [op] } }));
     const result = compileCamOperations(document, cam!.operations!, cam!.jobDefaults!);
     const { main } = compiledDocumentToProgram(result.document, cam!.jobDefaults!);
@@ -48,15 +87,15 @@ describe('CAM cutting contract', () => {
     expect(main.find(s => s.type === 'tool_change')).toMatchObject({ spindleSpeed: { value: 7958 } });
   });
   it('reopens offline, resolves a job recipe and posts the inherited tool without editing CAD', () => {
-    const saved = serializeIgmProject({ document: createEmptyDocument(false), name: 'offline',
+    const saved = serializeIgmProject({ document: { ...createEmptyDocument(false), tools: [projectTool] }, name: 'offline',
       cam: { jobDefaults: { setup, plungeFeedRate: 85 }, operations: [{ ...helix, useJobTool: true }] } });
     const { document, cam } = parseIgmProject(saved);
     const defaults = cam!.jobDefaults!;
     const ops = cam!.operations!;
     const result = compileCamOperations(document, ops, defaults);
-    expect(result.resolvedToolsByOpId.h).toMatchObject(setup.tool.data);
-    expect(result.document.tools).toEqual([setup.tool.data]);
-    expect(document.tools).toBeUndefined();
+    expect(result.resolvedToolsByOpId.h).toMatchObject(projectTool);
+    expect(result.document.tools).toEqual([projectTool]);
+    expect(document.tools).toEqual([projectTool]);
     expect(ops[0]!.helix?.toolNumber).toBeUndefined();
     expect(resolveOperationCutting(ops[0]!, defaults)).toMatchObject({
       values: { feedRate: 800, plungeFeedRate: 85, spindleSpeed: 12000 }, coolant: 'mist', coolantSource: 'job',
@@ -69,15 +108,15 @@ describe('CAM cutting contract', () => {
 
   it('preserves explicit choices and stops rather than substituting a missing or incompatible tool', () => {
     const bound = { ...helix, useJobTool: true };
-    expect(canUseJobTool(helix, { ...setup.tool.data, type: 'drill' })).toBe(false);
-    const result = compileCamOperations(createEmptyDocument(false), [bound], {});
+    expect(canUseJobTool(helix, { ...projectTool, type: 'drill' })).toBe(false);
+    const result = compileCamOperations(createEmptyDocument(false), [bound], { setup }, [projectTool]);
     expect(result.document.layers).toEqual([]);
     expect(result.warnings.join()).toContain('compatible job tool');
     const explicit = applyPresetToCamOperation(bound, { ...preset, toolDiameter: 9 }, pocket);
     expect(explicit.useJobTool).toBe(true);
     expect(explicit.helix).toEqual(bound.helix);
-    const compiled = compileCamOperations(createEmptyDocument(false), [explicit], { setup });
-    expect(compiled.resolvedToolsByOpId.h).toMatchObject(setup.tool.data);
+    const compiled = compileCamOperations({ ...createEmptyDocument(false), tools: [projectTool] }, [explicit], { setup });
+    expect(compiled.resolvedToolsByOpId.h).toMatchObject(projectTool);
     expect(resolveOperationCutting(explicit, { setup, feedRate: 55 }).values.feedRate).toBe(800);
   });
 
@@ -86,7 +125,7 @@ describe('CAM cutting contract', () => {
     expect(() => parseMachiningRecord('machine', { ...source, data: { ...data, minRpm: 7000 } })).toThrow();
     const machine = { ...source, ...parseMachiningRecord('machine', { ...source, data }) };
     const resolved = resolveJobDefaults({ setup: { ...setup, machine } });
-    expect(jobWarnings(resolved)).toEqual([
+    expect(jobWarnings(resolved, projectTool)).toEqual([
       'RPM outside machine range.',
       'Feed exceeds machine limit.', 'Unsupported coolant.',
     ]);

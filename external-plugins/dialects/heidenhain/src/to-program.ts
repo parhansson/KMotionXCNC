@@ -789,7 +789,7 @@ export function heidenhainAstToProgram(
       }
 
       case 'tool_def':
-        // Tool geometry declarations are extracted into `document.tools` by the evaluator.
+        // Collected below, independently of motion order.
         break;
 
       case 'tool_call':
@@ -1773,8 +1773,19 @@ export function heidenhainAstToProgram(
     };
   }
 
+  const definitions = new Map<number, NonNullable<IgmProgram['pendingTools']>[number]>();
+  for (const stmt of ast.statements) {
+    if (stmt.type !== 'tool_def' || stmt.tool <= 0) continue;
+    definitions.set(stmt.tool, {
+      number: stmt.tool,
+      ...definitions.get(stmt.tool),
+      ...(stmt.radius && stmt.radius > 0 ? { diameter: 2 * stmt.radius * stockUnitScale } : {}),
+      ...(stmt.length && stmt.length > 0 ? { length: stmt.length * stockUnitScale } : {}),
+    });
+  }
   return {
     version: 1,
+    ...(definitions.size ? { pendingTools: [...definitions.values()] } : {}),
     name: ast.name || 'PROGRAM',
     units: ast.units,
     sourceDialect: 'heidenhain',

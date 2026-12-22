@@ -9,6 +9,7 @@ import {
 } from '@kmxcnc/igm';
 import {
   evaluateIgmProgram,
+  extractCamFromIgm,
   lowerIgmProgram,
 } from '@kmxcnc/cam-engine';
 import { verifyDialectContract } from '@kmxcnc/plugin-sdk';
@@ -24,6 +25,20 @@ import {
 } from './index';
 
 describe('@kmxcnc/cam-engine IgmProgram (structured IR, evaluator, lowering, RS274)', () => {
+  it('round-trips selection without activating it or inventing tool geometry', () => {
+    const program = parseGcodeToProgram('T4 M6\nT7\nG1 X5 F100\nM30');
+    const original = structuredClone(program);
+    const doc = evaluateIgmProgram(program).document;
+    expect(doc.layers[0]?.segments[0]?.toolNumber).toBe(4);
+    const project = extractCamFromIgm(doc, { program });
+    expect(project.document.pendingTools).toEqual([{ number: 4 }, { number: 7 }]);
+    expect(program).toEqual(original);
+    const roundTrip = parseGcodeToProgram(emitRs274FromProgram(program).code);
+    expect(roundTrip.main.filter(op => op.type.startsWith('tool_'))).toMatchObject([
+      { type: 'tool_change', tool: 4 }, { type: 'tool_select', tool: 7 },
+    ]);
+  });
+
   it('parses RS274 subroutines, #-parameters, and G83 peck drill cycles into IgmProgram and evaluates to IGM', () => {
     const gcode = [
       '(STOCK/BLOCK, 100, 80, 20, 0, 0, 20)',

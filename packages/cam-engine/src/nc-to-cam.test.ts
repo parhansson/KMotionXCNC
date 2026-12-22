@@ -3,6 +3,24 @@ import { createEmptyDocument, type IgmProgram } from '@kmxcnc/igm';
 import { extractCamFromIgm } from './nc-to-cam';
 
 describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
+  it('merges partial declarations and subroutine references without duplicating complete slots', () => {
+    const doc = createEmptyDocument(true);
+    doc.tools = [
+      { number: 2, type: 'ball', diameter: 8, length: 0, name: 'Finish' },
+      { number: 3, type: 'drill', diameter: 4, length: 30, flutes: 2 },
+    ];
+    const program: IgmProgram = {
+      version: 1, units: 'mm', main: [{ type: 'tool_change', tool: 3 }],
+      pendingTools: [{ number: 2 }, { number: 3 }],
+      subroutines: [{ id: 5, body: [{ type: 'tool_change', tool: 7 }] }],
+    };
+    const { document } = extractCamFromIgm(doc, { program });
+    expect(document.tools).toEqual([doc.tools[1]]);
+    expect(document.pendingTools).toEqual([
+      { number: 2, type: 'ball', diameter: 8, name: 'Finish' }, { number: 7 },
+    ]);
+  });
+
   it('keeps a level full circle as contour geometry, not a plunge', () => {
     const doc = createEmptyDocument(true);
     const p = { x: 5, y: 0, z: -2 };

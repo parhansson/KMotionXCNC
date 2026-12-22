@@ -31,7 +31,7 @@ it.each(Object.keys(examples) as CamOperationKind[])('renders the %s editor with
         target: { type: 'segments', segmentIds: [] } }]}
       selectedOpId="op" selectedSegmentIds={new Set()} warningsByOpId={{ op: ['Test warning'] }}
       toolTable={[{ number: 7, type: 'flat', diameter: 6, length: 30 }]} millPresets={[]}
-      jobDefaults={{ clearanceZ: 5, cutZ: -1, passCount: 1, feedRate: 300, plungeFeedRate: 100 }}
+      jobDefaults={{ setup: { toolNumber: 7 }, clearanceZ: 5, cutZ: -1, passCount: 1, feedRate: 300, plungeFeedRate: 100 }}
       onSelectOp={noop} onAddOperation={noop} onUpdateOperation={noop} onMoveOperation={noop}
       onDuplicateOperation={noop} onDeleteOperation={noop} onApplyPresetToOp={noop}
       onSavePresetFromOp={noop} onDeletePreset={noop} onAssignSelectionAsTarget={noop}
@@ -39,6 +39,7 @@ it.each(Object.keys(examples) as CamOperationKind[])('renders the %s editor with
   );
   expect(html).toContain(headings[kind]);
   expect(html).toContain('Test warning');
+  if (kind === 'pocket') expect(html).toContain('Use job tool T7');
   expect(html.includes('T7 · flat')).toBe(kind !== 'move');
   expect(html.match(/Feeds &amp; Speeds/g) ?? []).toHaveLength(kind === 'move' ? 0 : 1);
   expect(html.match(/>Feed \(mm\/min\)/g) ?? []).toHaveLength(['move', 'drill'].includes(kind) ? 0 : 1);

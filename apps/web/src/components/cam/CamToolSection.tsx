@@ -102,30 +102,24 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
     <CamSection title="Tool">
       <div className="grid grid-cols-2 gap-1.5">
         {toolTable.length > 0 && (
-          <label className="col-span-2 flex flex-col gap-0.5">
+          <div className="col-span-2 flex flex-col gap-0.5">
             <span className="text-[var(--text-muted)]">Tool</span>
-            <select
-              value={toolNumber ?? ''}
-              onChange={(e) => {
-                const num = e.target.value ? Number(e.target.value) : undefined;
+            <LibrarySelect label="Project tool"
+              value={String(toolNumber ?? '')}
+              choose={key => {
+                const num = key ? Number(key) : undefined;
                 const found = num !== undefined ? toolTable.find((t) => t.number === num) : undefined;
                 onSelectTool(num, found);
               }}
-              className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-            >
-              <option value="" disabled={undercut}>
-                {undercut ? 'Select project tool' : resolvedTool ? `Auto (T${resolvedTool.number})` : 'Auto'}
-              </option>
-              {toolTable.map((t) => (
-                <option key={t.number} value={t.number} disabled={!supported(t.type) || (isUndercut(t.type) && !validHeads.includes(t))}>
-                  T{t.number} · {t.type} Ø{Number(t.diameter.toFixed(2))} mm{' '}
-                  {t.name ? `(${t.name})` : ''}
-                  {isUndercut(t.type) && (validHeads.includes(t)
-                    ? ` · H${t.headHeight} · neck Ø${t.neckDiameter}` : ' (invalid dimensions)')}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={[{ value: '', disabled: undercut, label: undercut ? 'Select project tool' :
+                resolvedTool ? `Auto (T${resolvedTool.number})` : 'Auto' },
+                ...toolTable.map(t => ({
+                  value: String(t.number), disabled: !supported(t.type) || (isUndercut(t.type) && !validHeads.includes(t)),
+                  label: `T${t.number} · ${t.type} Ø${Number(t.diameter.toFixed(2))} mm${t.name ? ` (${t.name})` : ''}` +
+                    (isUndercut(t.type) ? validHeads.includes(t)
+                      ? ` · H${t.headHeight} · neck Ø${t.neckDiameter}` : ' (invalid dimensions)' : ''),
+                }))]} />
+          </div>
         )}
 
         {undercut && (

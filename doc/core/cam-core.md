@@ -94,7 +94,7 @@ Round-trippar den faktiska emitterade NC-koden tillbaka till ett verifierbart 3D
 
 #### Feeds & Speeds
 
-[Job Setup](machining-data.md) lägger till manuella jobbvärden före jobbets recept. `CuttingFields` delas mellan jobb och operation. Använd `withJobTool` för ärvda verktyg, aldrig en biblioteksuppslagning i en strategi.
+[Job Setup](machining-data.md) lägger till manuella jobbvärden före jobbets recept. `CuttingFields` delas mellan jobb och operation. Använd `withProjectTool` för explicita och ärvda verktyg, aldrig en biblioteksuppslagning i en strategi.
 
 `CamFeedsAndSpeeds` delar `feedRate`, `plungeFeedRate` (mm/min) och `spindleSpeed` (rpm) mellan jobb och operationer. `resolveOperationCutting` väljer varje värde separat: manuellt värde → sparad presetkopia → jobbets standardvärde → systemvärde. `updateOperationCutting` med `undefined` återställer bara valt fält. Kylning har separat överstyrning och presetvärde. Drill använder nedmatning, Helix båda matningarna och Move enbart sina waypoints.
 
@@ -108,7 +108,7 @@ Round-trippar den faktiska emitterade NC-koden tillbaka till ett verifierbart 3D
 - **Helix:** en vald XY-cirkel eller båge äger centrum och banradie. Utan mål anges de i operationen. Verktygsdiametern är inte banans diameter. CAM äger startvinkel, svep, riktning, start- och slut-Z samt clearance. En entydig helix kan rekonstrueras till en enda CAD-båge (under ett varv) eller cirkel (minst ett varv).
 
 #### Per-operation verktygsupplösning
-Före operationsloopen genomför kompilatorn en tvåpass-upplösning av verktyg mot `doc.tools` och `toolTable` (där `toolTable` har högre prioritet per verktygsnummer):
+Före operationsloopen genomför kompilatorn en tvåpass-upplösning av verktyg mot `doc.tools` och `toolTable`. Projektets definition har företräde. `doc.pendingTools` reserverar ofullständiga nummer från NC; en aktiv operation som kräver ett sådant verktyg stoppar kompileringen tills det matchats.
 1. **Pass 1 (explicita `toolNumber`)**: Registrerar använda verktygsnummer och kontrollerar diameterkonflikter. Om två operationer anger samma `T<n>` med diametrar som skiljer sig mer än `0.01 mm` emitteras en varning på den konflikterande operationen.
 2. **Pass 2 (automatisk tilldelning)**: Utan explicit `toolNumber` men med giltig `toolDiameter` grupperas verktygen per typ och diameter (tre decimaler). Kompilatorn söker ett ledigt matchande verktyg i tabellen och tilldelar annars ett ledigt nummer.
 

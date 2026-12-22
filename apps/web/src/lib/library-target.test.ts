@@ -1,14 +1,15 @@
 import { expect, it } from 'vitest';
-import { toolScope, toolTarget, withoutDeletedTool } from './library-target';
+import { assignDefinition, definitionOf, mismatches } from './library-target';
 
-it.each(['project', 'global'] as const)('only clears a deleted %s job tool by source and number', scope => {
-  const tool = { ...toolTarget(scope, 7), name: 'Cutter', revision: '1',
-    data: { number: 7, type: 'flat' as const, diameter: 6, length: 30 } };
-  const setup = { tool };
-  expect(toolScope(tool)).toBe(scope);
-  expect(withoutDeletedTool(setup, scope, 8)).toBe(setup);
-  expect(withoutDeletedTool(setup, scope === 'project' ? 'global' : 'project', 7)).toBe(setup);
-  expect(withoutDeletedTool(setup, scope, 7)).toEqual({});
-  const remote = { tool: { ...tool, pluginId: 'remote' } };
-  expect(withoutDeletedTool(remote, scope, 7)).toBe(remote);
+it('copies geometry without machine identity, offsets, wear or shared nested data', () => {
+  const tool = { number: 3, type: 'flat' as const, length: 40, diameter: 6, id: 8,
+    xOffset: 12, feedTime: 9, definedInProgram: true, shapeTransform: { axis: 'Z' as const } };
+  const def = definitionOf(tool);
+  expect(def).toEqual({ type: 'flat', length: 40, diameter: 6, shapeTransform: { axis: 'Z' } });
+  const assigned = assignDefinition(7, def);
+  expect(assigned.number).toBe(7);
+  expect(assigned.shapeTransform).not.toBe(def.shapeTransform);
+  expect(mismatches({ number: 7 }, def)).toEqual([]);
+  expect(mismatches({ number: 7, diameter: 8 }, def)).toEqual(['diameter']);
+  expect(() => assignDefinition(0, def)).toThrow();
 });

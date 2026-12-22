@@ -26,9 +26,23 @@ it('keeps offline snapshots, hides technical details and offers the library inst
   expect(html).toContain('Al · offline/old/a · rev 7');
   expect(html).toContain('<details');
   expect(html).toContain('Manage Machine profile');
+  expect(html).toContain('Add from library');
   expect(html).not.toContain('>List<');
   expect(html).not.toContain('New machine');
   expect(list).not.toHaveBeenCalled();
+});
+
+it('shows the current project T and name, without treating a number as a snapshot', () => {
+  const { registry } = library(async () => []);
+  const render = (number: number) => renderToStaticMarkup(<JobLibraryPicker registry={registry}
+    paused={false} manage={vi.fn()} onChange={vi.fn()} setup={{ toolNumber: 7 }}
+    projectTools={[{ number, name: 'Rougher', type: 'flat', diameter: 6, length: 30 }]} />);
+  const html = render(7);
+  expect(html).toContain('value="T7 · Rougher · Ø6');
+  expect(html).toContain('>None<');
+  expect(html).not.toContain('Source details');
+  expect(html).not.toContain('Add from library');
+  expect(render(8)).toContain('value="T7 · Missing"');
 });
 
 it('qualifies only milling recipes with the actual provider', async () => {

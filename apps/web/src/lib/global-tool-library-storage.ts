@@ -1,7 +1,7 @@
-import { undercutHead, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
+import { undercutHead, type IgmTool, type IgmToolType, type MachiningRecord } from '@kmxcnc/igm';
 import { isUndercut } from './undercut-tools';
 import { parseToolTable } from '@kmxcnc/cnc-core';
-import { cuttingPresetSchema, EXAMPLE_RECIPES, type CuttingPreset } from '@kmxcnc/cam-engine';
+import { cuttingPresetSchema, EXAMPLE_RECIPES, parseMachiningRecord, type CuttingPreset } from '@kmxcnc/cam-engine';
 
 const DB_NAME = 'kmxcnc-tool-library';
 const DB_VERSION = 3;
@@ -164,46 +164,83 @@ function sanitizeTool(raw: unknown): IgmTool | null {
   return tool;
 }
 
-export async function loadGlobalToolLibrary(): Promise<IgmTool[]> {
-  const db = await openLibraryDb();
-  if (!db) return [];
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(TOOLS_STORE, 'readonly');
-      const req = tx.objectStore(TOOLS_STORE).get(GLOBAL_TOOLS_KEY);
-      req.onsuccess = () => {
-        const raw = req.result;
-        if (!Array.isArray(raw)) {
-          resolve([]);
-          return;
-        }
-        const tools = raw
-          .map(sanitizeTool)
-          .filter((t): t is IgmTool => t !== null)
-          .sort((a, b) => a.number - b.number);
-        resolve(tools);
-      };
-      req.onerror = () => resolve([]);
-    } catch {
-      resolve([]);
+export type ToolTemplate = MachiningRecord<'tool'>;
+
+function fromNumberedTool({ number: _slot, ...data }: IgmTool): ToolTemplate {
+  return {
+    id: crypto.randomUUID(), revision: '1',
+    name: data.name?.trim() || `${data.type} Ø${data.diameter} mm`, data,
+  };
+}
+
+function validateTemplates(rows: unknown): ToolTemplate[] {
+  if (!Array.isArray(rows)) throw new Error('Expected tool templates');
+  const ids = new Set<string>();
+  return rows.map(row => {
+    const record = parseMachiningRecord('tool', row);
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(record.id) || ids.has(record.id.toLowerCase())) {
+      throw new Error('Expected unique tool template UUIDs');
     }
+    ids.add(record.id.toLowerCase());
+    return record;
   });
 }
 
-export async function saveGlobalToolLibrary(tools: readonly IgmTool[]): Promise<void> {
+export async function loadGlobalToolLibrary(): Promise<ToolTemplate[]> {
   const db = await openLibraryDb();
-  if (!db) return;
-  const cleaned = [...tools].sort((a, b) => a.number - b.number);
+  if (!db) return [];
   return new Promise((resolve, reject) => {
-    try {
-      const tx = db.transaction(TOOLS_STORE, 'readwrite');
-      tx.objectStore(TOOLS_STORE).put(cleaned, GLOBAL_TOOLS_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Failed to save global tool library'));
-    } catch (err) {
-      reject(err);
-    }
+    // Serialize first reads across tabs. Only publish generated IDs once committed.
+    const tx = db.transaction(TOOLS_STORE, 'readwrite');
+    const store = tx.objectStore(TOOLS_STORE);
+    const req = store.get(GLOBAL_TOOLS_KEY);
+    let tools: ToolTemplate[] = [];
+    tx.oncomplete = () => resolve(tools);
+    tx.onabort = () => reject(tx.error ?? new Error('Failed to load global tool library'));
+    req.onsuccess = () => {
+      try {
+        const raw: unknown = req.result;
+        if (raw === undefined) return;
+        if (!Array.isArray(raw)) throw new Error('Invalid tool library');
+        let migrated = false;
+        tools = validateTemplates(raw.map(row => {
+          if (!Number.isInteger(row?.number)) return row;
+          migrated = true;
+          return fromNumberedTool(row);
+        }));
+        if (migrated) store.put(tools, GLOBAL_TOOLS_KEY);
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
+    };
   });
+}
+
+export async function saveGlobalToolLibrary(tools: readonly ToolTemplate[]): Promise<void> {
+  const cleaned = validateTemplates(tools);
+  const db = await openLibraryDb();
+  if (!db) throw new Error('Tool library storage unavailable');
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TOOLS_STORE, 'readwrite');
+    tx.objectStore(TOOLS_STORE).put(cleaned, GLOBAL_TOOLS_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('Failed to save global tool library'));
+  });
+}
+
+/** Portable `.tool-templates.json` preserves identities across libraries. */
+export function serializeToolTemplates(templates: readonly ToolTemplate[]): string {
+  return `${JSON.stringify({ version: 1, templates: validateTemplates(templates) }, null, 2)}\n`;
+}
+
+export function parseToolTemplates(text: string, filename: string): ToolTemplate[] {
+  if (/\.(tbl|tools\.json)$/i.test(filename)) {
+    return validateTemplates(parseToolLibraryFile(text, filename).map(fromNumberedTool));
+  }
+  const file = JSON.parse(text);
+  if (file?.version !== 1) throw new Error('Unsupported tool template version');
+  return validateTemplates(file.templates);
 }
 
 export async function listLibraryToolMeshes(): Promise<string[]> {

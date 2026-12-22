@@ -136,12 +136,11 @@ it('reads global tools with stable content revisions and respects an intentional
   expect(await provider.list('recipe')).toEqual(defaults);
   await saveCuttingPresets([]);
   expect(await provider.list('recipe')).toEqual([]);
-  const tool = { number: 7, type: 'flat' as const, diameter: 6, length: 40 };
+  const tool = { id: crypto.randomUUID(), revision: 'edited', name: 'Mill',
+    data: { type: 'flat' as const, diameter: 6, length: 40 } };
   await saveGlobalToolLibrary([tool]);
-  const original = await provider.list('tool');
-  expect(original).toEqual([{ id: '7', name: 'T7', revision: expect.any(String), data: tool }]);
-  expect(await provider.list('tool')).toEqual(original);
-  await saveGlobalToolLibrary([{ ...tool, diameter: 8 }]);
-  const [changed] = await provider.list('tool');
-  expect(changed).not.toMatchObject({ revision: (original[0] as { revision: string }).revision });
+  expect(await provider.list('tool')).toEqual([tool]);
+  const updated = { ...tool, revision: 'new', data: { ...tool.data, diameter: 8 } };
+  await saveGlobalToolLibrary([updated]);
+  expect(await provider.list('tool')).toEqual([updated]);
 });

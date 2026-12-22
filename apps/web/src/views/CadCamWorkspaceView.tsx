@@ -23,7 +23,7 @@ import {
   buildCamTargetFromSelection,
   buildParametricPocketContour,
   createCamOperation,
-  type CamJobDefaults, canUseJobTool, withJobTool, resolveJobDefaults, jobWarnings,
+  type CamJobDefaults, canUseJobTool, withProjectTool, resolveJobDefaults, resolveJobTool, jobWarnings,
   createPresetFromCamOperation,
   DEFAULT_MILL_PRESETS,
   defaultPostProcessorRegistry,
@@ -33,7 +33,7 @@ import {
   evaluateCamPreview,
   extractCamFromIgm,
   extractCamOrderOverlay,
-  extractDocumentTools,
+  ncTools,
   formatParametricShapeLabel,
   generateCamCode,
   millCuttingPresetListSchema,
@@ -122,7 +122,7 @@ import { DEFAULT_JOB_DEFAULTS, JobSetupDialog } from '../components/cam/JobSetup
 import { ProgramToolsCard } from '../components/cam/ProgramToolsCard';
 import { isUndercut, syncHeadAssignments } from '../lib/undercut-tools';
 import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
-import { withoutDeletedTool, type LibraryTarget } from '../lib/library-target';
+import type { LibraryTarget } from '../lib/library-target';
 import {
   loadCuttingPresets,
   withRecipeExamples,
@@ -562,7 +562,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   }), [jobInput]);
   // Persist concrete defaults for headless consumers, but never flatten a recipe into overrides.
   const savedDefaults = jobInput.setup?.recipe || jobInput.calculation ? jobInput : jobDefaults;
-  const jobTool = jobDefaults.setup?.tool?.data;
+  const jobTool = resolveJobTool(jobDefaults.setup, projectTools);
+  const jobToolName = jobTool ? `T${jobTool.number} ${jobTool.name ?? ''}` : '—';
   const newOperation = (op: CamOperation) => jobTool && canUseJobTool(op, jobTool)
     ? { ...op, useJobTool: true } : op;
   const [workOrigin, setWorkOrigin] = useState<CamWorkOriginPreset>('cad');
@@ -854,11 +855,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       } else if (extracted.operations.length > 0) {
         const importedOps = extracted.operations.map(normalizeOperationCutting);
         const importedDoc = extracted.document;
-        const extractedTools = extractDocumentTools(doc, machineToolTable);
-        commitDoc({
-          ...importedDoc,
-          ...(extractedTools.length > 0 ? { tools: extractedTools } : {}),
-        });
+        commitDoc(importedDoc);
         setProjectName(base);
         setSelectedIds(new Set());
         if (importedDoc.layers[0]) setActiveLayerId(importedDoc.layers[0].id);
@@ -883,9 +880,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       }
     }
     const normalized = ensureSegmentIds(doc);
-    const importedTools = extractDocumentTools(normalized, machineToolTable);
-    const normalizedWithTools: IgmDocument =
-      importedTools.length > 0 ? { ...normalized, tools: importedTools } : normalized;
+    const normalizedWithTools = normalized.executable
+      ? { ...normalized, ...ncTools(normalized, options?.program) } : normalized;
+    const importedTools = normalizedWithTools.tools ?? [];
     if (mode === 'append' && workingIgm.layers.some((l) => l.segments.length > 0)) {
       const { doc: merged, addedSegmentIds, addedLayerIds } = mergeDocumentInto(
         workingIgm,
@@ -898,12 +895,15 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         if (!mergedToolsMap.has(t.number)) mergedToolsMap.set(t.number, t);
       }
       const mergedTools = Array.from(mergedToolsMap.values()).sort((a, b) => a.number - b.number);
-      commitDoc(mergedTools.length > 0 ? { ...merged, tools: mergedTools } : merged);
+      const pending = new Map([...workingIgm.pendingTools ?? [], ...normalizedWithTools.pendingTools ?? []]
+        .filter(t => !mergedToolsMap.has(t.number)).map(t => [t.number, t]));
+      commitDoc({ ...merged, tools: mergedTools, pendingTools: [...pending.values()] });
       setSelectedIds(new Set(addedSegmentIds));
       if (addedLayerIds[0]) setActiveLayerId(addedLayerIds[0]);
       flashNotice(`Appended ${addedSegmentIds.length} segments from ${sourceFilename}`);
     } else {
       commitDoc(normalizedWithTools);
+      setJobDefaults({});
       setProjectName(base);
       setSelectedIds(new Set());
       if (normalized.layers[0]) setActiveLayerId(normalized.layers[0].id);
@@ -1195,7 +1195,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const handleSavePresetFromOp = (opId: string) => {
     const raw = operations.find((o) => o.id === opId);
     if (!raw) return;
-    const op = withJobTool(raw, jobTool);
+    const op = withProjectTool(raw, jobTool, projectTools);
     const procType = selectedPost?.processType ?? 'mill';
     if (op.kind === 'move') return;
     const opToolNum = op[op.kind]?.toolNumber;
@@ -1910,6 +1910,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               />
 
             {/* Live Program & Project Tools (collapsible, defaults to Used tools with inline Type editing) */}
+            {!!workingIgm.pendingTools?.length && <button type="button" className="btn-workshop text-amber-500"
+              onClick={() => openLibrary('tools')}>Match incomplete tools: {workingIgm.pendingTools.map(t => `T${t.number}`).join(', ')}</button>}
             <ProgramToolsCard
               projectTools={projectTools}
               programTools={optimizedIgm.tools ?? []}
@@ -1933,12 +1935,12 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
                 {(['machine','material','tool','recipe'] as const).map(kind =>
                   <React.Fragment key={kind}><dt className="capitalize text-[var(--text-muted)]">{kind === 'recipe' ? 'Source' : kind}</dt>
-                    <dd className="truncate" title={jobDefaults.setup?.[kind]?.name}>{jobDefaults.setup?.[kind]?.name ??
+                    <dd className="truncate" title={kind === 'tool' ? jobToolName : jobDefaults.setup?.[kind]?.name}>{kind === 'tool' ? jobToolName : jobDefaults.setup?.[kind]?.name ??
                       (kind === 'recipe' ? jobInput.calculation?.recommendation.name ?? 'Manual' : '—')}</dd>
                   </React.Fragment>)}
               </dl>
               <div className="mt-2 font-mono-tabular">S{jobDefaults.spindleSpeed} · F{jobDefaults.feedRate} · Z{jobDefaults.clearanceZ}/{jobDefaults.cutZ}</div>
-              {jobWarnings(jobDefaults).map(message => <p key={message} className="text-amber-500">{message}</p>)}
+              {jobWarnings(jobDefaults, jobTool).map(message => <p key={message} className="text-amber-500">{message}</p>)}
             </section>
 
             {/* Collapsible Postprocessor & Export (Export / Send always 1 click away) */}
@@ -2407,10 +2409,11 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       {libraryRequest && <ToolLibraryModal
         {...libraryRequest}
         onClose={() => setLibraryRequest(undefined)}
-        onDeleteTool={(scope, number) => setJobDefaults(job => {
-          const setup = withoutDeletedTool(job.setup, scope, number);
-          return setup === job.setup ? job : { ...job, setup };
-        })}
+        pendingTools={workingIgm.pendingTools}
+        onAssignDefault={libraryRequest.target?.providerId === 'add' ? number => {
+          setJobDefaults(job => ({ ...job, setup: { ...job.setup, toolNumber: number } }));
+          setLibraryRequest(undefined);
+        } : undefined}
         theme={theme}
         storage={controller.getStorage()}
         projectTools={projectTools}
@@ -2419,8 +2422,23 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         postProcessType={selectedPost?.processType}
         postDefaultTools={selectedPost?.defaultTools}
         onChangeProjectTools={(nextTools) => {
+          // A removed slot still referenced by NC or an explicit operation must not
+          // silently become an auto tool with the last strategy's dimensions.
+          const pendingTools = (workingIgm.pendingTools ?? []).filter(p => !nextTools.some(t => t.number === p.number));
+          for (const { number } of projectTools) {
+            if (nextTools.some(t => t.number === number)) continue;
+            if (operations.some(op => !op.useJobTool && op.kind !== 'move' && op[op.kind]?.toolNumber === number) ||
+                workingIgm.layers.some(layer => layer.segments.some(seg => seg.toolNumber === number))) {
+              pendingTools.push({ number });
+            }
+          }
+          setJobDefaults(job => {
+            const number = job.setup?.toolNumber;
+            if (number === undefined || nextTools.some(t => t.number === number)) return job;
+            return { ...job, setup: { ...job.setup, toolNumber: undefined } };
+          });
           setOperations(prev => syncHeadAssignments(prev, nextTools, resolvedToolsByOpId));
-          commitDoc({ ...workingIgm, tools: nextTools });
+          commitDoc({ ...workingIgm, tools: nextTools, pendingTools });
         }}
         cuttingPresets={millPresets}
         postDefaultPresets={selectedPost?.defaultPresets}

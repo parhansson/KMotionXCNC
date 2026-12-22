@@ -23,6 +23,8 @@ Målet är att kunna redigera en detalj från ett befintligt program, byta verkt
 
 Nuläge 2026-12-21:
 
+- `ncTools(doc, program)` skiljer kompletta projektverktyg från `pendingTools` med okända uppgifter. RS274 `T` väljer ett verktyg men aktiverar det först vid `M6`. Heidenhain `TOOL DEF` ger längd och radie i programmets enhet. Importen sparar kända mått i mm och kan använda diametern för radiekompensering även när verktygstypen saknas.
+
 - [Importbryggan](../packages/cam-engine/src/nc-to-cam.ts) tar emot utvärderad geometri och ett valfritt strukturerat `IgmProgram`. [Testerna](../packages/cam-engine/src/nc-to-cam.test.ts) täcker bland annat upprepade konturpass, borrning och parametriska fickor från cykler.
 - [Programmodellen](../packages/igm/src/program.ts) har `arc` och `polar_arc`. [Evaluatorn](../packages/cam-engine/src/program-evaluator.ts) delar en inkrementell polär rörelse över flera varv i hela bågar och eventuell restbåge med proportionell Z-förflyttning.
 - [Heidenhain-testerna](../external-plugins/dialects/heidenhain/src/heidenhain.test.ts) omfattar `CP IPA+360 IZ-2` i upprepade anrop. [Fickfräsning](../packages/cam-engine/src/pocket-2d.ts) har helix som ingångsstrategi. Ingetdera bevisar att importen kan slå ihop en separat helix och en fickcykel.

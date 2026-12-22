@@ -28,8 +28,8 @@ function render(allowedTypes?: readonly IgmToolType[], toolNumber?: number) {
 
 it('allows project heads for contours and pockets and warns about clearance', () => {
   for (const html of [render(undefined, 2), render(['flat', 'tslot', 'dovetail'], 2)]) {
-    expect(html).toMatch(/<option value="2" selected="">T2 /);
-    expect(html).toMatch(/<option value="3">T3 /);
+    expect(html).toMatch(/role="option" aria-selected="true" aria-disabled="false"[^>]*>T2 /);
+    expect(html).toMatch(/role="option" aria-selected="false" aria-disabled="false"[^>]*>T3 /);
     expect(html).toContain('Verify entry');
     expect(html).toContain('neck Ø4');
     expect(html).not.toContain('Auto');
@@ -38,13 +38,13 @@ it('allows project heads for contours and pockets and warns about clearance', ()
 
 it('requires a concrete assignment and rejects missing dimensions', () => {
   expect(render()).toContain('Select a matching project tool');
-  expect(render(undefined, 4)).toMatch(/<option[^>]*disabled[^>]*>T4 .*invalid dimensions/);
+  expect(render(undefined, 4)).toMatch(/aria-disabled="true"[^>]*>T4 .*invalid dimensions/);
 });
 
 it('keeps restricted strategies unavailable for undercut tools', () => {
   const html = render(['flat', 'ball'], 2);
-  expect(html).toMatch(/<option[^>]*disabled[^>]*>T2 /);
-  expect(html).toMatch(/<option[^>]*disabled[^>]*>T3 /);
-  expect(html).not.toMatch(/<option[^>]*disabled[^>]*>T1 /);
+  expect(html).toMatch(/aria-disabled="true"[^>]*>T2 /);
+  expect(html).toMatch(/aria-disabled="true"[^>]*>T3 /);
+  expect(html).toMatch(/aria-disabled="false"[^>]*>T1 /);
   expect(html).toContain('Choose another tool');
 });

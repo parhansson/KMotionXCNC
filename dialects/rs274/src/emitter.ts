@@ -606,6 +606,9 @@ function emitLoweredRs274(
             }
           }
           break;
+        case 'tool_select':
+          writer.writeLine(`T${op.tool}`, srcLine);
+          break;
         case 'tool_change':
           if (typeof op.tool === 'number') {
             writer.writeLine(`T${op.tool} M6`, srcLine);

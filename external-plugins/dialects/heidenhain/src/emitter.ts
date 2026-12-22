@@ -200,6 +200,13 @@ export function emitHeidenhainFromProgram(
     }
   }
 
+  for (const tool of program.pendingTools ?? []) {
+    if (program.tools?.some(t => t.number === tool.number)) continue;
+    const length = tool.length ? ` L${sFmt(tool.length)}` : '';
+    const radius = tool.diameter ? ` R${sFmt(tool.diameter / 2)}` : '';
+    if (length || radius) writer.writeLine(`TOOL DEF ${tool.number}${length}${radius}`);
+  }
+
   if (params.initCode) {
     for (const line of params.initCode) {
       if (line.trim()) writer.writeLine(line.trim());

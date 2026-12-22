@@ -5,7 +5,7 @@ import type { CamOperation, CamOperationKind, CamOperationTarget, IgmDocument } 
 import { Surface3dOperationEditor } from './Surface3dOperationEditor';
 import { HelixOperationEditor } from './HelixOperationEditor';
 import { CamFeedsSection, InheritedTool } from './CamToolSection';
-import { canUseJobTool, updateCamOperationTarget, withJobTool } from '@kmxcnc/cam-engine';
+import { canUseJobTool, resolveJobTool, updateCamOperationTarget, withProjectTool } from '@kmxcnc/cam-engine';
 import type { OperationEditorContext, OperationEditorOptions, OperationEditorProps, OperationPresetActions } from './OperationEditorProps';
 import { MoveOperationEditor } from './MoveOperationEditor';
 import { ContourOperationEditor } from './ContourOperationEditor';
@@ -101,6 +101,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
     (l.shapes ?? []).map((sh) => ({ layerId: l.id, layerName: l.name || l.id, shape: sh })),
   );
 
+  const jobTool = resolveJobTool(jobDefaults.setup, toolTable);
   const defaultTool = toolTable.find((t) => !isUndercut(t.type));
   const defaultToolDia = defaultTool && defaultTool.diameter > 0 ? defaultTool.diameter : 6;
 
@@ -191,7 +192,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
           {operations.map((op, index) => {
             const isSelected = op.id === selectedOpId;
             const opWarnings = warningsByOpId[op.id] ?? [];
-            const tool = op.kind === 'move' ? undefined : withJobTool(op, jobDefaults.setup?.tool?.data)[op.kind];
+            const tool = op.kind === 'move' ? undefined : withProjectTool(op, jobTool, toolTable)[op.kind];
             const toolNum = tool?.toolNumber;
             const toolDia = tool?.toolDiameter;
             const movePts = op.move?.waypoints ?? [];
@@ -356,8 +357,9 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
       {selectedOp && (() => {
         const op = selectedOp;
         const Editor = editors[op.kind];
-        const jobTool = jobDefaults.setup?.tool?.data;
         const compatible = jobTool && canUseJobTool(op, jobTool);
+        const slot = op.kind !== 'move' && !op.useJobTool ? op[op.kind]?.toolNumber : undefined;
+        const pending = doc.pendingTools?.find(t => t.number === slot);
         const opWarnings = warningsByOpId[op.id] ?? [];
 
         const targetSelectValue =
@@ -457,12 +459,18 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 onChange={e => {
                   const useJobTool = e.currentTarget.checked;
                   onUpdateOperation(op.id, cur => ({ ...cur, useJobTool }));
-                }} /> Use job tool {compatible ? `T${jobTool.number}` : '(missing or incompatible)'}
+                }} /> Use job tool {compatible ? `T${jobTool.number}${jobTool.name ? ` · ${jobTool.name}` : ''}` : '(missing or incompatible)'}
             </label>}
-            <InheritedTool.Provider value={compatible && op.useJobTool ? jobTool : undefined}>
+            {pending ? <div className="space-y-1 text-amber-500">
+              <p>T{pending.number} · {pending.type ?? 'Unknown type'} · Ø{pending.diameter ?? '?'} · L{pending.length ?? '?'}</p>
+              {library && <button type="button" className="btn-workshop" onClick={() =>
+                library.manage('tools', { pluginId: 'project', providerId: 'match', id: String(pending.number) })}>
+                Match T{pending.number}…
+              </button>}
+            </div> : <InheritedTool.Provider value={compatible && op.useJobTool ? jobTool : undefined}>
             <Editor
               key={op.id}
-              op={withJobTool(op, jobTool)}
+              op={withProjectTool(op, jobTool, toolTable)}
               defaultTool={defaultTool}
               defaultToolDia={defaultToolDia}
               doc={doc}
@@ -475,7 +483,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               onStartCamPick={onStartCamPick}
               arcFormatOptions={arcFormatOptions}
             />
-            </InheritedTool.Provider>
+            </InheritedTool.Provider>}
 
             <CamFeedsSection
               key={`cutting-${op.id}`}

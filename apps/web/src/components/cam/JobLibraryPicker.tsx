@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Settings } from 'lucide-react';
 import { LibrarySelect } from '../ui/LibrarySelect';
-import { toolScope, toolTarget, type LibraryTarget } from '../../lib/library-target';
-import { parseMachiningRecord, recipeConflicts } from '@kmxcnc/cam-engine';
+import { projectToolTarget, type LibraryTarget } from '../../lib/library-target';
+import { parseMachiningRecord, recipeConflicts, resolveJobTool } from '@kmxcnc/cam-engine';
 import type { IgmTool, MachiningDataKind, MachiningSetup, MachiningSnapshot } from '@kmxcnc/igm';
 import type { PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { LibraryRow } from '../modals/LibraryLayout';
@@ -64,14 +64,13 @@ export function useLibraryRows<K extends MachiningDataKind>(registry: PluginRegi
   </LibraryRow> };
 }
 
-function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChange, manage, paused, projectTools }: Props & { kind: K }) {
+type SnapshotKind = Exclude<keyof MachiningSetup, 'toolNumber'>;
+
+function Choice({ kind, registry, setup, onChange, manage, paused, projectTools }: Props & { kind: SnapshotKind }) {
   const saved = setup[kind];
-  const { rows, error, loaded, sourcePicker } = useLibraryRows(registry, kind, paused, saved);
-  const choices: MachiningSnapshot<MachiningDataKind>[] = [...rows];
-  if (kind === 'tool') {
-    for (const data of projectTools) choices.unshift({ ...toolTarget('project', data.number), name: data.name || `T${data.number}`,
-      revision: 'snapshot', data: structuredClone(data) });
-  }
+  const { rows, error, loaded, sourcePicker } = useLibraryRows<SnapshotKind>(registry, kind, paused, saved);
+  const choices: MachiningSnapshot<MachiningDataKind>[] = rows;
+  const tool = resolveJobTool(setup, projectTools);
   const visible = choices.filter(row => {
     if (saved && row.pluginId === saved.pluginId && row.providerId === saved.providerId &&
         row.id === saved.id && row.revision === saved.revision && JSON.stringify(row.data) === JSON.stringify(saved.data)) return false;
@@ -79,14 +78,12 @@ function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChang
   });
   const live = saved && choices.find(row => row.pluginId === saved.pluginId &&
     row.providerId === saved.providerId && row.id === saved.id);
-  const missing = saved && !live && (toolScope(saved) === 'project' ||
-    loaded === JSON.stringify([saved.pluginId, saved.providerId]));
+  const missing = saved && !live && loaded === JSON.stringify([saved.pluginId, saved.providerId]);
   function display(row: MachiningSnapshot<MachiningDataKind>) {
     const d = row.data;
-    if ('diameter' in d) return `${toolScope(row) ?? row.providerId} · T${d.number} · ${row.name} · Ø${d.diameter} ${d.cutterMaterial ?? d.type}`;
     if ('maxRpm' in d) return `${row.name} · ${d.maxRpm} rpm max`;
     if ('processType' in d) {
-      const conflicts = recipeConflicts(d, setup, setup.tool?.data);
+      const conflicts = recipeConflicts(d, setup, tool);
       return `${row.name} · Ø${d.toolDiameter} · F${d.feedRate}${conflicts.length ? ` · Check: ${conflicts.join(', ')}` : ''}`;
     }
     return row.name;
@@ -118,12 +115,31 @@ function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChang
 }
 
 export function JobLibraryPicker(props: Props) {
+  const { setup, projectTools, manage, onChange } = props;
+  const { toolNumber, ...snapshots } = setup;
+  const tool = resolveJobTool(setup, projectTools);
   return <>
-    {(['machine','material','tool'] as const).map(kind => <Choice key={kind} kind={kind} {...props} />)}
+    {(['machine','material'] as const).map(kind => <Choice key={kind} kind={kind} {...props} />)}
+    <LibraryRow searchable label={labels.tool}>
+      <span className="flex min-w-0 items-center gap-2">
+        <LibrarySelect label={labels.tool} value={String(toolNumber ?? '')} options={[
+          { value: '', label: 'None' },
+          ...(toolNumber !== undefined && !tool ? [{ value: String(toolNumber), label: `T${toolNumber} · Missing`, disabled: true }] : []),
+          ...projectTools.map(t => ({ value: String(t.number),
+            label: [`T${t.number}`, t.name, `Ø${t.diameter}`, t.cutterMaterial ?? t.type].filter(Boolean).join(' · ') })),
+        ]} choose={key => onChange(key === '' ? snapshots : { ...snapshots, toolNumber: Number(key) })} />
+        {!projectTools.length && <button type="button" className="underline"
+          onClick={() => manage('tool', { pluginId: 'project', providerId: 'add', id: '' })}>Add from library</button>}
+        <button type="button" aria-label={`Manage ${labels.tool}`}
+          onClick={() => manage('tool', toolNumber === undefined ? undefined : projectToolTarget(toolNumber))}>
+          <Settings size={16} />
+        </button>
+      </span>
+    </LibraryRow>
     {props.showRecipe && <Choice kind="recipe" {...props} />}
-    {Object.values(props.setup).some(Boolean) && <details className="py-2 text-[var(--text-muted)]">
+    {Object.values(snapshots).some(Boolean) && <details className="py-2 text-[var(--text-muted)]">
       <summary>Source details</summary>
-      {Object.values(props.setup).map((s, i) => s && <div key={i}>{s.name} · {s.pluginId}/{s.providerId}/{s.id} · rev {s.revision}</div>)}
+      {Object.values(snapshots).map((s, i) => s && <div key={i}>{s.name} · {s.pluginId}/{s.providerId}/{s.id} · rev {s.revision}</div>)}
     </details>}
   </>;
 }

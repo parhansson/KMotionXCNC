@@ -1,3 +1,4 @@
+import { ncTools } from './nc-tools';
 import {
   computeBounds,
   ensureSegmentIds,
@@ -9,7 +10,7 @@ import {
   type IgmParametricShape,
   type IgmProgram,
   type IgmSegment,
-  type IgmTool,
+  type PendingTool,
   type RadiusCompMode,
 } from '@kmxcnc/igm';
 import { buildParametricPocketContour } from './pocket';
@@ -133,13 +134,10 @@ export function extractCamFromIgm(
         ? doc.stock.max.z
         : 0;
 
-  const toolByNum = new Map<number, IgmTool>();
-  for (const t of doc.tools ?? []) {
-    toolByNum.set(t.number, t);
-  }
-  for (const t of options.program?.tools ?? []) {
-    if (!toolByNum.has(t.number)) toolByNum.set(t.number, t);
-  }
+  const { tools, pendingTools } = ncTools(doc, options.program);
+  doc = { ...doc, tools, pendingTools };
+  const toolByNum = new Map<number, PendingTool>();
+  for (const tool of [...tools, ...pendingTools]) toolByNum.set(tool.number, tool);
 
   // Extract native semantic cycles directly from `options.program` when provided, and
   // record their source line numbers so the heuristic pass below skips their expanded segments.
@@ -171,7 +169,7 @@ export function extractCamFromIgm(
       progDrillCounter += 1;
       const layerId = `extracted-drill-cycle-${progDrillCounter}`;
       const tool = pendingDrill.toolNumber ? toolByNum.get(pendingDrill.toolNumber) : undefined;
-      const holeDia = tool && tool.diameter > 0 ? tool.diameter : 6;
+      const holeDia = tool?.diameter;
       const c = pendingDrill.cycle;
       const surfZ = evalIgmExpr(c.surfaceZ, params) * unitScale;
       const depthAbs = Math.max(0.1, Math.abs(evalIgmExpr(c.depth, params) * unitScale));
@@ -193,7 +191,7 @@ export function extractCamFromIgm(
           kind: 'geometry' as const,
           start: { x: h.x, y: h.y, z: 0 },
           end: { x: h.x, y: h.y, z: 0 },
-          diameter: holeDia,
+          ...(holeDia ? { diameter: holeDia } : {}),
           layer: layerId,
         })),
       });
@@ -206,7 +204,7 @@ export function extractCamFromIgm(
         target: { type: 'layer', layerId },
         drill: {
           ...(pendingDrill.toolNumber !== undefined ? { toolNumber: pendingDrill.toolNumber } : {}),
-          toolDiameter: holeDia,
+          ...(holeDia ? { toolDiameter: holeDia } : {}),
           surfaceZ: surfZ,
           depth: depthAbs,
           retractZ: retZ,
@@ -250,7 +248,7 @@ export function extractCamFromIgm(
           : undefined;
       const toolDia =
         (cycleToolDia && cycleToolDia > 0 ? cycleToolDia : undefined) ??
-        (tool && tool.diameter > 0 ? tool.diameter : 6);
+        tool?.diameter;
       const surfZ = evalIgmExpr(cycle.surfaceZ, params) * unitScale;
       const depthAbs = Math.max(0.1, Math.abs(evalIgmExpr(cycle.depth, params) * unitScale));
       const retZ = evalIgmExpr(cycle.retractZ, params) * unitScale;
@@ -285,7 +283,7 @@ export function extractCamFromIgm(
         target: { type: 'layer', layerId },
         pocket: {
           ...(activeTool !== undefined ? { toolNumber: activeTool } : {}),
-          toolDiameter: toolDia,
+          toolDiameter: toolDia ?? 0, // Required pocket field; unresolved until assignment.
           strategy: 'offset',
           surfaceZ: surfZ,
           depth: depthAbs,
@@ -633,8 +631,7 @@ export function extractCamFromIgm(
       drillCounter += 1;
       const layerId = `extracted-drill-${drillCounter}`;
       const tool = item.hole.toolNumber ? toolByNum.get(item.hole.toolNumber) : undefined;
-      const holeDia = tool && tool.diameter > 0 ? tool.diameter : 6;
-      const r = holeDia / 2;
+      const holeDia = tool?.diameter;
       const depth = Math.max(0.1, Math.round((topZ - item.hole.minZ) * 100) / 100);
       const maxPecks = Math.max(...group.map((h) => h.pecks));
 
@@ -647,7 +644,7 @@ export function extractCamFromIgm(
           kind: 'geometry' as const,
           start: { x: h.x, y: h.y, z: 0 },
           end: { x: h.x, y: h.y, z: 0 },
-          diameter: holeDia,
+          ...(holeDia ? { diameter: holeDia } : {}),
           layer: layerId,
         })),
       });
@@ -660,7 +657,7 @@ export function extractCamFromIgm(
         target: { type: 'layer', layerId },
         drill: {
           ...(item.hole.toolNumber !== undefined ? { toolNumber: item.hole.toolNumber } : {}),
-          toolDiameter: holeDia,
+          ...(holeDia ? { toolDiameter: holeDia } : {}),
           surfaceZ: topZ,
           depth,
           clearanceZ,
@@ -727,7 +724,7 @@ export function extractCamFromIgm(
         cutSide: ctrlCutSide ?? 'on',
         compMode: ctrlCutSide ? 'controller' : 'cam',
         ...(firstRun.toolNumber !== undefined ? { toolNumber: firstRun.toolNumber } : {}),
-        ...(tool && tool.diameter > 0 ? { toolDiameter: tool.diameter } : {}),
+        ...(tool?.diameter ? { toolDiameter: tool.diameter } : {}),
         topZ,
         cutZ: deepestZ,
         clearanceZ,

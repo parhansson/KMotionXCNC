@@ -20,7 +20,9 @@ Typer: `packages/igm/src/machining-data.ts`, `packages/plugin-sdk/src/types.ts`.
 
 `resolveJobDefaults` läser jobbets manuella värden före receptets. Ett nytt recept ersätter jobbets manuella skärdata, inte höjder, material eller verktyg. `resolveOperationCutting` läser först operationens egna värden och presetkopia, sedan jobbet. Explicit 0 rpm på jobbet får inte ersättas med ett positivt receptvärde. `CuttingFields` visar källan och kan återställa enskilda fält.
 
-`useJobTool` är uttryckligt. Nya kompatibla operationer får det förvalt om ett jobbverktyg redan finns. Äldre och rekonstruerade operationer byter inte verktyg när jobbet öppnas. `canUseJobTool` styr valbarhet, `withJobTool` beräknar parametrarna. Saknat eller inkompatibelt ärvt verktyg stoppar kompilering. Fräsrecept behåller verktygsbindningen.
+`useJobTool` är uttryckligt. Nya kompatibla operationer får det förvalt om ett jobbverktyg redan finns. Äldre och rekonstruerade operationer byter inte verktyg när jobbet öppnas. `resolveJobTool` slår upp `setup.toolNumber` i projektet, `canUseJobTool` styr valbarhet och `withProjectTool` beräknar parametrarna. Saknat eller inkompatibelt ärvt verktyg stoppar kompilering. Fräsrecept behåller verktygsbindningen.
+
+Lokala verktygsmallar får stabila UUID vid första läsningen av äldre IndexedDB-data. `.tool-templates.json` bevarar identiteter; `.tools.json` och `.tbl` kan importeras som nya mallar. Äldre projekt med `setup.tool` migreras vid filgränsen: återanvänd identisk projektpost eller lägg till verktyget. Vid konflikt med en befintlig definition reserveras ett annat ledigt nummer för jobbverktyget. Kontrollera numreringen innan NC används.
 
 `LibraryLayout` och `LibraryRow` delas av Materials, Cutting Data, Recipes och Machines. Tools behåller verktygstabellen och 3D-förhandsvisningen. `JobSetupDialog` uppdaterar jobbet direkt. Maskinens kylutrustning är `mist` och/eller `flood`; `off` är ett kommando, inte en egenskap.
 

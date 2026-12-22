@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type ArcSegment, type StockBounds, computeBounds } from '@kmxcnc/igm';
 import { PluginRegistry, compileBetweenDialects, createExternalPluginSdk } from '@kmxcnc/plugin-sdk';
 import { parseGcodeToIgm, rs274Plugin } from '@kmxcnc/dialect-rs274';
-import { applyRadiusCompensation } from '@kmxcnc/cam-engine';
+import { applyRadiusCompensation, extractCamFromIgm } from '@kmxcnc/cam-engine';
 import createHeidenhainPlugin, {
   HEIDENHAIN_COMP_STRATEGY,
   evaluateHeidenhainToIgm as rawEvaluateHeidenhainToIgm,
@@ -36,6 +36,19 @@ function compileHeidenhainToRs274(source: string, mode: 'structured' | 'flattene
 }
 
 describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
+  it('keeps partial TOOL DEF dimensions through structured NC and project import', () => {
+    const source = ['BEGIN PGM PART MM', 'TOOL DEF 2 L+27', 'TOOL DEF 4 R+1.25',
+      'TOOL CALL 6 Z', 'END PGM PART MM'].join('\n');
+    const dialect = heidenhainPlugin.dialects![0]!;
+    const program = dialect.parseToProgram!(source);
+    const code = dialect.emitFromProgram!(program).code;
+    const parsed = dialect.parseToProgram!(code);
+    const doc = dialect.parseToIgm(code).document;
+    expect(extractCamFromIgm(doc, { program: parsed }).document.pendingTools).toEqual([
+      { number: 2, length: 27 }, { number: 4, diameter: 2.5 }, { number: 6 },
+    ]);
+  });
+
   it('parses BEGIN/END PGM, MM/INCH, BLK FORM stockBounds, L, CC/C, CR, LP/CP', () => {
     const src = `
 0 BEGIN PGM DEMO_PART MM
@@ -440,7 +453,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
     expect(roundTripIgm.bounds.max.z).toBeCloseTo(evalRes.document.bounds.max.z, 3);
   });
 
-  it('populates document.stock from BLK FORM and document.tools + segment.toolNumber from TOOL CALL', () => {
+  it('populates document.stock from BLK FORM and document.pendingTools + segment.toolNumber from TOOL CALL', () => {
     const src = [
       '0 BEGIN PGM STOCK_TOOL MM',
       '1 BLK FORM 0.1 Z X+0 Y+0 Z-20',
@@ -465,10 +478,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
       min: { x: 0, y: 0, z: -20 },
       max: { x: 120, y: 80, z: 0 },
     });
-    expect(res.document.tools).toEqual([
-      { number: 1, type: 'flat', diameter: 8, length: 40, name: 'T1' },
-      { number: 3, type: 'flat', diameter: 8, length: 40, name: 'T3' },
-    ]);
+    expect(res.document.pendingTools).toEqual([{ number: 1 }, { number: 3 }]);
 
     const segs = res.document.layers[0]!.segments;
     expect(segs.length).toBe(4);
@@ -553,10 +563,7 @@ describe('Heidenhain Klartext parser, evaluator & transpiler', () => {
       min: { x: 0, y: 0, z: -20 },
       max: { x: 100, y: 80, z: 0 },
     });
-    expect(doc.tools).toEqual([
-      { number: 1, type: 'flat', diameter: 6, length: 40, name: 'T1' },
-      { number: 4, type: 'flat', diameter: 6, length: 40, name: 'T4' },
-    ]);
+    expect(doc.pendingTools).toEqual([{ number: 1 }, { number: 4 }]);
     const segs = doc.layers[0]!.segments;
     expect(segs).toHaveLength(4);
     expect(segs[0]!.toolNumber).toBe(1);

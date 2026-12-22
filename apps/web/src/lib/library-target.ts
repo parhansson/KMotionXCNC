@@ -1,23 +1,23 @@
-import type { MachiningSetup } from '@kmxcnc/igm';
+import type { IgmTool, PendingTool, ToolDefinition } from '@kmxcnc/igm';
 
 export type LibraryTarget = { pluginId: string; providerId: string; id: string };
 export type LibraryScope = 'project' | 'global';
 
-export function toolTarget(scope: LibraryScope, number: number): LibraryTarget {
-  return scope === 'project'
-    ? { pluginId: 'project', providerId: 'tools', id: String(number) }
-    : { pluginId: 'local-machining-data', providerId: 'local', id: String(number) };
+export function projectToolTarget(number: number): LibraryTarget {
+  return { pluginId: 'project', providerId: 'tools', id: String(number) };
 }
 
-export function toolScope(target: LibraryTarget): LibraryScope | undefined {
-  return (['project', 'global'] as const).find(scope => {
-    const source = toolTarget(scope, 0);
-    return target.pluginId === source.pluginId && target.providerId === source.providerId;
-  });
+export function definitionOf(tool: ToolDefinition & { number?: number }): ToolDefinition {
+  const { number, id, definedInProgram, xOffset, yOffset, feedTime, feedDist, ...definition } = tool;
+  return structuredClone(definition);
 }
 
-export function withoutDeletedTool(setup: MachiningSetup | undefined, scope: LibraryScope, number: number) {
-  if (!setup?.tool || toolScope(setup.tool) !== scope || setup.tool.id !== String(number)) return setup;
-  const { tool, ...rest } = setup;
-  return rest;
+export function assignDefinition(number: number, definition: ToolDefinition): IgmTool {
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid project tool number');
+  return { ...definitionOf(definition), number };
+}
+
+export function mismatches(slot: PendingTool, def: ToolDefinition) {
+  return (['type', 'diameter', 'length'] as const).filter(key =>
+    slot[key] !== undefined && slot[key] !== def[key]);
 }

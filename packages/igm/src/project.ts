@@ -5,6 +5,7 @@ import {
   type IgmLayer,
   type IgmSegment,
   type IgmShapeObject,
+  type IgmTool,
   type IgmToolType,
 } from './types';
 
@@ -290,10 +291,47 @@ export function normalizeOperationCutting(op: CamOperation): CamOperation {
   return { ...base, [op.kind]: strategy, cutting };
 }
 
-function normalizeCam(cam: IgmProjectCamSettings): IgmProjectCamSettings {
+function toolKey(tool: IgmTool): string {
+  return JSON.stringify(tool, (_, value) => isRecord(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+    : value);
+}
+
+/** Only called with a detached document at the v1 project boundary. */
+function normalizeCam(cam: IgmProjectCamSettings, document: IgmDocument): IgmProjectCamSettings {
   const setup = cam.jobDefaults?.setup;
   if (setup) {
-    const next = { ...setup };
+    const { tool: legacy, ...next } = setup as typeof setup & {
+      tool?: import('./machining-data').MachiningSnapshot<'tool'> & { data: IgmTool };
+    };
+    if (legacy) {
+      const { data, ...source } = legacy;
+      if (!data || !Number.isSafeInteger(data.number) || data.number <= 0) {
+        throw new Error('Invalid legacy job tool number.');
+      }
+      const tools = document.tools ?? [];
+      const existing = tools.find(t => t.number === data.number);
+      let number = data.number;
+      if (!existing || toolKey(existing) !== toolKey(data)) {
+        if (existing || document.pendingTools?.some(t => t.number === number)) {
+          // Never retarget an explicit operation or imported move on collision.
+          const reserved = new Set(tools.map(t => t.number));
+          for (const t of document.pendingTools ?? []) reserved.add(t.number);
+          for (const op of cam.operations ?? []) {
+            const n = op.kind !== 'move' && op[op.kind]?.toolNumber;
+            if (n) reserved.add(n);
+          }
+          for (const layer of document.layers) {
+            for (const seg of layer.segments) if (seg.toolNumber) reserved.add(seg.toolNumber);
+          }
+          number = 1;
+          while (reserved.has(number)) number++;
+        }
+        document.tools = [...tools, { ...data, number }];
+      }
+      next.toolNumber ??= number;
+      document.metadata = { ...document.metadata, legacyJobToolSource: { ...source, originalNumber: data.number, number } };
+    }
     if (setup.recipe) {
       const data = { ...setup.recipe.data };
       if ('toolNumber' in data) delete data.toolNumber;
@@ -422,6 +460,7 @@ export function cloneIgmDocument(doc: IgmDocument): IgmDocument {
     bounds: computeBounds(layers),
     ...(doc.stock ? { stock: JSON.parse(JSON.stringify(doc.stock)) } : {}),
     ...(doc.tools ? { tools: doc.tools.map((t) => ({ ...t })) } : {}),
+    ...(doc.pendingTools ? { pendingTools: doc.pendingTools.map(t => ({ ...t })) } : {}),
     ...(doc.metadata ? { metadata: JSON.parse(JSON.stringify(doc.metadata)) } : {}),
   };
 }
@@ -436,7 +475,7 @@ export function serializeIgmProject(
     name: input.name || 'untitled',
     savedAt: input.savedAt ?? new Date().toISOString(),
     document: normalizedDoc,
-    ...(input.cam ? { cam: normalizeCam(input.cam) } : {}),
+    ...(input.cam ? { cam: normalizeCam(input.cam, normalizedDoc) } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -552,6 +591,7 @@ function validateIgmDocument(raw: unknown): IgmDocument {
     ...(Array.isArray(raw.solids) ? { solids: raw.solids as IgmDocument['solids'] } : {}),
     ...(Array.isArray(raw.fixtures) ? { fixtures: raw.fixtures as IgmDocument['fixtures'] } : {}),
     ...(Array.isArray(raw.tools) ? { tools: raw.tools as IgmDocument['tools'] } : {}),
+    ...(Array.isArray(raw.pendingTools) ? { pendingTools: raw.pendingTools as IgmDocument['pendingTools'] } : {}),
     ...(isRecord(raw.metadata) ? { metadata: raw.metadata } : {}),
   };
 
@@ -584,7 +624,7 @@ export function parseIgmProject(json: string, fallbackName = 'imported-project')
       name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name : fallbackName,
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : undefined,
       document,
-      cam: isRecord(parsed.cam) ? normalizeCam(parsed.cam as IgmProjectCamSettings) : undefined,
+      cam: isRecord(parsed.cam) ? normalizeCam(parsed.cam as IgmProjectCamSettings, document) : undefined,
     };
   }
 

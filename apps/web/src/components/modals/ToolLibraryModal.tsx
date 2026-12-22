@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LibraryTextSelect } from '../ui/LibrarySelect';
-import { toolScope, type LibraryScope, type LibraryTarget } from '../../lib/library-target';
+import { definitionOf, type LibraryScope, type LibraryTarget } from '../../lib/library-target';
+import { ToolMatch } from './ToolMatch';
 import { editLibraryTool, isUndercut, undercutOptions } from '../../lib/undercut-tools';
 import {
   ArrowLeftRight,
@@ -16,7 +17,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { IgmTool, IgmToolType } from '@kmxcnc/igm';
+import type { IgmTool, IgmToolType, PendingTool } from '@kmxcnc/igm';
 import type { CuttingPreset } from '@kmxcnc/cam-engine';
 import type { FileStorage } from '@kmxcnc/kmx-protocol';
 import {
@@ -38,6 +39,7 @@ import {
   cutterMaterials,
   listLibraryToolMeshes,
   loadGlobalToolLibrary,
+  parseToolTemplates, serializeToolTemplates, type ToolTemplate,
   parseToolLibraryFile,
   saveGlobalToolLibrary,
   serializeToolLibraryJson,
@@ -52,7 +54,8 @@ import {
 export interface ToolLibraryModalProps {
   initialTab?: 'tools' | 'material' | 'recommendation' | 'recipe' | 'machine';
   target?: LibraryTarget;
-  onDeleteTool: (scope: LibraryScope, number: number) => void;
+  pendingTools?: readonly PendingTool[];
+  onAssignDefault?: (number: number) => void;
   onClose: () => void;
   theme: 'dark' | 'light';
   storage: FileStorage;
@@ -92,7 +95,7 @@ function triggerDownload(filename: string, data: BlobPart, mime: string) {
   URL.revokeObjectURL(url);
 }
 
-function nextAvailableToolNumber(list: readonly IgmTool[], preferredStart = 1): number {
+function nextAvailableToolNumber(list: readonly { number: number }[], preferredStart = 1): number {
   const used = new Set(list.map((t) => t.number));
   let n = Math.max(1, Math.trunc(preferredStart));
   while (used.has(n)) n++;
@@ -102,7 +105,8 @@ function nextAvailableToolNumber(list: readonly IgmTool[], preferredStart = 1): 
 export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   initialTab = 'tools',
   target,
-  onDeleteTool,
+  pendingTools = [],
+  onAssignDefault,
   onClose,
   theme,
   storage,
@@ -116,11 +120,14 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   postDefaultPresets,
   onChangeCuttingPresets,
 }) => {
-  const toolRef = initialTab === 'tools' ? target : undefined;
-  const [scope, setScope] = useState<LibraryScope>((toolRef && toolScope(toolRef)) ?? 'project');
+  const toolRef = initialTab === 'tools' && target?.providerId === 'tools' ? target : undefined;
+  const [scope, setScope] = useState<LibraryScope>('project');
+  const [match, setMatch] = useState<{ slot?: PendingTool; initial?: string } | undefined>(
+    onAssignDefault ? {} : target?.providerId === 'match'
+      ? { slot: pendingTools.find(t => String(t.number) === target.id) } : undefined);
   const [tab, setTab] = useState(initialTab);
   const focus = tab === initialTab ? target : undefined;
-  const [globalTools, setGlobalTools] = useState<IgmTool[]>([]);
+  const [templates, setTemplates] = useState<ToolTemplate[]>([]);
   const [selectedIdx, setSelectedIdx] = useState<number>();
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -138,9 +145,12 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const meshInputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeTools = scope === 'project' ? projectTools : globalTools;
+  const reserved = [...projectTools, ...pendingTools];
+  // The shared preview/editor requires a numbered tool. Zero is UI-only, never persisted or assigned.
+  const activeTools = useMemo(() => scope === 'project' ? projectTools :
+    templates.map(t => ({ ...t.data, number: 0 })), [scope, templates, projectTools]);
   const safeIdx = selectedIdx === undefined && toolRef
-    ? activeTools.findIndex(t => scope === toolScope(toolRef) && String(t.number) === toolRef.id)
+    ? activeTools.findIndex(t => String(t.number) === toolRef.id)
     : Math.min(selectedIdx ?? 0, activeTools.length - 1);
   const selectedRow = useRef<HTMLTableRowElement>(null);
   useEffect(() => {
@@ -154,16 +164,16 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   }, [libraryMeshNames, machineMeshNames]);
 
   const missingPostDefaults = useMemo(
-    () => (postDefaultTools ?? []).filter((dt) => !projectTools.some((t) => t.number === dt.number)),
-    [postDefaultTools, projectTools],
+    () => (postDefaultTools ?? []).filter((dt) => ![...projectTools, ...pendingTools].some((t) => t.number === dt.number)),
+    [postDefaultTools, projectTools, pendingTools],
   );
 
   // Load global tool library + 3D mesh catalogs when modal opens
   useEffect(() => {
     let cancelled = false;
     void loadGlobalToolLibrary().then((loaded) => {
-      if (!cancelled) setGlobalTools(loaded);
-    });
+      if (!cancelled) setTemplates(loaded);
+    }).catch(err => { if (!cancelled) setErrorMsg(String(err)); });
     void listLibraryToolMeshes().then((names) => {
       if (!cancelled) setLibraryMeshNames(names);
     });
@@ -255,34 +265,32 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
     };
   }, [storage, selectedShapeFile]);
 
-  const commitActiveTools = (next: IgmTool[], deleted?: number) => {
-    const sorted = [...next].sort((a, b) => a.number - b.number);
-    if (scope === 'project') {
-      onChangeProjectTools(sorted);
-      if (deleted !== undefined) onDeleteTool(scope, deleted);
-    } else {
-      setGlobalTools(sorted);
-      void saveGlobalToolLibrary(sorted).then(() => {
-        if (deleted !== undefined) onDeleteTool(scope, deleted);
-      }).catch((err) => {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      });
-    }
+  const commitProject = (next: IgmTool[]) => {
+    onChangeProjectTools([...next].sort((a, b) => a.number - b.number));
   };
 
-  const commitGlobalTools = (next: IgmTool[]) => {
-    const sorted = [...next].sort((a, b) => a.number - b.number);
-    setGlobalTools(sorted);
-    void saveGlobalToolLibrary(sorted).catch((err) => {
+  const commitTemplates = (next: ToolTemplate[]) => {
+    setTemplates(next);
+    void saveGlobalToolLibrary(next).catch((err) => {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     });
+  };
+
+  const template = (tool: IgmTool, id: string = crypto.randomUUID()): ToolTemplate => ({
+    id, revision: crypto.randomUUID(), name: tool.name?.trim() || `${tool.type} Ø${tool.diameter} mm`,
+    data: definitionOf(tool),
+  });
+  const appendTemplate = (tool: IgmTool) => {
+    commitTemplates([...templates, template(tool)]);
+    if (scope === 'global') setSelectedIdx(templates.length);
   };
 
   const updateToolAt = (idx: number, patch: Partial<IgmTool>) => {
     try {
       const next = activeTools.map((t, i) => (i === idx ? editLibraryTool(t, patch) : t));
       setErrorMsg(null);
-      commitActiveTools(next);
+      if (scope === 'global') commitTemplates(templates.map((t, i) => i === idx ? template(next[i]!, t.id) : t));
+      else commitProject(next);
     } catch (err) {
       // Discard rejected NumberInput drafts so displayed dimensions match the preview.
       setEditRevision((n) => n + 1);
@@ -292,7 +300,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
 
   const handleAddTool = () => {
     const preferred = postProcessType === 'laser' ? 10 : 1;
-    const num = nextAvailableToolNumber(activeTools, preferred);
+    const num = nextAvailableToolNumber(reserved, preferred);
     const created: IgmTool =
       postProcessType === 'laser'
         ? {
@@ -300,7 +308,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
             type: 'laser',
             diameter: 0.15,
             length: 50,
-            name: `Laser T${num}`,
+            name: scope === 'project' ? `Laser T${num}` : 'Laser',
             laserPpi: 1000,
             laserPowerPct: 100,
           }
@@ -309,62 +317,47 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
             type: 'flat',
             diameter: 6,
             length: 40,
-            name: `Tool T${num}`,
+            name: scope === 'project' ? `Tool T${num}` : 'Flat Mill',
           };
-    const next = [...activeTools, created].sort((a, b) => a.number - b.number);
-    commitActiveTools(next);
+    if (scope === 'global') return appendTemplate(created);
+    const next = [...projectTools, created].sort((a, b) => a.number - b.number);
+    commitProject(next);
     setSelectedIdx(next.findIndex((t) => t.number === num));
-    setStatusMsg(`Added T${num} to ${scope === 'project' ? 'Project Tools' : 'Global Library'}`);
+    setStatusMsg(`Added T${num} to Project Tools`);
     setErrorMsg(null);
   };
 
   const handleDuplicateTool = (idx: number) => {
     const src = activeTools[idx];
     if (!src) return;
-    const num = nextAvailableToolNumber(activeTools, src.number + 1);
+    if (scope === 'global') return appendTemplate({ ...src, name: `${src.name ?? src.type} copy` });
+    const num = nextAvailableToolNumber(reserved, src.number + 1);
     const copy: IgmTool = { ...src, number: num };
     const next = [...activeTools, copy].sort((a, b) => a.number - b.number);
-    commitActiveTools(next);
+    commitProject(next);
     setSelectedIdx(next.findIndex((t) => t.number === num));
   };
 
   const handleDeleteTool = (idx: number) => {
     const next = activeTools.filter((_, i) => i !== idx);
-    commitActiveTools(next, activeTools[idx]!.number);
+    if (scope === 'global') commitTemplates(templates.filter((_, i) => i !== idx));
+    else commitProject(next);
     setSelectedIdx(Math.max(0, Math.min(safeIdx - Number(idx < safeIdx), next.length - 1)));
-  };
-
-  const handleCopyBetweenScopes = (tool: IgmTool) => {
-    if (scope === 'project') {
-      const targetNum = globalTools.some((t) => t.number === tool.number)
-        ? nextAvailableToolNumber(globalTools, tool.number)
-        : tool.number;
-      commitGlobalTools([...globalTools, { ...tool, number: targetNum }]);
-      setStatusMsg(`Copied T${tool.number} → Global Library as T${targetNum}`);
-    } else {
-      const targetNum = projectTools.some((t) => t.number === tool.number)
-        ? nextAvailableToolNumber(projectTools, tool.number)
-        : tool.number;
-      onChangeProjectTools(
-        [...projectTools, { ...tool, number: targetNum }].sort((a, b) => a.number - b.number),
-      );
-      setStatusMsg(`Copied T${tool.number} → Project Tools as T${targetNum}`);
-    }
-    setErrorMsg(null);
   };
 
   const handleImportMachineDefaultTbl = () => {
     if (machineTools.length === 0) return;
+    if (scope === 'global') return commitTemplates([...templates, ...machineTools.map(t => template(t))]);
     const byNum = new Map<number, IgmTool>();
     for (const t of activeTools) byNum.set(t.number, { ...t });
     let added = 0;
     for (const mt of machineTools) {
-      if (!byNum.has(mt.number)) {
-        byNum.set(mt.number, { ...mt });
+      if (!byNum.has(mt.number) && !pendingTools.some(t => t.number === mt.number)) {
+        byNum.set(mt.number, { ...definitionOf(mt), number: mt.number });
         added++;
       }
     }
-    commitActiveTools(Array.from(byNum.values()));
+    commitProject(Array.from(byNum.values()));
     setStatusMsg(
       added > 0
         ? `Imported ${added} tool(s) from machine Default.tbl`
@@ -386,8 +379,8 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   };
 
   const handleSaveToFile = () => {
-    const json = serializeToolLibraryJson(activeTools);
-    const filename = scope === 'project' ? 'project-tools.tools.json' : 'global-tools.tools.json';
+    const json = scope === 'project' ? serializeToolLibraryJson(projectTools) : serializeToolTemplates(templates);
+    const filename = scope === 'project' ? 'project-tools.tools.json' : 'library.tool-templates.json';
     triggerDownload(filename, json, 'application/json;charset=utf-8');
     setStatusMsg(`Saved ${activeTools.length} tool(s) to ${filename}`);
   };
@@ -396,6 +389,12 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
     setErrorMsg(null);
     try {
       const text = await file.text();
+      if (scope === 'global') {
+        const byId = new Map(templates.map(t => [t.id, t]));
+        for (const t of parseToolTemplates(text, file.name)) byId.set(t.id, t);
+        commitTemplates([...byId.values()]);
+        return;
+      }
       const imported = parseToolLibraryFile(text, file.name);
       if (imported.length === 0) {
         setErrorMsg(`No valid tools found in "${file.name}".`);
@@ -404,7 +403,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
       const byNum = new Map<number, IgmTool>();
       for (const t of activeTools) byNum.set(t.number, { ...t });
       for (const t of imported) byNum.set(t.number, t);
-      commitActiveTools(Array.from(byNum.values()));
+      commitProject(Array.from(byNum.values()));
       setStatusMsg(`Loaded ${imported.length} tool(s) from ${file.name}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -497,6 +496,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                 type="button"
                 onClick={() => {
                   setScope('project');
+                  setMatch(undefined);
                   setSelectedIdx(0);
                 }}
                 className={`rounded px-2.5 py-1 font-semibold transition ${
@@ -505,12 +505,13 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                Project Tools ({projectTools.length})
+                Project Tools ({reserved.length})
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setScope('global');
+                  setMatch(undefined);
                   setSelectedIdx(0);
                 }}
                 className={`rounded px-2.5 py-1 font-semibold transition ${
@@ -519,10 +520,13 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                Global Library ({globalTools.length})
+                Tool Library ({templates.length})
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+                {scope === 'project' && <button type="button" className="btn-workshop" onClick={() => setMatch({})}>
+                  Add from library
+                </button>}
                 <button
                   type="button"
                   onClick={handleAddTool}
@@ -544,7 +548,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  title="Load tools from .tools.json or .tbl file"
+                  title={scope === 'project' ? 'Load .tools.json or .tbl' : 'Load .tool-templates.json, .tools.json or .tbl'}
                   className="btn-workshop !min-h-7 !px-2.5 !text-xs"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
@@ -554,7 +558,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                   type="button"
                   disabled={activeTools.length === 0}
                   onClick={handleSaveToFile}
-                  title="Save current tool list to .tools.json file"
+                  title={scope === 'project' ? 'Save .tools.json' : 'Save .tool-templates.json'}
                   className="btn-workshop !min-h-7 !px-2.5 !text-xs disabled:opacity-40"
                 >
                   <Save className="h-3.5 w-3.5" />
@@ -564,6 +568,18 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
           </div>
         )}
 
+        {tab === 'tools' && match && <ToolMatch key={`${match.slot?.number}:${match.initial}`}
+          {...match} templates={templates} machine={machineTools} suggested={nextAvailableToolNumber(reserved)}
+          occupied={new Set(reserved.map(t => t.number))} close={() => setMatch(undefined)}
+          assign={tool => {
+            const next = [...projectTools.filter(t => t.number !== tool.number), tool].sort((a,b) => a.number-b.number);
+            commitProject(next);
+            setScope('project');
+            setSelectedIdx(next.findIndex(t => t.number === tool.number));
+            setMatch(undefined);
+            setStatusMsg(`Assigned ${tool.name ?? tool.type} to T${tool.number}`);
+            if (!match.slot) onAssignDefault?.(tool.number);
+          }} />}
         {/* Hidden file inputs */}
         <input
           ref={fileInputRef}
@@ -609,7 +625,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
         )}
 
         {/* Body */}
-        {focus && ((tab === 'recipe' && toolScope(focus) !== 'global') || (tab === 'tools' && !toolScope(focus))) ? (
+        {focus && tab === 'recipe' && (focus.pluginId !== 'local-machining-data' || focus.providerId !== 'local') ? (
           <p className="p-4">This source cannot be edited in the local library.</p>
         ) : tab === 'material' || tab === 'machine' || tab === 'recommendation' ? (
           <ProfileLibraryTab kind={tab} target={focus} />
@@ -628,12 +644,17 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-4 lg:grid-cols-12">
           {/* Left: Editable Tool Table */}
           <div className="overflow-x-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 lg:col-span-8">
+            {scope === 'project' && pendingTools.map(slot => <div key={slot.number}
+              className="flex items-center justify-between border-b border-[var(--border-default)] p-2 text-xs text-amber-500">
+              <span>T{slot.number} · {slot.name ?? slot.type ?? 'Unknown tool'} · Ø{slot.diameter ?? '?'} · L{slot.length ?? '?'}</span>
+              <button type="button" className="btn-workshop" onClick={() => setMatch({ slot })}>Match T{slot.number}…</button>
+            </div>)}
             {activeTools.length === 0 ? (
               <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-xs text-[var(--text-muted)]">
                 <p>
                   {scope === 'project'
-                    ? 'No tools in this IGM project yet.'
-                    : 'Your Global Tool Library (IndexedDB) is empty.'}
+                    ? 'No complete project tools yet.'
+                    : 'Your Tool Library is empty.'}
                 </p>
                 <p className="text-[11px]">
                   Click <strong>Add Tool</strong>, import from <strong>Default.tbl</strong>, load a{' '}
@@ -644,7 +665,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                    <th className="py-1.5 pr-2">T#</th>
+                    {scope === 'project' && <th className="py-1.5 pr-2">T#</th>}
                     <th className="py-1.5 pr-2">Type</th>
                     <th className="py-1.5 pr-2">Ø / Kerf (mm)</th>
                     <th className="py-1.5 pr-2">Length (mm)</th>
@@ -660,26 +681,26 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                       <tr
                         ref={isSelected ? selectedRow : undefined}
                         aria-selected={isSelected}
-                        key={`${scope}-${tool.number}-${idx}-${editRevision}`}
+                        key={`${scope}-${scope === 'global' ? templates[idx]?.id : tool.number}-${editRevision}`}
                         onClick={() => setSelectedIdx(idx)}
                         className={`cursor-pointer border-b border-[var(--border-subtle)]/60 transition ${
                           isSelected ? 'bg-amber-500/10' : 'hover:bg-[var(--bg-hover)]'
                         }`}
                       >
-                        <td className="py-1.5 pr-2">
+                        {scope === 'project' && <td className="py-1.5 pr-2">
                           <NumberInput
                             min={1}
                             step={1}
                             integer
                             value={tool.number}
                             onChange={(n) => {
-                              if (n !== tool.number && !activeTools.some((t) => t.number === n)) {
+                              if (n !== tool.number && !reserved.some((t) => t.number === n)) {
                                 updateToolAt(idx, { number: n });
                               }
                             }}
                             className="w-14 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-1 font-mono-tabular font-bold"
                           />
-                        </td>
+                        </td>}
                         <td className="py-1.5 pr-2">
                           <select
                             value={tool.type}
@@ -724,28 +745,33 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                         </td>
                         <td className="py-1.5 pr-2">
                           <fieldset className="w-32 min-w-0" disabled={isUndercut(tool.type)}>
-                            <LibraryTextSelect label={`T${tool.number} 3D model`} optional="No model"
+                            <LibraryTextSelect label={`${scope === 'project' ? `T${tool.number}` : tool.name} 3D model`} optional="No model"
                               suggestions={allMeshNames} value={tool.shapeFile ?? ''}
                               choose={shapeFile => updateToolAt(idx, { shapeFile })} />
                           </fieldset>
                         </td>
                         <td className="py-1.5 text-right">
                           <div className="inline-flex items-center gap-1">
+                            {scope === 'project' && <button type="button" className="btn-workshop"
+                              title={`Match T${tool.number} from library`} onClick={() => setMatch({ slot: tool })}>Match…</button>}
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleCopyBetweenScopes(tool);
+                                if (scope === 'project') {
+                                  appendTemplate(tool);
+                                  setStatusMsg(`Copied T${tool.number} to Tool Library`);
+                                } else setMatch({ initial: templates[idx]?.id });
                               }}
                               title={
                                 scope === 'project'
-                                  ? 'Copy tool to Global Library'
+                                  ? 'Save as new tool definition'
                                   : 'Copy tool into Active IGM Project'
                               }
                               className="flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
                             >
                               <ArrowLeftRight className="h-3 w-3" />
-                              {scope === 'project' ? 'Global' : 'Project'}
+                              {scope === 'project' ? 'Library' : 'Project'}
                             </button>
                             <button
                               type="button"
@@ -788,7 +814,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                 </h3>
                 <p className="text-[11px] text-[var(--text-muted)]">
                   {selectedTool
-                    ? `T${selectedTool.number}${selectedTool.name ? ` — ${selectedTool.name}` : ''}`
+                    ? scope === 'global' ? templates[safeIdx]?.name : `T${selectedTool.number}${selectedTool.name ? ` — ${selectedTool.name}` : ''}`
                     : 'Select a tool row to preview'}
                 </p>
               </div>
