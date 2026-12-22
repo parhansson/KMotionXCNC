@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Settings } from 'lucide-react';
+import { LibrarySelect } from './LibrarySelect';
 import { parseMachiningRecord, recipeConflicts } from '@kmxcnc/cam-engine';
 import type { IgmTool, MachiningDataKind, MachiningSetup, MachiningSnapshot } from '@kmxcnc/igm';
 import type { PluginRegistry } from '@kmxcnc/plugin-sdk';
@@ -87,17 +88,19 @@ function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChang
     {sourcePicker}
     <LibraryRow label={labels[kind]}>
       <span className="flex min-w-0 items-center gap-2">
-        <select className={field} value={saved ? 'saved' : ''} onChange={e => {
-          if (e.target.value === 'saved') return;
+        <LibrarySelect label={labels[kind]} value={saved ? 'saved' : ''} options={[
+          { value: '', label: 'None' },
+          ...(saved ? [{ value: 'saved', label: display(saved) }] : []),
+          ...visible.map((row, i) => ({ value: String(i), label: display(row),
+            keywords: 'group' in row.data ? `${row.data.group} ${row.data.grade ?? ''}` :
+              'processType' in row.data ? `${row.data.material} ${row.data.cutterMaterial ?? ''}` : '' })),
+        ]} choose={key => {
+          if (key === 'saved') return;
           const next = { ...setup };
-          if (e.target.value === '') delete next[kind];
-          else Object.assign(next, { [kind]: visible[Number(e.target.value)] });
+          if (key === '') delete next[kind];
+          else Object.assign(next, { [kind]: visible[Number(key)] });
           onChange(next);
-        }}>
-          <option value="">None</option>
-          {saved && <option value="saved">{display(saved)}</option>}
-          {visible.map((row, i) => <option key={i} value={i}>{display(row)}</option>)}
-        </select>
+        }} />
         <button type="button" aria-label={`Manage ${labels[kind]}`} onClick={() => manage(kind)}><Settings size={16} /></button>
       </span>
     </LibraryRow>

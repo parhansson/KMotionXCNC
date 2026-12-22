@@ -1,6 +1,7 @@
 import React from 'react';
 import { Save, Settings, Trash2 } from 'lucide-react';
 import { MillingCalculator, SourceMode } from './CuttingSource';
+import { LibrarySelect } from './LibrarySelect';
 import { undercutHead, type CamCoolantMode, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
 import {
   resolveToolNumberForSpec,
@@ -284,27 +285,21 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
             coolant: calculation.recommendation.data.coolant ? undefined : coolant } }))} />}
       {caps.preset && (
         <div className="flex items-center gap-1.5">
-          {(!hasSource || mode === 'recipe') && <select
+          {(!hasSource || mode === 'recipe') && <LibrarySelect
             value={activePreset?.id ?? ''}
-            onChange={(e) => {
-              if (e.target.value) onApplyPresetToOp(op.id, e.target.value);
-            }}
-            title="Apply cutting recipe to this operation"
-            className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
-          >
-            <option value="">{op.cutting?.snapshot ? 'Saved project settings' : 'Cutting recipe…'}</option>
-            {presets.map((pr) => {
+            choose={id => { if (id) onApplyPresetToOp(op.id, id); }}
+            label="Apply cutting recipe to this operation"
+            options={[{ value: '', disabled: true, label: op.cutting?.snapshot ? 'Saved project settings' : 'Cutting recipe…' },
+            ...presets.map((pr) => {
               const conflicts = pr.processType === 'laser' ? [] : recipeConflicts(pr, jobDefaults.setup, tool, op.kind);
-              return <option key={pr.id} value={pr.id} disabled={!!conflicts.length}>
-                {pr.processType === 'laser'
+              const label = pr.processType === 'laser'
                   ? `${pr.name} · P${pr.laserPpi ?? 0} Q${pr.laserPowerPct ?? 100}% · F${pr.feedRate}${
                       pr.passes && pr.passes > 1 ? ` · ${pr.passes}p` : ''
                     }`
-                  : `${pr.name} · Ø${pr.toolDiameter} · F${pr.feedRate}`}
-                {conflicts.length ? ` · Check: ${conflicts.join(', ')}` : ''}
-              </option>;
-            })}
-          </select>}
+                  : `${pr.name} · Ø${pr.toolDiameter} · F${pr.feedRate}`;
+              return { value: pr.id, disabled: !!conflicts.length, keywords: `${pr.material} ${pr.cutterMaterial ?? ''}`,
+                label: label + (conflicts.length ? ` · Check: ${conflicts.join(', ')}` : '') };
+            })]} />}
           {library && <button type="button" aria-label="Manage recipes" onClick={() => library.manage('recipe')}>
             <Settings size={14} />
           </button>}

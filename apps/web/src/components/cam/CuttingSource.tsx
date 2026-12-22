@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Settings } from 'lucide-react';
+import { LibrarySelect } from './LibrarySelect';
 import { calculateMilling, machineWarnings, recipeConflicts } from '@kmxcnc/cam-engine';
 import type { IgmTool, MachiningSetup, MillingCalculation } from '@kmxcnc/igm';
 import type { PluginRegistry } from '@kmxcnc/plugin-sdk';
@@ -42,13 +43,12 @@ export function MillingCalculator({ registry, setup = {}, tool, saved, paused = 
     {sourcePicker}
     <LibraryRow label="Cutting data">
       <span className="flex min-w-0 items-center gap-1">
-        <select className={field} value={candidates.findIndex(c => c.row === selected)}
-          onChange={e => select(candidates[Number(e.target.value)]?.row)}>
-          {!candidates.length && <option value={-1}>{selected?.name ?? 'No cutting data'}</option>}
-          {candidates.map(({ row, conflicts }, i) => <option key={i} value={i}>
-            {row.name}{conflicts.length ? ` · Check: ${conflicts.join(', ')}` : ''}
-          </option>)}
-        </select>
+        <LibrarySelect label="Cutting data" value={String(candidates.findIndex(c => c.row === selected))}
+          choose={key => select(candidates[Number(key)]?.row)}
+          options={candidates.length ? candidates.map(({ row, conflicts }, i) => ({
+            value: String(i), label: row.name + (conflicts.length ? ` · Check: ${conflicts.join(', ')}` : ''),
+            keywords: `${row.data.material} ${row.data.cutterMaterial} ${row.data.toolType}`,
+          })) : [{ value: '-1', label: selected?.name ?? 'No cutting data', disabled: true }]} />
         {manage && <button type="button" aria-label="Manage cutting data" onClick={manage}><Settings size={16} /></button>}
       </span>
     </LibraryRow>
