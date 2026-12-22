@@ -1,9 +1,9 @@
 import createPlugin from './engine.mjs';
-import { NativeWebGpuRenderer } from './renderer.mjs';
+import { NativeWebGpuRenderer, machiningGeometry } from './renderer.mjs';
 
 // Separate uninstrumented device: measure progress change through renderer submission
 // and queue completion, not just simulation throughput. This excludes React debounce.
-async function playback(engine) {
+async function playback(engine, path, resolution) {
   const renderer = new NativeWebGpuRenderer();
   const host = document.body.appendChild(document.createElement('div'));
   host.style.cssText = 'width:800px;height:600px';
@@ -12,14 +12,14 @@ async function playback(engine) {
   if (!device) throw new Error('Native WebGPU renderer unavailable');
   device.pushErrorScope('validation');
   renderer.resize(800, 600);
-  const doc = fixture(true);
+  const doc = fixture(path);
   renderer.setStock(doc.stock);
   renderer.setCameraPreset('iso');
   const samples = [];
   for (let i = 0; i < 40; i++) {
     const progress = 1 - Math.abs((i % 20) - 10) / 12;
     const start = performance.now();
-    const volume = await engine.simulateGpuVolume(device, doc, { resolution: 128, progress, detectCollisions: false });
+    const volume = await engine.simulateGpuVolume(device, doc, { resolution, progress, detectCollisions: false });
     if (!volume?.sparse) throw new Error('No sparse volume to render');
     renderer.setSdfVolume(volume);
     await new Promise(requestAnimationFrame);
@@ -32,23 +32,69 @@ async function playback(engine) {
   const size = [canvas.width, canvas.height];
   renderer.unmount();
   engine.dispose();
-  return { size, samples, fps: 1000 * samples.length / samples.reduce((a, b) => a + b) };
+  return { path, resolution, size, samples, fps: 1000 * samples.length / samples.reduce((a, b) => a + b) };
 }
 
-function fixture(arcs) {
+function fixture(path) {
   const segments = Array.from({ length: 128 }, (_, i) => {
     const y = 4 + (i % 64) * 0.8;
     const z = i < 64 ? -2 : -4;
-    const start = { x: 8, y, z }, end = { x: 72, y, z };
-    return { kind: 'cut', layer: 'path', toolNumber: 1, start, end,
-      ...(arcs ? { type: 'arc', plane: 'XY', center: { x: 40, y: 30 }, clockwise: i % 2 === 0,
-        start: { x: 40 + 10 + i % 16, y: 30, z }, end: { x: 40 - 10 - i % 16, y: 30, z: z - 1 } }
-        : { type: 'line' }) };
+    const segment = { kind: 'cut', layer: 'path', toolNumber: 1 };
+    if (path === 'linear') return { ...segment, type: 'line', start: { x: 8, y, z }, end: { x: 72, y, z } };
+    // Benchmark the engine's existing raw ABC convention, not a physical machine.
+    const rotation = j => path === 'rotary' ? { a: 20 * Math.sin(j / 8), b: 45 * Math.cos(j / 8), c: j * 9 } : {};
+    return { ...segment, type: 'arc', plane: 'XY', center: { x: 40, y: 30 }, clockwise: i % 2 === 0,
+      start: { x: 40 + 10 + i % 16, y: 30, z, ...rotation(i) },
+      end: { x: 40 - 10 - i % 16, y: 30, z: z - 1, ...rotation(i + 1) } };
   });
   return { version: 1, units: 'mm', executable: false,
     layers: [{ id: 'path', name: 'path', visible: true, segments }],
     tools: [{ number: 1, type: 'flat', diameter: 4, length: 20 }],
     stock: { type: 'box', min: { x: 0, y: 0, z: -12 }, max: { x: 80, y: 60, z: 0 } } };
+}
+
+const hash = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
+
+// Outside all timed regions. GPU allocation order varies, so compare active bricks
+// in logical grid order, including their locations and the packed tool slots.
+async function fingerprint(device, { gridDims, volDims, indirectionBuffer, brickPoolBuffer }) {
+  async function read(source, bytes) {
+    const buffer = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(source, 0, buffer, 0, bytes);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    return buffer;
+  }
+  const grid = await read(indirectionBuffer, gridDims.x * gridDims.y * gridDims.z * 4);
+  const ids = new Uint32Array(grid.getMappedRange().slice(0));
+  grid.destroy();
+  const words = 8 ** 3;
+  const bricks = ids.reduce((max, id) => Math.max(max, id), 0);
+  if (!bricks || bricks * words * 4 > brickPoolBuffer.size) throw new Error('Invalid brick pool');
+  const pool = await read(brickPoolBuffer, bricks * words * 4);
+  const raw = new Uint32Array(pool.getMappedRange());
+  const ordered = new Uint32Array(bricks * (words + 1));
+  let offset = 0;
+  ids.forEach((id, index) => {
+    if (!id) return;
+    ordered[offset++] = index;
+    // cs_init_bricks skips padding outside volDims; those words may belong to a prior job.
+    const nx = Math.min(8, volDims.x - (index % gridDims.x) * 8);
+    const ny = Math.min(8, volDims.y - (Math.floor(index / gridDims.x) % gridDims.y) * 8);
+    const nz = Math.min(8, volDims.z - Math.floor(index / (gridDims.x * gridDims.y)) * 8);
+    const base = (id - 1) * words;
+    if (nx * ny * nz === words) ordered.set(raw.subarray(base, base + words), offset);
+    else for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) {
+      const row = z * 64 + y * 8;
+      ordered.set(raw.subarray(base + row, base + row + nx), offset + row);
+    }
+    offset += words;
+  });
+  pool.destroy();
+  if (offset !== ordered.length) throw new Error('Unexpected non-contiguous brick IDs');
+  return { bricks, volume: await hash(ordered) };
 }
 
 // Instrument the isolated device, never the production bundle. The first upload
@@ -121,11 +167,12 @@ export async function run() {
   });
   device.pushErrorScope('validation');
   const measure = instrument(device);
-  const engine = createPlugin().stockSimEngines[0];
+  const engine = createPlugin({ machiningGeometry, igm: {}, viewer3d: {} }).stockSimEngines[0];
   const results = [];
-  for (const arcs of [false, true]) {
-    const doc = fixture(arcs);
-    const options = { resolution: 128, detectCollisions: false };
+  const resolutions = [128, 224, 384, 512];
+  for (const resolution of resolutions) for (const path of ['linear', 'helical', 'rotary']) {
+    const doc = fixture(path);
+    const options = { resolution, detectCollisions: false };
     const step = (path, progress) => measure(() => engine.simulateGpuVolume(device, path, { ...options, progress }));
     // Fresh document identity forces a full rebuild; same identity exercises scrubbing.
     for (let i = 0; i < 3; i++) await step({ ...doc }, 1);
@@ -133,19 +180,22 @@ export async function run() {
     for (let i = 0; i < 9; i++) full.push(await step({ ...doc }, 1));
     for (const progress of [0.2, 0.4, 0.6, 0.8, 1, 0.8, 0.6, 0.4, 0.2])
       scrub.push({ progress, ...await step(doc, progress) });
-    const mesh = await engine.extractMesh(device, doc, { ...options, progress: 1 });
-    if (!mesh?.positions.length || !mesh.indices.length) throw new Error('Empty mesh');
-    const hash = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)),
-      byte => byte.toString(16).padStart(2, '0')).join('');
-    results.push({ path: arcs ? 'helical' : 'linear', inputSegments: 128, resolution: options.resolution,
-      full, scrub, vertices: mesh.positions.length / 3, triangles: mesh.indices.length / 3,
-      positions: await hash(mesh.positions), indices: await hash(mesh.indices) });
+    const rebuilt = await engine.simulateGpuVolume(device, { ...doc }, { ...options, progress: 1 });
+    const data = await fingerprint(device, rebuilt.sparse);
+    if (resolution <= 256) {
+      const mesh = await engine.extractMesh(device, doc, { ...options, progress: 1 });
+      if (!mesh?.positions.length || !mesh.indices.length) throw new Error('Empty mesh');
+      Object.assign(data, { vertices: mesh.positions.length / 3, triangles: mesh.indices.length / 3,
+        positions: await hash(mesh.positions), indices: await hash(mesh.indices) });
+    }
+    results.push({ path, inputSegments: 128, resolution, full, scrub, ...data });
   }
   const error = await device.popErrorScope();
   if (error) throw new Error(error.message);
   engine.dispose();
   device.destroy();
-  const frames = await playback(engine);
+  const frames = [await playback(engine, 'helical', 128)];
+  for (const resolution of resolutions) frames.push(await playback(engine, 'rotary', resolution));
   return { browser: navigator.userAgent, frames, gpu: adapter.info.toJSON?.() ?? {
     vendor: adapter.info.vendor, architecture: adapter.info.architecture, description: adapter.info.description,
   }, results };

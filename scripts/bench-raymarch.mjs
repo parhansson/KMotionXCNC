@@ -14,7 +14,7 @@ const harness = await readFile(new URL('./raymarch-browser.mjs', import.meta.url
 const [{ output }] = await build({
   configFile: false, publicDir: false, logLevel: 'error',
   build: { write: false, lib: {
-    entry: 'packages/viewer-3d/src/builtin/native-webgpu/native-webgpu-renderer.ts', formats: ['es'],
+    entry: 'scripts/raymarch-host.mjs', formats: ['es'],
   } },
 });
 if (output.length !== 1) throw new Error('Expected one renderer module');
@@ -58,7 +58,8 @@ const timeout = setTimeout(() => reject(new Error('WebGPU benchmark timed out'))
 try {
   const result = await promise;
   if (result.error) throw new Error(`${result.error}\n${result.stack}`);
-  console.log(JSON.stringify({ sha256: createHash('sha256').update(engine).digest('hex'), ...result }, null, 2));
+  console.log(JSON.stringify({ sha256: createHash('sha256').update(engine).digest('hex'),
+    hostSha256: createHash('sha256').update(output[0].code).digest('hex'), ...result }, null, 2));
 } finally {
   clearTimeout(timeout);
   server.close();
