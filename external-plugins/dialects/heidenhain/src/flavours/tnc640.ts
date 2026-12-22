@@ -34,6 +34,9 @@ export const HEIDENHAIN_TNC640_CAPABILITIES: PostCapabilities = {
     fullCircle: true,
     radiusFormat: true,
     helical: true,
+    multiTurnHelix: true,
+    // Conservative post limit, not a claim about the controller maximum.
+    maxHelixSweepDeg: 1080,
     endpointToleranceMm: 0.01,
   },
   nativeCorners: { fillet: true, chamfer: true },

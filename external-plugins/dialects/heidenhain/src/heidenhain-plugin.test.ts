@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import helixSample from '../../../../doc/samples/helix-roundtrip.h?raw';
 import {
   PluginRegistry,
   compileBetweenDialects,
@@ -12,6 +13,7 @@ import {
 } from '@kmxcnc/cam-engine';
 import {
   MillPostProcessor,
+  parseGcodeToIgm,
   parseGcodeToProgram,
   rs274Plugin,
 } from '@kmxcnc/dialect-rs274';
@@ -42,6 +44,33 @@ const parseHeidenhainToIgm = (
   src: string,
   opts?: Parameters<typeof rawParseHeidenhainToIgm>[1],
 ) => rawParseHeidenhainToIgm(src, opts, testSdk);
+
+it.each([-810, 810])('keeps %s degrees in one native TNC 640 CP helix block', angle => {
+  const sweep = angle < 0 ? '-810' : '+810';
+  const dr = angle < 0 ? '-' : '+';
+  const source = helixSample.replace('IPA+810', `IPA${sweep}`).replace('DR+', `DR${dr}`);
+  const program = heidenhainAstToProgram(parseHeidenhainToAst(source));
+  const { code } = emitHeidenhainFromProgram(program);
+  expect(code.match(/\bCP\b/g)).toHaveLength(1);
+  expect(code).toContain(`CP IPA${sweep} IZ-4.5 DR${dr}`);
+  const arcs = parseHeidenhainToIgm(code).document.layers.flatMap(l => l.segments.filter(s => s.type === 'arc'));
+  expect(arcs.map(s => s.end.z)).toEqual([0, -2, -2.5]);
+  expect(arcs.at(-1)?.end.y).toBeCloseTo(angle < 0 ? 5 : 15);
+  const legacy = emitHeidenhainFromProgram(program, { custom: { controllerFlavour: 'tnc155' } });
+  expect(legacy.code.match(/\bCP\b/g)).toHaveLength(3);
+  const converted = compileHeidenhainToRs274(source);
+  const convertedArcs = parseGcodeToIgm(converted.gcode).layers.flatMap(l => l.segments.filter(s => s.type === 'arc'));
+  expect(convertedArcs.map(s => s.end.z)).toEqual([0, -2, -2.5]);
+  expect(convertedArcs.at(-1)?.end.y).toBeCloseTo(angle < 0 ? 5 : 15);
+});
+
+it('splits above the TNC 640 post limit without repeating the full Z increment', () => {
+  const source = ['0 BEGIN PGM HELIX MM', '1 L X+15 Y+10 Z+2 R0 FMAX', '2 CC X+10 Y+10',
+    '3 CP IPA+1170 IZ-6.5 DR+ R0 F250', '4 END PGM HELIX MM'].join('\n');
+  const { code } = emitHeidenhainFromProgram(heidenhainAstToProgram(parseHeidenhainToAst(source)));
+  expect(code).toContain('CP IPA+1080 IZ-6 DR+');
+  expect(code).toContain('CP IPA+90 IZ-0.5 DR+');
+});
 
 function compileHeidenhainToRs274(source: string, mode: 'structured' | 'flattened' = 'structured') {
   const registry = new PluginRegistry();

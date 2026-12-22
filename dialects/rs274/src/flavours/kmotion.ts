@@ -23,6 +23,7 @@ export const KMOTION_CAPABILITIES: PostCapabilities = {
     fullCircle: true,
     radiusFormat: true,
     helical: true,
+    multiTurnHelix: false,
     endpointToleranceMm: 0.01,
   },
   nativeCorners: { fillet: false, chamfer: false },

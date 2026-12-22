@@ -366,6 +366,10 @@ export interface ArcCapabilities {
   radiusFormat: boolean;
   /** Whether helical interpolation (Z change during XY arc) is supported. */
   helical: boolean;
+  /** One incremental polar helix block may travel more than one revolution. */
+  multiTurnHelix?: boolean;
+  /** Absolute angular travel per native helix block, in degrees. */
+  maxHelixSweepDeg?: number;
   /** Max allowed |rStart - rEnd| in mm before controller alarms (e.g. 0.01 for TNC 155). */
   endpointToleranceMm: number;
 }

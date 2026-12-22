@@ -21,6 +21,8 @@ import {
   numExpr,
 } from '@kmxcnc/igm';
 
+import { lowerHelixBlocks, nextLiteralZ } from './helix-blocks';
+
 const MM_PER_INCH = 25.4;
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -2664,8 +2666,10 @@ export function lowerStaticPolarOps(program: IgmProgram): IgmProgram {
 
   const outMain: IgmOp[] = [];
   let changed = false;
+  let knownZ: number | undefined;
 
   for (const op of program.main) {
+    knownZ = nextLiteralZ(op, distMode === 'incremental', knownZ);
     switch (op.type) {
       case 'param_assign':
         if (typeof op.target === 'number') {
@@ -2745,11 +2749,12 @@ export function lowerStaticPolarOps(program: IgmProgram): IgmProgram {
       case 'polar_arc': {
         const angleOk = !op.angle || isStaticConstExpr(op.angle.value);
         const r = Math.hypot(curX - poleX, curY - poleY);
-        if (knownX && knownY && knownPole && angleOk && r > 1e-9) {
+        if (knownX && knownY && knownPole && angleOk && r > 1e-9 && distMode === 'absolute' &&
+            (!op.z?.incremental || knownZ !== undefined)) {
           const startADeg = (Math.atan2(curY - poleY, curX - poleX) * 180) / Math.PI;
           const isInc = op.angle?.incremental ?? false;
           const aVal = op.angle ? evalIgmExpr(op.angle.value, staticParams) : isInc ? 0 : startADeg;
-          if (!isInc || Math.abs(aVal) < 360 - 1e-6) {
+          if (!isInc || Math.abs(aVal) <= 360) {
             const endADeg = isInc ? startADeg + aVal : aVal;
             const nextX = poleX + r * Math.cos(endADeg * DEG_TO_RAD);
             const nextY = poleY + r * Math.sin(endADeg * DEG_TO_RAD);
@@ -2758,7 +2763,7 @@ export function lowerStaticPolarOps(program: IgmProgram): IgmProgram {
               axes: {
                 x: { value: { type: 'number', value: nextX }, incremental: false },
                 y: { value: { type: 'number', value: nextY }, incremental: false },
-                ...(op.z ? { z: op.z } : {}),
+                ...(op.z ? { z: op.z.incremental ? { value: numExpr(knownZ!), incremental: false } : op.z } : {}),
               },
               centerMode: 'absolute',
               center: {
@@ -2857,7 +2862,8 @@ export function lowerIgmProgram(
   caps: PostCapabilities,
   options?: EvaluateProgramOptions,
 ): LowerProgramResult {
-  const program = !caps.polar ? lowerStaticPolarOps(rawProgram) : rawProgram;
+  const blocks = lowerHelixBlocks(rawProgram, caps);
+  const program = !caps.polar ? lowerStaticPolarOps(blocks) : blocks;
   const warnings: string[] = [...(program.warnings ?? [])];
   const fullFlattenReasons: string[] = [];
 
@@ -2951,7 +2957,7 @@ export function lowerIgmProgram(
   };
 
   if (!didLowerCycle && !allOps.some((o) => o.type === 'cycle' && !caps.cycles.includes(o.cycle.kind))) {
-    return { program, warnings, lowered: false, fullyFlattened: false };
+    return { program, warnings, lowered: program !== rawProgram, fullyFlattened: false };
   }
 
   const loweredProgram: IgmProgram = {

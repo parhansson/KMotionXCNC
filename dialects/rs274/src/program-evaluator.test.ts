@@ -549,6 +549,32 @@ describe('@kmxcnc/cam-engine IgmProgram (structured IR, evaluator, lowering, RS2
     expect(compiled.gcode).toContain('Z-6');
   });
 
+  it.each([-810, 810])('preserves %s degrees and proportional rise through RS274 helix blocks', angle => {
+    const axis = (n: number) => ({ value: numExpr(n) });
+    const sourceRef = { source: 'cam', key: 'helix', line: 42 };
+    const program: IgmProgram = { version: 1, units: 'mm', subroutines: [], main: [
+      { type: 'rapid', axes: { x: axis(15), y: axis(10), z: axis(2) } },
+      { type: 'pole', x: axis(10), y: axis(10) },
+      { type: 'polar_arc', angle: { ...axis(angle), incremental: true }, clockwise: angle < 0,
+        z: { ...axis(-4.5), incremental: true }, feed: numExpr(250), sourceRef },
+    ] };
+    for (const fullCircle of [true, false]) {
+      const capabilities = { ...RS274_KMOTIONX_CAPABILITIES, arcs: { ...RS274_KMOTIONX_CAPABILITIES.arcs!, fullCircle } };
+      const expected = fullCircle ? [0, -2, -2.5] : [1, 0, -1, -2, -2.5];
+      const { code } = emitRs274FromProgram(program, {}, { capabilities });
+      const arcs = evaluateIgmProgram(parseGcodeToProgram(code)).document.layers.flatMap(l =>
+        l.segments.filter(s => s.type === 'arc'));
+      expect(arcs.map(s => s.end.z)).toEqual(expected);
+      expect(arcs.at(-1)?.end.y).toBeCloseTo(angle < 0 ? 5 : 15);
+      expect(arcs.every(s => s.clockwise === (angle < 0))).toBe(true);
+      const blocks = lowerIgmProgram(program, capabilities).program.main.slice(2);
+      expect(blocks.every(op => op.sourceRef?.line === 42)).toBe(true);
+      expect(() => emitRs274FromProgram(program, {}, { capabilities: {
+        ...capabilities, arcs: { ...capabilities.arcs, helical: false },
+      } })).toThrow(/helix support/);
+    }
+  });
+
   it('evaluates pole, polar_linear, and polar_arc and emits structured RS274 #4901-#4910', () => {
     const prog: IgmProgram = {
       version: 1,

@@ -32,6 +32,8 @@ export const flavourCapabilitiesOverrideSchema = z.object({
       fullCircle: z.boolean().optional(),
       radiusFormat: z.boolean().optional(),
       helical: z.boolean().optional(),
+      multiTurnHelix: z.boolean().optional(),
+      maxHelixSweepDeg: z.number().finite().positive().optional(),
       endpointToleranceMm: z.number().positive().optional(),
     })
     .optional(),
@@ -150,6 +152,8 @@ export function mergeFlavourCapabilities(
             fullCircle: override.arcs?.fullCircle ?? base.arcs?.fullCircle ?? true,
             radiusFormat: override.arcs?.radiusFormat ?? base.arcs?.radiusFormat ?? true,
             helical: override.arcs?.helical ?? base.arcs?.helical ?? true,
+            multiTurnHelix: override.arcs?.multiTurnHelix ?? base.arcs?.multiTurnHelix,
+            maxHelixSweepDeg: override.arcs?.maxHelixSweepDeg ?? base.arcs?.maxHelixSweepDeg,
             endpointToleranceMm:
               override.arcs?.endpointToleranceMm ?? base.arcs?.endpointToleranceMm ?? 0.01,
           },
