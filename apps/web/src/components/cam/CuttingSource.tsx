@@ -26,9 +26,11 @@ export function MillingCalculator({ registry, setup = {}, tool, saved, paused = 
 }) {
   const { rows, error, sourcePicker } = useLibraryRows(registry, 'recommendation', paused, saved?.recommendation);
   const [selection, select] = useState<MillingCalculation['recommendation']>();
-  const candidates = rows.filter(row => !recipeConflicts(row.data, setup, tool).length);
-  const selected = candidates.find(row => row.id === selection?.id &&
-    row.pluginId === selection.pluginId && row.providerId === selection.providerId) ?? candidates[0] ?? saved?.recommendation;
+  const candidates = rows.map(row => ({ row, conflicts: recipeConflicts(row.data, setup, tool) }))
+    .sort((a, b) => a.conflicts.length - b.conflicts.length);
+  const selected = candidates.find(({ row }) => row.id === selection?.id &&
+    row.pluginId === selection.pluginId && row.providerId === selection.providerId)?.row ??
+    candidates[0]?.row ?? saved?.recommendation;
   let proposal: MillingCalculation | undefined;
   let reason = '';
   if (selected) {
@@ -40,9 +42,12 @@ export function MillingCalculator({ registry, setup = {}, tool, saved, paused = 
     {sourcePicker}
     <LibraryRow label="Cutting data">
       <span className="flex min-w-0 items-center gap-1">
-        <select className={field} value="current" onChange={e => select(candidates[Number(e.target.value)])}>
-          <option value="current">{selected?.name ?? 'No match'}</option>
-          {candidates.map((row, i) => row !== selected && <option key={i} value={i}>{row.name}</option>)}
+        <select className={field} value={candidates.findIndex(c => c.row === selected)}
+          onChange={e => select(candidates[Number(e.target.value)]?.row)}>
+          {!candidates.length && <option value={-1}>{selected?.name ?? 'No cutting data'}</option>}
+          {candidates.map(({ row, conflicts }, i) => <option key={i} value={i}>
+            {row.name}{conflicts.length ? ` · Check: ${conflicts.join(', ')}` : ''}
+          </option>)}
         </select>
         {manage && <button type="button" aria-label="Manage cutting data" onClick={manage}><Settings size={16} /></button>}
       </span>

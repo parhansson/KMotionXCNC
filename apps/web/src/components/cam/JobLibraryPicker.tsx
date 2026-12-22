@@ -63,7 +63,6 @@ export function useLibraryRows<K extends MachiningDataKind>(registry: PluginRegi
 function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChange, manage, paused, projectTools }: Props & { kind: K }) {
   const saved = setup[kind];
   const { rows, error, sourcePicker } = useLibraryRows(registry, kind, paused, saved);
-  const [all, setAll] = useState(false);
   const choices: MachiningSnapshot<MachiningDataKind>[] = [...rows];
   if (kind === 'tool') {
     for (const data of projectTools) choices.unshift({ id: String(data.number), name: data.name || `T${data.number}`,
@@ -72,12 +71,16 @@ function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChang
   const visible = choices.filter(row => {
     if (saved && row.pluginId === saved.pluginId && row.providerId === saved.providerId &&
         row.id === saved.id && row.revision === saved.revision && JSON.stringify(row.data) === JSON.stringify(saved.data)) return false;
-    return all || !('processType' in row.data) || !recipeConflicts(row.data, setup, setup.tool?.data).length;
+    return true;
   });
   function display(row: MachiningSnapshot<MachiningDataKind>) {
     const d = row.data;
     if ('diameter' in d) return `T${d.number} · ${row.name} · Ø${d.diameter} ${d.cutterMaterial ?? d.type}${row.pluginId === 'project' ? ' (project)' : ''}`;
     if ('maxRpm' in d) return `${row.name} · ${d.maxRpm} rpm max`;
+    if ('processType' in d) {
+      const conflicts = recipeConflicts(d, setup, setup.tool?.data);
+      return `${row.name} · Ø${d.toolDiameter} · F${d.feedRate}${conflicts.length ? ` · Check: ${conflicts.join(', ')}` : ''}`;
+    }
     return row.name;
   }
   return <>
@@ -98,10 +101,6 @@ function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChang
         <button type="button" aria-label={`Manage ${labels[kind]}`} onClick={() => manage(kind)}><Settings size={16} /></button>
       </span>
     </LibraryRow>
-    {kind === 'recipe' && (all || rows.some(row => 'processType' in row.data &&
-      recipeConflicts(row.data, setup, setup.tool?.data).length)) && <label className="block py-1 text-right">
-      <input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Show all milling recipes
-    </label>}
     {error && <p role="alert" className="text-amber-500">{error}</p>}
   </>;
 }

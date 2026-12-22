@@ -263,8 +263,7 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
   const update = (patch: Parameters<typeof updateOperationCutting>[1]) =>
     onUpdateOperation(op.id, cur => updateOperationCutting(cur, patch));
   const presets = millPresets.filter(pr => (pr.processType ?? 'mill') === postProcessType &&
-    (pr.processType === 'laser' ? op.kind !== 'helix' && op.kind !== 'surface3d'
-      : !recipeConflicts(pr, jobDefaults.setup, tool, op.kind).length));
+    (pr.processType !== 'laser' || (op.kind !== 'helix' && op.kind !== 'surface3d')));
   const activePreset = presets.find(pr => pr.id === op.presetId);
   const canCalculate = !!library && postProcessType === 'mill' && op.kind !== 'drill';
   const hasSource = library && postProcessType === 'mill';
@@ -294,15 +293,17 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
             className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
           >
             <option value="">{op.cutting?.snapshot ? 'Saved project settings' : 'Cutting recipe…'}</option>
-            {presets.map((pr) => (
-              <option key={pr.id} value={pr.id}>
+            {presets.map((pr) => {
+              const conflicts = pr.processType === 'laser' ? [] : recipeConflicts(pr, jobDefaults.setup, tool, op.kind);
+              return <option key={pr.id} value={pr.id} disabled={!!conflicts.length}>
                 {pr.processType === 'laser'
                   ? `${pr.name} · P${pr.laserPpi ?? 0} Q${pr.laserPowerPct ?? 100}% · F${pr.feedRate}${
                       pr.passes && pr.passes > 1 ? ` · ${pr.passes}p` : ''
                     }`
                   : `${pr.name} · Ø${pr.toolDiameter} · F${pr.feedRate}`}
-              </option>
-            ))}
+                {conflicts.length ? ` · Check: ${conflicts.join(', ')}` : ''}
+              </option>;
+            })}
           </select>}
           {library && <button type="button" aria-label="Manage recipes" onClick={() => library.manage('recipe')}>
             <Settings size={14} />

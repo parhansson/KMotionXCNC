@@ -30,8 +30,10 @@ it('shows stored names and cutter constraints without requiring a live library m
   expect(html).not.toContain('Laser PPI');
 });
 
-it('selects the filtered laser recipe and leaves its generic tool unassigned', () => {
+it('selects a laser recipe without hiding milling recipes, and vice versa', () => {
+  expect(render('mill')).toContain('>Mark<');
   const html = render('laser');
+  expect(html).toContain('>Rough<');
   expect(html).toContain('Laser PPI');
   expect(html).toContain('value="437"');
   expect(html).toContain('value="37"');

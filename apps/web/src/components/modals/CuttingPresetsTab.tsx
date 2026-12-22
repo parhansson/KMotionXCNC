@@ -89,10 +89,9 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
   onStatus,
   onError,
 }) => {
-  const [filter, setFilter] = useState<'all' | CuttingPresetProcessType>(
-    postProcessType ?? 'all',
-  );
-  const [selectedId, setSelectedId] = useState<string | null>(() => presets[0]?.id ?? null);
+  const [filter, setFilter] = useState<'all' | CuttingPresetProcessType>('all');
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    presets.find(p => p.processType === postProcessType)?.id ?? presets[0]?.id ?? null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const visiblePresets = useMemo(
