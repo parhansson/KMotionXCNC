@@ -46,8 +46,21 @@ export function toolCornerRadius(tool: IgmTool, radius: number): number {
   return tool.type === 'flat' ? 0 : tool.type === 'ball' ? radius : tool.cornerRadius ?? radius / 4;
 }
 
-/** Parametric tools only. Require an explicit cutting length: stickout is not flute length.
- * The cylindrical shank has the nominal diameter; no neck dimensions are inferred. */
+/** A dovetail tapers from the maximum diameter at the tip to the neck. */
+export function undercutHead(tool: IgmTool) {
+  if (tool.type !== 'tslot' && tool.type !== 'dovetail') return;
+  if (tool.shapeFile) throw new RangeError('Undercut dimensions cannot override a mesh');
+  const radius = positive(tool.diameter, 'diameter') / 2;
+  const neckRadius = positive(tool.neckDiameter ?? NaN, 'neck diameter') / 2;
+  const height = positive(tool.headHeight ?? NaN, 'head height');
+  const length = positive(tool.length, 'length');
+  const stickout = positive(tool.holder?.stickoutMm ?? length, 'stickout');
+  if (neckRadius >= radius) throw new RangeError('Neck diameter must be smaller than head diameter');
+  if (height >= Math.min(length, stickout)) throw new RangeError('Head must leave neck clearance below holder');
+  return { radius, neckRadius, height, topRadius: tool.type === 'tslot' ? radius : neckRadius };
+}
+
+/** Parametric tools only. Stickout is not flute length. */
 export function buildToolProfile(tool: IgmTool, fluteLengthMm: number): ToolProfilePart[] {
   const radius = positive(tool.diameter, 'diameter') / 2;
   const stickout = positive(tool.holder?.stickoutMm ?? tool.length, 'stickout');
@@ -55,7 +68,13 @@ export function buildToolProfile(tool: IgmTool, fluteLengthMm: number): ToolProf
   if (tool.shapeFile) throw new Error('Mesh tools require an explicit profile');
   const tip: ToolProfileEdge[] = [];
   const origin = { r: 0, z: 0 };
+  const head = undercutHead(tool);
   switch (tool.type) {
+    case 'tslot':
+    case 'dovetail':
+      if (fluteLengthMm !== head!.height) throw new RangeError('Flute length must match head height');
+      tip.push({ kind: 'line', from: origin, to: { r: radius, z: 0 } });
+      break;
     case 'flat':
     case 'ball':
     case 'bullnose': {
@@ -79,10 +98,11 @@ export function buildToolProfile(tool: IgmTool, fluteLengthMm: number): ToolProf
       throw new Error(`Unsupported parametric tool: ${tool.type}`);
   }
   if (tip.at(-1)!.to.z > fluteLengthMm) throw new RangeError('Tip exceeds flute length');
-  const parts = [section('cutting', 0, fluteLengthMm, radius, tip)];
+  const parts = [section('cutting', 0, fluteLengthMm, head?.topRadius ?? radius, tip)];
   if (stickout > fluteLengthMm) {
-    parts.push(section('shank', fluteLengthMm, stickout, radius, [
-      { kind: 'line', from: { r: 0, z: fluteLengthMm }, to: { r: radius, z: fluteLengthMm } },
+    const r = head?.neckRadius ?? radius;
+    parts.push(section(head ? 'neck' : 'shank', fluteLengthMm, stickout, r, [
+      { kind: 'line', from: { r: 0, z: fluteLengthMm }, to: { r, z: fluteLengthMm } },
     ]));
   }
   let z = stickout;

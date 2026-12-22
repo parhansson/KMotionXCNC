@@ -487,6 +487,7 @@ export function simulateStockRemoval(
       const seg = cutSegments[sIdx]!;
       const usedFallbackTool = seg.toolNumber === undefined || !toolMap.has(seg.toolNumber);
       const tool = usedFallbackTool ? fallbackTool : toolMap.get(seg.toolNumber!)!;
+      if (tool.type === 'tslot' || tool.type === 'dovetail') throw new Error('Heightmap cannot represent undercuts');
       const radialProfile =
         (seg.toolNumber !== undefined ? options?.toolProfiles?.[seg.toolNumber] : undefined) ??
         options?.toolProfiles?.[tool.number] ??

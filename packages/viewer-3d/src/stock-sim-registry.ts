@@ -1,4 +1,5 @@
 import type { IgmDocument } from '@kmxcnc/igm';
+import { usesUndercut } from '@kmxcnc/machining-geometry/tools';
 import { HEIGHTMAP_25D_ENGINE } from './builtin/heightmap-25d/stock-sim-heightmap';
 import type {
   BuiltinStockSimEngineId,
@@ -97,7 +98,12 @@ export class StockSimEngineRegistry {
   ): StockSimEngine {
     const targetId =
       !engineId || engineId === 'auto' ? resolveAutoStockSimEngineId(doc, options) : engineId;
-    const found = this.engines.get(targetId);
+    const undercuts = usesUndercut(doc, options?.tools, options?.defaultTool);
+    const found = undercuts && (!engineId || engineId === 'auto')
+      ? this.list().find(e => e.capabilities.includes('undercuts') && !e.capabilities.includes('gpu-volume') &&
+          (!(options?.poseModel || options?.evaluatePose) || e.capabilities.includes('tool-pose')))
+      : this.engines.get(targetId);
+    if (undercuts && !found?.capabilities.includes('undercuts')) throw new Error('Undercuts require a volume engine');
     if ((options?.poseModel || options?.evaluatePose) && !found?.capabilities.includes('tool-pose')) {
       throw new Error('Engine does not support simulation models');
     }

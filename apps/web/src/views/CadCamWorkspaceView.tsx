@@ -116,6 +116,7 @@ import {
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
 import { ProgramToolsCard } from '../components/cam/ProgramToolsCard';
+import { isUndercut } from '../lib/undercut-tools';
 import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
 import {
   loadCuttingPresets,
@@ -1031,12 +1032,12 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     return ids.length > 0 ? new Set(ids) : undefined;
   }, [workingIgm, operations, selectedOpId]);
 
-  const defaultToolDia =
-    toolTable[0]?.diameter && toolTable[0].diameter > 0 ? toolTable[0].diameter : 6;
+  const defaultTool = toolTable.find((t) => !isUndercut(t.type));
+  const defaultToolDia = defaultTool && defaultTool.diameter > 0 ? defaultTool.diameter : 6;
 
   const makeDefaultPocketConfig = () => ({
     toolDiameter: defaultToolDia,
-    ...(toolTable[0]?.number !== undefined ? { toolNumber: toolTable[0].number } : {}),
+    ...(defaultTool ? { toolNumber: defaultTool.number } : {}),
     strategy: 'offset' as const,
     depth: 4,
     stepDown: 2,

@@ -93,7 +93,7 @@ export type IgmStock =
   | { type: 'cylinder'; center: Vec3; radius: number; height: number; axis: 'X' | 'Y' | 'Z' }
   | { type: 'mesh'; sourceFile: string; format: 'stl' | '3mf' | 'vrml' | 'step' | 'obj'; offset?: Vec3 };
 
-export type IgmToolType = 'flat' | 'ball' | 'bullnose' | 'vbit' | 'drill' | 'laser' | 'custom';
+export type IgmToolType = 'flat' | 'ball' | 'bullnose' | 'vbit' | 'drill' | 'laser' | 'custom' | 'tslot' | 'dovetail';
 
 export type IgmToolShapeAxis = 'auto' | 'Z' | 'Y' | 'X';
 export type IgmToolShapeCenterMode = 'shank' | 'origin' | 'bbox';
@@ -155,6 +155,9 @@ export interface IgmTool {
   /** Preserved KMotionX tool wear counter (`FEEDDIST`). */
   feedDist?: number;
   cornerRadius?: number;
+  /** Cutting head height and non-cutting neck diameter (mm), required for undercuts. */
+  headHeight?: number;
+  neckDiameter?: number;
   tipAngleDeg?: number;
   /** Optional laser Pulses-Per-Inch (`M100 P<ppi>`) for `type: 'laser'` tools. */
   laserPpi?: number;

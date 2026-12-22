@@ -650,8 +650,13 @@ class SparseSdfGrid {
     const ay = axisMid.y;
     const az = axisMid.z;
     const segDotAx = segDx * ax + segDy * ay + segDz * az;
+    const head = this.geometry.undercutHead(tool);
     const isAxialPlunge =
-      segLenSq > 1e-8 && Math.abs(segDotAx) >= 0.999 * Math.sqrt(segLenSq);
+      segLenSq > 1e-8 && Math.abs(segDotAx) >= (head ? 1 - 1e-10 : 0.999) * Math.sqrt(segLenSq);
+    // On a ramp the closest tip is not necessarily the closest cutting edge.
+    // The maximum of the two end planes and the tapered side is convex in t.
+    const ramp = head && !isAxialPlunge && Math.abs(segDotAx) > 1e-8;
+    const rampSteps = ramp ? Math.ceil(Math.log(Math.max(1, Math.sqrt(segLenSq) * 32 / h)) / Math.log(1.5)) : 0;
     const pBotX = segDotAx < 0 ? pose1.tip.x : p0x;
     const pBotY = segDotAx < 0 ? pose1.tip.y : p0y;
     const pBotZ = segDotAx < 0 ? pose1.tip.z : p0z;
@@ -721,7 +726,22 @@ class SparseSdfGrid {
                 const tipZ = p0z + segDz * t;
 
                 let toolDist: number;
-                if (isFlat) {
+                if (ramp && head) {
+                  const distance = (u: number) => {
+                    const x = wx - p0x - u * segDx, y = dyt - u * segDy, z = dzt - u * segDz;
+                    const a = x * ax + y * ay + z * az;
+                    const r = Math.sqrt(Math.max(0, x * x + y * y + z * z - a * a));
+                    const taper = (head.radius - head.topRadius) / length;
+                    return Math.max(-a, a - length, (r - radius + a * taper) / Math.sqrt(1 + taper * taper));
+                  };
+                  let lo = 0, hi = 1;
+                  for (let k = 0; k < rampSteps; k++) {
+                    const d = (hi - lo) / 3;
+                    if (distance(lo + d) < distance(hi - d)) hi -= d;
+                    else lo += d;
+                  }
+                  toolDist = Math.min(distance(0), distance(1), distance((lo + hi) / 2));
+                } else if (isFlat) {
                   const vx = wx - tipX;
                   const vy = wy - tipY;
                   const vz = wz - tipZ;
@@ -1157,7 +1177,11 @@ export function simulateVoxelStockRemoval(
         options?.toolProfiles?.[tool.number] ??
         (usedFallbackTool ? options?.defaultToolProfile : undefined);
       const { radius, fluteLength } = geometry.toolDimensions(tool);
-      const profile = sourceProfile && geometry.scaledAxialProfile(sourceProfile, radius);
+      const head = geometry.undercutHead(tool);
+      const profile = head ? {
+        radius, height: fluteLength, samples: new Float32Array(0),
+        axialRadiusSamples: geometry.buildParametricAxialProfile(tool, radius, fluteLength, 2)!,
+      } : sourceProfile && geometry.scaledAxialProfile(sourceProfile, radius);
       const length =
         profile?.axialRadiusSamples && (profile.height ?? 0) > 0
           ? geometry.toolDimensions(tool, Math.max(0.1, profile.height!)).fluteLength

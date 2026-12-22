@@ -1,4 +1,4 @@
-import { coneRise, toolCornerRadius, type IgmTool } from '@kmxcnc/igm';
+import { coneRise, toolCornerRadius, undercutHead, type IgmTool } from '@kmxcnc/igm';
 import { evaluateRadialProfileZ, type RadialToolProfile } from './sampling';
 
 /**
@@ -10,6 +10,7 @@ export function evaluateToolProfileZ(
   dist: number,
   radialProfile?: RadialToolProfile | null,
 ): number {
+  if (tool.type === 'tslot' || tool.type === 'dovetail') throw new Error('Undercuts require a volumetric simulator');
   const radius =
     tool.diameter > 0
       ? Math.max(tool.diameter / 2, 0.1)
@@ -57,7 +58,8 @@ export function buildParametricAxialProfile(
   fluteLen: number,
   numBins = 64,
 ): Float32Array | null {
-  if (tool.type !== 'bullnose' && tool.type !== 'vbit' && tool.type !== 'drill') {
+  const head = undercutHead(tool);
+  if (!head && tool.type !== 'bullnose' && tool.type !== 'vbit' && tool.type !== 'drill') {
     return null;
   }
   if (!Number.isInteger(numBins) || numBins < 2) throw new RangeError('Expected at least two profile bins');
@@ -67,6 +69,11 @@ export function buildParametricAxialProfile(
   const r = radius;
   const h = fluteLen;
   const bins = new Float32Array(numBins);
+  if (head) {
+    if (fluteLen !== head.height || radius !== head.radius) throw new RangeError('Inconsistent cutting head dimensions');
+    for (let i = 0; i < numBins; i++) bins[i] = radius + (head.topRadius - radius) * i / (numBins - 1);
+    return bins;
+  }
 
   if (tool.type === 'bullnose') {
     const cr = Math.max(0, Math.min(toolCornerRadius(tool, r), r));
@@ -84,6 +91,7 @@ export function buildParametricAxialProfile(
   }
 
   // vbit / drill
+  if (tool.type !== 'vbit' && tool.type !== 'drill') throw new Error('Unsupported axial profile');
   const rise = coneRise(tool.type, tool.tipAngleDeg);
   for (let i = 0; i < numBins; i++) {
     const z = (i / (numBins - 1)) * h;

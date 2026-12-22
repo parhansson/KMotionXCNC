@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { editLibraryTool, isUndercut, undercutOptions } from '../../lib/undercut-tools';
 import {
   ArrowLeftRight,
   Copy,
@@ -66,6 +67,7 @@ const TOOL_TYPES: { value: IgmToolType; label: string }[] = [
   { value: 'flat', label: 'Flat Mill' },
   { value: 'ball', label: 'Ball Nose' },
   { value: 'bullnose', label: 'Bullnose' },
+  ...undercutOptions,
   { value: 'vbit', label: 'V-Bit' },
   { value: 'drill', label: 'Drill' },
   { value: 'laser', label: 'Laser' },
@@ -109,6 +111,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [editRevision, setEditRevision] = useState(0);
 
   const [libraryMeshNames, setLibraryMeshNames] = useState<string[]>([]);
   const [machineMeshNames, setMachineMeshNames] = useState<string[]>([]);
@@ -259,8 +262,15 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   };
 
   const updateToolAt = (idx: number, patch: Partial<IgmTool>) => {
-    const next = activeTools.map((t, i) => (i === idx ? { ...t, ...patch } : t));
-    commitActiveTools(next);
+    try {
+      const next = activeTools.map((t, i) => (i === idx ? editLibraryTool(t, patch) : t));
+      setErrorMsg(null);
+      commitActiveTools(next);
+    } catch (err) {
+      // Discard rejected NumberInput drafts so displayed dimensions match the preview.
+      setEditRevision((n) => n + 1);
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleAddTool = () => {
@@ -635,7 +645,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                     const isSelected = idx === safeIdx;
                     return (
                       <tr
-                        key={`${scope}-${tool.number}-${idx}`}
+                        key={`${scope}-${tool.number}-${idx}-${editRevision}`}
                         onClick={() => setSelectedIdx(idx)}
                         className={`cursor-pointer border-b border-[var(--border-subtle)]/60 transition ${
                           isSelected ? 'bg-amber-500/10' : 'hover:bg-[var(--bg-hover)]'
@@ -701,6 +711,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                           <input
                             type="text"
                             list="kmx-library-tool-meshes"
+                            disabled={isUndercut(tool.type)}
                             value={tool.shapeFile ?? ''}
                             placeholder="EndMill-z.wrl"
                             onChange={(e) => updateToolAt(idx, { shapeFile: e.target.value })}
@@ -844,6 +855,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
 
             {selectedTool && safeIdx >= 0 && selectedTool.type !== 'laser' && (
               <ToolHolderControls
+                key={editRevision}
                 tool={selectedTool}
                 onChange={(patch) => updateToolAt(safeIdx, patch)}
               />
@@ -868,6 +880,23 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                   </label>
                 )}
 
+                {isUndercut(selectedTool.type) && (
+                  <>
+                    {(['headHeight', 'neckDiameter'] as const).map((field) => (
+                      <label key={`${field}-${editRevision}`} className="flex items-center justify-between gap-2">
+                        {field === 'headHeight' ? 'Head height' : 'Neck diameter'} (mm)
+                        <NumberInput
+                          min={0}
+                          step="any"
+                          value={selectedTool[field] ?? ''}
+                          onChange={(v) => updateToolAt(safeIdx, { [field]: v })}
+                          className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular"
+                        />
+                      </label>
+                    ))}
+                    <p>Diameter is measured at the tip. The neck is non-cutting. For NC preview only; automatic CAM entry is unsupported.</p>
+                  </>
+                )}
                 {selectedTool.type === 'bullnose' && (
                   <label className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[var(--text-secondary)]">
@@ -943,6 +972,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                           if (safeIdx >= 0) updateToolAt(safeIdx, { shapeFile: name });
                         }}
                         title="Assign this 3D model reference to selected tool"
+                        disabled={!!selectedTool && isUndercut(selectedTool.type)}
                         className="truncate font-mono-tabular text-left text-[var(--text-primary)] hover:text-[var(--accent-primary)]"
                       >
                         {name}

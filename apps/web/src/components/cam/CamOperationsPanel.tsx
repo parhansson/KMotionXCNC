@@ -1,4 +1,5 @@
 import React from 'react';
+import { isUndercut } from '../../lib/undercut-tools';
 import {
   AlertCircle,
   ArrowDown,
@@ -140,8 +141,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
     (l.shapes ?? []).map((sh) => ({ layerId: l.id, layerName: l.name || l.id, shape: sh })),
   );
 
-  const defaultToolDia =
-    toolTable[0] && toolTable[0].diameter > 0 ? toolTable[0].diameter : 6;
+  const defaultTool = toolTable.find((t) => !isUndercut(t.type));
+  const defaultToolDia = defaultTool && defaultTool.diameter > 0 ? defaultTool.diameter : 6;
 
   return (
     <section className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-xs">
@@ -400,7 +401,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
         const op = selectedOp;
         const p = op.pocket ?? {
           toolDiameter: defaultToolDia,
-          toolNumber: toolTable[0]?.number,
+          toolNumber: defaultTool?.number,
           strategy: 'offset' as const,
           depth: 4,
           stepDown: 2,
@@ -1611,7 +1612,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             {op.kind === 'drill' && (() => {
               const d = op.drill ?? {
                 toolDiameter: defaultToolDia,
-                toolNumber: toolTable[0]?.number,
+                toolNumber: defaultTool?.number,
                 depth: Math.max(1, Math.abs(jobDefaults.cutZ) || 6),
                 cycle: 'peck' as const,
                 peckDepth: 2,

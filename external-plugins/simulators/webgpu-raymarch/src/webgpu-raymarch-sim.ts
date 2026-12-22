@@ -102,6 +102,7 @@ interface CollisionCandidate {
   radius: number;
   axialStart: number;
   axialEnd: number;
+  topRadius?: number;
   checkKind: 1 | 2; // 1 = rapid-crash, 2 = shank/holder-collision
   isHolder?: boolean;
   detail?: string;
@@ -299,7 +300,7 @@ function tailBox(segments: EncodedSeg[], start: number, origin: Vec3, voxel: num
     let lo = size, hi = -1;
     for (let i = start; i < segments.length; i++) {
       const { p0, p1, radius, axis: direction, fluteLen } = segments[i]!;
-      const delta = direction[axis] * Math.max(fluteLen, radius * 2);
+      const delta = direction[axis] * fluteLen;
       // Bin padding is three voxels; leave two more for rounding and f32.
       const pad = radius + 5 * voxel;
       const a = Math.min(p0[axis], p1[axis]) + Math.min(delta, 0) - pad;
@@ -706,11 +707,11 @@ export function collectSimulationWork(
     effectiveRadius: number,
     defaultFluteLen: number,
   ): { kind: number; height: number } | null => {
-    const profile =
+    const profile = tool.type === 'tslot' || tool.type === 'dovetail' ? undefined :
       options?.toolProfiles?.[tool.number] ?? (usedFallbackTool ? options?.defaultToolProfile : undefined);
     const key = profile
       ? `custom:${tool.number}:${usedFallbackTool ? 1 : 0}:${effectiveRadius.toFixed(4)}`
-      : `param:${tool.type}:${effectiveRadius.toFixed(4)}:${defaultFluteLen.toFixed(2)}:${tool.cornerRadius ?? ''}:${tool.tipAngleDeg ?? ''}`;
+      : `param:${tool.type}:${effectiveRadius.toFixed(4)}:${defaultFluteLen.toFixed(2)}:${tool.cornerRadius ?? ''}:${tool.tipAngleDeg ?? ''}:${tool.neckDiameter ?? ''}:${tool.headHeight ?? ''}`;
     const cached = profileCache.get(key);
     if (cached) return cached;
 
@@ -776,6 +777,7 @@ export function collectSimulationWork(
     usedFallbackTool: boolean,
     source?: SourceRef,
   ) => {
+    const head = geometry.undercutHead(tool);
     const dimensions = toolDimensions(tool);
     const { radius } = dimensions;
     const custom = resolveProfile(tool, usedFallbackTool, radius, dimensions.fluteLength);
@@ -793,7 +795,17 @@ export function collectSimulationWork(
     // Subdivide long cuts so no single GPU thread loops over huge AABBs at 512³
     // (prevents GPU watchdog timeouts AND maximizes GPU thread parallelism)
     const maxSubLen = Math.max(radius * 1.5, voxelSize * 14);
-    const subSteps = segLen > maxSubLen ? Math.min(128, Math.ceil(segLen / maxSubLen)) : 1;
+    let subSteps = segLen > maxSubLen ? Math.min(128, Math.ceil(segLen / maxSubLen)) : 1;
+    if (head) {
+      // The GPU closest-tip approximation misses part of a short head on
+      // oblique moves. Keep those chords below half a voxel; leave horizontal
+      // strokes and axial plunges on the normal fast paths.
+      const axial = Math.abs((p1.x - p0.x) * axis.x + (p1.y - p0.y) * axis.y + (p1.z - p0.z) * axis.z);
+      if (axial > 1e-8 && axial < segLen * (1 - 1e-10)) {
+        subSteps = Math.max(subSteps, Math.ceil(2 * segLen / voxelSize));
+        if (subSteps > 16384) throw new Error('Undercut ramp exceeds preview limits');
+      }
+    }
     for (let si = 0; si < subSteps; si++) {
       const t0 = si / subSteps;
       const t1 = (si + 1) / subSteps;
@@ -810,7 +822,8 @@ export function collectSimulationWork(
         },
         axis,
         radius,
-        fluteLen,
+        // All GPU passes use this same extent. Never stretch a short head into its neck.
+        fluteLen: head?.height ?? Math.max(fluteLen, radius * 2),
         toolKind,
         toolSlot,
       });
@@ -823,7 +836,7 @@ export function collectSimulationWork(
 
     // Check non-cutting shank above fluteLen (up to holderStartZ if a holder is mounted, else +25mm).
     // Spatially thin checks on dense 3D toolpaths so we don't dispatch thousands of redundant checks.
-    const shankTopZ = hasHolder ? holderStartZ : fluteLen + 25.0;
+    const shankTopZ = head || hasHolder ? holderStartZ : fluteLen + 25.0;
     const shankBotZ = Math.min(p0.z, p1.z) + fluteLen * Math.max(0.1, axis.z);
     if (
       shankTopZ > fluteLen + 0.75 &&
@@ -835,13 +848,13 @@ export function collectSimulationWork(
         !lastShankCheckPos ||
         Math.hypot(p1.x - lastShankCheckPos.x, p1.y - lastShankCheckPos.y) >= minShankStepXY ||
         Math.abs(p1.z - lastShankCheckPos.z) >= 0.5;
-      if (tilted || shankMoved) {
+      if (head || tilted || shankMoved) {
         deferredShankChecks.push({
           p0,
           p1,
           axis,
-          radius: Math.max(0.05, radius * 0.88),
-          axialStart: fluteLen + 0.5,
+          radius: head?.neckRadius ?? Math.max(0.05, radius * 0.88),
+          axialStart: head?.height ?? fluteLen + 0.5,
           axialEnd: shankTopZ,
           checkKind: 2,
           source,
@@ -924,7 +937,8 @@ export function collectSimulationWork(
     if (move.kind === 'rapid') {
       if (cutsSeen < startCutIdx) continue;
       if (move.type !== 'line') continue;
-      const { radius, fluteLength: fluteLen } = toolDimensions(tool);
+      const head = geometry.undercutHead(tool);
+      const { radius, fluteLength: fluteLen, stickout } = toolDimensions(tool);
       const count = pieces(move.start, move.end);
       const checkStart = checks.length;
       const chronological = chronoSplits < MAX_CHRONO_EPOCHS;
@@ -934,7 +948,7 @@ export function collectSimulationWork(
         // Tip-only bounds cannot exclude a tilted shank from the stock.
         const tilted = evaluate && (ax0.z < 0.999999 || ax1.z < 0.999999);
         const retract = Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1e-3 && p1.z > p0.z;
-        if (!tilted && (retract || Math.min(p0.z, p1.z) >= stock.maxZ - 0.1 ||
+        if (!tilted && ((retract && !head) || Math.min(p0.z, p1.z) >= stock.maxZ - 0.1 ||
             !overlapsStockXY(p0, p1, radius, stock))) continue;
         const axMid = { x: ax0.x + ax1.x, y: ax0.y + ax1.y, z: ax0.z + ax1.z };
         const len = Math.hypot(axMid.x, axMid.y, axMid.z) || 1;
@@ -942,8 +956,16 @@ export function collectSimulationWork(
         // Slightly inset radius & tip clearance so conical drill tips / ball-nose corners don't false-positive on walls
         const rapidRadius = Math.max(0.05, radius * 0.82);
         const rapidStart = tool.type === 'drill' || tool.type === 'ball' || tool.type === 'vbit' ? radius * 0.5 : 0;
-        (chronological ? checks : deferredShankChecks).push({
-          p0, p1, axis, radius: rapidRadius, axialStart: rapidStart, axialEnd: fluteLen + 25,
+        const candidates = chronological ? checks : deferredShankChecks;
+        if (head && stickout > head.height) {
+          candidates.push({
+            p0, p1, axis, radius: head.neckRadius, axialStart: head.height, axialEnd: stickout,
+            checkKind: 1, source: move.sourceRef, toolNumber: tool.number,
+          });
+        }
+        candidates.push({
+          p0, p1, axis, radius: head?.radius ?? rapidRadius, topRadius: head?.topRadius,
+          axialStart: rapidStart, axialEnd: head?.height ?? fluteLen + 25,
           checkKind: 1, source: move.sourceRef, toolNumber: tool.number,
         });
       }
@@ -1250,6 +1272,7 @@ async function simulateWebGpuRaymarchVolumeInner(
     cf[o + 11] = c.axialEnd;
     cu[o + 12] = i;
     cu[o + 13] = c.checkKind;
+    cf[o + 14] = c.topRadius ?? c.radius;
   }
 
   // Sub-chunk large carve/check steps so nodePoolBuf (1M nodes) NEVER overflows even for wide

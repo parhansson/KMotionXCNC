@@ -4,6 +4,18 @@ import type { IgmTool } from './types';
 
 const tool: IgmTool = { number: 1, type: 'bullnose', diameter: 6, length: 20, cornerRadius: 1 };
 
+it.each(['tslot', 'dovetail'] as const)('keeps the %s neck separate from the cutting head', type => {
+  const cutter = { ...tool, type, headHeight: 2, neckDiameter: 3 };
+  const parts = buildToolProfile(cutter, 2);
+  expect(parts.map(p => p.role)).toEqual(['cutting', 'neck']);
+  expect(parts[0]!.edges[1]!.to).toEqual({ r: type === 'tslot' ? 3 : 1.5, z: 2 });
+  expect(parts[1]!.edges[1]!.to).toEqual({ r: 1.5, z: 20 });
+  for (const neckDiameter of [0, NaN, 6, 8, undefined]) {
+    expect(() => buildToolProfile({ ...cutter, neckDiameter }, 2)).toThrow(/neck/i);
+  }
+  expect(() => buildToolProfile(cutter, 20)).toThrow(/head/i);
+});
+
 it('keeps cutting, shank and tapered holder loops closed and separate', () => {
   const parts = buildToolProfile({ ...tool, holder: { stickoutMm: 15, segments: [
     { bottomDiameter: 10, topDiameter: 16, height: 5 },

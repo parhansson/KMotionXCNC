@@ -1,4 +1,5 @@
-import type { IgmTool, IgmToolType } from '@kmxcnc/igm';
+import { undercutHead, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
+import { isUndercut } from './undercut-tools';
 import { parseToolTable } from '@kmxcnc/cnc-core';
 import { cuttingPresetSchema, type CuttingPreset } from '@kmxcnc/cam-engine';
 
@@ -14,6 +15,8 @@ const VALID_TOOL_TYPES = new Set<IgmToolType>([
   'flat',
   'ball',
   'bullnose',
+  'tslot',
+  'dovetail',
   'vbit',
   'drill',
   'laser',
@@ -75,7 +78,7 @@ function sanitizeTool(raw: unknown): IgmTool | null {
   const diameter = Math.max(0.01, Number(obj.diameter) || 6);
   const length = Math.max(0, Number(obj.length) || 40);
 
-  return {
+  const tool: IgmTool = {
     number: num,
     type,
     diameter,
@@ -102,6 +105,28 @@ function sanitizeTool(raw: unknown): IgmTool | null {
       ? { shapeFile: obj.shapeFile.trim() }
       : {}),
   };
+  if (isUndercut(type)) {
+    // Never substitute legacy diameter/length defaults for a missing head dimension.
+    if (typeof obj.diameter !== 'number' || typeof obj.length !== 'number' ||
+        typeof obj.headHeight !== 'number' || typeof obj.neckDiameter !== 'number') return null;
+    tool.diameter = obj.diameter;
+    tool.length = obj.length;
+    tool.headHeight = obj.headHeight;
+    tool.neckDiameter = obj.neckDiameter;
+    if (obj.holder !== undefined) {
+      const holder = obj.holder as IgmTool['holder'];
+      if (!Array.isArray(holder?.segments) || !holder.segments.every((s) =>
+        s && [s.height, s.bottomDiameter, s.topDiameter].every((v) => Number.isFinite(v) && v > 0)
+      )) return null;
+      tool.holder = holder;
+    }
+    try {
+      undercutHead(tool);
+    } catch {
+      return null;
+    }
+  }
+  return tool;
 }
 
 export async function loadGlobalToolLibrary(): Promise<IgmTool[]> {

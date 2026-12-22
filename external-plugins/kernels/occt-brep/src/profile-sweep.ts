@@ -5,16 +5,17 @@ import type { BRepToolVolumeSpec, Vec3 } from '@kmxcnc/plugin-sdk';
 type OcctObject = any;
 
 /**
- * Sweep a vertical bullnose, pointed cutter or flat ramp. At constant Z the
+ * Sweep a vertical bullnose, undercut head, pointed cutter or flat ramp. At constant Z the
  * envelope consists of the two longitudinal sides and the exposed half of
  * the tool at each endpoint. Sweep open wires so there are no internal faces.
  */
 export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec, continuousRim = false) {
   const { arc, radiusMm: radius, toolType } = move;
   const conical = toolType === 'drill' || toolType === 'vbit';
+  const undercut = toolType === 'tslot' || toolType === 'dovetail';
   const flatRamp = toolType === 'flat' && !arc && move.p0.z !== move.p1.z;
-  const corner = flatRamp ? 0 : move.cornerRadiusMm ?? 0;
-  if (!flatRamp && !conical && !(corner > 0 && corner < radius)) throw new Error('Invalid bullnose corner radius');
+  const corner = flatRamp || undercut ? 0 : move.cornerRadiusMm ?? 0;
+  if (!undercut && !flatRamp && !conical && !(corner > 0 && corner < radius)) throw new Error('Invalid bullnose corner radius');
   // Traverse circular moves counterclockwise, so right always means outside.
   const reverse = arc?.clockwise || ((conical || flatRamp) && move.p1.z < move.p0.z);
   const a = reverse ? move.p1 : move.p0;
@@ -22,7 +23,17 @@ export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec, conti
   const dx = b.x - a.x, dy = b.y - a.y;
   const distance = Math.hypot(dx, dy);
   const z = Math.min(a.z, b.z);
-  const top = Math.max(a.z, b.z) + move.lengthMm;
+  const high = Math.max(a.z, b.z);
+  const height = undercut ? move.headHeightMm ?? NaN : move.lengthMm;
+  const topRadius = move.topRadiusMm ?? NaN;
+  const top = high + height;
+  if (undercut) {
+    if (arc || move.region2d || (distance > 0 && a.z !== b.z)) throw new Error(`Unsupported ${toolType} sweep`);
+    if (![radius, height, topRadius, distance, z, top].every(Number.isFinite) ||
+        !(height > 0 && topRadius > 0 && (toolType === 'tslot' ? topRadius === radius : topRadius < radius))) {
+      throw new Error(`Invalid ${toolType} head dimensions`);
+    }
+  }
   if (conical && (arc || (toolType === 'drill' && distance > 0 && a.z !== b.z))) {
     throw new Error(`Unsupported ${toolType} sweep`);
   }
@@ -48,6 +59,16 @@ export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec, conti
       const flat = radius - corner;
       const wire = keep(new oc.BRepBuilderAPI_MakeWire_1());
       const add = (edge: OcctObject) => wire.Add_1(keep(keep(edge).Edge()));
+      if (undercut) {
+        // Vertical travel sweeps the widest disk up to the highest tip;
+        // only the final head above that level retains its taper.
+        add(new oc.BRepBuilderAPI_MakeEdge_3(point(0, z), point(radius, z)));
+        const shoulder = toolType === 'tslot' ? z : high;
+        if (shoulder > z) add(new oc.BRepBuilderAPI_MakeEdge_3(point(radius, z), point(radius, shoulder)));
+        add(new oc.BRepBuilderAPI_MakeEdge_3(point(radius, shoulder), point(topRadius, top)));
+        add(new oc.BRepBuilderAPI_MakeEdge_3(point(topRadius, top), point(0, top)));
+        return keep(wire.Wire());
+      }
       if (conical) {
         add(new oc.BRepBuilderAPI_MakeEdge_3(point(0, z), point(radius, z + tipHeight)));
         if (top > z + tipHeight) add(new oc.BRepBuilderAPI_MakeEdge_3(point(radius, z + tipHeight), point(radius, top)));

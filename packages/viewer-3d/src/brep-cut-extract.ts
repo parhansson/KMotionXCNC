@@ -2,6 +2,7 @@ import { cutProgress, evaluateMotion, prepareMotion, preparePreviewArc, samplePr
 import { simulationTools } from '@kmxcnc/machining-geometry/tools';
 import {
   coneRise,
+  undercutHead,
   type IgmDocument,
   type IgmStock,
   type IgmTool,
@@ -25,7 +26,9 @@ export interface ExtractedBRepToolVolume {
   p1: Vec3;
   radiusMm: number;
   lengthMm: number;
-  toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom';
+  toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom' | 'tslot' | 'dovetail';
+  headHeightMm?: number;
+  topRadiusMm?: number;
   tipAngleDeg?: number;
   tipHeightMm?: number;
   cornerRadiusMm?: number;
@@ -254,7 +257,22 @@ export function extractBRepToolVolumesFromIgm(
       options.onWarning?.('Missing bullnose radius; assumed 25% of tool radius.');
     }
 
-    if (seg.type === 'line') {
+    if (toolType === 'tslot' || toolType === 'dovetail') {
+      const head = undercutHead(tool);
+      if (!head) throw new Error(`Invalid ${toolType} head dimensions`);
+      const { x, y, z } = seg.start;
+      if (seg.type !== 'line' || (z !== seg.end.z && (x !== seg.end.x || y !== seg.end.y))) {
+        throw new Error(`Unsupported ${toolType} sweep: use horizontal lines or vertical moves.`);
+      }
+      const p0 = { x, y, z };
+      const end = isLastPartial ? evaluateMotion(prepareMotion(seg), partial) : seg.end;
+      const p1 = { x: end.x, y: end.y, z: end.z };
+      if (Math.max(z, p1.z) + head.height > bboxMin.z &&
+          intersectsStock(p0, p1, head.radius, bboxMin, bboxMax)) {
+        cuts.push({ p0, p1, toolType, radiusMm: head.radius, lengthMm: head.height,
+          headHeightMm: head.height, topRadiusMm: head.topRadius });
+      }
+    } else if (seg.type === 'line') {
       const p0: Vec3 = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
       const { x, y, z } = isLastPartial ? evaluateMotion(prepareMotion(seg), partial) : seg.end;
       const p1: Vec3 = { x, y, z };

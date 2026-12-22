@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { cutProgress, cylindricalPose, evaluateMotion, prepareMotion, preparePreviewArc } from '@kmxcnc/machining-geometry/motion';
-import { simulationTools } from '@kmxcnc/machining-geometry/tools';
+import { simulationTools, usesUndercut } from '@kmxcnc/machining-geometry/tools';
 import { KinematicsDialog } from '../kinematics/KinematicsDialog';
 import { resolveCamModel } from '../kinematics/cam-model';
 import { useKinematicsModels } from '../kinematics/useKinematicsModels';
@@ -516,12 +516,20 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     ? resolveAutoStockSimEngineId(igm, {
         rotaryAxisA: { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) },
       }) : undefined, [igm, rotary4thAxis, rotaryRadiusMm]);
+  const undercuts = useMemo(() => !!igm && usesUndercut(igm, undefined, activeTool), [igm, activeTool]);
   const resolvedSimEngine = useMemo(() => {
     const rendererSupportsGpuVolume =
       typeof rendererRef.current?.getGpuDevice === 'function' &&
       typeof rendererRef.current?.setSdfVolume === 'function';
 
     if (simEngineId === 'auto') {
+      if (undercuts && !rotary4thAxis) {
+        const volume = simEngines.filter(e => e.capabilities.includes('undercuts') &&
+          (!selection || e.capabilities.includes('tool-pose')));
+        const engine = (rendererSupportsGpuVolume && volume.find(e => e.capabilities.includes('gpu-volume'))) ||
+          volume.find(e => !e.capabilities.includes('gpu-volume'));
+        if (engine) return engine;
+      }
       if (selection && !cartesian) {
         const compatible = simEngines.find(e => e.capabilities.includes('tool-pose') &&
           !e.capabilities.includes('gpu-volume'));
@@ -553,7 +561,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       if (cpu3dFallback) return cpu3dFallback;
     }
     return chosen;
-  }, [selection, cartesian, simEngineId, wrappingEngineId, rotary4thAxis, simEngines, rendererEpoch]);
+  }, [selection, cartesian, simEngineId, wrappingEngineId, rotary4thAxis, simEngines, rendererEpoch, undercuts]);
   // The built-in heightmap implements fixed XYZ directly, without a pose evaluator.
   const fixedXYZ = cartesian && resolvedSimEngine.id === 'heightmap-25d';
   const entryUrl = models.find(m => m.pluginId === selection?.pluginId && m.id === selection.id)?.entryUrl;
@@ -566,7 +574,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [fixedXYZ, preview.model, preview.params]);
   const axisError = rotaryModelError(rotary, selection ? preview.model?.capabilities.axes
     : rotary4thAxis ? [{ name: 'a', kind: 'rotary' }] : []);
-  const blocked = mode !== 'cam' ? axisError
+  const blocked = undercuts && rotary4thAxis ? 'Undercuts cannot use cylindrical wrapping. Select a rotary model.'
+    : undercuts && !resolvedSimEngine.capabilities.includes('undercuts')
+      ? 'T-slot and dovetail tools require a volume engine. Choose Auto or enable a 3D simulator.'
+    : mode !== 'cam' ? axisError
     : rotary4thAxis ? axisError ?? (resolvedSimEngine.id === wrappingEngineId ? undefined
       : simEngineId === 'auto' ? 'Cylindrical A engine unavailable.' : 'Choose Auto for cylindrical A wrapping.')
     : !selection ? axisError ?? 'Cartesian XYZ model unavailable. Select a simulation model.'
@@ -975,6 +986,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     updateViseConfig,
     fixtureCollisions,
     fixtureChecksUnavailable,
+    fixtureError,
   } = useViewerFixture({
     rendererRef,
     rendererReady: rendererEpoch > 0,
@@ -2034,6 +2046,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           )}
 
           {cutSimEnabled && (blocked || simError) && <span role="alert" className="text-xs text-amber-400">{blocked || simError}</span>}
+          {fixtureError && <span role="alert" className="text-xs text-amber-400">Fixture checks unavailable: {fixtureError}</span>}
           {cutSimEnabled && fixtureChecksUnavailable && <span role="status" className="text-xs text-amber-400">
             Fixture checks require fixed XYZ. Rotary fixture collisions are not checked.
           </span>}

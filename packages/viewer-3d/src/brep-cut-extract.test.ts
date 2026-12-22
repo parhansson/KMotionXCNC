@@ -4,6 +4,21 @@ import { extractBRepToolVolumesFromIgm } from './brep-cut-extract';
 import { buildParametricAxialProfile, evaluateToolProfileZ } from '@kmxcnc/machining-geometry/tools';
 
 describe('extractBRepToolVolumesFromIgm', () => {
+  it.each(['tslot', 'dovetail'] as const)('extracts only the %s head and rejects ramps and arcs', type => {
+    const doc = createEmptyDocument(true);
+    doc.stock = { type: 'box', min: { x: -10, y: -10, z: -10 }, max: { x: 10, y: 10, z: 0 } };
+    doc.tools = [{ number: 1, type, diameter: 8, length: 30, headHeight: 3, neckDiameter: 4 }];
+    const line = { type: 'line' as const, kind: 'cut' as const, layer: 'cut', toolNumber: 1,
+      start: { x: -4, y: 0, z: -6 }, end: { x: 4, y: 0, z: -6 } };
+    doc.layers = [{ id: 'cut', name: 'cut', visible: true, segments: [line] }];
+    const run = () => extractBRepToolVolumesFromIgm(doc, { strict: true, progress: 0.5 });
+    expect(run().cuts[0]).toMatchObject({ toolType: type, radiusMm: 4, headHeightMm: 3,
+      topRadiusMm: type === 'tslot' ? 4 : 2, p1: { x: 0, y: 0, z: -6 } });
+    doc.layers[0]!.segments = [{ ...line, end: { ...line.end, z: -4 } }];
+    expect(run).toThrow(/Unsupported/);
+    doc.layers[0]!.segments = [{ ...line, type: 'arc', plane: 'XY', center: { x: 0, y: 0 }, clockwise: true }];
+    expect(run).toThrow(/Unsupported/);
+  });
   it('stops Standard at the native cubic parameter and rejects unsupported orientations', () => {
     const doc = createEmptyDocument(true);
     doc.stock = { type: 'box', min: { x: -10, y: -10, z: -10 }, max: { x: 10, y: 10, z: 0 } };

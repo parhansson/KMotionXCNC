@@ -53,6 +53,32 @@ function makeDoc(segments: IgmSegment[], stock?: IgmStock, tools?: IgmTool[]): I
   };
 }
 
+it.each(['tslot', 'dovetail'] as const)('preserves the roof above a %s side cut and resolves by capability', type => {
+  const tool = { number: 7, type, diameter: 8, headHeight: 3, neckDiameter: 4, length: 30 };
+  const doc = makeDoc([{ type: 'line', kind: 'cut', layer: 'default', toolNumber: 7,
+    start: { x: -5, y: 10, z: -7 }, end: { x: 25, y: 10, z: -7 } }],
+    { type: 'box', min: { x: 0, y: 0, z: -10 }, max: { x: 30, y: 20, z: 0 } }, [tool]);
+  const registry = new StockSimEngineRegistry();
+  expect(() => registry.resolve('auto', doc)).toThrow(/volume/);
+  const { label, shortLabel, description, capabilities, qualityResolutions } = VOXEL_SDF_3D_ENGINE;
+  registry.register({ label, shortLabel, description, capabilities, qualityResolutions,
+    id: 'alternate-volume', simulate: (job, options) => simulateVoxelStockRemoval(job, options ?? {}) });
+  expect(registry.resolve('auto', doc).id).toBe('alternate-volume');
+  expect(() => simulateCylindricalStockRemoval(doc, { resolution: 32 })).toThrow(/undercuts/);
+  const { positions } = simulateVoxelStockRemoval(doc, { resolution: 128 });
+  const roof: number[] = [], wall: number[] = [];
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i]!, r = Math.abs(positions[i + 1]! - 10), z = positions[i + 2]!;
+    if (x < 8 || x > 18) continue;
+    if (r < 1 && z > -5 && z < -2) roof.push(z);
+    if (z > -6 && z < -5 && r < 6) wall.push(r - (type === 'tslot' ? 4 : 4 - (z + 7) * 2 / 3));
+  }
+  expect(roof.length).toBeGreaterThan(0);
+  expect(wall.length).toBeGreaterThan(0);
+  expect(roof.every(z => Math.abs(z + 4) < 0.3)).toBe(true);
+  expect(wall.every(error => Math.abs(error) < 0.3)).toBe(true);
+});
+
 function assertValidMesh(mesh: MeshGeometryData): void {
   expect(mesh.positions.length).toBeGreaterThan(0);
   expect(mesh.positions.length % 3).toBe(0);

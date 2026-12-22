@@ -328,6 +328,7 @@ export function simulateCylindricalStockRemoval(
       const seg = cutSegments[sIdx]!;
       const usedFallbackTool = seg.toolNumber === undefined || !toolMap.has(seg.toolNumber);
       const tool = usedFallbackTool ? fallbackTool : toolMap.get(seg.toolNumber!)!;
+      if (tool.type === 'tslot' || tool.type === 'dovetail') throw new Error('Cylindrical projection cannot represent undercuts');
       if (seg.start.b || seg.end.b || seg.start.c || seg.end.c) {
         throw new Error('Cylindrical projection supports A only');
       }

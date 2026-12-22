@@ -3,9 +3,19 @@ export * from './parametric';
 export * from './mesh';
 export * from './mesh-profile';
 export * from './normalize';
-export { coneRise, toolCornerRadius } from '@kmxcnc/igm';
+export { coneRise, toolCornerRadius, undercutHead } from '@kmxcnc/igm';
 
-import type { IgmTool } from '@kmxcnc/igm';
+import { undercutHead, type IgmDocument, type IgmTool } from '@kmxcnc/igm';
+
+/** Unused library entries and hidden operations must not force a volume engine. */
+export function usesUndercut(doc: IgmDocument, overrides?: readonly IgmTool[], active?: IgmTool | null) {
+  const { toolMap, fallbackTool } = simulationTools(doc.tools, overrides, active);
+  return doc.layers.some(layer => layer.visible && layer.segments.some(seg => {
+    if (seg.kind !== 'cut') return false;
+    const tool = (seg.toolNumber === undefined ? undefined : toolMap.get(seg.toolNumber)) ?? fallbackTool;
+    return tool.type === 'tslot' || tool.type === 'dovetail';
+  }));
+}
 
 /** Explicit overrides win by tool number. Never mutate the document/tool library. */
 export function simulationTools(documentTools?: readonly IgmTool[], overrides?: readonly IgmTool[], active?: IgmTool | null) {
@@ -24,6 +34,8 @@ export function simulationTools(documentTools?: readonly IgmTool[], overrides?: 
 /** Preview envelope in mm above the tip. STEP's stock-spanning construction
  * height is not a physical tool dimension and deliberately stays separate. */
 export function toolDimensions(tool: IgmTool, profileHeight?: number) {
+  const head = undercutHead(tool);
+  if (head) return { radius: head.radius, length: tool.length, stickout: tool.holder?.stickoutMm ?? tool.length, fluteLength: head.height };
   const radius = Math.max(0.05, tool.diameter > 0 ? tool.diameter / 2 : 3);
   const length = Math.max(2 * radius, tool.length > 0 ? tool.length : 40);
   const cutting = profileHeight ?? tool.shapeTransform?.fluteLengthMm ?? length;

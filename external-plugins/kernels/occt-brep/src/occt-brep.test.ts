@@ -673,6 +673,52 @@ describe('occt-brep CadKernelService', () => {
     return out;
   };
 
+  it.each(['tslot', 'dovetail'] as const)('round-trips head-only %s strokes within 0.01 mm', async toolType => {
+    const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
+    const stock = await kernel.createStockSolid!({
+      type: 'box', min: { x: 0, y: 0, z: -15 }, max: { x: 50, y: 30, z: 0 },
+    });
+    const handles = [stock];
+    const p0 = { x: 10, y: 15, z: -9 };
+    const topRadiusMm = toolType === 'tslot' ? 4 : 2;
+    const head = { toolType, p0, radiusMm: 4, lengthMm: 30, headHeightMm: 3, topRadiusMm };
+    try {
+      for (const vertical of [false, true]) {
+        const p1 = vertical ? { ...p0, z: -6 } : { ...p0, x: 35 };
+        const id = await kernel.booleanSubtract!(stock, [{ ...head, p1 }], { strict: true });
+        handles.push(id);
+        const solid = await kernel.importStep(new Uint8Array(await kernel.exportStep(id)).buffer,
+          { linearDeflectionMm: 0.002 });
+        handles.push(solid.solidId);
+        const top = p1.z + 3;
+        const faces = solid.faces.filter(f => f.minZ > -15 && f.maxZ < 0);
+        expect(faces.some(f => f.surfaceType === (toolType === 'tslot' ? 'cylinder' : 'cone'))).toBe(true);
+        const vertices = faceVertices(solid.mesh, new Set(faces.map(f => f.faceId)));
+        expect(Math.abs(Math.min(...vertices.map(v => v.z)) - p0.z)).toBeLessThan(0.01);
+        expect(Math.abs(Math.max(...vertices.map(v => v.z)) - top)).toBeLessThan(0.01);
+        const levels = vertical && toolType === 'dovetail' ? [p0.z, p1.z, top] : [p0.z, top];
+        for (const z of levels) {
+          const rim = vertices.filter(v => Math.abs(v.z - z) < 0.001);
+          const r = z === top ? topRadiusMm : 4;
+          for (const sign of [-1, 1]) {
+            const x = sign > 0 ? p1.x : p0.x;
+            expect(Math.abs(Math.max(...rim.map(v => sign * (v.x - x))) - r)).toBeLessThan(0.01);
+            expect(Math.abs(Math.max(...rim.map(v => sign * (v.y - p0.y))) - r)).toBeLessThan(0.01);
+          }
+        }
+      }
+      for (const invalid of [
+        { ...head, p1: { ...p0, x: 20, z: -6 } },
+        { ...head, p1: p0, arc: { center: { ...p0, x: 20 }, clockwise: true } },
+        { ...head, p1: p0, headHeightMm: 0 },
+      ]) {
+        await expect(kernel.booleanSubtract!(stock, [invalid], { strict: true })).rejects.toThrow(/Unsupported|Invalid/);
+      }
+    } finally {
+      for (const handle of handles) kernel.disposeSolid(handle);
+    }
+  }, 30000);
+
   it('round-trips a strict 118-deg drill plunge with true conical tip and wall', async () => {
     const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
     const stock = await kernel.createStockSolid!({

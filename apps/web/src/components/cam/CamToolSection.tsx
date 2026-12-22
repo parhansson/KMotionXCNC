@@ -7,6 +7,7 @@ import {
   type CuttingPresetProcessType,
 } from '@kmxcnc/cam-engine';
 import { NumberInput } from '../ui/NumberInput';
+import { isUndercut, undercutOptions } from '../../lib/undercut-tools';
 
 const ALL_TOOL_TYPES: ReadonlyArray<{ value: IgmToolType; label: string }> = [
   { value: 'flat', label: 'Flat' },
@@ -69,6 +70,8 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
   const typeOptions = allowedTypes
     ? ALL_TOOL_TYPES.filter((o) => allowedTypes.includes(o.value))
     : ALL_TOOL_TYPES;
+  const selected = toolTable.find((t) => t.number === toolNumber) ?? resolvedTool;
+  const unsupported = isUndercut(toolType) || (selected && isUndercut(selected.type));
 
   return (
     <CamSection title="Tool">
@@ -89,15 +92,21 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
                 {resolvedTool ? `Auto (T${resolvedTool.number})` : 'Auto'}
               </option>
               {toolTable.map((t) => (
-                <option key={t.number} value={t.number} disabled={allowedTypes && !allowedTypes.includes(t.type)}>
+                <option key={t.number} value={t.number} disabled={isUndercut(t.type) || (allowedTypes && !allowedTypes.includes(t.type))}>
                   T{t.number} · {t.type} Ø{Number(t.diameter.toFixed(2))} mm{' '}
                   {t.name ? `(${t.name})` : ''}
+                  {isUndercut(t.type) ? ' (NC only)' : ''}
                 </option>
               ))}
             </select>
           </label>
         )}
 
+        {unsupported && (
+          <p role="alert" className="col-span-2 text-amber-300">
+            Undercut tools require a clear entry path. Choose another tool for automatic CAM.
+          </p>
+        )}
         <label className="flex flex-col gap-0.5">
           <span className="text-[var(--text-muted)]">Tool Type</span>
           <select
@@ -112,6 +121,9 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
             }}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
           >
+            {isUndercut(toolType) && (
+              <option disabled value={toolType}>{undercutOptions.find((o) => o.value === toolType)?.label} (NC only)</option>
+            )}
             {typeOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
@@ -149,7 +161,7 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
           </label>
         )}
 
-        {toolNumber === undefined && resolvedTool && onSaveAutoTool && (
+        {!unsupported && toolNumber === undefined && resolvedTool && onSaveAutoTool && (
           <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
             <span className="font-mono-tabular text-amber-200">
               Auto → T{resolvedTool.number} ({resolvedTool.type} Ø

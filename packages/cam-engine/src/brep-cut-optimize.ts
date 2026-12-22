@@ -26,7 +26,9 @@ export interface OptimizableBRepToolVolume {
   p1: Vec3;
   radiusMm: number;
   lengthMm: number;
-  toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom';
+  toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom' | 'tslot' | 'dovetail';
+  headHeightMm?: number;
+  topRadiusMm?: number;
   tipAngleDeg?: number;
   tipHeightMm?: number;
   cornerRadiusMm?: number;
@@ -115,6 +117,7 @@ export function optimizeBRepCuts25D(
         : 0;
     const conical = vol.toolType === 'drill' || vol.toolType === 'vbit';
     if (fidelity === 'exact' || isBall || vol.toolType === 'vbit' ||
+      vol.toolType === 'tslot' || vol.toolType === 'dovetail' ||
         (conical && (vol.arc || vol.p0.x !== vol.p1.x || vol.p0.y !== vol.p1.y))) {
       remaining3d.push(vol);
       continue;

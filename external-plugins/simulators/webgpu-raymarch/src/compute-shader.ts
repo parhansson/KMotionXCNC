@@ -108,7 +108,7 @@ fn cs_mark_cuts(@builtin(global_invocation_id) gid : vec3<u32>) {
   }
   let s = segs[gid.x];
   let r = max(s.radius, 0.05);
-  let h = max(s.fluteLen, r * 2.0);
+  let h = s.fluteLen;
   let axis = normalize(s.axis);
   let top0 = s.p0 + axis * h;
   let top1 = s.p1 + axis * h;
@@ -159,7 +159,7 @@ struct CollisionCheckSeg {
   axialEnd : f32,
   flagIndex : u32,
   checkKind : u32,
-  _pad0 : u32,
+  topRadius : f32,
   _pad1 : u32,
 };
 
@@ -360,7 +360,7 @@ fn cs_bin_segments(@builtin(global_invocation_id) gid : vec3<u32>) {
   }
   let s = segs[idx];
   let r = max(s.radius, 0.05);
-  let h = max(s.fluteLen, r * 2.0);
+  let h = s.fluteLen;
   let axis = normalize(s.axis);
   let top0 = s.p0 + axis * h;
   let top1 = s.p1 + axis * h;
@@ -573,7 +573,7 @@ fn cs_gather_carve(
       let toolKind = s.toolMeta & 0xFFFFu;
       let toolSlot = clamp((s.toolMeta >> 16u) & 0xFFu, 1u, 254u);
       let r = max(s.radius, 0.05);
-      let h = max(s.fluteLen, r * 2.0);
+      let h = s.fluteLen;
       let axis = normalize(s.axis);
       let segVec = s.p1 - s.p0;
       let segLenSq = dot(segVec, segVec);
@@ -740,7 +740,7 @@ fn cs_carve(@builtin(global_invocation_id) gid : vec3<u32>) {
   let toolKind = s.toolMeta & 0xFFFFu;
   let toolSlot = clamp((s.toolMeta >> 16u) & 0xFFu, 1u, 254u);
   let r = max(s.radius, 0.05);
-  let h = max(s.fluteLen, r * 2.0);
+  let h = s.fluteLen;
   let axis = normalize(s.axis);
   let top0 = s.p0 + axis * h;
   let top1 = s.p1 + axis * h;
@@ -846,7 +846,7 @@ struct CollisionCheckSeg {
   axialEnd : f32,
   flagIndex : u32,
   checkKind : u32,
-  _pad0 : u32,
+  topRadius : f32,
   _pad1 : u32,
 };
 
@@ -926,7 +926,7 @@ struct CollisionCheckSeg {
   axialEnd : f32,
   flagIndex : u32,
   checkKind : u32,
-  _pad0 : u32,
+  topRadius : f32,
   _pad1 : u32,
 };
 
@@ -947,11 +947,12 @@ var<workgroup> sharedCheckHitVal : u32;
 var<workgroup> sharedCheckIds : array<u32, 64>;
 var<workgroup> sharedChecks : array<CollisionCheckSeg, 64>;
 
-fn sdCylinderSeg(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, a0 : f32, a1 : f32) -> f32 {
+fn sdBody(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, topR : f32, a0 : f32, a1 : f32) -> f32 {
   let rel = p - tip;
   let axial = dot(rel, axis);
   let radial = length(rel - axis * axial);
-  let dRad = radial - r;
+  let t = clamp((axial - a0) / max(a1 - a0, 1e-6), 0.0, 1.0);
+  let dRad = radial - mix(r, topR, t);
   let dAx = max(a0 - axial, axial - a1);
   return length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
 }
@@ -1065,7 +1066,7 @@ fn cs_gather_check_collisions(
           t = clamp(dot(wp - c.p0, segVec) / segLenSq, 0.0, 1.0);
         }
         let tip = c.p0 + segVec * t;
-        let dBody = sdCylinderSeg(wp, tip, axis, r, c.axialStart, c.axialEnd);
+        let dBody = sdBody(wp, tip, axis, r, c.topRadius, c.axialStart, c.axialEnd);
         dBodies[k] = dBody;
         if (dBody < 0.0 && localDist[k] < crashThreshold) {
           threadHit = true;
@@ -1142,7 +1143,7 @@ struct CollisionCheckSeg {
   axialEnd : f32,
   flagIndex : u32,
   checkKind : u32,
-  _pad0 : u32,
+  topRadius : f32,
   _pad1 : u32,
 };
 
@@ -1153,11 +1154,12 @@ struct CollisionCheckSeg {
 @group(0) @binding(4) var<storage, read_write> collisionFlags : array<atomic<u32>>;
 @group(0) @binding(5) var<uniform> batch : BatchUniforms;
 
-fn sdCylinderSeg(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, a0 : f32, a1 : f32) -> f32 {
+fn sdBody(p : vec3<f32>, tip : vec3<f32>, axis : vec3<f32>, r : f32, topR : f32, a0 : f32, a1 : f32) -> f32 {
   let rel = p - tip;
   let axial = dot(rel, axis);
   let radial = length(rel - axis * axial);
-  let dRad = radial - r;
+  let t = clamp((axial - a0) / max(a1 - a0, 1e-6), 0.0, 1.0);
+  let dRad = radial - mix(r, topR, t);
   let dAx = max(a0 - axial, axial - a1);
   return length(max(vec2<f32>(dRad, dAx), vec2<f32>(0.0))) + min(max(dRad, dAx), 0.0);
 }
@@ -1223,7 +1225,7 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
           t = clamp(dot(wp - c.p0, segVec) / segLenSq, 0.0, 1.0);
         }
         let tip = c.p0 + segVec * t;
-        let dBody = sdCylinderSeg(wp, tip, axis, r, c.axialStart, c.axialEnd);
+        let dBody = sdBody(wp, tip, axis, r, c.topRadius, c.axialStart, c.axialEnd);
         if (dBody >= 0.0) {
           continue;
         }
@@ -1264,7 +1266,7 @@ fn cs_check_collisions(@builtin(global_invocation_id) gid : vec3<u32>) {
             t = clamp(dot(wp - c.p0, segVec) / segLenSq, 0.0, 1.0);
           }
           let tip = c.p0 + segVec * t;
-          let dBody = sdCylinderSeg(wp, tip, axis, r, c.axialStart, c.axialEnd);
+          let dBody = sdBody(wp, tip, axis, r, c.topRadius, c.axialStart, c.axialEnd);
           if (dBody >= paintBand) {
             continue;
           }

@@ -1,5 +1,5 @@
 import type { IgmTool, MeshGeometryData, RadialToolProfile } from './types';
-import { coneRise, toolCornerRadius, toolDimensions } from '@kmxcnc/machining-geometry/tools';
+import { coneRise, toolCornerRadius, toolDimensions, undercutHead } from '@kmxcnc/machining-geometry/tools';
 
 export type ToolPartRole = 'tip' | 'shank' | 'holder' | 'laser' | 'imported';
 
@@ -98,7 +98,7 @@ export function buildToolRenderParts(
   importedMesh?: MeshGeometryData | null,
 ): ToolMeshPart[] {
   const parts = buildToolBodyParts(tool, importedMesh);
-  if (tool && tool.type !== 'laser' && tool.holder && tool.holder.segments.length > 0) {
+  if (parts.length && tool && tool.type !== 'laser' && tool.holder && tool.holder.segments.length > 0) {
     const holderMesh = buildHolderMesh(tool);
     if (holderMesh) {
       parts.push({ mesh: holderMesh, role: 'holder' });
@@ -128,8 +128,29 @@ function buildToolBodyParts(
     return [{ mesh: cone, role: 'tip' }];
   }
 
+  if (tool.type === 'tslot' || tool.type === 'dovetail') {
+    // Invalid imported dimensions must not display a plausible flat end mill.
+    let head;
+    try {
+      head = undercutHead(tool);
+    } catch {
+      return [];
+    }
+    if (!head) return [];
+    const { radius: r, height, topRadius, neckRadius } = head;
+    const stickout = tool.holder?.stickoutMm ?? tool.length;
+    return [
+      {
+        role: 'tip',
+        mesh: buildRevolvedMesh([[0, 0], [r, 0], [topRadius, height], [neckRadius, height]]),
+      },
+      {
+        role: 'shank',
+        mesh: buildRevolvedMesh([[neckRadius, height], [neckRadius, stickout], [0, stickout]]),
+      },
+    ];
+  }
   const { radius, stickout: totalLen } = toolDimensions(tool);
-
   switch (tool.type) {
     case 'laser': {
       const beamRadius = Math.max(radius, 1.5);

@@ -272,7 +272,10 @@ export interface BRepToolVolumeSpec {
   p1: { x: number; y: number; z: number };
   radiusMm: number;
   lengthMm: number;
-  toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom';
+  toolType: 'flat' | 'ball' | 'drill' | 'vbit' | 'bullnose' | 'custom' | 'tslot' | 'dovetail';
+  /** Undercut heads cut only up to this height, independently of lengthMm. */
+  headHeightMm?: number;
+  topRadiusMm?: number;
   /** Included angle; defaults to 118° for drills and 90° for V-bits. */
   tipAngleDeg?: number;
   /** Axial distance from the apex to the full cutting radius, computed by the host. */

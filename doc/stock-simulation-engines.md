@@ -20,6 +20,10 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 
 ## 2. Snabb jämförelsetabell
 
+**T-spår och laxstjärt:** Ange huvudets största diameter, huvudhöjd och halsdiameter i verktygsbiblioteket. Laxstjärten smalnar av linjärt upp till halsen. Bara huvudet avverkar. Använd en befintlig NC-bana med kontrollerad in- och utgång. Vanliga CAM-operationer får inte generera instick med dessa fräsar.
+
+Välj **Auto** för att använda en volymmotor med `undercuts`. Höjdkarta och cylindrisk projektion kan inte bevara material ovanför snittet. Raymarch kan kontrollera halsen mot kvarvarande material; Voxel visar avverkning men kontrollerar inte halsen mot råämnet. STEP stöder raka horisontella och vertikala rörelser i fast XYZ, inte ramper, bågar eller roterande axlar.
+
 | Motor / Algoritm | Status | Axlar & Undercuts | Max upplösning | Renderarkrav | GPU/CPU |
 | :--- | :---: | :--- | :--- | :--- | :--- |
 | **3D WebGPU Raymarch SDF** (`webgpu-raymarch-3d`) | ✅ Plugin *(Auto på WebGPU)* | 3/4/5-axel + undercuts | `512³` **Sparse 8×8×8 Brick-Grid**, **0 trianglar** | **Native WebGPU** (+ CPU-fallback) | WebGPU Compute + Fragment Shader |

@@ -1,5 +1,5 @@
 import { cutProgress, interpolateAxes, samplePreviewArc, samplePreviewCurve } from '@kmxcnc/machining-geometry/motion';
-import { holderEnvelope, simulationTools, toolDimensions } from '@kmxcnc/machining-geometry/tools';
+import { holderEnvelope, simulationTools, toolDimensions, undercutHead } from '@kmxcnc/machining-geometry/tools';
 import type {
   IgmDocument,
   IgmExtrudedFixture,
@@ -747,10 +747,12 @@ interface AxialZone {
 }
 
 function buildToolAxialZones(tool: IgmTool): AxialZone[] {
+  const head = undercutHead(tool);
   const { radius, stickout } = toolDimensions(tool);
   const zones: AxialZone[] = [
-    { z0: 0, z1: stickout, radius, isHolder: false, label: `T${tool.number}` },
+    { z0: 0, z1: head?.height ?? stickout, radius, isHolder: false, label: `T${tool.number}` },
   ];
+  if (head) zones.push({ z0: head.height, z1: stickout, radius: head.neckRadius, isHolder: false, label: `T${tool.number} neck` });
   if (tool.holder && tool.holder.segments.length > 0) {
     let curZ = stickout;
     const holderName = tool.holder.preset ? tool.holder.preset.toUpperCase() : 'Holder';

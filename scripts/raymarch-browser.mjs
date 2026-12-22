@@ -189,7 +189,7 @@ async function paired(device, engine, measure) {
         const volume = await simulate(target);
         await device.queue.onSubmittedWorkDone();
         volume.onBindSwapped?.();
-        return await Promise.all(writes.map(hash));
+        return { uploads: await Promise.all(writes.map(hash)), data: await fingerprint(device, volume.sparse) };
       } finally { device.queue.writeBuffer = write; }
     };
     const before = [], after = [];
@@ -203,8 +203,10 @@ async function paired(device, engine, measure) {
     }
     const original = await capture(old);
     const current = await capture(engine);
-    pairs.push({ path, resolution, identicalUploads: original.length > 0 &&
-      JSON.stringify(original) === JSON.stringify(current), before, after });
+    const identicalVolume = original.data.volume === current.data.volume;
+    if (!identicalVolume) throw new Error(`Volume mismatch: ${path} ${resolution}`);
+    pairs.push({ path, resolution, identicalVolume, identicalUploads: original.uploads.length > 0 &&
+      JSON.stringify(original.uploads) === JSON.stringify(current.uploads), before, after });
   }
   old.dispose();
   return pairs;
@@ -231,6 +233,40 @@ async function verifyModelSwitch(device, engine) {
       opposite = Math.max(opposite, -x);
     }
     if (reach < 15 || opposite > 4) throw new Error(`Wrong model mesh: ${sign}, ${reach}, ${opposite}`);
+  }
+}
+
+async function verifyUndercuts(device, engine) {
+  for (const type of ['tslot', 'dovetail']) {
+    const doc = fixture('linear');
+    const cut = { ...doc.layers[0].segments[0],
+      start: { x: 20, y: 30, z: -9 }, end: { x: 60, y: 30, z: -9 } };
+    doc.tools.push({ number: 2, type, diameter: 12, length: 20, neckDiameter: 3, headHeight: 4 });
+    const head = { ...cut, toolNumber: 2 };
+    const options = { resolution: 224, progress: 1, detectCollisions: true };
+    // A buried head without a pilot slot must hit stock with its neck.
+    doc.layers[0].segments = [head];
+    const blocked = await engine.simulateGpuVolume(device, doc, options);
+    if (!blocked.collisions.some(c => c.kind === 'shank-collision'))
+      throw new Error(`${type}: missed neck collision`);
+
+    const cleared = { ...doc, layers: [{ ...doc.layers[0], segments: [cut, head] }] };
+    const volume = await engine.simulateGpuVolume(device, cleared, options);
+    if (volume.collisions.length) throw new Error(`${type}: false collision in pilot slot`);
+    const { positions } = await engine.extractMesh(device, cleared, options);
+    // At 4 mm off center the cavity must have both a floor and a roof.
+    const roof = type === 'tslot' ? -5 : -9 + 4 * (6 - 4) / (6 - 1.5);
+    let floorSeen = false, roofSeen = false;
+    for (let i = 0; i < positions.length; i += 3) {
+      if (Math.abs(positions[i] - 40) > 10 || Math.abs(positions[i + 1] - 34) > 0.25) continue;
+      floorSeen ||= Math.abs(positions[i + 2] + 9) < 0.4;
+      roofSeen ||= Math.abs(positions[i + 2] - roof) < 0.5;
+    }
+    if (!floorSeen || !roofSeen) throw new Error(`${type}: missing floor or roof at ${roof}`);
+    const back = { ...head, kind: 'rapid', start: head.end, end: head.start };
+    const traverse = { ...doc, layers: [{ ...doc.layers[0], segments: [cut, head, back, head] }] };
+    const replay = await engine.simulateGpuVolume(device, traverse, options);
+    if (replay.collisions.length) throw new Error(`${type}: rapid hit in cleared slot`);
   }
 }
 
@@ -265,10 +301,13 @@ export async function run(compare = false) {
   const measure = instrument(device);
   const engine = createPlugin({ machiningGeometry, igm: {}, viewer3d: {} }).stockSimEngines[0];
   if (engine.capabilities.includes('tool-pose')) {
+    await verifyUndercuts(device, engine);
     await verifyModelSwitch(device, engine);
     await verifyPartialReplay(device, engine, measure);
   }
   if (compare) {
+    // Both engines must start with empty buffer caches after the GPU checks.
+    engine.dispose();
     const pairs = await paired(device, engine, measure);
     const error = await device.popErrorScope();
     if (error) throw new Error(error.message);

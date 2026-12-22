@@ -1811,6 +1811,9 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       };
 
       const buildVolumeShapes = (vol: BRepToolVolumeSpec, isolated = false): OcctShape[] => {
+        if (vol.toolType === 'tslot' || vol.toolType === 'dovetail') {
+          return [makeProfileSweep(oc, vol)];
+        }
         if (vol.toolType === 'vbit' || vol.toolType === 'drill') {
           if (vol.region2d) throw new Error('Unsupported conical region sweep');
           return [makeProfileSweep(oc, vol)];

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Wrench } from 'lucide-react';
 import type { IgmTool } from '@kmxcnc/igm';
+import { editLibraryTool, isUndercut, undercutOptions } from '../../lib/undercut-tools';
 
 export interface ProgramToolsCardProps {
   /** Saved project tools from `workingIgm.tools`. */
@@ -18,6 +19,7 @@ const TOOL_TYPE_OPTIONS: ReadonlyArray<{ value: IgmTool['type']; label: string }
   { value: 'flat', label: 'Flat' },
   { value: 'ball', label: 'Ball' },
   { value: 'bullnose', label: 'Bullnose' },
+  ...undercutOptions,
   { value: 'drill', label: 'Drill' },
   { value: 'vbit', label: 'V-Bit' },
   { value: 'laser', label: 'Laser' },
@@ -127,24 +129,31 @@ export const ProgramToolsCard: React.FC<ProgramToolsCardProps> = ({
                 </span>
                 <select
                   value={tool.type}
-                  onChange={(e) =>
-                    onUpsertProjectTool({
-                      ...tool,
-                      type: e.target.value as IgmTool['type'],
-                      length: tool.length > 0 ? tool.length : 40,
-                    })
-                  }
+                  onChange={(e) => {
+                    const type = e.target.value as IgmTool['type'];
+                    let updated: IgmTool;
+                    try {
+                      updated = editLibraryTool(tool, {
+                        type, length: tool.length > 0 ? tool.length : 40,
+                      });
+                    } catch {
+                      onOpenLibrary();
+                      return;
+                    }
+                    onUpsertProjectTool(updated);
+                  }}
                   title="Change tool type (updates Cut Sim & Project Tools)"
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 text-[10px] text-[var(--text-primary)]"
                 >
                   {TOOL_TYPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
+                    <option key={opt.value} value={opt.value} disabled={inUse && isUndercut(opt.value)}>
+                      {opt.label}{isUndercut(opt.value) ? ' (NC only)' : ''}
                     </option>
                   ))}
                 </select>
                 <span className="font-mono-tabular text-[var(--text-primary)]">
                   Ø{Number(tool.diameter.toFixed(2))}
+                  {isUndercut(tool.type) && ` · H${tool.headHeight} · neck Ø${tool.neckDiameter}`}
                 </span>
                 {tool.holder?.preset && tool.holder.preset !== 'none' && (
                   <span className="rounded bg-slate-700/60 px-1 py-0.5 font-mono-tabular text-[9px] uppercase text-slate-300">

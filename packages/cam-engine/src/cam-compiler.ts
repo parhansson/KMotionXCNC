@@ -215,22 +215,33 @@ export function compileCamOperations(
 
   // Older projects could select a V-bit while retaining the previous ball
   // profile. Do not emit a partial job or relabel the physical tool.
-  let incompatibleSurfaceTool = false;
+  let incompatibleTool = false;
   for (const op of operations) {
-    if (!op.enabled || op.kind !== 'surface3d' || !op.surface3d) continue;
+    if (!op.enabled || op.kind === 'move') continue;
+    if (op.kind !== 'surface3d') {
+      const spec = op.kind === 'pocket' ? op.pocket : op.kind === 'drill' ? op.drill : op.contour;
+      const selected = spec?.toolNumber ? tableByNum.get(spec.toolNumber) : undefined;
+      if ([spec?.toolType, selected?.type].some(type => type === 'tslot' || type === 'dovetail')) {
+        incompatibleTool = true;
+        pushWarning(op.id, op.name || op.id,
+          'CAM stopped: undercut tools need a verified entry and exit. Use an existing NC path for simulation.');
+      }
+      continue;
+    }
+    if (!op.surface3d) continue;
     const { toolNumber, toolShape } = op.surface3d;
     const tool = toolNumber && toolNumber > 0 ? tableByNum.get(toolNumber) : undefined;
     if (tool && tool.type !== toolShape) {
-      incompatibleSurfaceTool = true;
+      incompatibleTool = true;
       pushWarning(op.id, op.name || op.id,
         `CAM stopped: T${tool.number} is ${tool.type}, but the 3D surface requires ${toolShape}. ` +
         'Select a matching tool or choose Auto.');
     } else if (!supportsSurfaceTool(op.surface3d.strategy, toolShape)) {
-      incompatibleSurfaceTool = true;
+      incompatibleTool = true;
       pushWarning(op.id, op.name || op.id, 'CAM stopped: V-bits require parallel finishing.');
     }
   }
-  if (incompatibleSurfaceTool) {
+  if (incompatibleTool) {
     const { tools: _tools, ...base } = doc;
     return {
       document: { ...base, executable: false, layers: [], bounds: computeBounds([]) },
