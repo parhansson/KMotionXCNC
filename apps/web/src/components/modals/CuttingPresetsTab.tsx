@@ -40,9 +40,9 @@ function triggerDownload(filename: string, data: BlobPart, mime: string) {
 const field = 'w-full min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs';
 const button = 'btn-workshop !min-h-7 !px-2 !text-xs disabled:opacity-40';
 
-function useLibraryNames(kind: 'machine' | 'material') {
+function useLibraryOptions(kind: 'machine' | 'material') {
   const { pluginRegistry, externalPlugins } = useCncRuntime();
-  const [names, setNames] = useState<string[]>([]);
+  const [options, setOptions] = useState<{ name: string; group?: string }[]>([]);
   useEffect(() => {
     const request = new AbortController();
     const sources = pluginRegistry.getMachiningDataManifests().filter(s => s.kinds.includes(kind));
@@ -51,12 +51,33 @@ function useLibraryNames(kind: 'machine' | 'material') {
       loadJobLibrary(pluginRegistry, source, kind, request.signal),
     )).then(results => {
       if (request.signal.aborted) return;
-      const valid = results.flatMap(r => r.status === 'fulfilled' ? r.value.map(row => row.name) : []);
-      setNames([...new Set(valid)].sort());
+      setOptions(results.flatMap(r => r.status === 'fulfilled' ? r.value.map(row => ({
+        name: row.name, group: 'group' in row.data ? row.data.group : undefined,
+      })) : []));
     });
     return () => request.abort();
   }, [pluginRegistry, externalPlugins, kind]);
-  return names;
+  return options;
+}
+
+// Keep spaces and temporarily empty required fields editable without publishing invalid data.
+function RecipeText({ value, onValue, ...props }: React.InputHTMLAttributes<HTMLInputElement> & {
+  value: string; onValue: (text: string) => void;
+}) {
+  const [typing, setTyping] = useState<string>();
+  const invalid = props.required && typing !== undefined && !typing.trim();
+  return <input {...props} className={field} value={typing ?? value} aria-invalid={invalid}
+    onChange={event => {
+      const text = event.target.value;
+      setTyping(text);
+      if (!props.required || text.trim()) onValue(text.trim());
+    }} onBlur={() => setTyping(undefined)} />;
+}
+
+export function validateRecipe(recipe: CuttingPreset) {
+  return cuttingPresetSchema.safeParse({ ...recipe, name: recipe.name.trim(),
+    material: recipe.material.trim(), machineName: recipe.machineName?.trim() || undefined,
+    coating: recipe.coating?.trim() || undefined });
 }
 
 export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
@@ -79,7 +100,7 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
     [presets, filter],
   );
 
-  const selectedPreset = useMemo(() => {
+  const recipe = useMemo(() => {
     if (visiblePresets.length === 0) return null;
     return visiblePresets.find((p) => p.id === selectedId) ?? visiblePresets[0] ?? null;
   }, [visiblePresets, selectedId]);
@@ -95,39 +116,43 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
     return src.filter((p) => !existingIds.has(p.id));
   }, [postDefaultPresets, postProcessType, presets]);
 
-  const materials = useLibraryNames('material');
-  const machines = useLibraryNames('machine');
+  const materials = useLibraryOptions('material');
+  const machines = useLibraryOptions('machine');
   const listId = useId();
-  const [draft, setDraft] = useState<CuttingPreset>();
-  const recipe = draft ?? selectedPreset;
   const laser = recipe?.processType === 'laser';
-  const update = (patch: Partial<CuttingPreset>) => {
-    if (recipe) setDraft(current => ({ ...(current ?? recipe), ...patch }));
+  const suggestions = [...new Set(materials.flatMap(row =>
+    recipe?.materialGroup ? (row.group ? [row.group] : []) : [row.name]))].sort();
+  const latest = useRef(presets);
+  useEffect(() => { latest.current = presets; }, [presets]);
+  const publish = (next: CuttingPreset[]) => {
+    latest.current = next;
+    onChangePresets(next);
+    onError(null);
   };
-  const save = () => {
-    if (!draft) return;
-    const result = cuttingPresetSchema.safeParse({ ...draft, name: draft.name.trim(),
-      material: draft.material.trim(), machineName: draft.machineName?.trim() || undefined });
+  const persist = (candidate: CuttingPreset) => {
+    const result = validateRecipe(candidate);
     if (!result.success) {
       const issue = result.error.issues[0];
       onError(issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid recipe');
       return;
     }
     const saved = result.data;
-    onChangePresets(presets.some(p => p.id === saved.id)
-      ? presets.map(p => p.id === saved.id ? saved : p) : [...presets, saved]);
+    const rows = latest.current;
+    publish(rows.some(p => p.id === saved.id)
+      ? rows.map(p => p.id === saved.id ? saved : p) : [...rows, saved]);
     if (filter !== 'all') setFilter(saved.processType);
     setSelectedId(saved.id);
-    setDraft(undefined);
-    onError(null);
-    onStatus(`Saved recipe "${saved.name}"`);
+  };
+  const update = (patch: Partial<CuttingPreset>) => {
+    const current = latest.current.find(p => p.id === recipe?.id);
+    if (current) persist({ ...current, ...patch });
   };
 
   const handleAddPreset = () => {
     onError(null);
     const proc: CuttingPresetProcessType =
       filter !== 'all' ? filter : (postProcessType ?? 'mill');
-    const id = `custom-${proc}-${Date.now().toString(36)}`;
+    const id = `custom-${proc}-${crypto.randomUUID()}`;
     const next: CuttingPreset =
       proc === 'laser'
         ? {
@@ -160,19 +185,23 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
             clockwise: false,
             finishAllowance: 0,
           };
-    setDraft(next);
+    persist(next);
   };
 
-  const handleDuplicate = (preset: CuttingPreset) => {
-    const id = `custom-${preset.processType}-${Date.now().toString(36)}`;
+  const handleDuplicate = (sourceId: string) => {
+    const preset = latest.current.find(p => p.id === sourceId);
+    if (!preset) return;
+    const id = `custom-${preset.processType}-${crypto.randomUUID()}`;
     const clone: CuttingPreset = { ...preset, id, name: `${preset.name} Copy` };
-    setDraft(clone);
+    persist(clone);
   };
 
   const handleDelete = (id: string) => {
-    const next = presets.filter((p) => p.id !== id);
-    onChangePresets(next);
-    if (selectedPreset?.id === id) {
+    const preset = latest.current.find(p => p.id === id);
+    if (!preset || !window.confirm(`Delete recipe "${preset.name}"?`)) return;
+    const next = latest.current.filter(p => p.id !== id);
+    publish(next);
+    if (recipe?.id === id) {
       setSelectedId(next[0]?.id ?? null);
     }
     onStatus('Deleted recipe');
@@ -180,7 +209,7 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
 
   const handleAddDefaults = () => {
     if (suggestedDefaults.length === 0) return;
-    onChangePresets([...presets, ...suggestedDefaults.map((p) => ({ ...p }))]);
+    publish([...latest.current, ...suggestedDefaults.map((p) => ({ ...p }))]);
     setFilter('all');
     setSelectedId(suggestedDefaults[0]?.id ?? selectedId);
     onStatus(`Added ${suggestedDefaults.length} default recipe(s)`);
@@ -202,10 +231,10 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
         return;
       }
       const byId = new Map<string, CuttingPreset>();
-      for (const p of presets) byId.set(p.id, p);
+      for (const p of latest.current) byId.set(p.id, p);
       for (const p of loaded) byId.set(p.id, p);
       const merged = Array.from(byId.values());
-      onChangePresets(merged);
+      publish(merged);
       setFilter('all');
       setSelectedId(loaded[0]?.id ?? null);
       onStatus(`Loaded ${loaded.length} recipe(s) from ${file.name}`);
@@ -220,7 +249,7 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
       <NumberInput className={field} value={recipe?.[key] ?? ''} min={min} max={max}
         integer={integer} step={integer ? 1 : 'any'} placeholder={placeholder}
         onChange={value => update({ [key]: value })}
-        onClear={['toolNumber', 'flutes', 'laserPpi', 'laserPowerPct', 'passes', 'thickness', 'finishAllowance', 'peckDepth'].includes(key)
+        onClear={['flutes', 'laserPpi', 'laserPowerPct', 'passes', 'thickness', 'finishAllowance', 'peckDepth'].includes(key)
           ? () => update({ [key]: undefined }) : undefined} />
     </LibraryRow>;
   }
@@ -236,23 +265,15 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
   }
 
   return <LibraryLayout items={visiblePresets} selectedId={recipe?.id}
-    onSelect={id => {
-      if (draft) return onError('Save or cancel the current recipe first.');
-      setSelectedId(id);
-    }}
+    onSelect={setSelectedId} onNew={handleAddPreset} onDuplicate={handleDuplicate} onDelete={handleDelete}
     actions={<>
-      <strong>Cutting Data</strong>
-      <fieldset disabled={!!draft} className="flex flex-wrap items-center gap-1">
+      <strong>Recipes</strong>
+      <fieldset className="flex flex-wrap items-center gap-1">
         <select aria-label="Filter by process" className={`${field} !w-auto`} value={filter}
           onChange={e => setFilter(e.target.value as typeof filter)}>
           <option value="all">All processes</option>
           {PROCESS_TYPES.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
         </select>
-        <button type="button" className={button} onClick={handleAddPreset}>New recipe</button>
-        <button type="button" className={button} disabled={!selectedPreset} onClick={() => selectedPreset && handleDuplicate(selectedPreset)}>Duplicate</button>
-        <button type="button" className={button} disabled={!selectedPreset} onClick={() => {
-          if (selectedPreset && window.confirm(`Delete recipe "${selectedPreset.name}"?`)) handleDelete(selectedPreset.id);
-        }}>Delete</button>
         {!!suggestedDefaults.length && <button type="button" className={button} onClick={handleAddDefaults}>Add {postName} defaults ({suggestedDefaults.length})</button>}
         <button type="button" className={button} onClick={() => fileInputRef.current?.click()}>Load file</button>
         <button type="button" className={button} disabled={!presets.length} onClick={handleSaveFile}>Save file</button>
@@ -270,39 +291,43 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
       </fieldset>
     </>}>
     {!recipe ? <p>Select or create a recipe.</p> : <div key={recipe.id} className="space-y-3 text-xs">
-      <div className="flex items-center gap-2">
-        <strong className="mr-auto">Recipe{draft && ' • unsaved'}</strong>
-        <button type="button" className={button} disabled={!draft} onClick={save}>Save</button>
-        <button type="button" className={button} disabled={!draft} onClick={() => { setDraft(undefined); onError(null); }}>Cancel</button>
-      </div>
       <fieldset>
         <legend>Application</legend>
-        <LibraryRow label="Recipe name"><input className={field} value={recipe.name} onChange={e => update({ name: e.target.value })} /></LibraryRow>
+        <LibraryRow label="Recipe name"><RecipeText required value={recipe.name} onValue={name => update({ name })} /></LibraryRow>
         <LibraryRow label="Process">
           <select className={field} value={recipe.processType} onChange={e => update({ processType: e.target.value as CuttingPresetProcessType,
-            toolNumber: undefined, toolType: undefined, cutterMaterial: undefined, coating: undefined, flutes: undefined, operation: undefined })}>
+            toolType: undefined, cutterMaterial: undefined, coating: undefined, flutes: undefined, operation: undefined })}>
             {PROCESS_TYPES.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
           </select>
         </LibraryRow>
-        <LibraryRow label="Material">
-          <input className={field} list={listId+'materials'} value={recipe.material} onChange={e => update({ material: e.target.value })} />
-          <datalist id={listId+'materials'}>{materials.map(name => <option key={name} value={name} />)}</datalist>
+        <LibraryRow label="Match material by">
+          <select className={field} value={recipe.materialGroup ? 'group' : 'grade'} onChange={e => {
+            const group = e.target.value === 'group';
+            const match = materials.find(row => row.name === recipe.material);
+            update({ materialGroup: group || undefined, material: group ? match?.group ?? recipe.material : recipe.material });
+          }}>
+            <option value="grade">Grade / name</option>
+            <option value="group">Group</option>
+          </select>
+        </LibraryRow>
+        <LibraryRow label={recipe.materialGroup ? 'Material group' : 'Material grade'}>
+          <RecipeText required list={listId+'materials'} value={recipe.material} onValue={material => update({ material })} />
+          <datalist id={listId+'materials'}>{suggestions.map(name => <option key={name} value={name} />)}</datalist>
         </LibraryRow>
         <LibraryRow label="Machine">
-          <input className={field} list={listId+'machines'} placeholder="Any machine" value={recipe.machineName ?? ''} onChange={e => update({ machineName: e.target.value || undefined })} />
-          <datalist id={listId+'machines'}>{machines.map(name => <option key={name} value={name} />)}</datalist>
+          <RecipeText list={listId+'machines'} placeholder="Any machine" value={recipe.machineName ?? ''} onValue={machineName => update({ machineName })} />
+          <datalist id={listId+'machines'}>{[...new Set(machines.map(row => row.name))].sort().map(name => <option key={name} value={name} />)}</datalist>
         </LibraryRow>
         {recipe.processType === 'mill' && choice('operation', 'Operation', ['contour','pocket','helix','drill','surface3d'])}
       </fieldset>
       <fieldset>
         <legend>Tool</legend>
-        {number('toolNumber', 'Tool number', 1, undefined, true, 'Generic (any number)')}
         {number('toolDiameter', laser ? 'Kerf / spot Ø (mm)' : 'Tool diameter (mm)', 0.01)}
         {!laser && <>
           {choice('toolType', 'Tool type', ['flat','ball','bullnose','vbit','drill','custom','tslot','dovetail'])}
           {choice('cutterMaterial', 'Cutter material', ['hss','carbide','ceramic','pcd','other'])}
           {number('flutes', 'Flutes', 1, undefined, true, 'Any')}
-          <LibraryRow label="Coating"><input className={field} placeholder="Any" value={recipe.coating ?? ''} onChange={e => update({ coating: e.target.value || undefined })} /></LibraryRow>
+          <LibraryRow label="Coating"><RecipeText maxLength={128} placeholder="Any" value={recipe.coating ?? ''} onValue={coating => update({ coating })} /></LibraryRow>
         </>}
       </fieldset>
       <fieldset>

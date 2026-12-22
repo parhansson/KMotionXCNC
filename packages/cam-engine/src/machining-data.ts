@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { CamOperation, IgmProjectJobDefaults, IgmTool, MachiningDataKind, MachiningRecord, MachiningRecipe, MachiningSetup } from '@kmxcnc/igm';
 import { cuttingPresetSchema, cuttingPresetCoolantSchema, recipeToolType } from './mill-presets';
+import type { CuttingRecommendation, MachiningSnapshot, MillingCalculation } from '@kmxcnc/igm';
 
 const text = z.string().trim().min(1).max(512);
 const positive = z.number().finite().positive();
@@ -9,8 +10,15 @@ const schemas = {
   material: z.object({ group: text, grade: text.optional() }),
   machine: z.object({
     minRpm: z.number().finite().nonnegative().optional(), maxRpm: positive,
-    maxFeed: positive, powerKw: positive.optional(), coolant: z.array(cuttingPresetCoolantSchema),
+    maxFeed: positive, powerKw: positive.optional(),
+    coolant: z.array(cuttingPresetCoolantSchema).transform(modes => modes.filter(mode => mode !== 'off')),
   }).refine(m => (m.minRpm ?? 0) <= m.maxRpm, 'Minimum RPM exceeds maximum'),
+  recommendation: z.object({
+    material: text, materialGroup: z.boolean().optional(), toolType: recipeToolType,
+    cutterMaterial: cuttingPresetSchema.shape.cutterMaterial.unwrap(), coating: text.optional(),
+    minDiameter: positive, maxDiameter: positive, vc: positive, fz: positive,
+    coolant: cuttingPresetCoolantSchema.optional(), notes: z.string().optional(),
+  }).refine(row => row.minDiameter <= row.maxDiameter, 'Invalid diameter range'),
   recipe: cuttingPresetSchema.omit({ id: true, name: true }).extend({ feedRate: positive, toolDiameter: positive,
     plungeFeed: positive, spindleSpeed: z.number().finite().nonnegative() }),
   tool: z.object({
@@ -49,32 +57,43 @@ export function withJobTool(op: CamOperation, tool?: IgmTool): CamOperation {
 }
 
 /** Unknown properties are not matches or conflicts. Never select a recipe automatically. */
-export function recipeConflicts(r: MachiningRecipe, setup?: MachiningSetup, tool?: Partial<IgmTool>, kind?: CamOperation['kind']) {
+export function recipeConflicts(r: MachiningRecipe | CuttingRecommendation, setup?: MachiningSetup, tool?: Partial<IgmTool>, kind?: CamOperation['kind']) {
   const conflicts: string[] = [];
-  if (setup?.material && r.material !== setup.material.name) conflicts.push('material');
-  if (setup?.machine && r.machineName && r.machineName !== setup.machine.name) conflicts.push('machine');
-  if (kind && r.operation && kind !== r.operation) conflicts.push('operation');
+  if (setup?.material && r.material !== (r.materialGroup ? setup.material.data.group : setup.material.name)) conflicts.push('material');
+  if (setup?.machine && 'machineName' in r && r.machineName && r.machineName !== setup.machine.name) conflicts.push('machine');
+  if (kind && 'operation' in r && r.operation && kind !== r.operation) conflicts.push('operation');
   if (tool) {
-    if (r.toolNumber && tool.number && tool.number !== r.toolNumber) conflicts.push('tool number');
     if (r.toolType && tool.type && r.toolType !== tool.type) conflicts.push('tool type');
-    if (tool.diameter && Math.abs(tool.diameter - r.toolDiameter) > 0.001) conflicts.push('diameter');
-    for (const key of ['cutterMaterial','flutes','coating'] as const) {
+    if (tool.diameter && ('vc' in r ? tool.diameter < r.minDiameter || tool.diameter > r.maxDiameter
+      : Math.abs(tool.diameter - r.toolDiameter) > 0.001)) conflicts.push('diameter');
+    for (const key of ['cutterMaterial','coating'] as const) {
       if (r[key] !== undefined && tool[key] !== undefined && r[key] !== tool[key]) conflicts.push(key);
     }
+    if ('flutes' in r && r.flutes && tool.flutes && r.flutes !== tool.flutes) conflicts.push('flutes');
   }
   return conflicts;
 }
 
-export function jobWarnings(job: IgmProjectJobDefaults) {
-  const { machine, tool, recipe } = job.setup ?? {};
-  const t = tool?.data, r = recipe?.data, m = machine?.data;
+/** Recalculate only on an explicit selection. Never infer plunge or clamp RPM to machine limits. */
+export function calculateMilling(recommendation: MachiningSnapshot<'recommendation'>,
+  setup: MachiningSetup, tool?: IgmTool): MillingCalculation {
+  const r = schemas.recommendation.parse(recommendation.data);
+  const conflicts = recipeConflicts(r, setup, tool);
+  if (conflicts.length) throw new Error(`Check ${conflicts.join(', ')}.`);
+  if (!setup.material || !tool?.cutterMaterial || !tool.flutes || !Number.isInteger(tool.flutes) ||
+      tool.flutes < 1 || !(tool.diameter > 0) || (r.coating && !tool.coating))
+    throw new Error('Select material and a tool with diameter, cutter material, flutes and any required coating.');
+  if (!['flat','ball','bullnose'].includes(tool.type)) throw new Error('Select a milling tool.');
+  const spindleSpeed = Math.round(1000 * r.vc / (Math.PI * tool.diameter));
+  const feedRate = Math.round(spindleSpeed * tool.flutes * r.fz);
+  if (![spindleSpeed, feedRate].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid speed or feed.');
+  return { recommendation: { ...recommendation, data: r }, diameter: tool.diameter, flutes: tool.flutes,
+    spindleSpeed, feedRate };
+}
+
+export function machineWarnings(job: IgmProjectJobDefaults) {
+  const m = job.setup?.machine?.data;
   const warnings: string[] = [];
-  if (r) {
-    const conflicts = recipeConflicts(r, job.setup, t);
-    if (conflicts.length) warnings.push(`Recipe mismatch: ${conflicts.join(', ')}.`);
-    if (!t || (['cutterMaterial','coating','flutes'] as const).some(k => r[k] !== undefined && t[k] === undefined))
-      warnings.push('Verify tool data against recipe requirements.');
-  }
   if (m) {
     const rpm = job.spindleSpeed ?? 0;
     if (rpm > m.maxRpm || (rpm && rpm < (m.minRpm ?? 0))) warnings.push('RPM outside machine range.');
@@ -82,4 +101,23 @@ export function jobWarnings(job: IgmProjectJobDefaults) {
     if (job.coolant && job.coolant !== 'off' && !m.coolant.includes(job.coolant)) warnings.push('Unsupported coolant.');
   }
   return warnings;
+}
+
+export function jobWarnings(job: IgmProjectJobDefaults) {
+  const { tool, recipe } = job.setup ?? {};
+  const t = tool?.data, r = recipe?.data;
+  const warnings: string[] = [];
+  if (r) {
+    const conflicts = recipeConflicts(r, job.setup, t);
+    if (conflicts.length) warnings.push(`Recipe mismatch: ${conflicts.join(', ')}.`);
+    if (!t || (['cutterMaterial','coating','flutes'] as const).some(k => r[k] !== undefined && t[k] === undefined))
+      warnings.push('Verify tool data against recipe requirements.');
+  }
+  if (job.calculation) {
+    const c = job.calculation;
+    if (!job.setup?.material || !t?.cutterMaterial || c.diameter !== t.diameter || c.flutes !== t.flutes ||
+        recipeConflicts(c.recommendation.data, job.setup, t).length)
+      warnings.push('Tool or material changed. Check saved calculation.');
+  }
+  return [...warnings, ...machineWarnings(job)];
 }

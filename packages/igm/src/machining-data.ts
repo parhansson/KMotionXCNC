@@ -7,7 +7,7 @@ export interface MachineProfile {
   maxRpm: number;
   maxFeed: number;
   powerKw?: number;
-  coolant: CamCoolantMode[];
+  coolant: Exclude<CamCoolantMode, 'off'>[];
 }
 
 export interface WorkpieceMaterial {
@@ -17,13 +17,13 @@ export interface WorkpieceMaterial {
 
 /** Subset of a cutting preset that applies to a whole job, not a strategy. */
 export interface MachiningRecipe {
+  materialGroup?: boolean;
   machineName?: string;
   toolType?: IgmTool['type'];
   operation?: Exclude<import('./project').CamOperationKind, 'move'>;
   material: string;
   processType: 'mill' | 'laser' | 'lathe' | 'plasma';
   toolDiameter: number;
-  toolNumber?: number;
   cutterMaterial?: IgmTool['cutterMaterial'];
   flutes?: number;
   coating?: string;
@@ -33,7 +33,22 @@ export interface MachiningRecipe {
   coolant?: CamCoolantMode;
 }
 
+export interface CuttingRecommendation {
+  material: string;
+  materialGroup?: boolean;
+  toolType: IgmTool['type'];
+  cutterMaterial: NonNullable<IgmTool['cutterMaterial']>;
+  coating?: string;
+  minDiameter: number;
+  maxDiameter: number;
+  vc: number;
+  fz: number;
+  coolant?: CamCoolantMode;
+  notes?: string;
+}
+
 export interface MachiningDataMap {
+  recommendation: CuttingRecommendation;
   material: WorkpieceMaterial;
   machine: MachineProfile;
   tool: IgmTool;
@@ -53,4 +68,12 @@ export interface MachiningSnapshot<K extends MachiningDataKind> extends Machinin
   providerId: string;
 }
 
-export type MachiningSetup = { [K in MachiningDataKind]?: MachiningSnapshot<K> };
+export interface MillingCalculation {
+  recommendation: MachiningSnapshot<'recommendation'>;
+  diameter: number;
+  flutes: number;
+  feedRate: number;
+  spindleSpeed: number;
+}
+
+export type MachiningSetup = { [K in Exclude<MachiningDataKind, 'recommendation'>]?: MachiningSnapshot<K> };

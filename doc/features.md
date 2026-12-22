@@ -115,9 +115,9 @@ This document specifies the functional capabilities of **KMotionXCNC** — **wha
 
 ### Implemented
 - **Ordered CAM Operations & Job Setup**:
-  - **Edit Job Setup** stages changes to machine, material, default tool, recipe, cutting conditions, heights, origin and path options until Apply. Project snapshots work offline.
+  - **Edit Job Setup** updates job settings inline. Manual values, calculated speeds and recipes work offline from project snapshots.
   - **Ordered Operations List** with explicit execution order (`▲` / `▼`), enable/disable toggle, duplicate, delete, tool/depth badges, **2D execution order overlay**, **per-operation and total runtime estimates**, and interactive **2D Target Picker** targeting layers, nested groups, parametric shapes, or individual segments.
-  - **Machining Library** groups Tools, Materials, Cutting Data and Machines. Cutting Data supports process-specific recipes, including laser settings and [unverified milling examples](machining-data-examples.md). Known tool and material conflicts filter recipe choices.
+  - **Machining Library** groups Tools, Materials, Cutting Data, Recipes and Machines. Cutting Data offers [unverified milling examples](machining-data-examples.md). Recipes store process settings including laser settings, independent of tool slots.
   - Per-operation overrides for **Spindle RPM**, **Coolant** (`Off` / `Mist M7` / `Flood M8`), and **Arc Output Format**.
 - **Unified 4-Level Z-Height Stack**:
   - Consistent height model across Contour, Pocket, and Drill operations: **Clearance Z** (safe transfer between operations/waypoints), **Retract Z** (local retract between passes/holes), **Top Z** (material top surface, automatically inheriting 2.5D layer elevation), and **Cut Z** (final machining depth).

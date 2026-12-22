@@ -1,9 +1,12 @@
 import React from 'react';
-import { Save, Trash2 } from 'lucide-react';
+import { Save, Settings, Trash2 } from 'lucide-react';
+import { MillingCalculator, SourceMode } from './CuttingSource';
 import { undercutHead, type CamCoolantMode, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
 import {
   resolveToolNumberForSpec,
   recipeConflicts,
+  machineWarnings,
+  operationCutting,
   CAM_OPERATION_CAPABILITIES,
   resolveOperationCutting,
   updateOperationCutting,
@@ -241,6 +244,7 @@ function FieldSource({ source, label, reset }: { source: string; label: string; 
 export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
   op,
   tool,
+  library,
   jobDefaults,
   onUpdateOperation,
   millPresets,
@@ -250,6 +254,10 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
   onDeletePreset,
 }) => {
   const caps = CAM_OPERATION_CAPABILITIES[op.kind];
+  const cutting = operationCutting(op);
+  const [mode, setMode] = React.useState<React.ComponentProps<typeof SourceMode>['mode']>(
+    cutting.calculation ? 'calculated' : cutting.snapshot || op.presetId ? 'recipe' :
+      Object.values(cutting.overrides ?? {}).some(v => v !== undefined) || cutting.coolant ? 'manual' : 'job');
   if (!caps.feed && !caps.plunge && !caps.spindle && !caps.coolant && !caps.preset) return null;
   const { values, sources, coolant, coolantSource } = resolveOperationCutting(op, jobDefaults);
   const update = (patch: Parameters<typeof updateOperationCutting>[1]) =>
@@ -258,11 +266,26 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
     (pr.processType === 'laser' ? op.kind !== 'helix' && op.kind !== 'surface3d'
       : !recipeConflicts(pr, jobDefaults.setup, tool, op.kind).length));
   const activePreset = presets.find(pr => pr.id === op.presetId);
+  const canCalculate = !!library && postProcessType === 'mill' && op.kind !== 'drill';
+  const hasSource = library && postProcessType === 'mill';
   return (
     <CamSection title="Feeds & Speeds">
+      {hasSource && <SourceMode operation calculated={canCalculate} mode={mode} change={next => {
+        setMode(next);
+        if (next === 'job' || next === 'manual') {
+          onUpdateOperation(op.id, cur => ({ ...cur, presetId: undefined, cutting: next === 'job' ? {} :
+            { overrides: { ...values, feedRate: caps.feed ? values.feedRate : undefined }, coolant } }));
+        }
+      }} />}
+      {canCalculate && mode === 'calculated' && <MillingCalculator registry={library.registry}
+        paused={library.paused} manage={() => library.manage('recommendation')}
+        setup={jobDefaults.setup} tool={tool} saved={cutting.calculation}
+        choose={calculation => onUpdateOperation(op.id, cur => ({ ...cur, presetId: undefined,
+          cutting: { calculation, overrides: { plungeFeedRate: values.plungeFeedRate },
+            coolant: calculation.recommendation.data.coolant ? undefined : coolant } }))} />}
       {caps.preset && (
         <div className="flex items-center gap-1.5">
-          <select
+          {(!hasSource || mode === 'recipe') && <select
             value={activePreset?.id ?? ''}
             onChange={(e) => {
               if (e.target.value) onApplyPresetToOp(op.id, e.target.value);
@@ -280,7 +303,10 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
                   : `${pr.name} · Ø${pr.toolDiameter} · F${pr.feedRate}`}
               </option>
             ))}
-          </select>
+          </select>}
+          {library && <button type="button" aria-label="Manage recipes" onClick={() => library.manage('recipe')}>
+            <Settings size={14} />
+          </button>}
           <button
             type="button"
             onClick={() => onSavePresetFromOp(op.id)}
@@ -303,6 +329,8 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
       )}
 
       <CuttingFields {...{ values, sources, coolant, coolantSource, update, caps }} />
+      {machineWarnings({ ...values, coolant, setup: jobDefaults.setup }).map(w =>
+        <p key={w} className="text-amber-500">{w}</p>)}
     </CamSection>
   );
 };

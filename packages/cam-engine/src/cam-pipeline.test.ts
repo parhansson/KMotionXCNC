@@ -426,11 +426,11 @@ describe('headless CAM pipeline & operation helpers', () => {
         jobDefaults: { feedRate: 400, plungeFeedRate: 120, spindleSpeed: 10000 },
       },
     );
+    expect(preset).not.toHaveProperty('toolNumber');
     expect(preset).toMatchObject({
       id: 'custom-1',
       name: 'Alu 8mm',
       toolDiameter: 8,
-      toolNumber: 3,
       spindleSpeed: 14000,
       feedRate: 900,
       plungeFeed: 200,

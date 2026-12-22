@@ -8,7 +8,7 @@ import { localMachiningDataPlugin } from './local-machining-data';
 const provider = localMachiningDataPlugin.machiningDataProviders![0]!;
 const machine = {
   id: 'test', name: 'Test', revision: 'initial',
-  data: { maxRpm: 1000, maxFeed: 200, coolant: ['off'] },
+  data: { maxRpm: 1000, maxFeed: 200, coolant: [] },
 };
 
 beforeEach(() => {
@@ -24,12 +24,59 @@ it('advertises an offline provider through the registry', async () => {
   registry.register(localMachiningDataPlugin);
   const [manifest] = registry.getMachiningDataManifests();
   expect(manifest).toMatchObject({
-    offline: true, kinds: ['material', 'machine', 'tool', 'recipe'], writable: ['material', 'machine'],
+    offline: true, kinds: ['material', 'machine', 'tool', 'recipe', 'recommendation'],
+    writable: ['material', 'machine', 'recommendation'],
   });
   expect(await registry.loadMachiningDataProvider(manifest!)).toBe(provider);
 });
 
-it('seeds only materials, persists edits by id and issues fresh revisions', async () => {
+it('upgrades v2 without restoring deleted materials or losing machine settings', async () => {
+  const material = { id: 'hardwood', name: 'Oak', revision: 'edited', data: { group: 'Wood' } };
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('kmxcnc-machining-data', 2);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('material', { keyPath: 'id' }).add(material);
+      request.result.createObjectStore('machine', { keyPath: 'id' }).add({
+        ...machine, data: { ...machine.data, coolant: ['off', 'mist'] },
+      });
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => { request.result.close(); resolve(); };
+  });
+  expect(await provider.list('material')).toEqual([material]);
+  // Read storage directly: the schema also strips 'off' on read.
+  const stored = await new Promise<unknown>((resolve, reject) => {
+    const request = indexedDB.open('kmxcnc-machining-data', 3);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const read = request.result.transaction('machine').objectStore('machine').get(machine.id);
+      read.onsuccess = () => resolve(read.result);
+      read.onerror = () => reject(read.error);
+      request.result.close();
+    };
+  });
+  expect(stored).toEqual({ ...machine, data: { ...machine.data, coolant: ['mist'] } });
+  expect(await provider.list('recommendation')).toHaveLength(6);
+});
+
+it('seeds editable Ø6 recommendations once with the original cutting inputs', async () => {
+  const rows = await provider.list('recommendation');
+  expect(rows).toHaveLength(6);
+  for (const recipe of EXAMPLE_RECIPES) {
+    expect(rows).toContainEqual(expect.objectContaining({ data: expect.objectContaining({
+      material: recipe.material, cutterMaterial: recipe.cutterMaterial, toolType: 'flat',
+      minDiameter: 6, maxDiameter: 6, vc: expect.any(Number), fz: expect.any(Number),
+    }) }));
+  }
+  const first = rows[0] as { id: string; revision: string; data: { vc: number; fz: number } };
+  expect(first.data).toMatchObject({ material: 'Aluminum 6061', cutterMaterial: 'carbide', vc: 150, fz: 0.04 });
+  await provider.save!('recommendation', { ...first, data: { ...first.data, vc: 120 } });
+  expect((await provider.list('recommendation'))[0]).toMatchObject({ data: { vc: 120 }, revision: expect.not.stringMatching(/^1$/) });
+  await provider.remove!('recommendation', first.id);
+  expect(await provider.list('recommendation')).toHaveLength(5);
+});
+
+it('persists edits by id and issues fresh revisions', async () => {
   expect(await provider.list('machine')).toEqual([]);
   const materials = await provider.list('material');
   expect(materials.length).toBeGreaterThan(0);

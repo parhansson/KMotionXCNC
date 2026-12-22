@@ -33,7 +33,7 @@ import { parseFlavourManifest, type FlavourManifest } from './flavour-manifest.j
 export type WithPluginId<T> = T & { pluginId: string };
 
 const machiningKinds = new Set<PluginMachiningDataManifest['kinds'][number]>([
-  'material', 'machine', 'tool', 'recipe',
+  'material', 'machine', 'tool', 'recipe', 'recommendation',
 ]);
 
 function checkMachiningData(plugin: KmxPluginManifest | KmxPlugin, loaded: boolean) {

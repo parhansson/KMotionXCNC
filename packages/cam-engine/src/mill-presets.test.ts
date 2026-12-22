@@ -5,10 +5,35 @@ import {
   millCuttingPresetListSchema,
   millCuttingPresetSchema,
 } from './mill-presets';
-import { applyPresetToCamOperation } from './cam-operations';
+import { applyPresetToCamOperation, createPresetFromCamOperation } from './cam-operations';
 import { resolveOperationCutting } from './cutting-conditions';
 
 describe('CuttingPreset', () => {
+  it('strips legacy slots, sizes Auto and only accepts a caller-resolved laser slot', () => {
+    const recipe = millCuttingPresetSchema.parse({
+      id: 'legacy', name: 'Legacy', material: 'Wood', materialGroup: true,
+      toolNumber: 23, toolDiameter: 3, feedRate: 500,
+    });
+    expect(recipe).not.toHaveProperty('toolNumber');
+    expect(recipe.materialGroup).toBe(true);
+    const op: CamOperation = {
+      id: 'c', name: 'Contour', enabled: true, kind: 'contour',
+      target: { type: 'layer', layerId: 'l' },
+      contour: { toolDiameter: 6, clockwise: true, finishAllowance: 0.4 },
+    };
+    const fallback = { depth: 2, toolDiameter: 6, toolNumber: 8 };
+    const auto = applyPresetToCamOperation(op, recipe, fallback, 9);
+    expect(auto.contour).toEqual({ ...op.contour, toolDiameter: 3 });
+    const bound = { ...op, useJobTool: true };
+    const laser = applyPresetToCamOperation(bound, { ...recipe, processType: 'laser', toolDiameter: 0.2 }, fallback, 9);
+    expect(laser.useJobTool).toBe(false);
+    expect(laser.contour).toMatchObject({ toolNumber: 9, toolDiameter: 0.2 });
+    for (const processType of ['mill', 'laser'] as const) {
+      expect(createPresetFromCamOperation(laser, { id: 'copy', name: 'Copy', processType, jobDefaults: {} }))
+        .not.toHaveProperty('toolNumber');
+    }
+  });
+
   it('validates all DEFAULT_MILL_PRESETS against the Zod schema', () => {
     const parsed = millCuttingPresetListSchema.safeParse(DEFAULT_MILL_PRESETS);
     expect(parsed.success).toBe(true);

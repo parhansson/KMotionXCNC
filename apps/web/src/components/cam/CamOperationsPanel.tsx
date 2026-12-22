@@ -78,6 +78,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
   toolTable,
   onSaveProjectTool,
   millPresets,
+  library,
   postProcessType = 'mill',
   jobDefaults,
   onSelectOp,
@@ -483,6 +484,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               jobDefaults={jobDefaults}
               onUpdateOperation={onUpdateOperation}
               millPresets={millPresets}
+              library={library}
               postProcessType={postProcessType}
               onApplyPresetToOp={onApplyPresetToOp}
               onSavePresetFromOp={onSavePresetFromOp}

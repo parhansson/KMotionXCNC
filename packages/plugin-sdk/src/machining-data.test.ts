@@ -3,7 +3,8 @@ import { PluginRegistry } from './registry.js';
 import type { KmxPlugin, PluginMachiningDataManifest, PluginMachiningDataProvider } from './types.js';
 
 const data: PluginMachiningDataManifest = {
-  id: 'catalog', name: 'Catalog', kinds: ['tool', 'recipe'], writable: ['recipe'], offline: true,
+  id: 'catalog', name: 'Catalog', kinds: ['tool', 'recipe', 'recommendation'],
+  writable: ['recipe', 'recommendation'], offline: true,
 };
 const provider: PluginMachiningDataProvider = {
   ...data, list: async () => [], save: async () => {},
@@ -56,7 +57,7 @@ it('rejects lazy identity and capability drift before registration', async () =>
   const variants: KmxPlugin[] = [
     { ...loaded, id: 'wrong' }, { ...loaded, capabilities: [] }, plugin,
     { ...loaded, machiningDataProviders: [provider, { ...provider, id: 'extra' }] },
-    ...[{ id: 'wrong' }, { offline: false }, { kinds: ['recipe'] as const },
+    ...[{ id: 'wrong' }, { offline: false }, { kinds: ['recipe', 'recommendation'] as const },
       { writable: ['tool'] as const }].map(patch => ({
       ...plugin, machiningDataProviders: [{ ...provider, ...patch }],
     })),

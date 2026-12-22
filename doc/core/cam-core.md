@@ -98,7 +98,7 @@ Round-trippar den faktiska emitterade NC-koden tillbaka till ett verifierbart 3D
 
 `CamFeedsAndSpeeds` delar `feedRate`, `plungeFeedRate` (mm/min) och `spindleSpeed` (rpm) mellan jobb och operationer. `resolveOperationCutting` väljer varje värde separat: manuellt värde → sparad presetkopia → jobbets standardvärde → systemvärde. `updateOperationCutting` med `undefined` återställer bara valt fält. Kylning har separat överstyrning och presetvärde. Drill använder nedmatning, Helix båda matningarna och Move enbart sina waypoints.
 
-`cutting.snapshot` lagrar applicerade skärdata, inte en levande länk. En preset får inte ändra andra operationers jobbvärden. Verktyg och strategiparametrar kopieras vid applicering. `presetId` identifierar källan, aldrig en instruktion att hämta aktuella biblioteksdata vid öppning. Presetschemat använder `plungeFeed` vid in- och utläsning.
+`cutting.snapshot` lagrar applicerade skärdata, inte en levande länk. Fräsrecept kopierar strategiparametrar men behåller explicit eller ärvt verktyg. Auto får receptets diameter. `presetId` identifierar källan, aldrig en instruktion att hämta aktuella biblioteksdata vid öppning. Presetschemat använder `plungeFeed` vid in- och utläsning.
 
 `normalizeOperationCutting` samlar äldre projektvärden i `cutting.overrides` och tar bort ersatta fält. `withResolvedCutting` förser geometrigeneratorerna med deras indata vid kompilering; dessa härledda värden ska inte sparas i projektet. `CamHeights` beskriver absoluta plan, `CamDepthHeights` positivt djup från ytan. Helix har egna ändpunkter, inte en konturs skärdjup.
 
@@ -125,7 +125,7 @@ Före operationsloopen genomför kompilatorn en tvåpass-upplösning av verktyg 
   4. Tom markering → `{ type: 'layer', layerId }`.
 - `applyPresetToCamOperation` & `createPresetFromCamOperation`: Mappar tvåvägs mot `MillCuttingPreset` (`mill-presets.ts`).
 
-`mill-presets.ts` definierar Zod-schemat `millCuttingPresetSchema` (`toolDiameter`, `toolNumber?`, `spindleSpeed`, `feedRate`, `plungeFeed`, `stepDown`, `stepOverPct` 5–95 %, `clockwise?`, `finishAllowance?`) och sex inbyggda grundpresets i `DEFAULT_MILL_PRESETS` (`plywood-mdf-6mm`, `hardwood-6mm`, `aluminum-6061-6mm`, `aluminum-6061-3mm`, `acrylic-3mm`, `mild-steel-6mm`).
+`mill-presets.ts` definierar Zod-schemat för recept och sex inbyggda grundrecept i `DEFAULT_MILL_PRESETS`. Äldre recept kan läsas men `toolNumber` ignoreras. Laserns PPI och effekt används för att hitta ett projektverktyg.
 
 ---
 

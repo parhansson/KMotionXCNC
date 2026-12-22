@@ -30,7 +30,7 @@ export const CAM_OPERATION_CAPABILITIES = {
 } as const satisfies Record<CamOperationKind, CamOperationCapabilities>;
 
 type Key = keyof CamFeedsAndSpeeds;
-type Source = 'override' | 'preset' | 'job' | 'default';
+type Source = 'override' | 'preset' | 'calculated' | 'job' | 'default';
 const keys = ['feedRate', 'plungeFeedRate', 'spindleSpeed'] as const;
 const defaults = { feedRate: 400, plungeFeedRate: 120, spindleSpeed: 0 };
 
@@ -64,6 +64,10 @@ export function operationCutting(op: CamOperation): CamCuttingConditions {
 /** With a recipe the job's numeric fields are sparse manual overrides. */
 export function resolveJobDefaults<T extends IgmProjectJobDefaults>(job: T) {
   const recipe = job.setup?.recipe?.data;
+  const calc = job.calculation;
+  if (calc) return { ...job, feedRate: job.feedRate ?? calc.feedRate,
+    spindleSpeed: job.spindleSpeed ?? calc.spindleSpeed,
+    coolant: job.coolant ?? calc.recommendation.data.coolant };
   if (!recipe) return job;
   return { ...job, feedRate: job.feedRate ?? recipe.feedRate,
     plungeFeedRate: job.plungeFeedRate ?? recipe.plungeFeed,
@@ -73,7 +77,8 @@ export function resolveJobDefaults<T extends IgmProjectJobDefaults>(job: T) {
 export function jobCuttingFields(job: IgmProjectJobDefaults, fallback: Required<CamFeedsAndSpeeds>) {
   const recipe = job.setup?.recipe?.data;
   const resolved = resolveJobDefaults(job);
-  const source = (key: Key) => job[key] !== undefined ? 'override' : recipe ? 'preset' : 'default';
+  const source = (key: Key) => job[key] !== undefined ? 'override' :
+    job.calculation && key !== 'plungeFeedRate' ? 'calculated' : recipe ? 'preset' : 'default';
   return {
     values: { feedRate: resolved.feedRate ?? fallback.feedRate,
       plungeFeedRate: resolved.plungeFeedRate ?? fallback.plungeFeedRate,
@@ -81,7 +86,8 @@ export function jobCuttingFields(job: IgmProjectJobDefaults, fallback: Required<
     sources: { feedRate: source('feedRate'), plungeFeedRate: source('plungeFeedRate'),
       spindleSpeed: source('spindleSpeed') } as Record<Key, Source>,
     coolant: resolved.coolant,
-    coolantSource: job.coolant !== undefined ? 'override' : recipe?.coolant ? 'preset' : 'default',
+    coolantSource: job.coolant !== undefined ? 'override' : job.calculation?.recommendation.data.coolant
+      ? 'calculated' : recipe?.coolant ? 'preset' : 'default',
   };
 }
 
@@ -90,11 +96,17 @@ export function resolveOperationCutting(op: CamOperation, job: IgmProjectJobDefa
   const cutting = operationCutting(op);
   const fallback = op.kind === 'surface3d' ? { ...defaults, feedRate: 800, plungeFeedRate: 200 } :
     op.kind === 'helix' ? { ...defaults, plungeFeedRate: 100 } : defaults;
+  const calc = cutting.calculation;
+  const result = resolveFeedsAndSpeeds(job, calc ?? cutting.snapshot, cutting.overrides, fallback);
+  if (calc) for (const key of keys) {
+    if (result.sources[key] === 'preset') result.sources[key] = 'calculated';
+  }
+  const calculatedCoolant = calc?.recommendation.data.coolant;
   return {
-    ...resolveFeedsAndSpeeds(job, cutting.snapshot, cutting.overrides, fallback),
-    coolant: cutting.coolant ?? cutting.snapshotCoolant ?? job.coolant,
+    ...result,
+    coolant: cutting.coolant ?? calculatedCoolant ?? cutting.snapshotCoolant ?? job.coolant,
     coolantSource: cutting.coolant !== undefined ? 'override' :
-      cutting.snapshotCoolant !== undefined ? 'preset' : job.coolant !== undefined ? 'job' : 'default',
+      calculatedCoolant ? 'calculated' : cutting.snapshotCoolant !== undefined ? 'preset' : job.coolant !== undefined ? 'job' : 'default',
   };
 }
 

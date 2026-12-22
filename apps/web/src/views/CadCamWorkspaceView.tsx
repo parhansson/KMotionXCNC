@@ -558,7 +558,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     ...DEFAULT_JOB_DEFAULTS, ...resolveJobDefaults(jobInput),
   }), [jobInput]);
   // Persist concrete defaults for headless consumers, but never flatten a recipe into overrides.
-  const savedDefaults = jobInput.setup?.recipe ? jobInput : jobDefaults;
+  const savedDefaults = jobInput.setup?.recipe || jobInput.calculation ? jobInput : jobDefaults;
   const jobTool = jobDefaults.setup?.tool?.data;
   const newOperation = (op: CamOperation) => jobTool && canUseJobTool(op, jobTool)
     ? { ...op, useJobTool: true } : op;
@@ -1147,7 +1147,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const handleApplyPresetToOp = (opId: string, presetId: string) => {
     const preset = millPresets.find((m) => m.id === presetId);
     if (!preset) return;
-    let resolvedToolNumber: number | undefined = preset.toolNumber;
+    let resolvedToolNumber: number | undefined;
     if (preset.processType === 'laser' && preset.laserPpi !== undefined) {
       const targetPpi = preset.laserPpi;
       const targetPower = preset.laserPowerPct ?? 100;
@@ -1871,6 +1871,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   commitDoc({ ...workingIgm, tools: next });
                 }}
                 millPresets={millPresets}
+                library={{ registry: pluginRegistry, paused: toolLibraryOpen,
+                  manage: kind => { setLibraryTab(kind); setToolLibraryOpen(true); } }}
                 postProcessType={selectedPost?.processType}
                 jobDefaults={jobDefaults}
                 onSelectOp={(id) => {
@@ -1919,7 +1921,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               }}
             />
 
-            {/* All job edits are staged in JobSetupDialog. */}
+            {/* Job and operation edits share workspace autosave. */}
             <section className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-2 text-xs">
               <div className="flex items-center justify-between">
                 <strong>Job Setup</strong>
@@ -1927,8 +1929,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               </div>
               <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
                 {(['machine','material','tool','recipe'] as const).map(kind =>
-                  <React.Fragment key={kind}><dt className="capitalize text-[var(--text-muted)]">{kind}</dt>
-                    <dd className="truncate" title={jobDefaults.setup?.[kind]?.name}>{jobDefaults.setup?.[kind]?.name ?? '—'}</dd>
+                  <React.Fragment key={kind}><dt className="capitalize text-[var(--text-muted)]">{kind === 'recipe' ? 'Source' : kind}</dt>
+                    <dd className="truncate" title={jobDefaults.setup?.[kind]?.name}>{jobDefaults.setup?.[kind]?.name ??
+                      (kind === 'recipe' ? jobInput.calculation?.recommendation.name ?? 'Manual' : '—')}</dd>
                   </React.Fragment>)}
               </dl>
               <div className="mt-2 font-mono-tabular">S{jobDefaults.spindleSpeed} · F{jobDefaults.feedRate} · Z{jobDefaults.clearanceZ}/{jobDefaults.cutZ}</div>
@@ -2386,18 +2389,17 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       />
 
       {jobDefaultsOpen && <JobSetupDialog
-        initial={{ job: jobInput, workOrigin, joinAdjacent, shortestPath, mirrorX: camMirrorX, mirrorY: camMirrorY }}
+        value={{ job: jobInput, workOrigin, joinAdjacent, shortestPath, mirrorX: camMirrorX, mirrorY: camMirrorY }}
         registry={pluginRegistry} projectTools={projectTools} paused={toolLibraryOpen}
         manage={kind => { setLibraryTab(kind === 'tool' ? 'tools' : kind); setToolLibraryOpen(true); }}
-        cancel={() => setJobDefaultsOpen(false)}
-        apply={next => {
+        close={() => setJobDefaultsOpen(false)}
+        onChange={next => {
           setJobDefaults(next.job);
           setWorkOrigin(next.workOrigin);
           setJoinAdjacent(next.joinAdjacent);
           setShortestPath(next.shortestPath);
           setCamMirrorX(next.mirrorX);
           setCamMirrorY(next.mirrorY);
-          setJobDefaultsOpen(false);
         }} />}
       <ToolLibraryModal
         initialTab={libraryTab}

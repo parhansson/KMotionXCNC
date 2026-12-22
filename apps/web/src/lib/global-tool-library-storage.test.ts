@@ -129,6 +129,7 @@ describe('global-tool-library-storage serialization', () => {
         id: 'mill-alu-6',
         name: 'Aluminum 6061 — Ø6 mm',
         material: 'Aluminum 6061',
+        materialGroup: true,
         processType: 'mill',
         toolDiameter: 6,
         feedRate: 600,
@@ -157,7 +158,7 @@ describe('global-tool-library-storage serialization', () => {
     const json = serializeCuttingPresetsJson(presets);
     const parsed = parseCuttingPresetsFile(json);
     expect(parsed).toHaveLength(2);
-    expect(parsed[0]).toMatchObject({ id: 'mill-alu-6', processType: 'mill', spindleSpeed: 12000 });
+    expect(parsed[0]).toMatchObject({ id: 'mill-alu-6', materialGroup: true, processType: 'mill', spindleSpeed: 12000 });
     expect(parsed[1]).toMatchObject({
       id: 'laser-ply-4',
       processType: 'laser',

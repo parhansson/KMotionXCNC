@@ -194,7 +194,7 @@ export function updateCamOperationTarget(
 }
 
 /**
- * Applies a cutting preset (mill, laser, etc.) to a Pocket, Contour, or Drill operation.
+ * Only a caller-resolved laser can replace an assigned tool.
  */
 export function applyPresetToCamOperation(
   op: CamOperation,
@@ -204,30 +204,37 @@ export function applyPresetToCamOperation(
 ): CamOperation {
   const laser = preset.processType === 'laser';
   if (op.kind === 'move' || (laser && (op.kind === 'helix' || op.kind === 'surface3d'))) return op;
-  const number = overrideToolNumber ?? preset.toolNumber;
-  const tool = { toolDiameter: preset.toolDiameter, ...(number !== undefined ? { toolNumber: number } : {}) };
-  const milling = { clockwise: preset.clockwise ?? false, finishAllowance: preset.finishAllowance ?? 0 };
-  const apply = (next: CamOperation) => snapshotOperationPreset({
-    ...next, useJobTool: !laser && number === undefined && !!op.useJobTool,
-  }, preset);
+  const resolvedLaser = laser && overrideToolNumber !== undefined;
+  const assigned = op.useJobTool || op[op.kind]?.toolNumber !== undefined;
+  const tool = resolvedLaser
+    ? { toolDiameter: preset.toolDiameter, toolNumber: overrideToolNumber }
+    : assigned ? {} : { toolDiameter: preset.toolDiameter };
+  const milling = {
+    ...(preset.clockwise !== undefined ? { clockwise: preset.clockwise } : {}),
+    ...(preset.finishAllowance !== undefined ? { finishAllowance: preset.finishAllowance } : {}),
+  };
+  const apply = (next: CamOperation) => snapshotOperationPreset(
+    resolvedLaser ? { ...next, useJobTool: false } : next, preset);
   switch (op.kind) {
     case 'helix':
       return op.helix ? apply({ ...op, helix: { ...op.helix, ...tool } }) : op;
     case 'contour':
       return apply({ ...op, contour: { ...op.contour, ...tool,
         ...(laser ? (preset.passes ? { passCount: Math.trunc(preset.passes) } : {}) : milling) } });
-    case 'pocket':
-      return apply({ ...op, pocket: { ...(op.pocket ?? fallbackPocketConfig), ...tool,
+    case 'pocket': {
+      const { toolNumber: _number, ...defaults } = fallbackPocketConfig;
+      return apply({ ...op, pocket: { ...(op.pocket ?? defaults), ...tool,
         stepOverPct: preset.stepOverPct,
         ...(!laser ? { ...milling, stepDown: preset.stepDown,
           ...(preset.entry ? { entry: preset.entry } : {}) } : {}) } });
+    }
     case 'drill':
       return apply({ ...op, drill: { ...(op.drill ?? { depth: laser ? 1 : 6 }), ...tool,
         ...(!laser ? { peckDepth: preset.peckDepth ?? preset.stepDown } : {}) } });
     case 'surface3d':
       return op.surface3d ? apply({ ...op, surface3d: { ...op.surface3d, ...tool,
         stepDownMm: Math.max(0.25, preset.stepDown),
-        stepOverMm: Number(Math.max(0.15, tool.toolDiameter * preset.stepOverPct / 100).toFixed(2)),
+        stepOverMm: Number(Math.max(0.15, (tool.toolDiameter ?? op.surface3d.toolDiameter) * preset.stepOverPct / 100).toFixed(2)),
         ...(preset.finishAllowance !== undefined ? { finishAllowanceMm: preset.finishAllowance } : {}) } }) : op;
   }
 }
@@ -385,7 +392,6 @@ export function createPresetFromCamOperation(
   const s3d = op.surface3d;
   if (op.kind === 'move') throw new Error('Transfer moves have no cutting preset');
   const toolDiameter = options.tool?.diameter || op[op.kind]?.toolDiameter || defaultDia;
-  const toolNumber = op[op.kind]?.toolNumber;
   const { values, coolant } = resolveOperationCutting(op, options.jobDefaults);
   const feedRate = op.kind === 'drill' ? values.plungeFeedRate : values.feedRate;
 
@@ -396,7 +402,6 @@ export function createPresetFromCamOperation(
       material: options.material ?? 'Custom',
       processType: 'laser',
       toolDiameter: Math.max(0.05, toolDiameter),
-      ...(toolNumber && toolNumber > 0 ? { toolNumber: Math.floor(toolNumber) } : {}),
       feedRate: Math.max(1, feedRate),
       ...(coolant !== undefined ? { coolant } : {}),
       spindleSpeed: 0,
@@ -419,7 +424,6 @@ export function createPresetFromCamOperation(
     coating: options.tool?.coating,
     flutes: options.tool?.flutes,
     toolDiameter: Math.max(0.1, toolDiameter),
-    ...(toolNumber && toolNumber > 0 ? { toolNumber: Math.floor(toolNumber) } : {}),
     ...(coolant !== undefined ? { coolant } : {}),
     spindleSpeed: values.spindleSpeed,
     feedRate: Math.max(1, feedRate),

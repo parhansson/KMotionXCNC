@@ -14,6 +14,11 @@ export interface OperationEditorContext {
 }
 
 export interface OperationPresetActions {
+  library?: {
+    registry: import('@kmxcnc/plugin-sdk').PluginRegistry;
+    paused: boolean;
+    manage: (kind: 'recipe' | 'recommendation') => void;
+  };
   millPresets: readonly CuttingPreset[];
   postProcessType?: CuttingPresetProcessType;
   onApplyPresetToOp: (opId: string, presetId: string) => void;

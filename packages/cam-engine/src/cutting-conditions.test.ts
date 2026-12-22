@@ -7,7 +7,7 @@ import { resolveOperationCutting, updateOperationCutting } from './cutting-condi
 import { compileCamOperations } from './cam-compiler';
 import { compiledDocumentToProgram } from './cam-to-program';
 import { cuttingPresetSchema } from './mill-presets';
-import { canUseJobTool, jobWarnings, parseMachiningRecord } from './machining-data';
+import { calculateMilling, canUseJobTool, jobWarnings, parseMachiningRecord } from './machining-data';
 import { resolveJobDefaults } from './cutting-conditions';
 
 const job = { feedRate: 300, plungeFeedRate: 90, spindleSpeed: 6000 };
@@ -18,7 +18,7 @@ const helix: CamOperation = {
     startAngleDeg: 0, sweepDeg: 810, startZ: 0, endZ: -4.5, clearanceZ: 5 },
 };
 const preset = cuttingPresetSchema.parse({ id: 'alu', name: 'Alu', material: 'Aluminium',
-  toolDiameter: 6, toolNumber: 3, feedRate: 800, plungeFeed: 200, spindleSpeed: 12000, coolant: 'mist' });
+  toolDiameter: 6, feedRate: 800, plungeFeed: 200, spindleSpeed: 12000, coolant: 'mist' });
 const pocket = { depth: 2, toolDiameter: 6 };
 
 describe('CAM cutting contract', () => {
@@ -27,6 +27,26 @@ describe('CAM cutting contract', () => {
     tool: { ...source, data: { number: 7, type: 'flat' as const, diameter: 6, length: 42, flutes: 3 } },
     recipe: { ...source, data: preset },
   };
+  it('calculates by material group, freezes the result and posts it offline', () => {
+    const tool = { ...setup.tool.data, cutterMaterial: 'carbide' as const };
+    const inputs = { material: { ...source, data: { group: 'Al' } }, tool: { ...source, data: tool } };
+    const row = { ...source, data: { material: 'Al', materialGroup: true, minDiameter: 4, maxDiameter: 8,
+      vc: 150, fz: 0.04, cutterMaterial: tool.cutterMaterial, toolType: tool.type } };
+    const calculation = calculateMilling(row, inputs, tool);
+    expect(calculation).toMatchObject({ spindleSpeed: 7958, feedRate: 955 });
+    expect(() => calculateMilling(row, inputs, { ...tool, diameter: 9 })).toThrow(/diameter/);
+    expect(() => calculateMilling(row, inputs, { ...tool, flutes: undefined })).toThrow(/flutes/);
+    row.data.vc = 42;
+    expect(calculation.recommendation.data.vc).toBe(150);
+    const op = { ...helix, useJobTool: true, cutting: { calculation } };
+    expect(resolveOperationCutting(updateOperationCutting(op, { feedRate: 42 }), job).values.feedRate).toBe(42);
+    const { document, cam } = parseIgmProject(serializeIgmProject({ document: createEmptyDocument(false),
+      name: 'calc', cam: { jobDefaults: { setup: inputs }, operations: [op] } }));
+    const result = compileCamOperations(document, cam!.operations!, cam!.jobDefaults!);
+    const { main } = compiledDocumentToProgram(result.document, cam!.jobDefaults!);
+    expect(main.find(s => s.type === 'polar_arc')).toMatchObject({ feed: { value: 955 } });
+    expect(main.find(s => s.type === 'tool_change')).toMatchObject({ spindleSpeed: { value: 7958 } });
+  });
   it('reopens offline, resolves a job recipe and posts the inherited tool without editing CAD', () => {
     const saved = serializeIgmProject({ document: createEmptyDocument(false), name: 'offline',
       cam: { jobDefaults: { setup, plungeFeedRate: 85 }, operations: [{ ...helix, useJobTool: true }] } });
@@ -53,10 +73,11 @@ describe('CAM cutting contract', () => {
     const result = compileCamOperations(createEmptyDocument(false), [bound], {});
     expect(result.document.layers).toEqual([]);
     expect(result.warnings.join()).toContain('compatible job tool');
-    const explicit = applyPresetToCamOperation(bound, preset, pocket);
-    expect(explicit.useJobTool).toBe(false);
+    const explicit = applyPresetToCamOperation(bound, { ...preset, toolDiameter: 9 }, pocket);
+    expect(explicit.useJobTool).toBe(true);
+    expect(explicit.helix).toEqual(bound.helix);
     const compiled = compileCamOperations(createEmptyDocument(false), [explicit], { setup });
-    expect(compiled.resolvedToolsByOpId.h?.number).toBe(3);
+    expect(compiled.resolvedToolsByOpId.h).toMatchObject(setup.tool.data);
     expect(resolveOperationCutting(explicit, { setup, feedRate: 55 }).values.feedRate).toBe(800);
   });
 
@@ -66,7 +87,7 @@ describe('CAM cutting contract', () => {
     const machine = { ...source, ...parseMachiningRecord('machine', { ...source, data }) };
     const resolved = resolveJobDefaults({ setup: { ...setup, machine } });
     expect(jobWarnings(resolved)).toEqual([
-      'Recipe mismatch: tool number.', 'RPM outside machine range.',
+      'RPM outside machine range.',
       'Feed exceeds machine limit.', 'Unsupported coolant.',
     ]);
     expect(resolveOperationCutting(helix, resolved).values.spindleSpeed).toBe(12000);
@@ -87,7 +108,7 @@ describe('CAM cutting contract', () => {
     expect(resolveOperationCutting(helix, job).values).toEqual(job);
     expect(resolveOperationCutting(helix).values.spindleSpeed).toBe(0);
     expect(createPresetFromCamOperation(edited, { id: 'copy', name: 'Copy', jobDefaults: job }))
-      .toMatchObject({ toolNumber: 3, toolDiameter: 6, feedRate: 950, plungeFeed: 200, spindleSpeed: 12000 });
+      .toMatchObject({ toolDiameter: 6, feedRate: 950, plungeFeed: 200, spindleSpeed: 12000 });
   });
 
   it('keeps the snapshot independent of the library, duplicate, project reload and job edits', () => {
@@ -103,7 +124,8 @@ describe('CAM cutting contract', () => {
   });
 
   it('uses the same speeds in the evaluated path and posted IR, without changing the next operation', () => {
-    const a = applyPresetToCamOperation(helix, preset, pocket);
+    const a = applyPresetToCamOperation({ ...helix, helix: { ...helix.helix!, toolNumber: 3, toolDiameter: 4 } }, preset, pocket);
+    expect(a.helix).toMatchObject({ toolNumber: 3, toolDiameter: 4 });
     const b = { ...helix, id: 'second' };
     const { document } = compileCamOperations(createEmptyDocument(false), [a, b], job);
     expect(document.layers.map(layer => layer.segments.filter(s => s.kind === 'cut')

@@ -48,7 +48,7 @@ import {
 } from '../../lib/tool-mesh-loader';
 
 export interface ToolLibraryModalProps {
-  initialTab?: 'tools' | 'material' | 'recipe' | 'machine';
+  initialTab?: 'tools' | 'material' | 'recommendation' | 'recipe' | 'machine';
   open: boolean;
   onClose: () => void;
   theme: 'dark' | 'light';
@@ -66,7 +66,7 @@ export interface ToolLibraryModalProps {
 
 type LibraryScope = 'project' | 'global';
 const tabs = [
-  ['tools', 'Tools'], ['material', 'Materials'], ['recipe', 'Cutting Data'], ['machine', 'Machines'],
+  ['tools', 'Tools'], ['material', 'Materials'], ['recommendation', 'Cutting Data'], ['recipe', 'Recipes'], ['machine', 'Machines'],
 ] as const;
 
 const TOOL_TYPES: { value: IgmToolType; label: string }[] = [
@@ -603,7 +603,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
         )}
 
         {/* Body */}
-        {tab === 'material' || tab === 'machine' ? (
+        {tab === 'material' || tab === 'machine' || tab === 'recommendation' ? (
           <ProfileLibraryTab kind={tab} />
         ) : tab === 'recipe' ? (
           <CuttingPresetsTab

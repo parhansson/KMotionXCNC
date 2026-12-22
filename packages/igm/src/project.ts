@@ -55,6 +55,7 @@ export interface CamFeedsAndSpeeds {
 }
 
 export interface CamCuttingConditions {
+  calculation?: import('./machining-data').MillingCalculation;
   snapshot?: CamFeedsAndSpeeds;
   snapshotCoolant?: CamCoolantMode;
   overrides?: CamFeedsAndSpeeds;
@@ -233,6 +234,7 @@ export interface CamOperation extends Partial<CamOperationParams> {
 }
 
 export interface IgmProjectJobDefaults extends CamFeedsAndSpeeds, Pick<CamHeights, 'clearanceZ' | 'cutZ'> {
+  calculation?: import('./machining-data').MillingCalculation;
   passCount?: number;
   coolant?: CamCoolantMode;
   setup?: import('./machining-data').MachiningSetup;
@@ -289,6 +291,21 @@ export function normalizeOperationCutting(op: CamOperation): CamOperation {
 }
 
 function normalizeCam(cam: IgmProjectCamSettings): IgmProjectCamSettings {
+  const setup = cam.jobDefaults?.setup;
+  if (setup) {
+    const next = { ...setup };
+    if (setup.recipe) {
+      const data = { ...setup.recipe.data };
+      if ('toolNumber' in data) delete data.toolNumber;
+      next.recipe = { ...setup.recipe, data };
+    }
+    if (setup.machine) {
+      const data = setup.machine.data;
+      next.machine = { ...setup.machine, data: { ...data,
+        coolant: data.coolant.filter(mode => mode === 'mist' || mode === 'flood') } };
+    }
+    cam = { ...cam, jobDefaults: { ...cam.jobDefaults, setup: next } };
+  }
   return Array.isArray(cam.operations)
     ? { ...cam, operations: cam.operations.map(normalizeOperationCutting) } : cam;
 }

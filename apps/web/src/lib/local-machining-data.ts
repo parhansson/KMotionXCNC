@@ -1,4 +1,4 @@
-import { cuttingPresetSchema, DEFAULT_MILL_PRESETS, parseMachiningRecord } from '@kmxcnc/cam-engine';
+import { cuttingPresetSchema, DEFAULT_MILL_PRESETS, EXAMPLE_CUTTING_DATA, parseMachiningRecord } from '@kmxcnc/cam-engine';
 import type { MachiningDataKind } from '@kmxcnc/igm';
 import type { KmxPlugin } from '@kmxcnc/plugin-sdk';
 import { loadCuttingPresets, loadGlobalToolLibrary } from './global-tool-library-storage';
@@ -15,21 +15,46 @@ const examples = [
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') throw new Error('IndexedDB unavailable');
-    const request = indexedDB.open('kmxcnc-machining-data', 2);
+    const request = indexedDB.open('kmxcnc-machining-data', 3);
     let blocked = false;
     request.onblocked = () => {
       blocked = true;
       reject(new Error('Machining data upgrade blocked; close other tabs and retry'));
     };
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = ({ oldVersion }) => {
       const db = request.result;
       const materials = db.objectStoreNames.contains('material')
         ? request.transaction!.objectStore('material') : db.createObjectStore('material', { keyPath: 'id' });
-      for (const example of examples) {
+      if (oldVersion < 2) for (const example of examples) {
         const existing = materials.getKey(example.id);
         existing.onsuccess = () => { if (existing.result === undefined) materials.add(example); };
       }
-      if (!db.objectStoreNames.contains('machine')) db.createObjectStore('machine', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('machine')) {
+        db.createObjectStore('machine', { keyPath: 'id' });
+      } else {
+        const machines = request.transaction!.objectStore('machine').openCursor();
+        machines.onsuccess = () => {
+          const cursor = machines.result;
+          if (!cursor) return;
+          const row = cursor.value;
+          const coolant = row.data?.coolant;
+          if (Array.isArray(coolant) && coolant.includes('off')) {
+            row.data.coolant = coolant.filter(mode => mode !== 'off');
+            cursor.update(row);
+          }
+          cursor.continue();
+        };
+      }
+      const recommendations = db.createObjectStore('recommendation', { keyPath: 'id' });
+      for (const { material, cutterMaterial, vc, fz } of EXAMPLE_CUTTING_DATA) {
+        recommendations.add(parseMachiningRecord('recommendation', {
+          id: `example-${material.toLowerCase().replaceAll(' ', '-')}-${cutterMaterial}-6mm`,
+          name: `Example (unverified) — ${material} Ø6 mm ${cutterMaterial === 'hss' ? 'HSS' : 'Carbide'}`,
+          revision: '1',
+          data: { material, cutterMaterial, toolType: 'flat', minDiameter: 6, maxDiameter: 6, vc, fz,
+            notes: 'Unverified light side milling example. Check tool data, coolant and machine limits before use.' },
+        }));
+      }
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
@@ -40,7 +65,7 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 async function transact<T>(
-  kind: 'machine' | 'material',
+  kind: 'machine' | 'material' | 'recommendation',
   mode: IDBTransactionMode,
   run: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
@@ -89,21 +114,21 @@ async function list(kind: MachiningDataKind, signal?: AbortSignal) {
 export const localMachiningDataPlugin: KmxPlugin = {
   id: 'local-machining-data',
   name: 'Local machining data',
-  description: 'Offline materials, machine profiles, tools and cutting recipes. Select in CAM → Job Setup.',
+  description: 'Offline materials, machine profiles, tools, recommendations and cutting recipes. Select in CAM → Job Setup.',
   version: '1.0.0',
   machiningDataProviders: [{
     id: 'local',
     name: 'Local library',
-    kinds: ['material', 'machine', 'tool', 'recipe'],
+    kinds: ['material', 'machine', 'tool', 'recipe', 'recommendation'],
     offline: true,
-    writable: ['material', 'machine'],
+    writable: ['material', 'machine', 'recommendation'],
     list,
     async remove(kind, id) {
-      if (kind !== 'material' && kind !== 'machine') throw new Error(`Read-only library: ${kind}`);
+      if (kind === 'tool' || kind === 'recipe') throw new Error(`Read-only library: ${kind}`);
       await transact(kind, 'readwrite', store => store.delete(id));
     },
     async save(kind, record) {
-      if (kind !== 'material' && kind !== 'machine') throw new Error(`Read-only library: ${kind}`);
+      if (kind === 'tool' || kind === 'recipe') throw new Error(`Read-only library: ${kind}`);
       const parsed = parseMachiningRecord(kind, record);
       const saved = { ...parsed, revision: crypto.getRandomValues(new Uint32Array(4)).join('-') };
       await transact(kind, 'readwrite', store => store.put(saved));

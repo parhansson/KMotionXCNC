@@ -30,10 +30,11 @@ interface Props {
   onChange: (setup: MachiningSetup) => void;
   manage: (kind: MachiningDataKind) => void;
   paused: boolean;
+  showRecipe?: boolean;
 }
 
-function Choice<K extends MachiningDataKind>({ kind, registry, setup, onChange, manage, paused, projectTools }: Props & { kind: K }) {
-  const saved = setup[kind];
+export function useLibraryRows<K extends MachiningDataKind>(registry: PluginRegistry, kind: K,
+  paused: boolean, saved?: MachiningSnapshot<K>) {
   const sources = registry.getMachiningDataManifests().filter(s => s.kinds.includes(kind));
   const [choice, setChoice] = useState<string>();
   const source = choice ? sources.find(s => sourceKey(s) === choice)
@@ -41,7 +42,6 @@ function Choice<K extends MachiningDataKind>({ kind, registry, setup, onChange, 
       sources.find(s => s.offline) ?? sources[0];
   const [rows, setRows] = useState<MachiningSnapshot<K>[]>([]);
   const [error, setError] = useState('');
-  const [all, setAll] = useState(false);
   useEffect(() => {
     if (paused) return;
     setRows([]);
@@ -53,6 +53,17 @@ function Choice<K extends MachiningDataKind>({ kind, registry, setup, onChange, 
     }).catch(err => { if (!request.signal.aborted) setError(String(err)); });
     return () => request.abort();
   }, [registry, kind, source?.pluginId, source?.id, paused]);
+  return { rows, error, sourcePicker: sources.length > 1 && <LibraryRow label="Library">
+    <select className={field} value={source ? sourceKey(source) : ''} onChange={e => setChoice(e.target.value)}>
+      {sources.map(s => <option key={sourceKey(s)} value={sourceKey(s)}>{s.name}</option>)}
+    </select>
+  </LibraryRow> };
+}
+
+function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChange, manage, paused, projectTools }: Props & { kind: K }) {
+  const saved = setup[kind];
+  const { rows, error, sourcePicker } = useLibraryRows(registry, kind, paused, saved);
+  const [all, setAll] = useState(false);
   const choices: MachiningSnapshot<MachiningDataKind>[] = [...rows];
   if (kind === 'tool') {
     for (const data of projectTools) choices.unshift({ id: String(data.number), name: data.name || `T${data.number}`,
@@ -70,11 +81,7 @@ function Choice<K extends MachiningDataKind>({ kind, registry, setup, onChange, 
     return row.name;
   }
   return <>
-    {sources.length > 1 && <LibraryRow label={`${labels[kind]} library`}>
-      <select className={field} value={source ? sourceKey(source) : ''} onChange={e => setChoice(e.target.value)}>
-        {sources.map(s => <option key={sourceKey(s)} value={sourceKey(s)}>{s.name}</option>)}
-      </select>
-    </LibraryRow>}
+    {sourcePicker}
     <LibraryRow label={labels[kind]}>
       <span className="flex min-w-0 items-center gap-2">
         <select className={field} value={saved ? 'saved' : ''} onChange={e => {
@@ -101,7 +108,8 @@ function Choice<K extends MachiningDataKind>({ kind, registry, setup, onChange, 
 
 export function JobLibraryPicker(props: Props) {
   return <>
-    {(['machine','material','tool','recipe'] as const).map(kind => <Choice key={kind} kind={kind} {...props} />)}
+    {(['machine','material','tool'] as const).map(kind => <Choice key={kind} kind={kind} {...props} />)}
+    {props.showRecipe && <Choice kind="recipe" {...props} />}
     {Object.values(props.setup).some(Boolean) && <details className="py-2 text-[var(--text-muted)]">
       <summary>Source details</summary>
       {Object.values(props.setup).map((s, i) => s && <div key={i}>{s.name} · {s.pluginId}/{s.providerId}/{s.id} · rev {s.revision}</div>)}

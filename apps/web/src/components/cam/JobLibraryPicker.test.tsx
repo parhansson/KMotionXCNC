@@ -40,15 +40,16 @@ it('qualifies only milling recipes with the actual provider', async () => {
     .toMatchObject([{ id: 'a', pluginId: 'shop', providerId: 'db' }]);
 });
 
-it('stages the whole setup, keeping changes separate until Apply', () => {
+it('uses inline settings without a second save or cancel step', () => {
   const { registry } = library(async () => []);
   const apply = vi.fn();
   const job = { feedRate: 123, clearanceZ: 10 };
   const html = renderToStaticMarkup(<JobSetupDialog registry={registry} manage={vi.fn()} paused={false}
-    projectTools={[]} apply={apply} cancel={vi.fn()} initial={{ job, workOrigin: 'cad', joinAdjacent: false,
+    projectTools={[]} onChange={apply} close={vi.fn()} value={{ job, workOrigin: 'cad', joinAdjacent: false,
       shortestPath: false, mirrorX: false, mirrorY: false }} />);
-  expect(html).toContain('>Apply<');
-  expect(html).toContain('>Cancel<');
+  expect(html).not.toContain('>Apply<');
+  expect(html).not.toContain('>Cancel<');
+  expect(html).toContain('Close Job Setup');
   expect(html).toContain('value="123"');
   const next = changeSetup(job, { recipe: { id: 'a', name: 'A', revision: '1', pluginId: 'p',
     providerId: 'lib', data: DEFAULT_MILL_PRESETS[0]! } });

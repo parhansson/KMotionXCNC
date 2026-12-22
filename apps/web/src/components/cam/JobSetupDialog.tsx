@@ -5,12 +5,14 @@ import { JobLibraryPicker } from './JobLibraryPicker';
 import { CuttingFields } from './CamToolSection';
 import { LibraryRow } from '../modals/LibraryLayout';
 import { NumberInput } from '../ui/NumberInput';
+import { MillingCalculator, SourceMode } from './CuttingSource';
+import { X } from 'lucide-react';
 
 export const DEFAULT_JOB_DEFAULTS = {
   clearanceZ: 5, cutZ: -1, passCount: 1, feedRate: 600, plungeFeedRate: 120, spindleSpeed: 0,
 };
 
-interface JobDraft {
+interface JobSettings {
   job: CamJobDefaults;
   workOrigin: CamWorkOriginPreset;
   joinAdjacent: boolean;
@@ -20,14 +22,14 @@ interface JobDraft {
 }
 
 type Props = Omit<React.ComponentProps<typeof JobLibraryPicker>, 'setup' | 'onChange'> & {
-  initial: JobDraft;
-  apply: (draft: JobDraft) => void;
-  cancel: () => void;
+  value: JobSettings;
+  onChange: (value: JobSettings) => void;
+  close: () => void;
 };
 
 export function changeSetup(job: CamJobDefaults, setup: MachiningSetup): CamJobDefaults {
   if (setup.recipe === job.setup?.recipe) return { ...job, setup };
-  const { feedRate, plungeFeedRate, spindleSpeed, coolant, ...rest } = job;
+  const { feedRate, plungeFeedRate, spindleSpeed, coolant, calculation, ...rest } = job;
   return { ...rest, setup };
 }
 
@@ -36,25 +38,43 @@ const origins: CamWorkOriginPreset[] = ['cad','bottom-left','bottom-center','bot
 const flags = { joinAdjacent: 'Join adjacent paths', shortestPath: 'Shortest path', mirrorX: 'CAM mirror X', mirrorY: 'CAM mirror Y' };
 const input = 'rounded border border-[var(--border-default)] bg-[var(--bg-input)] p-1.5';
 
-export function JobSetupDialog({ initial, apply, cancel, ...library }: Props) {
-  const [draft, setDraft] = useState(initial);
-  const { job } = draft;
+export function JobSetupDialog({ value, onChange, close, ...library }: Props) {
+  const { job } = value;
+  const [mode, setMode] = useState<'manual' | 'calculated' | 'recipe'>(job.calculation ? 'calculated' : job.setup?.recipe ? 'recipe' : 'manual');
   const current = { ...DEFAULT_JOB_DEFAULTS, ...resolveJobDefaults(job) };
-  const update = (patch: CamJobDefaults) => setDraft(prev => {
-    const next = { ...prev.job, ...patch };
+  const update = (patch: CamJobDefaults) => {
+    const next = { ...job, ...patch };
     for (const key of Object.keys(patch) as (keyof CamJobDefaults)[]) {
       if (next[key] === undefined) delete next[key];
     }
-    return { ...prev, job: next };
-  });
+    onChange({ ...value, job: next });
+  };
+  const { recipe, ...withoutRecipe } = job.setup ?? {};
   return <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4"
-    inert={library.paused} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } }}>
+    inert={library.paused} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } }}>
     <div role="dialog" aria-modal="true" aria-label="Job Setup"
       className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] text-xs text-[var(--text-primary)] shadow-xl">
-      <h2 className="border-b border-[var(--border-default)] p-4 text-base font-semibold">Job Setup</h2>
+      <header className="flex items-center justify-between border-b border-[var(--border-default)] p-4">
+        <h2 className="text-base font-semibold">Job Setup</h2>
+        <button type="button" aria-label="Close Job Setup" autoFocus onClick={close}><X size={18} /></button>
+      </header>
       <div className="overflow-y-auto px-5 py-3">
-        <JobLibraryPicker {...library} setup={job.setup ?? {}}
-          onChange={setup => setDraft(prev => ({ ...prev, job: changeSetup(prev.job, setup) }))} />
+        <SourceMode mode={mode} calculated change={next => {
+          if (next === 'job') return;
+          setMode(next);
+          if (next === 'manual') update({ setup: withoutRecipe, calculation: undefined, feedRate: current.feedRate,
+            spindleSpeed: current.spindleSpeed, plungeFeedRate: current.plungeFeedRate, coolant: current.coolant });
+        }} />
+        <JobLibraryPicker {...library} showRecipe={mode === 'recipe'} setup={job.setup ?? {}}
+          onChange={setup => onChange({ ...value, job: changeSetup(job, setup) })} />
+        {mode === 'calculated' && <MillingCalculator registry={library.registry} setup={job.setup}
+          tool={job.setup?.tool?.data} saved={job.calculation} paused={library.paused}
+          manage={() => library.manage('recommendation')}
+          choose={calculation => update({ setup: withoutRecipe, calculation, feedRate: undefined,
+            spindleSpeed: undefined, plungeFeedRate: current.plungeFeedRate,
+            coolant: calculation.recommendation.data.coolant ? undefined : current.coolant })} />}
+        {((mode === 'recipe' && !recipe) || (mode === 'calculated' && !job.calculation)) &&
+          <p>Current values stay in effect until you select a recipe or use calculated speeds.</p>}
         {jobWarnings(current).map(message => <p key={message} className="py-1 text-amber-500">{message}</p>)}
         <h3 className="mt-4 font-bold">Feeds &amp; Speeds</h3>
         <CuttingFields rows {...jobCuttingFields(job, DEFAULT_JOB_DEFAULTS)} update={update}
@@ -67,19 +87,15 @@ export function JobSetupDialog({ initial, apply, cancel, ...library }: Props) {
           </LibraryRow>)}
         <h3 className="mt-4 font-bold">Position and path order</h3>
         <LibraryRow label="Work origin">
-          <select className={input} value={draft.workOrigin}
-            onChange={e => setDraft({ ...draft, workOrigin: e.target.value as CamWorkOriginPreset })}>
+          <select className={input} value={value.workOrigin}
+            onChange={e => onChange({ ...value, workOrigin: e.target.value as CamWorkOriginPreset })}>
             {origins.map(o => <option key={o} value={o}>{o === 'cad' ? 'CAD origin (keep)' : o.replace('-', ' ')}</option>)}
           </select>
         </LibraryRow>
         {(Object.keys(flags) as (keyof typeof flags)[]).map(key =>
           <LibraryRow key={key} label={flags[key]}><input type="checkbox" className="justify-self-start"
-            checked={draft[key]} onChange={e => setDraft({ ...draft, [key]: e.target.checked })} /></LibraryRow>)}
+            checked={value[key]} onChange={e => onChange({ ...value, [key]: e.target.checked })} /></LibraryRow>)}
       </div>
-      <footer className="flex justify-end gap-2 border-t border-[var(--border-default)] p-3">
-        <button type="button" className="btn-workshop" autoFocus onClick={cancel}>Cancel</button>
-        <button type="button" className="btn-workshop !bg-amber-500 !text-slate-950" onClick={() => apply(draft)}>Apply</button>
-      </footer>
     </div>
   </div>;
 }
