@@ -21,6 +21,7 @@
     "test:sweep:integration": "vitest run --mode sweep-integration sweep-integration.test.ts",
     "test:sweep:repro": "vitest run --mode sweep-integration sweep-integration.test.ts -t isolated-sweep",
     "test:sweep:acceptance": "vitest run --mode sweep-integration sweep-acceptance.test.ts",
+    "test:sweep:stress": "node scripts/stress-sweeps.mjs",
     "test:sweep:vbit": "vitest run --mode sweep-integration sweep-acceptance.test.ts sweep-integration.test.ts -t V-bit",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "install-web": "python3 scripts/install-web.py install",

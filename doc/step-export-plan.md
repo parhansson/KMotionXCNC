@@ -145,22 +145,24 @@ Efter återimport jämför testet ändpunkter, mittpunkter och sidopunkter med e
 
 ### 4B.4 – första jämförelsen av positiva svep
 
-Kör `npm run test:sweep:acceptance -- -t 'positive sweep' --silent=false`. Fyra G1 per bana, tre verktyg och tre gruppstorlekar ger 45 STEP-återläsningar. Maximal uppmätt höjdavvikelse vid 140 punkter per fall var 0,00738 mm (hörnradiefräs på ramp). Stickproven gäller den triangulerade återläsningen, inte en global toleransgaranti.
+Kör `npm run test:sweep:acceptance -- -t 'positive sweep' --silent=false`. Fyra G1 per bana, tre verktyg och tre gruppstorlekar ger 45 STEP-återläsningar. Maximal uppmätt höjdavvikelse vid 140 punkter per fall var 0,00938 mm (hörnradiefräs på ramp). Stickproven gäller den triangulerade återläsningen, inte en global toleransgaranti.
 
 | Boolean-anrop, enskilt / parvis / längsta möjliga rad | Plan | Kula | Hörnradie |
 |---|---|---|---|
 | Konstant Z | 4/2/1 | 4/2/1 | 4/2/1 |
 | Rak ramp | 4/2/1 | 4/2/1 | 4/2/1 |
-| Nedför och uppför | 4/2/2 | 4/2/1 | 4/2/2 |
+| Nedför och uppför | 4/2/2 | 4/2/1 | 6¹/2/1 |
 | 90° hörn eller separata överlappande pass | 4/2/2 | 4/2/2 | 4/2/2 |
 
 Mätningen skiljer på konstruktion, `Cut.Build` och kontroller av godkända resultat. `wasmBytes` är delad minneskapacitet efter Boolean, inte allokerade byte per svep. Körordning och uppvärmning påverkar tiderna.
 
 Exact slår nu ihop sammanhängande linjer med samma riktning och lutning för plan- och hörnradiefräs. För planfräsen bildar den lägre ändens bottenskiva och den svepta främre halvcirkeln rampens undersida. Hela svepet sys till en kontrollerad solid före subtraktion. Tidigare krävde fyra raka rampsegment 16 subtraktioner utan gruppering och fyra med gruppering. Diagonala ramper i båda riktningarna provas även utan mätläge. Fast och Standard är oförändrade.
 
-**Hörnradiefräs, experiment:** `KMX_SEWN_CORE=1 npm run test:sweep:acceptance -- --silent=false` provar en sydd kärna för en ensam ramp före samma offset. Tre interna sammanslagningar försvann och konstruktionstiden i ett prov sjönk från 92 till 7 ms (inte total exporttid). Normal Exact-export behåller den sammanslagna kärnan.
+**Hörnradiefräs i Exact:** När hela jobbet är en rak ramp bygger kärnan direkt ett mindre plant svep och lägger på hörnradien en gång. Tre interna sammanslagningar försvann och konstruktionstiden i ett prov sjönk från 92 till 7 ms (inte total exporttid). För en rak dal förenas två plana kärnor före avrundningen. Då behöver OCCT inte skära två sammanfallande rundningar mot varandra. Den gemensamma ovansidan får bara kortas ovanför ämnet. Vid för kort verktyg, ytterligare lutningsbyten eller svängar behålls den tidigare radvisa metoden.
 
-Kör hela serien. Enbart ramp och dal passerade, men efter hela föregående sekvensen gav `valley bullnose` vid snitt 4/4 två solider med hörnpunkter upp till Z=22 mm trots ämnets topp vid Z=0. Orsaken till ordningsberoendet är inte fastställd. När OCCT lämnar geometri utanför ämnet trots ordinarie försök bygger Exact om den linjära hörnradierampen en gång i motsatt riktning från senast giltiga ämne. Samma kontroller gäller. Två hela experimentkörningar krävde vardera en ombyggnad (`reversedRamps`), med största uppmätta höjdfel 0,00389 mm i det fallet.
+¹ Kör hela serien. Vid tvingad sekventiell bearbetning gav OCCT ibland geometri upp till Z=22 mm trots ämnets topp vid Z=0. Två försök underkändes och samma ramp byggdes om i motsatt riktning från senast giltiga ämne (`reversedRamps`). Den interna orsaken till OCCT:s ordningsberoende är inte fastställd. Den sammanhängande dalen behövde inget omförsök.
+
+**Stresstest:** `npm run test:sweep:stress` kör 16 jobb i två ordningar med en delad WASM-instans per ordning och en tidsgräns på 180 s per process. [Testet](../external-plugins/kernels/occt-brep/src/sweep-stress.test.ts) kontrollerar 36 punkter per jobb mot en numerisk referens. Det provar först den återlästa soliden med vertikala sträckor vid ±0,01 mm och sedan den triangulerade ytan. Alla 32 jobb krävde en enda subtraktion vardera. Största uppmätta höjdavvikelse var 0,00465 mm.
 
 ### References
 

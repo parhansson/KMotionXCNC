@@ -1,4 +1,4 @@
-import { sweepOrder } from './sweep-ordering.js';
+import { connects, continuesRow, planLinearSweep, sweepOrder } from './sweep-ordering.js';
 import { recoverSweep } from './boolean-recovery.js';
 import { createClearanceCheck, SweepClearanceError } from './sweep-validation.js';
 import type {
@@ -33,7 +33,7 @@ export interface OcctKernelOptions {
     attempts: number;
     coreFuses: number;
     reversedRamps: number;
-    experimentSewnCore?: boolean;
+    inspectImport?: (oc: OcctInstance, shape: OcctShape) => void;
     wasmBytes: number;
   };
   /** Resolved URL or filesystem path to `replicad_single.wasm`. */
@@ -657,6 +657,12 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         }
         reader.TransferRoots(progress);
         const shape = reader.OneShape();
+        try {
+          options.sweepProbe?.inspectImport?.(oc, shape);
+        } catch (error) {
+          shape.delete();
+          throw error;
+        }
         const solidId = allocSolidId();
         solids.set(solidId, shape);
 
@@ -1719,7 +1725,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       // Sweep a vertical cutter along a sloping line. Its flat core is the union
       // of the swept bottom disk, swept vertical diameter and endpoint cylinders.
       // A bullnose is that same core expanded by a sphere of the corner radius.
-      const makeRamp = (vol: BRepToolVolumeSpec, corner: number, isolated: boolean): OcctShape[] => {
+      const makeRamp = (vol: BRepToolVolumeSpec, corner: number, isolated: boolean, uphill?: BRepToolVolumeSpec): OcctShape[] => {
         const { p0, p1, radiusMm: r, lengthMm: h } = vol;
         const dx = p1.x - p0.x, dy = p1.y - p0.y, dz = p1.z - p0.z;
         const length = Math.hypot(dx, dy);
@@ -1767,11 +1773,22 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           return body;
         };
         try {
-          // Experimental only: also check the next job on the shared WASM instance.
-          const body = isolated && probe?.experimentSewnCore ? keep(makeProfileSweep(oc, {
-            toolType: 'flat', radiusMm: core, lengthMm: h,
+          // A step between the two caps can self-intersect when rounded.
+          // Trim only excess above stock; never extend a short cutter.
+          const cap = uphill ? Math.min(p0.z, uphill.p1.z) + h : undefined;
+          const direct = (p0: Vec3, p1: Vec3) => keep(makeProfileSweep(oc, {
+            toolType: 'flat', radiusMm: core, lengthMm: cap === undefined ? h : cap - Math.max(p0.z, p1.z),
             p0: { ...p0, z: p0.z + corner }, p1: { ...p1, z: p1.z + corner },
-          }, true)) : fusedCore();
+          }, true));
+          let body = isolated ? direct(p0, p1) : fusedCore();
+          // Expansion by the corner sphere distributes over union. Join the
+          // flat cores first, not two offsets sharing a tangent bottom cap.
+          if (uphill) {
+            if (probe) probe.coreFuses++;
+            const fuse = keep(new oc.BRepAlgoAPI_Fuse_3(body, direct(uphill.p0, uphill.p1), keep(new oc.Message_ProgressRange_1())));
+            if (!fuse.IsDone()) throw new Error('Cannot fuse valley core');
+            body = keep(fuse.Shape());
+          }
           const unify = keep(new oc.ShapeUpgrade_UnifySameDomain_2(body, true, true, false));
           unify.Build();
           const offset = keep(new oc.BRepOffsetAPI_MakeOffsetShape());
@@ -2086,15 +2103,6 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       let variant = 0;
       let rowLimit = total - 1;
       let additionalTips: ReturnType<typeof createBallRasterIndex> | undefined;
-      const connects = (a: BRepToolVolumeSpec, b: BRepToolVolumeSpec) =>
-        !b.arc && !b.region2d && a.toolType === b.toolType && a.cornerRadiusMm === b.cornerRadiusMm &&
-        a.radiusMm === b.radiusMm && a.lengthMm === b.lengthMm &&
-        a.p1.x === b.p0.x && a.p1.y === b.p0.y && a.p1.z === b.p0.z;
-      const continuesRow = (first: BRepToolVolumeSpec, next: BRepToolVolumeSpec) => {
-        const dx = first.p1.x - first.p0.x, dy = first.p1.y - first.p0.y;
-        const nx = next.p1.x - next.p0.x, ny = next.p1.y - next.p0.y;
-        return dx * ny === dy * nx && dx * nx + dy * ny > 0;
-      };
 
       for (let i = 0; i < total; i++) {
         if (subOpts?.signal?.aborted) {
@@ -2118,6 +2126,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           i++;
         }
         const builtShapes: OcctShape[] = [];
+        let uphill: BRepToolVolumeSpec | undefined;
         let verify: ((shape: OcctShape) => void) | undefined;
         let part = 0;
         try {
@@ -2165,21 +2174,13 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
             // Exact cross products avoid smoothing a crest or a change of grade.
             if (strict && (vol.toolType === 'flat' || vol.toolType === 'bullnose') &&
                 !vol.arc && !vol.region2d && xyLength(vol) >= 1e-4) {
-              const first = vol;
-              const dz = first.p1.z - first.p0.z;
-              while (i < limit) {
-                const next = toolVolumes[i + 1]!;
-                if (!connects(vol, next) ||
-                    xyLength(next) < 1e-4 || !continuesRow(first, next)) break;
-                const nz = next.p1.z - next.p0.z;
-                if (dz === 0 ? nz !== 0 :
-                    dz * (next.p1.x - next.p0.x) !== nz * (first.p1.x - first.p0.x) ||
-                    dz * (next.p1.y - next.p0.y) !== nz * (first.p1.y - first.p0.y)) break;
-                vol = { ...first, p1: next.p1 };
-                i++;
-              }
+              const plan = planLinearSweep(toolVolumes, start, limit, stockLimits[5]!);
+              vol = plan.move;
+              uphill = plan.uphill;
+              i = plan.end;
             }
-            builtShapes.push(...buildVolumeShapes(vol, start === 0 && i === total - 1));
+            if (uphill) builtShapes.push(...makeRamp(vol, vol.cornerRadiusMm!, true, uphill));
+            else builtShapes.push(...buildVolumeShapes(vol, start === 0 && i === total - 1));
             if (vol.toolType === 'vbit' && xyLength(vol) > 0) {
               verify = shape => checkClearance(shape, i, i, vol);
             }
@@ -2197,7 +2198,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               // OCCT may include the cutter itself in a nominally successful
               // difference. Rebuild only a single linear bullnose ramp, with
               // the same envelope and the same checks, on the unchanged stock.
-              if (strict && error instanceof OutsideStockError && vol.toolType === 'bullnose' &&
+              if (!uphill && strict && error instanceof OutsideStockError && vol.toolType === 'bullnose' &&
                   !vol.arc && !vol.region2d && xyLength(vol) >= 1e-4 &&
                   Math.abs(vol.p1.z - vol.p0.z) >= 1e-8 && groups.length === 1) {
                 if (probe) probe.reversedRamps++;

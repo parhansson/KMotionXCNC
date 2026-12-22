@@ -2,11 +2,33 @@ import { expect, it } from 'vitest';
 import type { BRepToolVolumeSpec } from '@kmxcnc/plugin-sdk';
 import { ballMoveEnvelopeZ } from './ball-raster-verify.js';
 import { referenceCutZ } from './sweep-reference.js';
+import { planLinearSweep } from './sweep-ordering.js';
 
 const slot: BRepToolVolumeSpec = {
   toolType: 'flat', radiusMm: 3, lengthMm: 20,
   p0: { x: 5, y: 10, z: -6 }, p1: { x: 35, y: 10, z: -6 },
 };
+
+it('keeps both grades of a complete bullnose valley without trimming inside stock', () => {
+  const ramp = (x: number, z: number, endZ: number): BRepToolVolumeSpec => ({
+    ...slot, toolType: 'bullnose', cornerRadiusMm: 1,
+    p0: { x, y: 10, z }, p1: { x: x + 5, y: 10, z: endZ },
+  });
+  const cuts = [ramp(5, -2, -4), ramp(10, -4, -6), ramp(15, -6, -5), ramp(20, -5, -4)];
+  const plan = (moves: BRepToolVolumeSpec[]) => planLinearSweep(moves, 0, moves.length - 1, 0);
+  expect(plan(cuts)).toMatchObject({
+    end: 3, move: { p1: { x: 15, z: -6 } }, uphill: { p0: { x: 15, z: -6 }, p1: { x: 25, z: -4 } },
+  });
+  for (const other of [
+    cuts.map(c => ({ ...c, lengthMm: 4 })),
+    [...cuts, ramp(25, -4, -7)],
+    [cuts[0]!, cuts[1]!, ramp(16, -6, -5)],
+    [cuts[0]!, cuts[1]!, { ...cuts[2]!, cornerRadiusMm: 0.5 }],
+    [cuts[0]!, cuts[1]!, { ...cuts[2]!, p1: { x: 20, y: 11, z: -5 } }],
+  ]) {
+    expect(plan(other)).toEqual({ move: { ...cuts[0], lengthMm: other[0]!.lengthMm, p1: cuts[1]!.p1 }, end: 1 });
+  }
+});
 
 it.each([
   ['flat', 0],
