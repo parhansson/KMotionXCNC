@@ -1,4 +1,5 @@
 import type { IgmTool, MeshGeometryData, RadialToolProfile } from './types';
+import { coneRise, toolCornerRadius, toolDimensions } from '@kmxcnc/machining-geometry/tools';
 
 export type ToolPartRole = 'tip' | 'shank' | 'holder' | 'laser' | 'imported';
 
@@ -74,8 +75,7 @@ export function buildRevolvedProfileMesh(
 function buildHolderMesh(tool: IgmTool): MeshGeometryData | null {
   const holder = tool.holder;
   if (!holder || !holder.segments || holder.segments.length === 0) return null;
-  const fallbackStickout = Math.max(tool.length || 0, Math.max((tool.diameter || 6) * 2, 16));
-  let curZ = Math.max(1, holder.stickoutMm ?? fallbackStickout);
+  let curZ = toolDimensions(tool).stickout;
   const pts: Array<[number, number]> = [[0.02, curZ]];
   for (const seg of holder.segments) {
     const h = Math.max(0.5, seg.height);
@@ -128,8 +128,7 @@ function buildToolBodyParts(
     return [{ mesh: cone, role: 'tip' }];
   }
 
-  const radius = Math.max((tool.diameter || 6) / 2, 0.5);
-  const totalLen = Math.max(tool.length || 0, Math.max((tool.diameter || 6) * 2, 16));
+  const { radius, stickout: totalLen } = toolDimensions(tool);
 
   switch (tool.type) {
     case 'laser': {
@@ -169,10 +168,7 @@ function buildToolBodyParts(
 
     case 'drill':
     case 'vbit': {
-      const defaultAngle = tool.type === 'drill' ? 118 : 90;
-      const angleDeg = Math.max(10, Math.min(170, tool.tipAngleDeg ?? defaultAngle));
-      const halfRad = (angleDeg * Math.PI) / 360;
-      const tipHeight = Math.min(totalLen, Math.max(0.5, radius / Math.tan(halfRad)));
+      const tipHeight = Math.min(totalLen, radius * coneRise(tool.type, tool.tipAngleDeg));
       const parts: ToolMeshPart[] = [
         {
           mesh: buildRevolvedMesh([
@@ -207,8 +203,8 @@ function buildToolBodyParts(
     }
 
     case 'bullnose': {
-      const cr = Math.min(Math.max(tool.cornerRadius ?? radius * 0.25, 0.1), radius * 0.98);
-      const bottomR = Math.max(radius - cr, 0.02);
+      const cr = Math.min(Math.max(toolCornerRadius(tool, radius), 0), radius);
+      const bottomR = radius - cr;
       const tipProfile: Array<[number, number]> = [[0.02, 0]];
       if (bottomR > 0.04) {
         tipProfile.push([bottomR, 0]);

@@ -5,6 +5,42 @@ import {
 
 type PathSegment = Exclude<IgmSegment, { type: 'point' }>;
 
+/** Cylindrical display/stock coordinates, not a table kinematics model. */
+export function cylindricalPose(p: Vec8, radiusMm: number) {
+  const theta = (p.a ?? 0) * Math.PI / 180;
+  const r = radiusMm + p.z;
+  const cos = Math.cos(theta), sin = Math.sin(theta);
+  return {
+    tip: { x: p.x, y: p.y * cos - r * sin, z: p.y * sin + r * cos },
+    axis: { x: 0, y: -sin, z: cos },
+  };
+}
+
+/** Slider units are visible cut blocks, not distance or time. At a boundary
+ * the marker belongs to the preceding cut, not the next tool after a rapid. */
+export function cutProgress(count: number, progress = 1) {
+  if (!Number.isSafeInteger(count) || count < 0 || !Number.isFinite(progress)) {
+    throw new RangeError('Invalid cut progress');
+  }
+  const exact = count * Math.max(0, Math.min(1, progress));
+  const fullCount = Math.floor(exact);
+  const partial = exact - fullCount > 1e-6 ? exact - fullCount : 0;
+  const cutLimit = fullCount + (partial ? 1 : 0);
+  return { fullCount, partial, cutLimit, index: Math.max(0, cutLimit - 1), fraction: partial || (cutLimit ? 1 : 0) };
+}
+
+/** Unwrapped travel, in degrees. Bound each joint independently; this is
+ * not a bound on the resulting spatial displacement of the holder. */
+export function rotarySpan(a: Vec8, b: Vec8) {
+  const span = Math.max(
+    Math.abs((b.a ?? a.a ?? 0) - (a.a ?? 0)),
+    Math.abs((b.b ?? a.b ?? 0) - (a.b ?? 0)),
+    Math.abs((b.c ?? a.c ?? 0) - (a.c ?? 0)),
+  );
+  if (!Number.isFinite(span)) throw new RangeError('Invalid rotary travel');
+  return span;
+}
+
 /** Structured-cloneable view of an original segment, not a trimmed CAD curve.
  * Parameters are fractions of the native curve parameter, not time or distance. */
 export interface Motion {
@@ -52,7 +88,27 @@ export function sliceMotion(m: Motion, from: number, to: number): Motion {
 
 function axis(a: number | undefined, b: number | undefined, t: number) {
   if (a === undefined && b === undefined) return undefined;
-  return (a ?? 0) + ((b ?? 0) - (a ?? 0)) * t;
+  return (a ?? 0) + ((b ?? a ?? 0) - (a ?? 0)) * t;
+}
+
+/** Omitted end axes hold their last value. Explicit zero is a move. */
+export function interpolateAxes(start: Vec8, end: Vec8, t: number): Vec8 {
+  if (!(t >= 0 && t <= 1)) throw new RangeError('Motion fraction outside [0,1]');
+  if (t === 0) return { ...start };
+  if (t === 1) {
+    const p = { ...end };
+    for (const key of ['a', 'b', 'c', 'u', 'v'] as const) {
+      if (p[key] === undefined && start[key] !== undefined) p[key] = start[key];
+    }
+    return p;
+  }
+  return {
+    x: start.x + (end.x - start.x) * t,
+    y: start.y + (end.y - start.y) * t,
+    z: start.z + (end.z - start.z) * t,
+    a: axis(start.a, end.a, t), b: axis(start.b, end.b, t), c: axis(start.c, end.c, t),
+    u: axis(start.u, end.u, t), v: axis(start.v, end.v, t),
+  };
 }
 
 /** Raw programmed axes, before kinematics. Never wrap rotary angles. */
@@ -60,14 +116,8 @@ export function evaluateMotion(m: Motion, fraction: number): Vec8 {
   const t = parameter(m, fraction);
   const s = m.segment;
   const { start, end } = s;
-  if (t === 0 || t === 1) return { ...(t === 0 ? start : end) };
-  const p: Vec8 = {
-    x: start.x + (end.x - start.x) * t,
-    y: start.y + (end.y - start.y) * t,
-    z: start.z + (end.z - start.z) * t,
-    a: axis(start.a, end.a, t), b: axis(start.b, end.b, t), c: axis(start.c, end.c, t),
-    u: axis(start.u, end.u, t), v: axis(start.v, end.v, t),
-  };
+  const p = interpolateAxes(start, end, t);
+  if (t === 0 || t === 1) return p;
   if (m.arc) {
     const { axes, cu, cv, radius, endRadius, startAngle, sweep } = m.arc;
     const r = radius + (endRadius - radius) * t;
@@ -102,14 +152,55 @@ export function preparePreviewArc(segment: ArcSegment): Motion {
     ? { ...segment, center: { ...segment.center, z: segment.start.z } } : segment);
 }
 
-export function samplePreviewArc(segment: ArcSegment, toleranceMm: number, maxAngle?: number, fraction = 1): Vec8[] {
+export function samplePreviewArc(segment: ArcSegment, toleranceMm: number, maxAngle?: number, fraction = 1, maxSteps = 4096): Vec8[] {
   const m = preparePreviewArc(segment);
-  const end = fraction === 1 ? segment.end : evaluateMotion(m, fraction);
+  const end = evaluateMotion(m, fraction);
   const { radius, endRadius, sweep } = m.arc!;
   const r = Math.max(radius, endRadius);
-  const steps = r < 1e-9 ? 1 : previewChordSteps(r, sweep * fraction, toleranceMm, maxAngle);
+  const steps = r < 1e-9 ? 1 : Math.min(maxSteps, previewChordSteps(r, sweep * fraction, toleranceMm, maxAngle));
   const points = [segment.start];
   for (let i = 1; i < steps; i++) points.push(evaluateMotion(m, fraction * i / steps));
   points.push(end);
+  return points;
+}
+
+/** Adaptive preview in the original parameter domain. Seed each knot span;
+ * quarter probes catch inflections whose midpoint lies on the chord. */
+export function samplePreviewCurve(
+  segment: Extract<PathSegment, { type: 'bezier' | 'spline' }>, toleranceMm: number, fraction = 1,
+): Vec8[] {
+  const motion = prepareMotion(segment);
+  const last = evaluateMotion(motion, fraction);
+  const points = [segment.start];
+  if (!fraction) return points;
+  const tol = Math.max(1e-4, toleranceMm);
+  function append(lo: number, hi: number, a: Vec8, b: Vec8, depth: number) {
+    if (points.length > 16384) throw new RangeError('Curve exceeds preview subdivision budget');
+    if (depth < 12) {
+      for (const f of [0.5, 0.25, 0.75]) {
+        const p = evaluateMotion(motion, lo + (hi - lo) * f);
+        const error = Math.hypot(p.x - a.x - (b.x - a.x) * f, p.y - a.y - (b.y - a.y) * f,
+          p.z - a.z - (b.z - a.z) * f);
+        if (error <= tol) continue;
+        const mid = (lo + hi) / 2;
+        const q = f === 0.5 ? p : evaluateMotion(motion, mid);
+        append(lo, mid, a, q, depth + 1);
+        append(mid, hi, q, b, depth + 1);
+        return;
+      }
+    }
+    points.push(b);
+  }
+  let prev = 0;
+  if (segment.type === 'spline') {
+    const [min, max] = motion.splineDomain!;
+    for (const knot of getEffectiveSplineKnots(segment).knots) {
+      const t = (knot - min) / (max - min);
+      if (t <= prev || t >= fraction) continue;
+      append(prev, t, points.at(-1)!, evaluateMotion(motion, t), 0);
+      prev = t;
+    }
+  }
+  append(prev, fraction, points.at(-1)!, last, 0);
   return points;
 }

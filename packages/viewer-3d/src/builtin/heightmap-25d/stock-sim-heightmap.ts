@@ -1,8 +1,6 @@
-import { samplePreviewArc } from '@kmxcnc/machining-geometry/motion';
+import { cutProgress, interpolateAxes, samplePreviewArc, samplePreviewCurve } from '@kmxcnc/machining-geometry/motion';
 import {
   getArcGeometry,
-  sampleBezier,
-  sampleSpline,
   type ArcSegment,
   type IgmDocument,
   type IgmSegment,
@@ -16,7 +14,7 @@ import type {
   StockSimOptions,
   Vec3,
 } from '../../types';
-import { evaluateToolProfileZ } from '@kmxcnc/machining-geometry/tools';
+import { evaluateToolProfileZ, simulationTools } from '@kmxcnc/machining-geometry/tools';
 
 interface StockBox {
   minX: number;
@@ -27,12 +25,6 @@ interface StockBox {
   maxZ: number;
 }
 
-const DEFAULT_TOOL: IgmTool = {
-  number: 1,
-  type: 'flat',
-  diameter: 6,
-  length: 40,
-};
 
 const DEFAULT_RESOLUTION = 256;
 const MAX_RESOLUTION = 768;
@@ -123,47 +115,6 @@ function resolveStockBox(doc: IgmDocument, stockOpt?: IgmStock): StockBox {
   };
 }
 
-function tessellateArcPoints(arc: ArcSegment, toleranceMm: number): Vec3[] {
-  return samplePreviewArc(arc, toleranceMm, Math.PI / 6);
-}
-
-function truncatePolyline(points: Vec3[], fraction: number): Vec3[] {
-  if (points.length < 2 || fraction >= 1) return points;
-  if (fraction <= 0) return [points[0]!];
-
-  let totalLen = 0;
-  const segLens: number[] = [];
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1]!;
-    const b = points[i]!;
-    const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
-    segLens.push(len);
-    totalLen += len;
-  }
-
-  if (totalLen <= 1e-9) return [points[0]!];
-
-  const target = totalLen * fraction;
-  let accum = 0;
-  const out: Vec3[] = [points[0]!];
-  for (let i = 0; i < segLens.length; i++) {
-    const len = segLens[i]!;
-    const a = points[i]!;
-    const b = points[i + 1]!;
-    if (accum + len >= target) {
-      const localT = len > 1e-9 ? (target - accum) / len : 0;
-      out.push({
-        x: a.x + (b.x - a.x) * localT,
-        y: a.y + (b.y - a.y) * localT,
-        z: a.z + (b.z - a.z) * localT,
-      });
-      break;
-    }
-    out.push(b);
-    accum += len;
-  }
-  return out;
-}
 
 interface HeightmapGrid {
   box: StockBox;
@@ -285,8 +236,7 @@ function carveArcSegmentG17(
 
   // Degenerate or spiral arc with varying radius: fall back to fine tessellation
   if (r0 < 1e-6 || Math.abs(r1 - r0) > 0.02) {
-    let poly = tessellateArcPoints(arc, 0.03);
-    if (fraction < 1) poly = truncatePolyline(poly, fraction);
+    const poly = samplePreviewArc(arc, 0.03, Math.PI / 6, fraction);
     for (let i = 1; i < poly.length; i++) {
       carveLineSegment(grid, poly[i - 1]!, poly[i]!, tool, toolRadius, radialProfile);
     }
@@ -514,15 +464,7 @@ export function simulateStockRemoval(
   const grid: HeightmapGrid = { box, nx, ny, dx, dy, invDx, invDy, heights };
 
   // Build tool lookup table
-  const toolMap = new Map<number, IgmTool>();
-  if (doc.tools) {
-    for (const t of doc.tools) toolMap.set(t.number, t);
-  }
-  if (options?.tools) {
-    for (const t of options.tools) toolMap.set(t.number, t);
-  }
-  const fallbackTool: IgmTool =
-    options?.defaultTool ?? options?.tools?.[0] ?? doc.tools?.[0] ?? DEFAULT_TOOL;
+  const { toolMap, fallbackTool } = simulationTools(doc.tools, options?.tools, options?.defaultTool);
 
   // Collect cut segments from visible layers
   const cutSegments: IgmSegment[] = [];
@@ -539,10 +481,7 @@ export function simulateStockRemoval(
   const arcToleranceMm = options?.arcToleranceMm ?? DEFAULT_ARC_TOLERANCE_MM;
 
   if (progress > 0 && cutSegments.length > 0) {
-    const exactCount = cutSegments.length * progress;
-    const fullCount = Math.floor(exactCount);
-    const partial = exactCount - fullCount;
-    const segLimit = partial > 1e-6 ? Math.min(fullCount + 1, cutSegments.length) : fullCount;
+    const { fullCount, partial, cutLimit: segLimit } = cutProgress(cutSegments.length, progress);
 
     for (let sIdx = 0; sIdx < segLimit; sIdx++) {
       const seg = cutSegments[sIdx]!;
@@ -561,30 +500,16 @@ export function simulateStockRemoval(
       const segFraction = sIdx === fullCount && partial > 1e-6 && partial < 1 ? partial : 1;
 
       if (seg.type === 'line') {
-        const p0: Vec3 = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
-        const p1: Vec3 =
-          segFraction < 1
-            ? {
-                x: seg.start.x + (seg.end.x - seg.start.x) * segFraction,
-                y: seg.start.y + (seg.end.y - seg.start.y) * segFraction,
-                z: seg.start.z + (seg.end.z - seg.start.z) * segFraction,
-              }
-            : { x: seg.end.x, y: seg.end.y, z: seg.end.z };
-        carveLineSegment(grid, p0, p1, tool, radius, radialProfile);
+        const end = segFraction < 1 ? interpolateAxes(seg.start, seg.end, segFraction) : seg.end;
+        carveLineSegment(grid, seg.start, end, tool, radius, radialProfile);
       } else if (seg.type === 'arc' && seg.plane === 'XY') {
         carveArcSegmentG17(grid, seg, segFraction, tool, radius, radialProfile);
       } else if (seg.type === 'point') {
         continue;
       } else {
-        let polyline =
-          seg.type === 'arc'
-            ? tessellateArcPoints(seg, arcToleranceMm)
-            : seg.type === 'bezier'
-              ? sampleBezier(seg, arcToleranceMm)
-              : sampleSpline(seg, arcToleranceMm);
-        if (segFraction < 1) {
-          polyline = truncatePolyline(polyline, segFraction);
-        }
+        const polyline = seg.type === 'arc'
+          ? samplePreviewArc(seg, arcToleranceMm, Math.PI / 6, segFraction)
+          : samplePreviewCurve(seg, arcToleranceMm, segFraction);
         for (let pIdx = 1; pIdx < polyline.length; pIdx++) {
           carveLineSegment(grid, polyline[pIdx - 1]!, polyline[pIdx]!, tool, radius, radialProfile);
         }

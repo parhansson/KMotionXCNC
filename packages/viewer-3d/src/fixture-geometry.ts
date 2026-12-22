@@ -1,5 +1,6 @@
+import { cutProgress, interpolateAxes, samplePreviewArc, samplePreviewCurve } from '@kmxcnc/machining-geometry/motion';
+import { holderEnvelope, simulationTools, toolDimensions } from '@kmxcnc/machining-geometry/tools';
 import type {
-  ArcSegment,
   IgmDocument,
   IgmExtrudedFixture,
   IgmFixture,
@@ -39,7 +40,6 @@ export interface FixtureExtrudedPrism {
   clearance: number;
 }
 
-const DEFAULT_TOOL: IgmTool = { number: 1, type: 'flat', diameter: 6, length: 30 };
 
 /**
  * Resolves axis-aligned stock bounds from an explicit `IgmStock`, `doc.stock`, or `doc.bounds`.
@@ -390,30 +390,10 @@ function segmentToPolyline2D(seg: IgmSegment): Array<[number, number]> {
     ];
   }
   if (seg.type === 'arc') {
-    return sampleArcPointsSimple(seg).map((p) => [p.x, p.y]);
+    return samplePreviewArc(seg, 0.05, Math.PI / 8).map((p) => [p.x, p.y]);
   }
-  if (seg.type === 'bezier') {
-    const steps = 12;
-    const pts: Array<[number, number]> = [];
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const mt = 1 - t;
-      const x =
-        mt * mt * mt * seg.start.x +
-        3 * mt * mt * t * seg.cp1.x +
-        3 * mt * t * t * seg.cp2.x +
-        t * t * t * seg.end.x;
-      const y =
-        mt * mt * mt * seg.start.y +
-        3 * mt * mt * t * seg.cp1.y +
-        3 * mt * t * t * seg.cp2.y +
-        t * t * t * seg.end.y;
-      pts.push([x, y]);
-    }
-    return pts;
-  }
-  if (seg.type === 'spline' && seg.controlPoints.length >= 2) {
-    return seg.controlPoints.map((p) => [p.x, p.y]);
+  if (seg.type === 'bezier' || (seg.type === 'spline' && seg.controlPoints.length >= 2)) {
+    return samplePreviewCurve(seg, 0.05).map(p => [p.x, p.y]);
   }
   return [];
 }
@@ -767,12 +747,7 @@ interface AxialZone {
 }
 
 function buildToolAxialZones(tool: IgmTool): AxialZone[] {
-  const radius = Math.max(0.05, (tool.diameter || 6) * 0.5);
-  const rawLen = Math.max(radius * 2, tool.shapeTransform?.fluteLengthMm ?? tool.length ?? 30);
-  const stickout =
-    tool.holder && tool.holder.segments.length > 0 && tool.holder.stickoutMm !== undefined
-      ? Math.max(1, tool.holder.stickoutMm)
-      : rawLen;
+  const { radius, stickout } = toolDimensions(tool);
   const zones: AxialZone[] = [
     { z0: 0, z1: stickout, radius, isHolder: false, label: `T${tool.number}` },
   ];
@@ -780,8 +755,7 @@ function buildToolAxialZones(tool: IgmTool): AxialZone[] {
     let curZ = stickout;
     const holderName = tool.holder.preset ? tool.holder.preset.toUpperCase() : 'Holder';
     for (const seg of tool.holder.segments) {
-      const h = Math.max(0.5, seg.height);
-      const r = Math.max(0.5, Math.max(seg.bottomDiameter, seg.topDiameter) * 0.5);
+      const { height: h, radius: r } = holderEnvelope(seg);
       zones.push({
         z0: curZ,
         z1: curZ + h,
@@ -793,42 +767,6 @@ function buildToolAxialZones(tool: IgmTool): AxialZone[] {
     }
   }
   return zones;
-}
-
-function sampleArcPointsSimple(arc: ArcSegment): Vec3[] {
-  const { start, end, center, clockwise, plane } = arc;
-  if (plane !== 'XY') {
-    return [
-      { x: start.x, y: start.y, z: start.z },
-      { x: end.x, y: end.y, z: end.z },
-    ];
-  }
-  const r = Math.hypot(start.x - center.x, start.y - center.y);
-  if (r < 1e-4) {
-    return [
-      { x: start.x, y: start.y, z: start.z },
-      { x: end.x, y: end.y, z: end.z },
-    ];
-  }
-  const a0 = Math.atan2(start.y - center.y, start.x - center.x);
-  const a1 = Math.atan2(end.y - center.y, end.x - center.x);
-  let sweep = a1 - a0;
-  const full = Math.hypot(start.x - end.x, start.y - end.y) < 1e-4;
-  if (full) sweep = clockwise ? -Math.PI * 2 : Math.PI * 2;
-  else if (clockwise && sweep > 0) sweep -= Math.PI * 2;
-  else if (!clockwise && sweep < 0) sweep += Math.PI * 2;
-  const steps = Math.max(4, Math.min(32, Math.ceil(Math.abs(sweep) / (Math.PI / 8))));
-  const pts: Vec3[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const ang = a0 + sweep * t;
-    pts.push({
-      x: center.x + Math.cos(ang) * r,
-      y: center.y + Math.sin(ang) * r,
-      z: start.z + (end.z - start.z) * t,
-    });
-  }
-  return pts;
 }
 
 export interface DetectFixtureCollisionsOptions {
@@ -1174,22 +1112,13 @@ export function detectFixtureCollisionsWithMesh(
     return { collisions: [], collisionMesh: null };
   }
 
-  const toolMap = new Map<number, IgmTool>();
-  for (const t of doc.tools ?? []) toolMap.set(t.number, t);
-  for (const t of options?.tools ?? []) toolMap.set(t.number, t);
-  const fallbackTool = options?.defaultTool ?? doc.tools?.[0] ?? DEFAULT_TOOL;
-  if (options?.defaultTool?.holder) {
-    const existing = toolMap.get(options.defaultTool.number);
-    if (existing && !existing.holder) {
-      toolMap.set(options.defaultTool.number, { ...existing, holder: options.defaultTool.holder });
-    }
-  }
-  const zoneCache = new Map<number, AxialZone[]>();
+  const { toolMap, fallbackTool } = simulationTools(doc.tools, options?.tools, options?.defaultTool);
+  const zoneCache = new Map<IgmTool, AxialZone[]>();
   const getZones = (tool: IgmTool): AxialZone[] => {
-    let z = zoneCache.get(tool.number);
+    let z = zoneCache.get(tool);
     if (!z) {
       z = buildToolAxialZones(tool);
-      zoneCache.set(tool.number, z);
+      zoneCache.set(tool, z);
     }
     return z;
   };
@@ -1205,8 +1134,7 @@ export function detectFixtureCollisionsWithMesh(
       if (seg.kind === 'cut') totalCuts++;
     }
   }
-  const progress = Math.max(0, Math.min(1, options?.progress ?? 1));
-  const maxCuts = Math.ceil(totalCuts * progress);
+  const { cutLimit, index, fraction } = cutProgress(totalCuts, options?.progress);
 
   const collisions: StockSimCollision[] = [];
   const seen = new Set<string>();
@@ -1369,20 +1297,21 @@ export function detectFixtureCollisionsWithMesh(
   let cutsSeen = 0;
   for (let i = 0; i < moves.length; i++) {
     const move = moves[i]!;
-    if (move.kind === 'cut') {
-      if (cutsSeen >= maxCuts) break;
-      cutsSeen++;
-    }
+    if (cutsSeen >= cutLimit && cutLimit < totalCuts) break;
+    const part = move.kind === 'cut' && cutsSeen === index ? fraction : 1;
+    if (move.kind === 'cut') cutsSeen++;
     const tool =
       (move.toolNumber !== undefined ? toolMap.get(move.toolNumber) : undefined) ?? fallbackTool;
     if (move.type === 'line') {
-      testPair(move.start, move.end, tool, move.sourceRef, i);
-    } else if (move.type === 'arc') {
-      const pts = sampleArcPointsSimple(move);
+      testPair(move.start, part === 1 ? move.end : interpolateAxes(move.start, move.end, part), tool, move.sourceRef, i);
+    } else if (move.type !== 'point') {
+      const pts = move.type === 'arc' ? samplePreviewArc(move, 0.05, Math.PI / 8, part)
+        : samplePreviewCurve(move, 0.05, part);
       for (let k = 0; k < pts.length - 1; k++) {
         testPair(pts[k]!, pts[k + 1]!, tool, move.sourceRef, i);
       }
     }
+    if (part < 1) break;
   }
 
   return {

@@ -2,14 +2,15 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { getKinematicsToolPose } from '@kmxcnc/cnc-core';
+import * as machiningGeometry from '@kmxcnc/machining-geometry';
 import type { IgmDocument, IgmSegment, IgmStock, IgmTool } from '@kmxcnc/igm';
 import {
   CYLINDRICAL_4AXIS_ENGINE,
-  simulateCylindricalStockRemoval,
+  simulateCylindricalStockRemoval as runCylindrical,
 } from '../../../external-plugins/simulators/cylindrical-4axis/src/index';
 import {
   VOXEL_SDF_3D_ENGINE,
-  simulateVoxelStockRemoval,
+  simulateVoxelStockRemoval as runVoxel,
 } from '../../../external-plugins/simulators/voxel-sdf-3d/src/index';
 import {
   NATIVE_WEBGPU_RENDERER_PROVIDER,
@@ -19,9 +20,15 @@ import {
   listStockSimEngines,
   resolveAutoStockSimEngineId,
   type MeshGeometryData,
+  type StockSimOptions,
   type ToolpathRenderer,
   type ToolpathRendererProvider,
 } from './index';
+
+const simulateCylindricalStockRemoval = (doc: IgmDocument, opts: StockSimOptions) =>
+  runCylindrical(doc, opts, { machiningGeometry });
+const simulateVoxelStockRemoval = (doc: IgmDocument, opts: StockSimOptions) =>
+  runVoxel(doc, opts, { machiningGeometry });
 
 function makeDoc(segments: IgmSegment[], stock?: IgmStock, tools?: IgmTool[]): IgmDocument {
   return {

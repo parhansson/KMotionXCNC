@@ -1,7 +1,7 @@
-import { evaluateMotion, prepareMotion, preparePreviewArc, samplePreviewArc } from '@kmxcnc/machining-geometry/motion';
+import { cutProgress, evaluateMotion, prepareMotion, preparePreviewArc, samplePreviewArc, samplePreviewCurve } from '@kmxcnc/machining-geometry/motion';
+import { simulationTools } from '@kmxcnc/machining-geometry/tools';
 import {
   coneRise,
-  flattenSegment,
   type IgmDocument,
   type IgmStock,
   type IgmTool,
@@ -154,18 +154,7 @@ export function extractBRepToolVolumesFromIgm(
   const { spec: stock, bboxMin, bboxMax } = resolveStockSpec(doc, options.stock);
   const stockHeight = Math.max(1, bboxMax.z - bboxMin.z);
 
-  const toolMap = new Map<number, IgmTool>();
-  for (const t of doc.tools ?? []) toolMap.set(t.number, t);
-  for (const t of options.tools ?? []) toolMap.set(t.number, t);
-  const fallbackTool: IgmTool =
-    options.defaultTool ??
-    (options.tools && options.tools[0]) ??
-    (doc.tools && doc.tools[0]) ?? {
-      number: 1,
-      type: 'flat',
-      diameter: 6,
-      length: Math.max(30, stockHeight + 20),
-    };
+  const { toolMap, fallbackTool } = simulationTools(doc.tools, options.tools, options.defaultTool);
 
   // Collect visible cut segments
   const allCuts: Array<{ seg: IgmDocument['layers'][number]['segments'][number] }> = [];
@@ -178,11 +167,7 @@ export function extractBRepToolVolumesFromIgm(
     }
   }
 
-  const progress = Math.max(0, Math.min(1, options.progress ?? 1));
-  const exactCount = allCuts.length * progress;
-  const fullCount = Math.floor(exactCount);
-  const partial = exactCount - fullCount;
-  const limit = partial > 1e-6 && fullCount < allCuts.length ? fullCount + 1 : fullCount;
+  const { fullCount, partial, cutLimit: limit } = cutProgress(allCuts.length, options.progress);
 
   const curveTol = Math.max(0.02, options.curveToleranceMm ?? 0.15);
   const cuts: ExtractedBRepToolVolume[] = [];
@@ -241,6 +226,9 @@ export function extractBRepToolVolumesFromIgm(
 
   for (let i = 0; i < limit; i++) {
     const seg = allCuts[i]!.seg;
+    if (seg.start.a || seg.start.b || seg.start.c || seg.end.a || seg.end.b || seg.end.c) {
+      throw new Error('STEP stock export requires fixed XYZ. Rotary cuts are not supported.');
+    }
     const isLastPartial = i === fullCount && partial > 1e-6;
     const tool =
       (seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined) ?? fallbackTool;
@@ -307,7 +295,7 @@ export function extractBRepToolVolumesFromIgm(
       if (toolType === 'vbit' || toolType === 'drill') {
         throw new Error(`Unsupported ${toolType} curve: use vertical plunges or horizontal lines.`);
       }
-      if (isLastPartial && (seg.type !== 'arc' || options.strict)) {
+      if (isLastPartial && (seg.type === 'point' || options.strict)) {
         throw new Error('Current Stock cannot stop inside this curve. Move to a segment boundary or export Final Stock.');
       }
       if (options.strict) {
@@ -316,24 +304,14 @@ export function extractBRepToolVolumesFromIgm(
       options.onWarning?.('Curves outside the circular XY sweep model were linearized.');
       // IGM flattenSegment preserves arcs. Passing its endpoints directly to
       // pushLinear would turn a complete helical revolution into a plunge.
-      if (seg.type === 'arc') {
-        const points = samplePreviewArc(seg, curveTol, undefined, isLastPartial ? partial : 1);
+      if (seg.type !== 'point') {
+        const fraction = isLastPartial ? partial : 1;
+        const points = seg.type === 'arc' ? samplePreviewArc(seg, curveTol, undefined, fraction)
+          : samplePreviewCurve(seg, curveTol, fraction);
         for (let j = 1; j < points.length; j++) {
           pushLinear(points[j - 1]!, points[j]!, radiusMm, lengthMm, toolType, cornerRadiusMm, tipAngleDeg);
         }
         continue;
-      }
-      const flattened = flattenSegment(seg, { toleranceMm: curveTol });
-      for (const ls of flattened) {
-        pushLinear(
-          { x: ls.start.x, y: ls.start.y, z: ls.start.z },
-          { x: ls.end.x, y: ls.end.y, z: ls.end.z },
-          radiusMm,
-          lengthMm,
-          toolType,
-          cornerRadiusMm,
-          tipAngleDeg,
-        );
       }
     }
   }

@@ -19,6 +19,13 @@ export interface RadialToolProfile {
   axialRadiusSamples?: Float32Array;
 }
 
+/** Match the uniform XYZ scaling of the radial height evaluator. The axial
+ * evaluator itself takes native Z, so supply a scaled domain exactly once. */
+export function scaledAxialProfile(profile: RadialToolProfile, effectiveRadius: number): RadialToolProfile {
+  if (!profile.height || profile.radius <= 1e-6 || profile.radius === effectiveRadius) return profile;
+  return { ...profile, height: profile.height * (effectiveRadius / profile.radius) };
+}
+
 /**
  * Evaluates the revolved outer radius `R(z)` of a `RadialToolProfile` at height `zAboveTip`
  * above the tool tip (`0 <= zAboveTip <= height`). Supports arbitrary undercuts (T-slot,

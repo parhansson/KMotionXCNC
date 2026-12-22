@@ -1,5 +1,4 @@
 import type {
-  ArcSegment,
   IgmDocument,
   IgmSegment,
   IgmStock,
@@ -15,50 +14,11 @@ import type {
   Vec3,
 } from '@kmxcnc/viewer-3d';
 
+type Geometry = NonNullable<KmxExternalPluginSdk['machiningGeometry']>;
+
 export interface VoxelSimDeps {
-  sampleBezier?: KmxExternalPluginSdk['igm']['sampleBezier'];
-  sampleSpline?: KmxExternalPluginSdk['igm']['sampleSpline'];
-  evaluateAxialProfileRadius?: NonNullable<KmxExternalPluginSdk['viewer3d']>['evaluateAxialProfileRadius'];
+  machiningGeometry?: KmxExternalPluginSdk['machiningGeometry'];
 }
-
-function fallbackEvaluateAxialProfileRadius(
-  profile: RadialToolProfile,
-  zAboveTip: number,
-  effectiveRadius?: number,
-): number {
-  const arr = profile.axialRadiusSamples;
-  const h = profile.height ?? 0;
-  const targetR = effectiveRadius ?? profile.radius;
-  if (!arr || arr.length === 0 || h <= 1e-6) return targetR;
-  const scale = profile.radius > 1e-6 ? targetR / profile.radius : 1;
-  const u = Math.min(Math.max(zAboveTip / h, 0), 1);
-  const pos = u * (arr.length - 1);
-  const i0 = Math.floor(pos);
-  const i1 = Math.min(arr.length - 1, i0 + 1);
-  const t = pos - i0;
-  return (arr[i0]! * (1 - t) + arr[i1]! * t) * scale;
-}
-
-let activeEvalAxialRadius: (
-  profile: RadialToolProfile,
-  zAboveTip: number,
-  effectiveRadius?: number,
-) => number = fallbackEvaluateAxialProfileRadius;
-
-function evaluateAxialProfileRadius(
-  profile: RadialToolProfile,
-  zAboveTip: number,
-  effectiveRadius?: number,
-): number {
-  return activeEvalAxialRadius(profile, zAboveTip, effectiveRadius);
-}
-
-const DEFAULT_TOOL: IgmTool = {
-  number: 1,
-  type: 'flat',
-  diameter: 6,
-  length: 40,
-};
 
 const DEFAULT_RESOLUTION = 128;
 const MAX_RESOLUTION = 512;
@@ -71,8 +31,6 @@ const CHUNK_SIZE = 8;
 const CHUNK_SHIFT = 3;
 const CHUNK_MASK = 7;
 const CHUNK_VOL = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
-const DEG_TO_RAD = Math.PI / 180;
-const TWO_PI = Math.PI * 2;
 
 class Float32Builder {
   private buf: Float32Array;
@@ -379,6 +337,7 @@ interface ToolPose3D {
 }
 
 function projectedPose(
+  geometry: Geometry,
   pt: Vec8,
   rotaryAxisA?: RotaryAxisAOptions,
 ): ToolPose3D {
@@ -386,24 +345,14 @@ function projectedPose(
     throw new Error('Rotary cuts require an explicit simulation model');
   }
   if (rotaryAxisA?.enabled) {
-    const theta = (pt.a ?? 0) * DEG_TO_RAD;
-    const r = rotaryAxisA.radiusMm + pt.z;
-    const cos = Math.cos(theta);
-    const sin = Math.sin(theta);
-    return {
-      tip: {
-        x: pt.x,
-        y: pt.y * cos - r * sin,
-        z: pt.y * sin + r * cos,
-      },
-      axis: { x: 0, y: -sin, z: cos },
-    };
+    return geometry.cylindricalPose(pt, rotaryAxisA.radiusMm);
   }
 
   return { tip: { x: pt.x, y: pt.y, z: pt.z }, axis: Z_UP };
 }
 
 function evaluateToolSdf3D(
+  geometry: Geometry,
   px: number,
   py: number,
   pz: number,
@@ -428,7 +377,7 @@ function evaluateToolSdf3D(
 
   if (profile?.axialRadiusSamples && profile.axialRadiusSamples.length > 0 && (profile.height ?? 0) > 0) {
     const clampedH = h < 0 ? 0 : h > length ? length : h;
-    const rAtH = evaluateAxialProfileRadius(profile, clampedH, radius);
+    const rAtH = geometry.evaluateAxialProfileRadius(profile, clampedH, radius);
     const dR = r - rAtH;
     const dH = -h > h - length ? -h : h - length;
     const oR = dR > 0 ? dR : 0;
@@ -451,7 +400,7 @@ function evaluateToolSdf3D(
   }
 
   if (tool.type === 'bullnose') {
-    const cr = Math.max(0.01, Math.min(tool.cornerRadius ?? radius * 0.25, radius));
+    const cr = Math.max(0, Math.min(geometry.toolCornerRadius(tool, radius), radius));
     const ri = radius - cr;
     if (h < cr && r > ri) {
       const dr = r - ri;
@@ -467,19 +416,14 @@ function evaluateToolSdf3D(
   }
 
   if (tool.type === 'vbit' || tool.type === 'drill') {
-    const defaultAngle = tool.type === 'drill' ? 118 : 90;
-    const angleDeg = Math.max(5, Math.min(175, tool.tipAngleDeg ?? defaultAngle));
-    const halfRad = angleDeg * 0.5 * DEG_TO_RAD;
-    const tanHalf = Math.tan(halfRad);
-    const coneH = radius / Math.max(tanHalf, 1e-4);
+    const rise = geometry.coneRise(tool.type, tool.tipAngleDeg);
+    const coneH = radius * rise;
 
     if (h <= 0) {
       return Math.sqrt(r * r + h * h);
     }
     if (h < coneH) {
-      const sinA = Math.sin(halfRad);
-      const cosA = Math.cos(halfRad);
-      const coneDist = r * cosA - h * sinA;
+      const coneDist = (r * rise - h) / Math.sqrt(1 + rise * rise);
       const cylDist = r - radius;
       return coneDist > cylDist ? coneDist : cylDist;
     }
@@ -521,7 +465,7 @@ class SparseSdfGrid {
   readonly chunkStrideZ: number;
   readonly chunkTable: (Float32Array | null)[];
 
-  constructor(shape: ResolvedStockShape, resolution: number) {
+  constructor(shape: ResolvedStockShape, resolution: number, private readonly geometry: Geometry) {
     this.shape = shape;
     const sizeX = shape.maxX - shape.minX;
     const sizeY = shape.maxY - shape.minY;
@@ -807,13 +751,13 @@ class SparseSdfGrid {
                       const lo = Math.max(0, Math.min(length, aLo));
                       const hi = Math.max(lo, Math.min(length, aHi));
                       let rSwept = Math.max(
-                        evaluateAxialProfileRadius(profile, lo, radius),
-                        evaluateAxialProfileRadius(profile, hi, radius),
+                        this.geometry.evaluateAxialProfileRadius(profile, lo, radius),
+                        this.geometry.evaluateAxialProfileRadius(profile, hi, radius),
                       );
                       const steps = 16;
                       for (let k = 1; k < steps; k++) {
                         const a = lo + ((hi - lo) * k) / steps;
-                        const rk = evaluateAxialProfileRadius(profile, a, radius);
+                        const rk = this.geometry.evaluateAxialProfileRadius(profile, a, radius);
                         if (rk > rSwept) rSwept = rk;
                       }
                       const dR = radial - rSwept;
@@ -824,6 +768,7 @@ class SparseSdfGrid {
                       toolDist = Math.sqrt(oR * oR + oH * oH) + (maxRH < 0 ? maxRH : 0);
                     } else {
                       toolDist = evaluateToolSdf3D(
+                        this.geometry,
                         wx,
                         wy,
                         wz,
@@ -841,6 +786,7 @@ class SparseSdfGrid {
                     }
                   } else {
                     toolDist = evaluateToolSdf3D(
+                      this.geometry,
                       wx,
                       wy,
                       wz,
@@ -1139,88 +1085,6 @@ function extractSharpDualMesh(grid: SparseSdfGrid): MeshGeometryData {
   };
 }
 
-function sampleArcVec8(arc: ArcSegment, fraction: number, toleranceMm: number): Vec8[] {
-  const { start, end, center, clockwise, plane } = arc;
-  const getPrimary = (p: { x: number; y: number; z?: number }) =>
-    plane === 'YZ' ? p.y : plane === 'ZX' ? p.z ?? 0 : p.x;
-  const getSecondary = (p: { x: number; y: number; z?: number }) =>
-    plane === 'YZ' ? p.z ?? 0 : plane === 'ZX' ? p.x : p.y;
-
-  const cu = getPrimary(center);
-  const cv = getSecondary(center);
-  const su = getPrimary(start) - cu;
-  const sv = getSecondary(start) - cv;
-  const eu = getPrimary(end) - cu;
-  const ev = getSecondary(end) - cv;
-
-  const rStart = Math.hypot(su, sv);
-  const rEnd = Math.hypot(eu, ev);
-  const rMax = Math.max(rStart, rEnd);
-  if (rMax < 1e-6) return [start, end];
-
-  const aStart = Math.atan2(sv, su);
-  const aEnd = Math.atan2(ev, eu);
-  let sweep = aEnd - aStart;
-  if (clockwise) {
-    if (sweep >= 0) sweep -= TWO_PI;
-  } else if (sweep <= 0) {
-    sweep += TWO_PI;
-  }
-  if (Math.abs(sweep) < 1e-6) {
-    sweep = clockwise ? -TWO_PI : TWO_PI;
-  }
-  sweep *= fraction;
-
-  const tol = Math.max(toleranceMm, 1e-3);
-  let maxStepAngle = Math.PI / 8;
-  if (rMax > tol) {
-    const ratio = Math.max(-1, Math.min(1, 1 - tol / rMax));
-    const computed = 2 * Math.acos(ratio);
-    if (Number.isFinite(computed) && computed > 1e-6) {
-      maxStepAngle = Math.min(maxStepAngle, computed);
-    }
-  }
-  const steps = Math.max(2, Math.min(MAX_ARC_STEPS, Math.ceil(Math.abs(sweep) / maxStepAngle)));
-
-  const lerpOpt = (a: number | undefined, b: number | undefined, t: number): number | undefined =>
-    a === undefined && b === undefined ? undefined : (a ?? 0) + ((b ?? 0) - (a ?? 0)) * t;
-
-  const pts: Vec8[] = [start];
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const tFull = t * fraction;
-    const angle = aStart + sweep * t;
-    const r = rStart + (rEnd - rStart) * t;
-    const u = cu + r * Math.cos(angle);
-    const v = cv + r * Math.sin(angle);
-    let x: number;
-    let y: number;
-    let z: number;
-    if (plane === 'XY') {
-      x = u;
-      y = v;
-      z = start.z + (end.z - start.z) * tFull;
-    } else if (plane === 'ZX') {
-      z = u;
-      x = v;
-      y = start.y + (end.y - start.y) * tFull;
-    } else {
-      y = u;
-      z = v;
-      x = start.x + (end.x - start.x) * tFull;
-    }
-    pts.push({
-      x,
-      y,
-      z,
-      a: lerpOpt(start.a, end.a, tFull),
-      b: lerpOpt(start.b, end.b, tFull),
-      c: lerpOpt(start.c, end.c, tFull),
-    });
-  }
-  return pts;
-}
-
 /**
  * High-resolution Sparse 3D Signed-Distance-Field (8×8×8 chunks) + Sharp Dual Contouring
  * material-removal engine.
@@ -1233,24 +1097,17 @@ export function simulateVoxelStockRemoval(
   options?: StockSimOptions,
   deps?: VoxelSimDeps,
 ): MeshGeometryData {
-  activeEvalAxialRadius = deps?.evaluateAxialProfileRadius ?? fallbackEvaluateAxialProfileRadius;
+  const geometry = deps?.machiningGeometry;
+  if (!geometry?.cutProgress) throw new Error('Voxel simulation requires the current sdk.machiningGeometry');
   const shape = resolveStockShape(doc, options);
   const resolution = Math.max(
     MIN_RESOLUTION,
     Math.min(MAX_RESOLUTION, Math.round(options?.resolution ?? DEFAULT_RESOLUTION)),
   );
 
-  const grid = new SparseSdfGrid(shape, resolution);
+  const grid = new SparseSdfGrid(shape, resolution, geometry);
 
-  const toolMap = new Map<number, IgmTool>();
-  if (doc.tools) {
-    for (const t of doc.tools) toolMap.set(t.number, t);
-  }
-  if (options?.tools) {
-    for (const t of options.tools) toolMap.set(t.number, t);
-  }
-  const fallbackTool: IgmTool =
-    options?.defaultTool ?? options?.tools?.[0] ?? doc.tools?.[0] ?? DEFAULT_TOOL;
+  const { toolMap, fallbackTool } = geometry.simulationTools(doc.tools, options?.tools, options?.defaultTool);
 
   const cutSegments: IgmSegment[] = [];
   for (const layer of doc.layers) {
@@ -1262,12 +1119,12 @@ export function simulateVoxelStockRemoval(
     }
   }
 
-  const progress = Math.max(0, Math.min(1, options?.progress ?? 1));
+  const { cutLimit, index, fraction } = geometry.cutProgress(cutSegments.length, options?.progress ?? 1);
   const arcToleranceMm = options?.arcToleranceMm ?? DEFAULT_ARC_TOLERANCE_MM;
 
   if (options?.poseModel && !options.evaluatePose) throw new Error('Unresolved simulation model');
   const pose = options?.evaluatePose ?? ((pt: Vec8) =>
-    projectedPose(pt, options?.rotaryAxisA));
+    projectedPose(geometry, pt, options?.rotaryAxisA));
   const carveLineVec8 = (
     p0: Vec8,
     p1: Vec8,
@@ -1276,103 +1133,48 @@ export function simulateVoxelStockRemoval(
     length: number,
     profile?: RadialToolProfile,
   ) => {
-    const a0 = p0.a ?? 0;
-    const a1 = p1.a ?? a0;
-    const b0 = p0.b ?? 0;
-    const b1 = p1.b ?? b0;
-    const c0 = p0.c ?? 0;
-    const c1 = p1.c ?? c0;
-    const maxRotDelta = Math.max(Math.abs(a1 - a0), Math.abs(b1 - b0), Math.abs(c1 - c0));
+    const maxRotDelta = geometry.rotarySpan(p0, p1);
 
-    const steps = maxRotDelta > 1e-4 ? Math.max(2, Math.min(256, Math.ceil(maxRotDelta / 3))) : 1;
+    if (maxRotDelta > 16384) throw new Error('Unsupported rotary span');
+    const steps = maxRotDelta > 1e-4 ? Math.max(2, Math.ceil(maxRotDelta / 3)) : 1;
 
     let prevPose = pose(p0);
     for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
-      const pt: Vec8 =
-        s === steps
-          ? p1
-          : {
-              x: p0.x + (p1.x - p0.x) * t,
-              y: p0.y + (p1.y - p0.y) * t,
-              z: p0.z + (p1.z - p0.z) * t,
-              a: a0 + (a1 - a0) * t,
-              b: b0 + (b1 - b0) * t,
-              c: c0 + (c1 - c0) * t,
-            };
+      const pt = s === steps ? p1 : geometry.interpolateAxes(p0, p1, s / steps);
       const nextPose = pose(pt);
       grid.carveSweptPose(prevPose, nextPose, tool, radius, length, profile);
       prevPose = nextPose;
     }
   };
 
-  if (progress > 0 && cutSegments.length > 0) {
-    const exactCount = cutSegments.length * progress;
-    const fullCount = Math.floor(exactCount);
-    const partial = exactCount - fullCount;
-    const segLimit = partial > 1e-6 ? Math.min(fullCount + 1, cutSegments.length) : fullCount;
-
-    for (let sIdx = 0; sIdx < segLimit; sIdx++) {
+  if (cutLimit > 0) {
+    for (let sIdx = 0; sIdx < cutLimit; sIdx++) {
       const seg = cutSegments[sIdx]!;
       const mappedTool = seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined;
       const tool = mappedTool ?? fallbackTool;
       const usedFallbackTool = mappedTool === undefined;
-      const profile =
+      const sourceProfile =
         options?.toolProfiles?.[tool.number] ??
         (usedFallbackTool ? options?.defaultToolProfile : undefined);
-      const radius = Math.max(tool.diameter > 0 ? tool.diameter * 0.5 : 3, 0.1);
-      const profileScale = profile && profile.radius > 1e-6 ? radius / profile.radius : 1;
+      const { radius, fluteLength } = geometry.toolDimensions(tool);
+      const profile = sourceProfile && geometry.scaledAxialProfile(sourceProfile, radius);
       const length =
         profile?.axialRadiusSamples && (profile.height ?? 0) > 0
-          ? Math.max(0.1, profile.height! * profileScale)
-          : Math.max(tool.length > 0 ? tool.length : 40, radius * 2);
-      const segFraction = sIdx === fullCount && partial > 1e-6 && partial < 1 ? partial : 1;
+          ? geometry.toolDimensions(tool, Math.max(0.1, profile.height!)).fluteLength
+          : fluteLength;
+      const segFraction = sIdx === index ? fraction : 1;
 
+      if (seg.type === 'point') continue;
       if (seg.type === 'line') {
-        const p1: Vec8 =
-          segFraction < 1
-            ? {
-                x: seg.start.x + (seg.end.x - seg.start.x) * segFraction,
-                y: seg.start.y + (seg.end.y - seg.start.y) * segFraction,
-                z: seg.start.z + (seg.end.z - seg.start.z) * segFraction,
-                a:
-                  seg.start.a !== undefined || seg.end.a !== undefined
-                    ? (seg.start.a ?? 0) + ((seg.end.a ?? seg.start.a ?? 0) - (seg.start.a ?? 0)) * segFraction
-                    : undefined,
-                b:
-                  seg.start.b !== undefined || seg.end.b !== undefined
-                    ? (seg.start.b ?? 0) + ((seg.end.b ?? seg.start.b ?? 0) - (seg.start.b ?? 0)) * segFraction
-                    : undefined,
-                c:
-                  seg.start.c !== undefined || seg.end.c !== undefined
-                    ? (seg.start.c ?? 0) + ((seg.end.c ?? seg.start.c ?? 0) - (seg.start.c ?? 0)) * segFraction
-                    : undefined,
-              }
-            : seg.end;
-        carveLineVec8(seg.start, p1, tool, radius, length, profile);
-      } else if (seg.type === 'arc') {
-        const pts = sampleArcVec8(seg, segFraction, arcToleranceMm);
-        for (let i = 1; i < pts.length; i++) {
-          carveLineVec8(pts[i - 1]!, pts[i]!, tool, radius, length, profile);
-        }
-      } else if (seg.type === 'point') {
+        const end = geometry.interpolateAxes(seg.start, seg.end, segFraction);
+        carveLineVec8(seg.start, end, tool, radius, length, profile);
         continue;
-      } else {
-        const rawPts =
-          seg.type === 'bezier'
-            ? deps?.sampleBezier
-              ? deps.sampleBezier(seg, arcToleranceMm)
-              : [seg.start, seg.end]
-            : deps?.sampleSpline
-              ? deps.sampleSpline(seg, arcToleranceMm)
-              : [seg.start, seg.end];
-        const count =
-          segFraction < 1
-            ? Math.max(2, Math.ceil(rawPts.length * segFraction))
-            : rawPts.length;
-        for (let i = 1; i < Math.min(count, rawPts.length); i++) {
-          carveLineVec8(rawPts[i - 1]!, rawPts[i]!, tool, radius, length, profile);
-        }
+      }
+      const points = seg.type === 'arc'
+        ? geometry.samplePreviewArc(seg, arcToleranceMm, Math.PI / 8, segFraction, MAX_ARC_STEPS)
+        : geometry.samplePreviewCurve(seg, arcToleranceMm, segFraction);
+      for (let i = 1; i < points.length; i++) {
+        carveLineVec8(points[i - 1]!, points[i]!, tool, radius, length, profile);
       }
     }
   }

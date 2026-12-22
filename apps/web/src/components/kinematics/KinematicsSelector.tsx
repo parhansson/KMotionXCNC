@@ -11,6 +11,7 @@ export interface KinematicsSelectorProps {
   models: readonly Model[];
   value?: KinematicsModelRef;
   disabled?: boolean;
+  emptyLabel?: string;
   onChange: (selection?: KinematicsModelRef) => void;
 }
 
@@ -18,7 +19,7 @@ function key({ pluginId, id }: KinematicsModelRef) {
   return JSON.stringify([pluginId, id]);
 }
 
-export function KinematicsSelector({ label, models, value, disabled, onChange }: KinematicsSelectorProps) {
+export function KinematicsSelector({ label, models, value, disabled, emptyLabel = 'Unassigned', onChange }: KinematicsSelectorProps) {
   const choice = value ? key(value) : '';
   const selected = models.find(m => key(m) === choice);
   const providers = [...new Set(models.map(m => m.pluginId))];
@@ -37,7 +38,7 @@ export function KinematicsSelector({ label, models, value, disabled, onChange }:
             if (model) onChange({ pluginId: model.pluginId, id: model.id });
           }}
         >
-          <option value="">Unassigned</option>
+          <option value="">{emptyLabel}</option>
           {value && !selected && <option value={choice} disabled>Model unavailable</option>}
           {providers.map(provider => (
             <optgroup key={provider} label={provider}>

@@ -29,9 +29,7 @@ export default function createVoxelStockSimPlugin(sdk?: KmxExternalPluginSdk): K
       'High-res Sparse 3D Signed Distance Field + Sharp Dual Contouring supporting undercuts and 4/5-axis tilts.',
     stockSimEngines: [
       createVoxelSdf3DEngine({
-        sampleBezier: sdk?.igm?.sampleBezier,
-        sampleSpline: sdk?.igm?.sampleSpline,
-        evaluateAxialProfileRadius: sdk?.viewer3d?.evaluateAxialProfileRadius,
+        machiningGeometry: sdk?.machiningGeometry,
       }),
     ],
   };

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { ArcSegment } from '@kmxcnc/igm';
-import { evaluateMotion, prepareMotion, sliceMotion } from './index';
+import { cutProgress, cylindricalPose, evaluateMotion, interpolateAxes, prepareMotion, rotarySpan, samplePreviewCurve, sliceMotion } from './index';
 
 const start = { x: 2, y: 0, z: 0, a: 0, b: -10, u: 1 };
 const end = { ...start, z: -6, a: 1080, b: 10, c: -720, u: 5, v: 8 };
@@ -44,4 +44,29 @@ it('evaluates a cubic and a weighted spline on a non-unit knot interval', () => 
   const spline = prepareMotion({ ...arc, type: 'spline', start: p, end: last, degree: 2,
     knots: [5, 5, 5, 9, 9, 9], weights: [1, 2, 1], controlPoints: [p, q, last] });
   expect(evaluateMotion(spline, 0.5).y).toBeCloseTo(4 / 3);
+  for (const motion of [bezier, spline]) {
+    const seg = motion.segment;
+    if (seg.type !== 'bezier' && seg.type !== 'spline') throw new Error('test fixture');
+    const pts = samplePreviewCurve(seg, 0.01, 0.37);
+    expect(pts.length).toBeGreaterThan(2);
+    expect(pts.at(-1)).toEqual(evaluateMotion(motion, 0.37));
+    expect(pts.every(p => (p.a ?? 0) <= 360 * 0.37)).toBe(true);
+  }
+});
+
+it('counts only completed blocks at boundaries and retains the preceding tool', () => {
+  expect(cutProgress(4, 0)).toMatchObject({ cutLimit: 0, index: 0, fraction: 0 });
+  expect(cutProgress(4, 0.5)).toMatchObject({ cutLimit: 2, index: 1, fraction: 1 });
+  expect(cutProgress(4, 0.625)).toEqual({ fullCount: 2, partial: 0.5, cutLimit: 3, index: 2, fraction: 0.5 });
+  expect(cutProgress(4, 1)).toMatchObject({ cutLimit: 4, index: 3, fraction: 1 });
+  expect(() => cutProgress(4, NaN)).toThrow();
+});
+
+it('distinguishes omitted axes from programmed zero through the endpoint', () => {
+  const q = { x: 0, y: 1, z: 2, a: 450, b: -30 };
+  const r = { x: 0, y: 1, z: 2, a: 0, b: undefined };
+  expect(rotarySpan(q, r)).toBe(450);
+  expect(interpolateAxes(q, r, 1)).toMatchObject({ a: 0, b: -30 });
+  expect(interpolateAxes(q, r, 0.5)).toMatchObject({ a: 225, b: -30 });
+  expect(cylindricalPose(q, 10).tip.y).toBeCloseTo(-12);
 });

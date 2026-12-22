@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createExternalPluginSdk, type ArcSegment } from '@kmxcnc/plugin-sdk';
-import { sampleRaymarchArc } from './webgpu-raymarch-sim.js';
+import { collectSimulationWork, sampleRaymarchArc } from './webgpu-raymarch-sim.js';
 import {
   ALLOC_BRICKS_WGSL,
   CARVE_SPARSE_SDF_WGSL,
@@ -11,6 +11,39 @@ import {
   MARK_CUT_BRICKS_WGSL,
 } from './compute-shader.js';
 import createWebGpuRaymarchPlugin from './index.js';
+
+it('samples unwrapped model rotation for carving and rapid checks, including partial playback', () => {
+  const line = {
+    type: 'line' as const, layer: 'path', start: { x: 0, y: 0, z: -5, b: 0 },
+    end: { x: 0, y: 1, z: -5, b: 360 },
+  };
+  const doc: Parameters<typeof collectSimulationWork>[0] = {
+    version: 1, units: 'mm', executable: false,
+    bounds: { empty: false, min: line.start, max: line.end },
+    layers: [{ id: 'path', name: 'path', visible: true,
+      segments: [{ ...line, kind: 'rapid' }, { ...line, kind: 'cut' }] }],
+  };
+  const stock = { minX: -10, maxX: 10, minY: -10, maxY: 10, minZ: -10, maxZ: 0, stockKind: 0 };
+  const poseModel = { pluginId: 'test', id: 'table', entryUrl: 'test.mjs' };
+  const deps = { motion: createExternalPluginSdk().machiningGeometry };
+  const run = (progress: number, sign: number) => collectSimulationWork(doc, stock, 0.1, {
+    progress, poseModel, detectCollisions: true,
+    evaluatePose: ({ b = 0, y, z }) => {
+      const angle = b * Math.PI / 180;
+      return { tip: { x: 2, y, z }, axis: { x: sign * Math.sin(angle), y: 0, z: Math.cos(angle) } };
+    },
+  }, deps);
+  const full = run(1, -1);
+  expect(full.segs[89]!.axis.x).toBeCloseTo(-1);
+  expect(full.segs[269]!.axis.x).toBeCloseTo(1);
+  expect(full.checks.filter(c => c.checkKind === 1)[89]!.axis.x).toBeCloseTo(-1);
+  const half = run(0.5, 1);
+  expect(half.partialRequiresReplay).toBe(true);
+  expect(half.segs[89]!.axis.x).toBeCloseTo(1);
+  expect(half.segs.at(-1)!.p1).toEqual({ x: 2, y: 0.5, z: -5 });
+  expect(() => collectSimulationWork(doc, stock, 0.1, { poseModel }, deps)).toThrow(/Unresolved/);
+  expect(() => run(1, NaN)).toThrow(/Invalid simulation pose/);
+});
 
 describe('shared Raymarch arc evaluation', () => {
   const motion = createExternalPluginSdk().machiningGeometry!;
@@ -24,7 +57,9 @@ describe('shared Raymarch arc evaluation', () => {
     expect(full).toHaveLength(5);
     expect(full[2]).toMatchObject({ x: -2, z: -3, a: 540 });
     expect(full.at(-1)).toEqual(circle.end);
-    expect(sampleRaymarchArc(circle, 1, 0.3, motion)).toEqual(full.slice(0, 3));
+    const part = sampleRaymarchArc(circle, 1, 0.3, motion);
+    expect(part.slice(0, -1)).toEqual(full.slice(0, 2));
+    expect(part.at(-1)).toEqual(motion.evaluateMotion(motion.preparePreviewArc(circle), 0.3));
     expect(sampleRaymarchArc(circle, 1, 0, motion)).toEqual([circle.start]);
   });
 
@@ -79,6 +114,7 @@ describe('external-plugins/simulators/webgpu-raymarch', () => {
     expect(eng?.id).toBe('webgpu-raymarch-3d');
     expect(eng?.capabilities).toContain('undercuts');
     expect(eng?.capabilities).toContain('gpu-volume');
+    expect(eng?.capabilities).toContain('tool-pose');
     expect(eng?.qualityResolutions.ultra).toBe(512);
     expect(typeof eng?.simulateGpuVolume).toBe('function');
   });

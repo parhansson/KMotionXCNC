@@ -1,6 +1,15 @@
 import createPlugin from './engine.mjs';
 import { NativeWebGpuRenderer, machiningGeometry } from './renderer.mjs';
 
+// Explicit test-only model reproducing the pre-migration ABC convention.
+// The baseline ignores evaluatePose. No implicit rotary model in production.
+function referencePose(tip) {
+  const rad = Math.PI / 180;
+  const a = (tip.a ?? 0) * rad, b = (tip.b ?? 0) * rad, c = (tip.c ?? 0) * rad;
+  const x = Math.cos(a) * Math.sin(b), y = -Math.sin(a), z = Math.cos(a) * Math.cos(b);
+  return { tip, axis: { x: x * Math.cos(c) - y * Math.sin(c), y: x * Math.sin(c) + y * Math.cos(c), z } };
+}
+
 // Separate uninstrumented device: measure progress change through renderer submission
 // and queue completion, not just simulation throughput. This excludes React debounce.
 async function playback(engine, path, resolution) {
@@ -19,7 +28,7 @@ async function playback(engine, path, resolution) {
   for (let i = 0; i < 40; i++) {
     const progress = 1 - Math.abs((i % 20) - 10) / 12;
     const start = performance.now();
-    const volume = await engine.simulateGpuVolume(device, doc, { resolution, progress, detectCollisions: false });
+    const volume = await engine.simulateGpuVolume(device, doc, { resolution, progress, detectCollisions: false, evaluatePose: referencePose });
     if (!volume?.sparse) throw new Error('No sparse volume to render');
     renderer.setSdfVolume(volume);
     await new Promise(requestAnimationFrame);
@@ -41,7 +50,7 @@ function fixture(path) {
     const z = i < 64 ? -2 : -4;
     const segment = { kind: 'cut', layer: 'path', toolNumber: 1 };
     if (path === 'linear') return { ...segment, type: 'line', start: { x: 8, y, z }, end: { x: 72, y, z } };
-    // Benchmark the engine's existing raw ABC convention, not a physical machine.
+    // Synthetic input, not a physical machine.
     const rotation = j => path === 'rotary' ? { a: 20 * Math.sin(j / 8), b: 45 * Math.cos(j / 8), c: j * 9 } : {};
     return { ...segment, type: 'arc', plane: 'XY', center: { x: 40, y: 30 }, clockwise: i % 2 === 0,
       start: { x: 40 + 10 + i % 16, y: 30, z, ...rotation(i) },
@@ -166,7 +175,7 @@ async function paired(device, engine, measure) {
   for (const path of ['helical', 'rotary']) for (const resolution of [128, 224, 384, 512]) {
     const doc = fixture(path);
     const simulate = target => target.simulateGpuVolume(device, { ...doc },
-      { resolution, progress: 1, detectCollisions: false });
+      { resolution, progress: 1, detectCollisions: false, evaluatePose: referencePose });
     const capture = async target => {
       const writes = [];
       const write = device.queue.writeBuffer;
@@ -201,6 +210,49 @@ async function paired(device, engine, measure) {
   return pairs;
 }
 
+// Same job, device and progress: changing the evaluator must invalidate the volume.
+async function verifyModelSwitch(device, engine) {
+  const doc = fixture('linear');
+  const segment = doc.layers[0].segments[0];
+  segment.start = { x: 40, y: 25, z: -6, b: 90 };
+  segment.end = { x: 40, y: 35, z: -6, b: 90 };
+  doc.layers[0].segments = [segment];
+  for (const sign of [1, -1]) {
+    const evaluatePose = tip => ({ tip, axis: { x: sign, y: 0, z: 0 } });
+    const options = { resolution: 128, progress: 1, detectCollisions: false, evaluatePose };
+    await engine.simulateGpuVolume(device, doc, options);
+    const { positions } = await engine.extractMesh(device, doc, options);
+    let reach = 0, opposite = 0;
+    for (let i = 0; i < positions.length; i += 3) {
+      if (Math.abs(positions[i + 2] + 6) > 3 || Math.abs(positions[i + 1] - 30) > 9 ||
+          Math.abs(positions[i] - 40) > 25) continue;
+      const x = sign * (positions[i] - 40);
+      reach = Math.max(reach, x);
+      opposite = Math.max(opposite, -x);
+    }
+    if (reach < 15 || opposite > 4) throw new Error(`Wrong model mesh: ${sign}, ${reach}, ${opposite}`);
+  }
+}
+
+async function verifyPartialReplay(device, engine, measure) {
+  const doc = fixture('helical');
+  doc.layers[0].segments.length = 5;
+  const evaluatePose = tip => ({ tip, axis: { x: 0, y: 0, z: 1 } });
+  const run = (job, progress) => engine.simulateGpuVolume(device, job,
+    { resolution: 128, progress, detectCollisions: false, evaluatePose });
+  await run(doc, 0.612);
+  await run(doc, 0.743);
+  let volume;
+  const finish = async job => (volume = await run(job, 1));
+  const forward = await measure(() => finish(doc));
+  const actual = await fingerprint(device, volume.sparse);
+  const full = await measure(() => finish({ ...doc }));
+  const expected = await fingerprint(device, volume.sparse);
+  if (forward.segments >= full.segments || actual.volume !== expected.volume) {
+    throw new Error(`Partial replay mismatch ${JSON.stringify({ forward, full, actual, expected })}`);
+  }
+}
+
 export async function run(compare = false) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter || adapter.info.isFallbackAdapter || /swiftshader/i.test(adapter.info.description))
@@ -212,6 +264,10 @@ export async function run(compare = false) {
   device.pushErrorScope('validation');
   const measure = instrument(device);
   const engine = createPlugin({ machiningGeometry, igm: {}, viewer3d: {} }).stockSimEngines[0];
+  if (engine.capabilities.includes('tool-pose')) {
+    await verifyModelSwitch(device, engine);
+    await verifyPartialReplay(device, engine, measure);
+  }
   if (compare) {
     const pairs = await paired(device, engine, measure);
     const error = await device.popErrorScope();
@@ -224,7 +280,7 @@ export async function run(compare = false) {
   const resolutions = [128, 224, 384, 512];
   for (const resolution of resolutions) for (const path of ['linear', 'helical', 'rotary']) {
     const doc = fixture(path);
-    const options = { resolution, detectCollisions: false };
+    const options = { resolution, detectCollisions: false, evaluatePose: referencePose };
     const step = (path, progress) => measure(() => engine.simulateGpuVolume(device, path, { ...options, progress }));
     // Fresh document identity forces a full rebuild; same identity exercises scrubbing.
     for (let i = 0; i < 3; i++) await step({ ...doc }, 1);

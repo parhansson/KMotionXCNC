@@ -58,6 +58,7 @@ export interface UseViewerFixtureOptions {
   tools?: IgmTool[];
   defaultTool?: IgmTool;
   progress?: number;
+  unsupportedFrame?: boolean;
 }
 
 export interface UseViewerFixtureResult {
@@ -66,6 +67,7 @@ export interface UseViewerFixtureResult {
   viseConfig: IgmViseFixture;
   updateViseConfig: (patch: Partial<IgmViseFixture>) => void;
   fixtureCollisions: StockSimCollision[];
+  fixtureChecksUnavailable: boolean;
 }
 
 /**
@@ -83,6 +85,7 @@ export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFix
     tools,
     defaultTool,
     progress = 1,
+    unsupportedFrame = false,
   } = options;
   const [state, setState] = useState<StoredViseState>(loadStoredVise);
 
@@ -134,7 +137,7 @@ export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFix
   }, [activeFixtures, stockBounds, effectiveCadLayers]);
 
   const { collisions: fixtureCollisions, collisionMesh: fixtureCollisionMesh } = useMemo(() => {
-    if (activeFixtures.length === 0 || !doc) {
+    if (activeFixtures.length === 0 || !doc || unsupportedFrame) {
       return { collisions: [] as StockSimCollision[], collisionMesh: null };
     }
     return detectFixtureCollisionsWithMesh(doc, {
@@ -145,7 +148,7 @@ export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFix
       defaultTool,
       progress,
     });
-  }, [activeFixtures, doc, stock, effectiveCadLayers, tools, defaultTool, progress]);
+  }, [activeFixtures, doc, stock, effectiveCadLayers, tools, defaultTool, progress, unsupportedFrame]);
 
   useEffect(() => {
     if (!rendererReady) return;
@@ -162,5 +165,6 @@ export function useViewerFixture(options: UseViewerFixtureOptions): UseViewerFix
     viseConfig: state.vise,
     updateViseConfig,
     fixtureCollisions,
+    fixtureChecksUnavailable: unsupportedFrame && activeFixtures.length > 0,
   };
 }

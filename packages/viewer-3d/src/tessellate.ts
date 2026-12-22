@@ -1,7 +1,5 @@
-import { evaluateMotion, prepareMotion, previewChordSteps, samplePreviewArc } from '@kmxcnc/machining-geometry/motion';
+import { cylindricalPose, evaluateMotion, prepareMotion, previewChordSteps, samplePreviewArc, samplePreviewCurve } from '@kmxcnc/machining-geometry/motion';
 import {
-  sampleBezier,
-  sampleSpline,
   type IgmDocument,
   type IgmSegment,
   type LineSegment,
@@ -30,15 +28,7 @@ export function projectPoint(pt: Vec8, rotary?: RotaryAxisAOptions): Vec3 {
   if (!rotary?.enabled) {
     return { x: pt.x, y: pt.y, z: pt.z };
   }
-  const theta = (pt.a ?? 0) * DEG_TO_RAD;
-  const r = rotary.radiusMm + pt.z;
-  const cos = Math.cos(theta);
-  const sin = Math.sin(theta);
-  return {
-    x: pt.x,
-    y: pt.y * cos - r * sin,
-    z: pt.y * sin + r * cos,
-  };
+  return cylindricalPose(pt, rotary.radiusMm).tip;
 }
 
 /**
@@ -56,10 +46,10 @@ function tessellateLine(
   }
 
   const a0 = seg.start.a ?? 0;
-  const a1 = seg.end.a ?? 0;
+  const a1 = seg.end.a ?? a0;
   const deltaRad = (a1 - a0) * DEG_TO_RAD;
   if (Math.abs(deltaRad) < 1e-6) {
-    return [seg.start, seg.end];
+    return [seg.start, evaluateMotion(prepareMotion(seg), 1)];
   }
 
   const effectiveRadius = Math.max(
@@ -86,11 +76,8 @@ function tessellateSegment(
   if (seg.type === 'line') {
     return tessellateLine(seg, toleranceMm, rotary);
   }
-  if (seg.type === 'bezier') {
-    return sampleBezier(seg, toleranceMm);
-  }
-  if (seg.type === 'spline') {
-    return sampleSpline(seg, toleranceMm);
+  if (seg.type === 'bezier' || seg.type === 'spline') {
+    return samplePreviewCurve(seg, toleranceMm);
   }
   return samplePreviewArc(seg, toleranceMm);
 }

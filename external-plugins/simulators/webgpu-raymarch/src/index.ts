@@ -15,7 +15,7 @@ export function createWebGpuRaymarchEngine(deps?: WebGpuRaymarchDeps): StockSimE
     shortLabel: 'Raymarch 3D',
     description:
       'Sparse 8×8×8 Brick-Grid GPU Raymarching SDF up to 512³ on the shared WebGPU device — 0 triangles, 0 CPU readback, razor-sharp outer stock walls, smooth holes & undercuts.',
-    capabilities: ['3axis', '4axis', '5axis', 'undercuts', 'gpu-volume'],
+    capabilities: ['3axis', '4axis', '5axis', 'undercuts', 'gpu-volume', 'tool-pose'],
     qualityResolutions: {
       scrub: 128,
       fast: 224,
@@ -42,9 +42,6 @@ export default function createWebGpuRaymarchPlugin(sdk?: KmxExternalPluginSdk): 
     stockSimEngines: [
       createWebGpuRaymarchEngine({
         motion: sdk?.machiningGeometry,
-        sampleBezier: sdk?.igm?.sampleBezier,
-        sampleSpline: sdk?.igm?.sampleSpline,
-        buildParametricAxialProfile: sdk?.viewer3d?.buildParametricAxialProfile,
         heightmap25dEngine: sdk?.viewer3d?.heightmap25dEngine as
           | Pick<StockSimEngine, 'simulate'>
           | undefined,

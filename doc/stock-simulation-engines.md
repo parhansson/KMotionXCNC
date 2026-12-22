@@ -36,6 +36,10 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 ## 3. Aktiva motorer (4 st)
 
 ### 3.1. 3D WebGPU Direct Raymarching / Sparse Brick-Grid SDF (0 trianglar — Standard på WebGPU)
+
+**Med vald kinematikmodell:** välj Native WebGPU och WebGPU Raymarch manuellt. Stäng av cylindrisk A-projektion. Auto med vald modell prioriterar fortfarande Voxel SDF. Heightmap och Cylindrical A använder inte modellernas `tool-pose`.
+
+Raymarch använder samma modell och standardparametrar som verktygsmarkören, även vid STL-uttag. GPU:n har en fast axel per delsegment. Därför delas programmerad ABC-rotation upp i steg om högst en grad sammanlagt per delsegment innan axlarna medelvärdesbildas. Det är en approximation, inte en kontinuerlig kollisionsgaranti. Modellbyte nollställer återanvändningen av den skurna volymen.
 - **Kod:** [`external-plugins/simulators/webgpu-raymarch/`](../external-plugins/simulators/webgpu-raymarch/src/webgpu-raymarch-sim.ts) + fragment-shader i [`packages/viewer-3d/src/builtin/native-webgpu/shaders.ts`](../packages/viewer-3d/src/builtin/native-webgpu/shaders.ts)
 - **Presets:** `scrub: 128`, `fast: 224`, `high: 384`, `ultra: 512`
 - **Hur den fungerar:** Använder ett **Sparse 8×8×8 Brick-Grid (NanoVDB-stil)** direkt på `NativeWebGpuRenderer`:s delade `GPUDevice` — en kompakt indirection-tabell (~1 MB vid `512³`) pekar enbart ut `8 × 8 × 8`-block där fräsbanor faktiskt skär, medan orört råämne utvärderas analytiskt i 1 minnesläsning (0 VRAM). Varje voxel lagrar både kvantiserat SDF-avstånd och 8-bitars `toolId`/kollisions-metadata i ett enda `i32` (`packed = q * 256 + voxelMeta`). Fragment-shadern läser direkt ur storage-buffertarna (noll texturkopiering, noll brick-skarvar, 0 byte CPU-readback, 0 trianglar) med kvintisk filtrering, 6-stegs bisektion, live-snittplan och `@builtin(frag_depth)`.

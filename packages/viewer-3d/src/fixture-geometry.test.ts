@@ -34,6 +34,16 @@ function makeTestDoc(segments: IgmDocument['layers'][0]['segments'], tools?: Igm
 }
 
 describe('fixture-geometry (parametric vise & tool holder collisions)', () => {
+  it('only reports the G19 jaw strike once the slider reaches the curved portion', () => {
+    const doc = makeTestDoc([{
+      type: 'arc', kind: 'cut', layer: 'op-1', plane: 'YZ', clockwise: false,
+      start: { x: 30, y: 39, z: -13 }, end: { x: 30, y: 39, z: -3 },
+      center: { x: 30, y: 39, z: -8 }, toolNumber: 1,
+    }]);
+    doc.fixtures = [createDefaultViseFixture({ stickOutMm: 5, clearanceMm: 0.5 })];
+    expect(detectFixtureCollisions(doc, { progress: 0.05 })).toHaveLength(0);
+    expect(detectFixtureCollisions(doc, { progress: 0.5 }).length).toBeGreaterThan(0);
+  });
   it('auto-clamps fixed jaw to stock max Y and movable jaw to stock min Y', () => {
     const vise = createDefaultViseFixture({
       clampAxis: 'Y',

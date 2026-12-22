@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { evaluateMotion, prepareMotion, preparePreviewArc } from '@kmxcnc/machining-geometry/motion';
+import { cutProgress, cylindricalPose, evaluateMotion, prepareMotion, preparePreviewArc } from '@kmxcnc/machining-geometry/motion';
+import { simulationTools } from '@kmxcnc/machining-geometry/tools';
 import { KinematicsDialog } from '../kinematics/KinematicsDialog';
+import { resolveCamModel } from '../kinematics/cam-model';
 import { useKinematicsModels } from '../kinematics/useKinematicsModels';
 import { useKinematicsModel } from '../kinematics/useKinematicsModel';
 import {
@@ -204,7 +206,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   );
   const [cutSimEnabled, setCutSimEnabled] = useState(initialPrefs.cutSimEnabled ?? false);
   const [camModel, setCamModel] = useState(initialPrefs.camModel);
-  const selection = mode === 'cam' ? camModel : undefined;
   const [stockOpacity, setStockOpacity] = useState<number>(initialPrefs.stockOpacity ?? 1);
   const [simEngineId, setSimEngineId] = useState<StockSimEngineId>(
     initialPrefs.simEngineId ?? 'auto',
@@ -442,10 +443,12 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   const { controller, pluginRegistry } = useCncRuntime();
   const models = useKinematicsModels(pluginRegistry);
+  const rotary = useMemo(() => igm && cutSimEnabled ? rotaryCutAxes(igm) : [], [igm, cutSimEnabled]);
+  const { selection, cartesian } = useMemo(() => mode === 'cam' && cutSimEnabled
+    ? resolveCamModel(models, camModel, rotary, rotary4thAxis)
+    : { selection: undefined, cartesian: false },
+    [mode, cutSimEnabled, models, camModel, rotary, rotary4thAxis]);
   const preview = useKinematicsModel(pluginRegistry, cutSimEnabled ? selection : undefined);
-  const entryUrl = models.find(m => m.pluginId === selection?.pluginId && m.id === selection.id)?.entryUrl;
-  const poseModel = useMemo(() => selection && entryUrl ? { ...selection, entryUrl } : undefined,
-    [selection, entryUrl]);
   const [pluginRev, setPluginRev] = useState(0);
   useEffect(() => pluginRegistry.subscribe(() => setPluginRev((n) => n + 1)), [pluginRegistry]);
 
@@ -509,37 +512,36 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     };
   }, [selectedRendererId, pluginRegistry, pluginRev]);
 
+  const wrappingEngineId = useMemo(() => rotary4thAxis && igm
+    ? resolveAutoStockSimEngineId(igm, {
+        rotaryAxisA: { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) },
+      }) : undefined, [igm, rotary4thAxis, rotaryRadiusMm]);
   const resolvedSimEngine = useMemo(() => {
     const rendererSupportsGpuVolume =
       typeof rendererRef.current?.getGpuDevice === 'function' &&
       typeof rendererRef.current?.setSdfVolume === 'function';
 
     if (simEngineId === 'auto') {
-      if (selection) {
+      if (selection && !cartesian) {
         const compatible = simEngines.find(e => e.capabilities.includes('tool-pose') &&
           !e.capabilities.includes('gpu-volume'));
         if (compatible) return compatible;
       }
-      const resolvedId = igm
-        ? resolveAutoStockSimEngineId(igm, {
-            rotaryAxisA: rotary4thAxis
-              ? { enabled: true, radiusMm: Math.max(1, rotaryRadiusMm) }
-              : { enabled: false, radiusMm: rotaryRadiusMm },
-          })
-        : 'heightmap-25d';
+      const resolvedId = wrappingEngineId ?? 'heightmap-25d';
 
       // Prefer a capability-advertised direct GPU volume engine (e.g. WebGPU Raymarching)
       // whenever the active renderer supports zero-readback GPU volumes, except for
       // specialized 4th-axis cylindrical rotary A projection.
-      if (resolvedId !== 'cylindrical-4axis' && rendererSupportsGpuVolume) {
-        const gpuVolumeEngine = simEngines.find((e) => e.capabilities.includes('gpu-volume'));
+      if (!rotary4thAxis && rendererSupportsGpuVolume) {
+        const gpuVolumeEngine = simEngines.find((e) => e.capabilities.includes('gpu-volume') &&
+          (!selection || e.capabilities.includes('tool-pose')));
         if (gpuVolumeEngine) return gpuVolumeEngine;
       }
 
       return simEngines.find((e) => e.id === resolvedId) ?? simEngines[0]!;
     }
     const chosen = simEngines.find((e) => e.id === simEngineId) ?? simEngines[0]!;
-    if (selection) return chosen;
+    if (selection && !cartesian) return chosen;
     // If a GPU-volume-only engine is selected on a non-WebGPU renderer (e.g. Three.js WebGL),
     // cleanly delegate to a registered 3D CPU engine supporting undercuts (e.g. voxel-sdf-3d)
     // instead of coupling external plugins to each other.
@@ -551,17 +553,32 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       if (cpu3dFallback) return cpu3dFallback;
     }
     return chosen;
-  }, [selection, simEngineId, igm, rotary4thAxis, rotaryRadiusMm, simEngines, rendererEpoch]);
-  const rotary = useMemo(() => igm && cutSimEnabled ? rotaryCutAxes(igm) : [], [igm, cutSimEnabled]);
+  }, [selection, cartesian, simEngineId, wrappingEngineId, rotary4thAxis, simEngines, rendererEpoch]);
+  // The built-in heightmap implements fixed XYZ directly, without a pose evaluator.
+  const fixedXYZ = cartesian && resolvedSimEngine.id === 'heightmap-25d';
+  const entryUrl = models.find(m => m.pluginId === selection?.pluginId && m.id === selection.id)?.entryUrl;
+  const poseModel = useMemo(() => !fixedXYZ && selection && entryUrl ? { ...selection, entryUrl } : undefined,
+    [fixedXYZ, selection, entryUrl]);
+  const evaluatePose = useMemo(() => {
+    const { model, params } = preview;
+    if (fixedXYZ || !model?.capabilities.toolPose || model.capabilities.input !== 'workpiece-tip') return;
+    return (position: Parameters<typeof model.getToolPose>[0]) => model.getToolPose({ ...position }, params);
+  }, [fixedXYZ, preview.model, preview.params]);
   const axisError = rotaryModelError(rotary, selection ? preview.model?.capabilities.axes
     : rotary4thAxis ? [{ name: 'a', kind: 'rotary' }] : []);
-  const blocked = !selection ? axisError
+  const blocked = mode !== 'cam' ? axisError
+    : rotary4thAxis ? axisError ?? (resolvedSimEngine.id === wrappingEngineId ? undefined
+      : simEngineId === 'auto' ? 'Cylindrical A engine unavailable.' : 'Choose Auto for cylindrical A wrapping.')
+    : !selection ? axisError ?? 'Cartesian XYZ model unavailable. Select a simulation model.'
+    : fixedXYZ ? undefined
     : !poseModel || preview.status !== 'ready' ? `Simulation model: ${poseModel ? preview.status : 'unavailable'}`
     : axisError ? axisError
-    : rotary4thAxis ? 'Disable cylindrical A wrapping to use workpiece XYZ.'
-    : (simEngineId !== 'auto' && simEngineId !== resolvedSimEngine.id) ||
-      !resolvedSimEngine.capabilities.includes('tool-pose') || resolvedSimEngine.capabilities.includes('gpu-volume')
-      ? 'This engine cannot use a simulation model. Choose Auto or clear the model.' : undefined;
+    : resolvedSimEngine.capabilities.includes('gpu-volume') &&
+      (!rendererRef.current?.getGpuDevice || !rendererRef.current?.setSdfVolume)
+      ? 'Select a WebGPU renderer or choose Auto for this model.'
+    : (!cartesian && simEngineId !== 'auto' && simEngineId !== resolvedSimEngine.id) ||
+      !resolvedSimEngine.capabilities.includes('tool-pose') || !evaluatePose
+      ? 'Choose Auto for this model or enable cylindrical A wrapping.' : undefined;
 
   // Mount pluggable ToolpathRenderer (built-in WebGPU default / lazy external WebGL fallback)
   useEffect(() => {
@@ -764,66 +781,36 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   }, [igm]);
 
   const scrubToolState = useMemo(() => {
-    const toolMap = new Map<number, IgmTool>();
-    for (const t of igm?.tools ?? []) toolMap.set(t.number, t);
-
-    let firstVisibleTool: IgmTool | null = null;
-    for (const seg of visibleCutSegments) {
-      if (seg.toolNumber !== undefined) {
-        const found = toolMap.get(seg.toolNumber);
-        if (found) {
-          firstVisibleTool = found;
-          break;
-        }
-      }
-    }
+    const { toolMap, fallbackTool } = simulationTools(igm?.tools, undefined, activeTool ?? undefined);
 
     if (!cutSimEnabled || isRunning || visibleCutSegments.length === 0) {
       return {
-        tool: activeTool ?? firstVisibleTool ?? igm?.tools?.[0] ?? null,
+        tool: activeTool ?? igm?.tools?.[0] ?? null,
         position: null as Vec3 | null,
       };
     }
 
-    const p = Math.max(0, Math.min(1, effectiveProgress));
-    let segIdx = 0;
-    let frac = 0;
-    if (p > 0) {
-      const exact = visibleCutSegments.length * p;
-      const full = Math.floor(exact);
-      const partial = exact - full;
-      if (partial > 1e-6 && full < visibleCutSegments.length) {
-        segIdx = full;
-        frac = partial;
-      } else {
-        segIdx = Math.max(0, Math.min(visibleCutSegments.length - 1, full - 1));
-        frac = 1;
-      }
-    }
+    const { index: segIdx, fraction: frac } = cutProgress(visibleCutSegments.length, effectiveProgress);
 
     const seg = visibleCutSegments[segIdx]!;
     const segTool =
       (seg.toolNumber !== undefined ? toolMap.get(seg.toolNumber) : undefined) ??
-      activeTool ??
-      firstVisibleTool ??
-      igm?.tools?.[0] ??
-      null;
+      fallbackTool;
 
     if (seg.type === 'point') return { tool: segTool, position: seg.start };
-    // Keep the marker's existing linear approximation for non-arc curves.
-    const motion = seg.type === 'arc' ? preparePreviewArc(seg) : prepareMotion({
-      type: 'line', start: seg.start, end: seg.end, kind: seg.kind, layer: seg.layer,
-    });
+    const motion = seg.type === 'arc' ? preparePreviewArc(seg) : prepareMotion(seg);
     const position = evaluateMotion(motion, frac);
-    // Omitted rotary endpoints in older previews mean hold, not a return to zero.
-    for (const axis of ['a', 'b', 'c'] as const) {
-      if (seg.end[axis] === undefined && seg.start[axis] !== undefined) position[axis] = seg.start[axis];
-    }
     return { tool: segTool, position };
   }, [igm, visibleCutSegments, cutSimEnabled, isRunning, effectiveProgress, activeTool]);
 
   const displayedTool = scrubToolState.tool;
-  const displayedToolPosition = scrubToolState.position ?? toolPosition;
+  const scrubPose = useMemo(() => {
+    const position = scrubToolState.position;
+    if (!position || blocked) return;
+    if (rotary4thAxis) return cylindricalPose(position, Math.max(1, rotaryRadiusMm));
+    try { return evaluatePose?.(position); } catch { return; }
+  }, [scrubToolState.position, blocked, rotary4thAxis, rotaryRadiusMm, evaluatePose]);
+  const displayedToolPosition = scrubPose?.tip ?? scrubToolState.position ?? toolPosition;
 
   const { activeToolProfile, displayedToolMesh, allToolProfiles } = useToolProfiles({
     storage: controller.getStorage(),
@@ -924,14 +911,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   // Live telemetry belongs to the live marker only, never to a scrubbed NC position.
   const showingLiveMarker = scrubToolState.position === null;
   useEffect(() => {
-    let axis = showingLiveMarker ? toolAxis : null;
-    if (scrubToolState.position && preview.model && !blocked) {
-      try {
-        axis = preview.model.getToolPose({ ...scrubToolState.position }, preview.params).axis;
-      } catch { axis = null; }
-    }
-    rendererRef.current?.setToolAxis?.(axis);
-  }, [showingLiveMarker, scrubToolState, preview.model, preview.params, blocked, toolAxis, rendererEpoch]);
+    rendererRef.current?.setToolAxis?.(showingLiveMarker ? toolAxis : scrubPose?.axis ?? null);
+  }, [showingLiveMarker, scrubPose, toolAxis, rendererEpoch]);
 
   useEffect(() => {
     rendererRef.current?.setKinematicsLinks?.(showingLiveMarker ? kinematicsLinks : null);
@@ -966,6 +947,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   } = useStockSimulation({
     cutSimEnabled: cutSimEnabled && !blocked,
     poseModel,
+    evaluatePose,
     igm,
     hasCutSegments,
     rendererRef,
@@ -992,6 +974,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     viseConfig,
     updateViseConfig,
     fixtureCollisions,
+    fixtureChecksUnavailable,
   } = useViewerFixture({
     rendererRef,
     rendererReady: rendererEpoch > 0,
@@ -1002,6 +985,7 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     tools: igm?.tools,
     defaultTool: activeTool ?? undefined,
     progress: effectiveProgress,
+    unsupportedFrame: rotary4thAxis || rotary.length > 0,
   });
 
   const allCollisions = useMemo(
@@ -1219,8 +1203,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               {/* Cut Sim Engine & Quality Selectors */}
               {cutSimEnabled && (
                 <>
-                  <KinematicsDialog label="Simulation model" models={models} value={selection}
-                    onChange={camModel => { setCamModel(camModel); saveViewer3dPrefs({ camModel }); }} />
+                  {rotary4thAxis ? <span className="text-xs">Cylindrical A wrapping</span> :
+                    <KinematicsDialog label="Simulation model" models={models} value={selection}
+                      emptyLabel={rotary.length ? 'Select rotary model' : 'Default (Cartesian XYZ)'}
+                      onChange={camModel => { setCamModel(camModel); saveViewer3dPrefs({ camModel }); }} />}
                   <select
                     aria-label="Cut simulation engine"
                     value={simEngineId}
@@ -2048,6 +2034,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           )}
 
           {cutSimEnabled && (blocked || simError) && <span role="alert" className="text-xs text-amber-400">{blocked || simError}</span>}
+          {cutSimEnabled && fixtureChecksUnavailable && <span role="status" className="text-xs text-amber-400">
+            Fixture checks require fixed XYZ. Rotary fixture collisions are not checked.
+          </span>}
           {cutSimEnabled && hasCutSegments && !blocked && !simError && (
             <div className="flex items-center gap-1">
               <button

@@ -59,6 +59,7 @@ export interface UseStockSimulationOptions {
   resolvedSimEngine: ResolvedSimEngineInfo;
   simEngineId: StockSimEngineId;
   poseModel?: StockSimOptions['poseModel'];
+  evaluatePose?: StockSimOptions['evaluatePose'];
   simQuality: SimQuality;
   isScrubbing: boolean;
   effectiveProgress: number;
@@ -87,6 +88,7 @@ export function useStockSimulation({
   resolvedSimEngine,
   simEngineId,
   poseModel,
+  evaluatePose,
   simQuality,
   isScrubbing,
   effectiveProgress,
@@ -236,12 +238,13 @@ export function useStockSimulation({
           pluginRegistry.loadStockSimEngine(targetEngineId),
         ])
           .then(async ([gpuDevice, loaded]): Promise<SdfVolumeDescriptor | null> => {
-            if (!gpuDevice || !loaded?.simulateGpuVolume) return null;
+            if (!gpuDevice || !loaded?.simulateGpuVolume) throw new Error('Direct WebGPU simulation unavailable');
             if (targetPluginId) pluginRegistry.markPluginLoaded(targetPluginId);
 
             if (useGpuProgressive) {
               const previewVol = (await loaded.simulateGpuVolume(gpuDevice, igm, {
                 ...runOpts,
+                evaluatePose,
                 resolution: presets.scrub,
                 detectCollisions: false,
               })) as SdfVolumeDescriptor | null;
@@ -255,6 +258,7 @@ export function useStockSimulation({
 
             const result = await loaded.simulateGpuVolume(gpuDevice, igm, {
               ...runOpts,
+              evaluatePose,
               resolution: targetResolution,
               detectCollisions: !isScrubbing,
             });
@@ -286,6 +290,10 @@ export function useStockSimulation({
               console.error('[webgpu-raymarch] Direct GPU volume simulation failed:', err);
             }
             if (simSeqRef.current === seq) {
+              if (!abortController.signal.aborted) {
+                rendererRef.current?.setSdfVolume?.(null);
+                setSimError(String(err));
+              }
               setSimulating(false);
               setSimProgressPct(null);
             }
@@ -369,6 +377,7 @@ export function useStockSimulation({
     effectiveStock,
     simEngineId,
     poseModel,
+    evaluatePose,
     resolvedSimEngine.id,
     resolvedSimEngine.entryUrl,
     resolvedSimEngine.pluginId,
@@ -396,6 +405,8 @@ export function useStockSimulation({
         ]);
         if (gpuDevice && loaded?.extractMesh) {
           const extracted = await loaded.extractMesh(gpuDevice, igm, {
+            poseModel,
+            evaluatePose,
             stock: effectiveStock ?? undefined,
             tools: igm.tools,
             defaultTool: activeTool ?? undefined,
@@ -432,6 +443,8 @@ export function useStockSimulation({
   }, [
     igm,
     exportingStl,
+    poseModel,
+    evaluatePose,
     simMesh,
     resolvedSimEngine,
     rendererRef,
@@ -470,6 +483,7 @@ export function useStockSimulation({
     let stockSolidId: string | null = null;
     let cutSolidId: string | null = null;
     try {
+      if (rotary4thAxis) throw new Error('STEP stock export cannot represent cylindrical wrapping.');
       const job = await prepareStep({
         args: [igm, { stock: effectiveStock, defaultTool: activeTool, progress }],
         fidelity: activeFidelity,
@@ -551,6 +565,7 @@ export function useStockSimulation({
   }, [
     igm,
     stepFidelity,
+    rotary4thAxis,
     effectiveStock,
     activeTool,
     effectiveProgress,

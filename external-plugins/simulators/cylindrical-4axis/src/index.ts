@@ -28,6 +28,6 @@ export default function createCylindricalStockSimPlugin(sdk?: KmxExternalPluginS
     name: '4-Axis Cylindrical Stock Simulator',
     version: '1.0.0',
     description: 'Cylindrical radial heightmap stock removal simulator wrapped around the X/A rotary axis.',
-    stockSimEngines: [createCylindrical4AxisEngine(sdk?.igm)],
+    stockSimEngines: [createCylindrical4AxisEngine({ machiningGeometry: sdk?.machiningGeometry })],
   };
 }

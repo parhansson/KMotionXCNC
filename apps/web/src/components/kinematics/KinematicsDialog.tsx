@@ -9,7 +9,7 @@ export function KinematicsDialog(props: KinematicsSelectorProps) {
   return <>
     <button type="button" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}
       className="max-w-48 truncate rounded-md border border-emerald-400/50 bg-[var(--bg-panel)] px-2 py-1 text-xs font-semibold text-emerald-300">
-      Model: {selected?.shortLabel ?? (props.value ? 'Unavailable' : 'Unassigned')}
+      Model: {selected?.shortLabel ?? (props.value ? 'Unavailable' : props.emptyLabel)}
     </button>
     <dialog ref={dialog} aria-labelledby={title}
       className="pointer-events-auto fixed inset-0 m-auto max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-4 text-sm text-[var(--text-primary)] shadow-xl backdrop:bg-black/50 sm:p-6">

@@ -4,6 +4,22 @@ import { extractBRepToolVolumesFromIgm } from './brep-cut-extract';
 import { buildParametricAxialProfile, evaluateToolProfileZ } from '@kmxcnc/machining-geometry/tools';
 
 describe('extractBRepToolVolumesFromIgm', () => {
+  it('stops Standard at the native cubic parameter and rejects unsupported orientations', () => {
+    const doc = createEmptyDocument(true);
+    doc.stock = { type: 'box', min: { x: -10, y: -10, z: -10 }, max: { x: 10, y: 10, z: 0 } };
+    doc.tools = [{ number: 1, type: 'flat', diameter: 2, length: 20 }];
+    const curve = {
+      type: 'bezier' as const, kind: 'cut' as const, layer: 'cut', toolNumber: 1,
+      start: { x: 0, y: 0, z: -1 }, cp1: { x: 0, y: 8, z: -1 },
+      cp2: { x: 0, y: 8, z: -1 }, end: { x: 8, y: 0, z: -1 },
+    };
+    doc.layers = [{ id: 'cut', name: 'cut', visible: true, segments: [curve] }];
+    const run = (strict: boolean) => extractBRepToolVolumesFromIgm(doc, { progress: 0.5, strict });
+    expect(run(false).cuts.at(-1)!.p1).toMatchObject({ x: 1, y: 6, z: -1 });
+    expect(() => run(true)).toThrow(/inside this curve/);
+    doc.layers[0]!.segments = [{ ...curve, type: 'line', end: { ...curve.end, b: 90 } }];
+    for (const strict of [false, true]) expect(() => run(strict)).toThrow(/Rotary/);
+  });
   it('never sends a changing-radius XY sweep to the circular STEP builder', () => {
     const doc = createEmptyDocument(true);
     doc.stock = { type: 'box', min: { x: -10, y: -10, z: -10 }, max: { x: 10, y: 10, z: 0 } };
