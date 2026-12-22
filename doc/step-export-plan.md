@@ -143,6 +143,12 @@ Efter återimport jämför testet ändpunkter, mittpunkter och sidopunkter med e
 
 **Separat framtida funktion:** jämför soliderna i samma koordinatsystem och vid rätt bearbetningsstadium. `Bearbetat − CAD` visar extra material och `CAD − bearbetat` visar saknat material. Redovisa volymer i mm³. Skilj avsiktlig bearbetningsmån från fel och använd en separat avståndsmätning för färgning mot tolerans.
 
+### 4B.4 – första jämförelsen av positiva svep
+
+Kör `npm run test:sweep:acceptance -- -t 'positive sweep' --silent=false`. Fyra raka G1 i samma riktning på konstant Z byggs som fyra enskilda svep, två par eller ett sammanhängande svep. För planfräs, kulfräs och hörnradiefräs krävdes 4, 2 respektive 1 Boolean-anrop. Efter STEP-återläsning avvek ingen av de 36 höjdkontrollerna per fall med 0,01 mm eller mer från grundprofilen.
+
+Mätningen skiljer på konstruktion, `Cut.Build` och kontroller av godkända resultat. `wasmBytes` är delad minneskapacitet efter Boolean, inte allokerade byte per svep. Körordning och uppvärmning påverkar tiderna. Testet begränsar bara radlängden, inte exportens normala strategi. Jämför även ramper, riktningsbyten och överlapp innan metodval.
+
 ### References
 
 - [STEP och 3D-CAM](./step-and-3d-cam-concept.md)

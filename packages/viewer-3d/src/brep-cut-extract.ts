@@ -1,8 +1,7 @@
-import { samplePreviewArc } from '@kmxcnc/machining-geometry/motion';
+import { evaluateMotion, prepareMotion, preparePreviewArc, samplePreviewArc } from '@kmxcnc/machining-geometry/motion';
 import {
   coneRise,
   flattenSegment,
-  getArcGeometry,
   type IgmDocument,
   type IgmStock,
   type IgmTool,
@@ -269,28 +268,24 @@ export function extractBRepToolVolumesFromIgm(
 
     if (seg.type === 'line') {
       const p0: Vec3 = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
-      const p1: Vec3 = isLastPartial
-        ? {
-            x: seg.start.x + (seg.end.x - seg.start.x) * partial,
-            y: seg.start.y + (seg.end.y - seg.start.y) * partial,
-            z: seg.start.z + (seg.end.z - seg.start.z) * partial,
-          }
-        : { x: seg.end.x, y: seg.end.y, z: seg.end.z };
+      const { x, y, z } = isLastPartial ? evaluateMotion(prepareMotion(seg), partial) : seg.end;
+      const p1: Vec3 = { x, y, z };
       pushLinear(p0, p1, radiusMm, lengthMm, toolType, cornerRadiusMm, tipAngleDeg);
     } else if (
       seg.type === 'arc' &&
       (!seg.plane || seg.plane === 'XY') &&
+      Math.abs(Math.hypot(seg.start.x - seg.center.x, seg.start.y - seg.center.y) -
+        Math.hypot(seg.end.x - seg.center.x, seg.end.y - seg.center.y)) < 1e-8 &&
       Math.abs(seg.end.z - seg.start.z) < (options.strict ? 1e-8 : 1e-4)
     ) {
       const p0: Vec3 = { x: seg.start.x, y: seg.start.y, z: seg.start.z };
       const p1: Vec3 = { x: seg.end.x, y: seg.end.y, z: seg.end.z };
       const center: Vec3 = { x: seg.center.x, y: seg.center.y, z: seg.start.z };
       if (isLastPartial) {
-        const { radius, startAngle, sweep } = getArcGeometry({ ...seg, plane: 'XY' });
-        const angle = startAngle + sweep * partial;
-        p1.x = center.x + radius * Math.cos(angle);
-        p1.y = center.y + radius * Math.sin(angle);
-        p1.z = p0.z + (seg.end.z - p0.z) * partial;
+        const point = evaluateMotion(preparePreviewArc({ ...seg, plane: 'XY' }), partial);
+        p1.x = point.x;
+        p1.y = point.y;
+        p1.z = point.z;
         // A coincident endpoint means a full circle to the kernel.
         if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1e-3) {
           throw new Error('Partial arc is too close to a full circle. Move the simulation slider slightly.');
@@ -316,9 +311,9 @@ export function extractBRepToolVolumesFromIgm(
         throw new Error('Current Stock cannot stop inside this curve. Move to a segment boundary or export Final Stock.');
       }
       if (options.strict) {
-        throw new Error('Exact STEP requires lines or constant-Z XY arcs. Use Standard for other curves.');
+        throw new Error('Exact STEP requires lines or constant-Z XY arcs of constant radius. Use Standard for other curves.');
       }
-      options.onWarning?.('Non-planar curves were linearized.');
+      options.onWarning?.('Curves outside the circular XY sweep model were linearized.');
       // IGM flattenSegment preserves arcs. Passing its endpoints directly to
       // pushLinear would turn a complete helical revolution into a plunge.
       if (seg.type === 'arc') {

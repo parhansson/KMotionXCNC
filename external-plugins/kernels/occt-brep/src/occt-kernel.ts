@@ -24,6 +24,15 @@ export type OcctInstance = any;
 export type OcctShape = any;
 
 export interface OcctKernelOptions {
+  /** Local OCCT experiment only. Never exposed as an export mode. */
+  sweepProbe?: {
+    rowSize: number;
+    buildMs: number;
+    booleanMs: number;
+    checkMs: number;
+    attempts: number;
+    wasmBytes: number;
+  };
   /** Resolved URL or filesystem path to `replicad_single.wasm`. */
   wasmUrl?: string;
   createSegmentId?: () => string;
@@ -1033,6 +1042,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       let currentShape = getSolidOrThrow(stockSolidId);
       let ownsCurrent = false;
       const strict = subOpts?.strict === true;
+      const probe = options.sweepProbe;
       let warning: string | undefined;
 
       if (toolVolumes.length === 0) {
@@ -2008,9 +2018,19 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               cut.SetNonDestructive(true);
               cut.SetToFillHistory(false);
               if (tolerance) cut.SetFuzzyValue(tolerance);
-              cut.Build(progress);
+              const started = probe ? performance.now() : 0;
+              try {
+                cut.Build(progress);
+              } finally {
+                if (probe) {
+                  probe.attempts++;
+                  probe.booleanMs += performance.now() - started;
+                  probe.wasmBytes = Math.max(probe.wasmBytes, oc.HEAPU8.byteLength);
+                }
+              }
               if (!cut.IsDone() || cut.HasErrors()) throw new Error('OCCT cut did not complete');
               result = cut.Shape();
+              const checking = probe ? performance.now() : 0;
               if (!hasAtLeastOneFace(result)) throw new Error('No stock faces remain');
               const volume = computeSolidVolume(result);
               if (!(volume > 0) || !Number.isFinite(volume)) {
@@ -2022,6 +2042,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
                 throw new Error(`Invalid solid after cut (tolerance ${tolerance} mm)`);
               }
               verify?.(result);
+              if (probe) probe.checkMs += performance.now() - checking;
               if (tolerance) {
                 warning = [warning, `OCCT retry tolerance: ${tolerance} mm`].filter(Boolean).join('. ');
               }
@@ -2072,12 +2093,14 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
 
         warning = undefined;
         const start = i;
+        const limit = probe ? Math.min(rowLimit, start + probe.rowSize - 1) : rowLimit;
+        const building = probe ? performance.now() : 0;
         let vol = toolVolumes[i]!;
         const following = toolVolumes[i + 1];
         let entryZ: number | undefined;
         // The first spherical cap already includes the plunge. Extend the
         // vertical wall rather than subtracting that same cap twice.
-        if (i < rowLimit && isBallLine(vol) && xyLength(vol) === 0 && vol.p0.z >= vol.p1.z &&
+        if (i < limit && isBallLine(vol) && xyLength(vol) === 0 && vol.p0.z >= vol.p1.z &&
             following && connects(vol, following) && xyLength(following) >= 1e-4) {
           entryZ = vol.p0.z;
           vol = following;
@@ -2096,7 +2119,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               Math.max(entryZ ?? -Infinity, row[0]!.p0.z, row[row.length - 1]!.p1.z));
             let trim = 0;
             let peak: number | undefined;
-            while (i < rowLimit) {
+            while (i < limit) {
               const next = toolVolumes[i + 1]!, prev = toolVolumes[i]!;
               if (!connects(prev, next) || xyLength(next) < 1e-4) break;
               if (!continuesRow(vol, next)) break;
@@ -2133,7 +2156,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
             if (strict && (vol.toolType === 'flat' || vol.toolType === 'bullnose') &&
                 !vol.arc && !vol.region2d && vol.p0.z === vol.p1.z && xyLength(vol) >= 1e-4) {
               const first = vol;
-              while (i + 1 < total) {
+              while (i < limit) {
                 const next = toolVolumes[i + 1]!;
                 if (!connects(vol, next) || next.p1.z !== first.p0.z ||
                     xyLength(next) < 1e-4 || !continuesRow(first, next)) break;
@@ -2146,6 +2169,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               verify = shape => checkClearance(shape, i, i, vol);
             }
           }
+          if (probe) probe.buildMs += performance.now() - building;
           if (strict && warning) throw new Error(`${warning}. Try Standard.`);
           if (!builtShapes.length) throw new Error('Cannot build tool volume');
           const groups = vol.toolType === 'ball' ? [builtShapes] : builtShapes.map(shape => [shape]);

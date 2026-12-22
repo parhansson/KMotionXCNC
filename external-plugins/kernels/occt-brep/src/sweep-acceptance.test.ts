@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { generateSurface3dIgm, optimizeBRepCuts25D } from '@kmxcnc/cam-engine';
+import { createEmptyDocument } from '@kmxcnc/igm';
+import { extractBRepToolVolumesFromIgm, evaluateToolProfileZ } from '@kmxcnc/viewer-3d';
 import { createOcctCadKernelService } from './occt-kernel.js';
 import { sampleSolidTopZ } from './ball-raster-verify.js';
 import { referenceCutZ } from './sweep-reference.js';
@@ -21,6 +23,43 @@ const jobs = [
 ] as const;
 
 describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → STEP', () => {
+  it.each(['flat', 'ball', 'bullnose'] as const)('positive sweep: %s, sequential vs pairs vs full row', async type => {
+    const doc = createEmptyDocument(true);
+    const tool = { type, number: 1, diameter: 4, length: 20, cornerRadius: 1 };
+    doc.stock = box;
+    doc.tools = [tool];
+    const at = (x: number) => ({ x, y: 12, z: -4 });
+    doc.layers.push({ id: 'ops', name: 'Ops', visible: true,
+      segments: [6, 11, 16, 21].map(x => ({
+        type: 'line', kind: 'cut', layer: 'ops', toolNumber: 1, start: at(x), end: at(x + 5),
+      })) });
+    const { cuts } = extractBRepToolVolumesFromIgm(doc, { strict: true });
+    expect(cuts).toHaveLength(4);
+    for (const rowSize of [1, 2, 4]) {
+      const sweepProbe = { rowSize, buildMs: 0, booleanMs: 0, checkMs: 0, attempts: 0, wasmBytes: 0 };
+      const service = createOcctCadKernelService({ wasmUrl, sweepProbe });
+      const ids = [await service.createStockSolid!(box)];
+      try {
+        const id = await service.booleanSubtract!(ids[0]!, cuts, { strict: true });
+        ids.push(id);
+        const bytes = await service.exportStep(id);
+        const solid = await service.importStep(new Uint8Array(bytes).buffer, { linearDeflectionMm: 0.002 });
+        ids.push(solid.solidId);
+        expect(sweepProbe.attempts).toBeGreaterThanOrEqual(4 / rowSize);
+        for (const x of [4.5, 6, 10.9, 11, 11.1, 16, 21, 26, 27.5]) {
+          for (const y of [12, 12.75, 13.25, 13.75]) {
+            const r = Math.hypot(Math.max(6 - x, 0, x - 26), y - 12);
+            const expected = r > 2 ? 0 : -4 + evaluateToolProfileZ(tool, r);
+            expect(Math.abs(sampleSolidTopZ(solid, x, y) - expected), `${x},${y}`).toBeLessThan(0.01);
+          }
+        }
+      } finally {
+        console.info('positive sweep', type, JSON.stringify(sweepProbe));
+        for (const id of ids.reverse()) service.disposeSolid(id);
+      }
+    }
+  }, 60000);
+
   // A level turnaround at the high end of a ramp can produce an invalid
   // OCCT solid. Exact must reject that result rather than export it.
   it('rejects invalid topology at a level Ø3 turnaround', async () => {

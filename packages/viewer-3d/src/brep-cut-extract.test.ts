@@ -4,6 +4,19 @@ import { extractBRepToolVolumesFromIgm } from './brep-cut-extract';
 import { buildParametricAxialProfile, evaluateToolProfileZ } from '@kmxcnc/machining-geometry/tools';
 
 describe('extractBRepToolVolumesFromIgm', () => {
+  it('never sends a changing-radius XY sweep to the circular STEP builder', () => {
+    const doc = createEmptyDocument(true);
+    doc.stock = { type: 'box', min: { x: -10, y: -10, z: -10 }, max: { x: 10, y: 10, z: 0 } };
+    doc.tools = [{ number: 1, type: 'flat', diameter: 2, length: 20 }];
+    doc.layers.push({ id: 'ops', name: 'Ops', visible: true, segments: [{
+      type: 'arc', kind: 'cut', layer: 'ops', toolNumber: 1, plane: 'XY', clockwise: false,
+      start: { x: 2, y: 0, z: -1 }, end: { x: -6, y: 0, z: -1 }, center: { x: 0, y: 0 },
+    }] });
+    expect(() => extractBRepToolVolumesFromIgm(doc, { strict: true })).toThrow(/constant radius/);
+    const { cuts } = extractBRepToolVolumesFromIgm(doc, { progress: 0.5 });
+    expect(cuts.every(c => !c.arc)).toBe(true);
+    expect(cuts.at(-1)!.p1.y).toBeCloseTo(4);
+  });
   it('linearizes a helix around its centre, never as an axial plunge', () => {
     const doc = createEmptyDocument(true);
     doc.stock = { type: 'box', min: { x: -10, y: -10, z: -10 }, max: { x: 10, y: 10, z: 0 } };
