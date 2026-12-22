@@ -1,7 +1,10 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { generateSurface3dIgm, optimizeBRepCuts25D } from '@kmxcnc/cam-engine';
-import { createEmptyDocument } from '@kmxcnc/igm';
+import { evaluateCamGeometry, evaluateCamPreview, generateCamCode, generateSurface3dIgm, optimizeBRepCuts25D } from '@kmxcnc/cam-engine';
+import { createEmptyDocument, parseIgmProject } from '@kmxcnc/igm';
+import { MillPostProcessor, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
+import demo from '../../../../doc/samples/undercut-demo.igm.json?raw';
+import { checkBoundary } from './step-section.test-helper.js';
 import { extractBRepToolVolumesFromIgm, evaluateToolProfileZ } from '@kmxcnc/viewer-3d';
 import { createOcctCadKernelService } from './occt-kernel.js';
 import { sampleSolidTopZ } from './ball-raster-verify.js';
@@ -33,6 +36,73 @@ const paths = [
 ];
 
 describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → STEP', () => {
+  it.each(['mid-cut', 'final'])('undercut demo → mill NC → Exact STEP: %s', async stage => {
+    const { document, cam } = parseIgmProject(demo);
+    const operations = cam!.operations!;
+    const jobDefaults = { clearanceZ: 5, cutZ: -1, passCount: 1, feedRate: 600, plungeFeedRate: 120,
+      spindleSpeed: 0, ...cam?.jobDefaults };
+    const { optimizedIgm, positionedIgm } = evaluateCamGeometry({
+      workingIgm: document, operations, jobDefaults, toolTable: document.tools, optimize: cam?.optimize,
+    });
+    const generatedCode = generateCamCode({ optimizedIgm, postProcessor: new MillPostProcessor(), jobDefaults });
+    const { previewIgm } = evaluateCamPreview({ generatedCode, optimizedIgm, positionedIgm, operations,
+      cutZ: jobDefaults.cutZ, toolTable: document.tools, parseOutputToIgm: parseGcodeToIgm });
+    const moves = previewIgm.layers.filter(l => l.visible).flatMap(l => l.segments.filter(s => s.kind === 'cut'));
+    const blind = moves.findIndex(m => m.toolNumber === 2 && m.start.y === 70 && m.start.x === 0 && m.end.x === 42);
+    expect(blind).toBeGreaterThan(0);
+    const final = stage === 'final';
+    const progress = final ? 1 : (blind + 0.5) / moves.length;
+    const { stock, cuts } = extractBRepToolVolumesFromIgm(previewIgm, { progress, strict: true });
+    const optimized = optimizeBRepCuts25D(cuts, { stockMaxZ: 0, fidelity: 'exact' });
+    const ids = [await kernel.createStockSolid!(stock)];
+    let inspected = false;
+    // Keep probes out of the production Boolean path. Measure the reloaded
+    // solid, not the visual triangulation or the cutter implementation.
+    const reader = createOcctCadKernelService({ wasmUrl, sweepProbe: {
+      rowSize: 1, buildMs: 0, booleanMs: 0, checkMs: 0, attempts: 0, coreFuses: 0, reversedRamps: 0, wasmBytes: 0,
+      inspectImport(oc, shape) {
+        inspected = true;
+        const height = (y: number, z: number, air = 1, x = 30) =>
+          checkBoundary(oc, shape, { x, y, z }, 'z', air);
+        for (const sign of [-1, 1]) {
+          for (const y of [10, 30, 50, 70]) {
+            checkBoundary(oc, shape, { x: 15, y: y + sign * 3, z: -2 }, 'y', y);
+          }
+          // Head Ø12, neck Ø4, height 3: at r=4 the taper rises 1.5 mm.
+          for (const y of [10, 30, 70]) {
+            const side = y + sign * 4;
+            height(side, 0, 1, 15);
+            height(side, y === 30 ? -6.5 : -5, -7, 15);
+            height(side, -8, -7, 15);
+          }
+          height(50 + sign * 4, 0); // T4 remains disabled.
+          if (final) {
+            for (const r of [2, 3.5, 4.5]) {
+              height(90 + sign * r, -1 - Math.sqrt(25 - r * r));
+              height(110 + sign * r, -4 - Math.sqrt(4 - Math.max(0, r - 3) ** 2));
+            }
+          }
+        }
+        // At Y74, the leading edge is a chord of the R6 head, not its tip.
+        checkBoundary(oc, shape, { x: (final ? 42 : 21) + Math.sqrt(36 - 16), y: 74, z: -7 }, 'x', 15);
+        height(50, -8);
+        height(90, final ? -6 : 0);
+        height(110, final ? -6 : 0);
+        height(130, 0);
+      },
+    } });
+    try {
+      const id = await kernel.booleanSubtract!(ids[0]!, optimized.cuts, { strict: true, unifySameDomain: true });
+      ids.push(id);
+      const bytes = await kernel.exportStep(id);
+      const result = await reader.importStep(new Uint8Array(bytes).buffer);
+      reader.disposeSolid(result.solidId);
+      expect(inspected).toBe(true);
+    } finally {
+      for (const id of ids.reverse()) kernel.disposeSolid(id);
+    }
+  }, 30000);
+
   const profiles = ['flat', 'ball', 'bullnose'] as const;
   it.each(paths.flatMap(path => profiles.map(type => ({ ...path, type }))))(
     'positive sweep: $name $type, sequential vs pairs vs full row', async ({ name, points, type }) => {

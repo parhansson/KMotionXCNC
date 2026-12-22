@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
-import type { BRepToolVolumeSpec, Vec3 } from '@kmxcnc/plugin-sdk';
+import type { BRepToolVolumeSpec } from '@kmxcnc/plugin-sdk';
+import { checkBoundary } from './step-section.test-helper.js';
 import { createOcctCadKernelService, type OcctInstance, type OcctShape } from './occt-kernel.js';
 import { sampleSolidTopZ } from './ball-raster-verify.js';
 import { referenceCutZ } from './sweep-reference.js';
@@ -8,29 +9,6 @@ import { referenceCutZ } from './sweep-reference.js';
 const wasmUrl = createRequire(import.meta.url).resolve('replicad-opencascadejs/src/replicad_single.wasm');
 const order = process.env.KMX_STRESS_ORDER;
 const stock = { type: 'box' as const, min: { x: 0, y: 0, z: -16 }, max: { x: 40, y: 32, z: 0 } };
-
-// Bracket the top surface by intersecting vertical segments with the imported
-// B-Rep, before meshing. The upper segment must miss, the lower one must hit.
-function checkSurface(oc: OcctInstance, shape: OcctShape, { x, y, z }: Vec3) {
-  for (const delta of [0.01, -0.01]) {
-    const a = new oc.gp_Pnt_3(x, y, z + delta);
-    const b = new oc.gp_Pnt_3(x, y, 1);
-    const builder = new oc.BRepBuilderAPI_MakeEdge_3(a, b);
-    const edge = builder.Edge();
-    const distance = new oc.BRepExtrema_DistShapeShape_1();
-    const progress = new oc.Message_ProgressRange_1();
-    try {
-      distance.LoadS1(shape);
-      distance.LoadS2(edge);
-      distance.Perform(progress);
-      if (!distance.IsDone() || !Number.isFinite(distance.Value())) throw new Error('B-Rep distance failed');
-      const hit = distance.InnerSolution() || distance.Value() < 1e-6;
-      expect(hit, `B-Rep ${x},${y},${z} offset ${delta} distance ${distance.Value()}`).toBe(delta < 0);
-    } finally {
-      progress.delete(); distance.delete(); edge.delete(); builder.delete(); b.delete(); a.delete();
-    }
-  }
-}
 
 const cases = [
   [2, 1, 3, 0], [1.5, 0.4, 0.5, 0], [3, 2, 5, 1], [4, 1, 2, 1],
@@ -61,7 +39,7 @@ it.skipIf(!order).each(jobs)('bullnose $path R$radiusMm corner $cornerRadiusMm r
     rowSize: 4, buildMs: 0, booleanMs: 0, checkMs: 0, attempts: 0, coreFuses: 0,
     reversedRamps: 0, wasmBytes: 0,
     inspectImport(oc: OcctInstance, shape: OcctShape) {
-      for (const p of samples) checkSurface(oc, shape, p);
+      for (const p of samples) checkBoundary(oc, shape, p, 'z', 1, 0.01);
     },
   };
   const service = createOcctCadKernelService({ wasmUrl, sweepProbe: probe });

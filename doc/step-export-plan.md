@@ -2,7 +2,7 @@
 
 **In short:** Exportera antingen den konstruerade detaljen eller materialet som verktygsbanorna lämnar kvar. Använd aldrig CAD-modellen för att dölja avvikelser i bearbetningen.
 
-**Status:** 4C.1–4C.6 finns i kod. Nästa kontroll är återimport av demoprojektets bearbetade solid (4C.7). [CAD-visning](#cad-visning-och-beräkningsgeometri) kan utvecklas parallellt. Visningskvalitet får inte ändra bearbetningen. En genererad bana eller godkänd STEP-export är inget körgodkännande.
+**Status:** 4C.7 verifierad vid delskär och slutläge på demoprojektet. Nästa steg är [topologiska CAD-kanter (V2)](#cad-visning-och-beräkningsgeometri) och utökade svep i 4D. Visningskvalitet får inte ändra bearbetningen. En genererad bana eller godkänd STEP-export är inget körgodkännande.
 
 | Etapp | Resultat |
 |---|---|
@@ -122,7 +122,7 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 | 4B.4 | Anslut grundprofilerna till samma rörelseunderlag. Jämför sekventiell subtraktion, direktbyggda positiva svep och lokala grupper. Mät konstruktion, Boolean, kontroller, minne och fel separat innan metodval. |
 | 4B.5 | Gemensam rörelseutvärdering, verktygsmått och modellval införda. Behåll GPU-jämförelsen vid ändringar. |
 | 4C | T-spår och laxstjärt: verifiera både kvarvarande tak och kollisioner enligt delplanen nedan. Enkelprofilgängfräs kräver också helixdelen av 4D. |
-| 4C.7 | Verifiera [demoprojektet](./samples/undercut-demo.igm.json) med felproven avstängda, både vid delskär och slutläge. Jämför återimporterad Exact-solid med oberoende profilmått för tak, halsöppning, kulfräs och bullnose (avvikelse < 0,01 mm). Mät på B-Rep, inte på visningstrianglarna. |
+| 4C.7 | [Acceptanstestet](../external-plugins/kernels/occt-brep/src/sweep-acceptance.test.ts) kör [demoprojektet](./samples/undercut-demo.igm.json) med felproven avstängda via fräspost, återläst RS274, Exact och STEP-återimport. 33 gränslägen mitt i det blinda spåret (verktygscentrum X21) och 45 i slutläget. [Mätning på B-Rep](../external-plugins/kernels/occt-brep/src/step-section.test-helper.ts) före tessellering: ±0,009 mm vid provpunkterna för bland annat tak, öppningar, spårände, kulfräs och bullnose. Inte en global felgräns för hela soliden. |
 | 4D | Utöka **avverkningen**, inte CAD:s segmenttyper. Verifiera bågar, flera varv, delskär, fast lutning och därefter varierande orientering. |
 | 4E | Jämför mot referensjobben. Testa även reglaget mitt i en rörelse, avbrott och tidig avvisning av geometri som motorn inte stöder. |
 
@@ -147,9 +147,9 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 | L1 | `npm run test:sweep:math` | Profiler, kontaktpunkter, överlapp och oberoende referenshöjder utan OCCT | < 1 s |
 | L2 | `npm run test:sweep` | L1, extraktion, optimering och små OCCT-fall med STEP-återimport | < 10 s |
 | L3 | `npm run test:sweep:integration` | Syntetiska jobb med flera pass, utan projektfiler | < 30 s |
-| L4 | `npm run test:sweep:acceptance` | Genererad lutande yta → CAM → optimering → STEP → återimport. Ø3/6/8 kulfräs och Ø8 V-bit i alla tre kvalitetslägen | < 10 s |
+| L4 | `npm run test:sweep:acceptance` | Genererad lutande yta, positiva svep och 4C.7. Kör enbart demoprojektet med `-- -t 'undercut demo'`. | < 10 s (uppmätt 22,8 s för hela sviten) |
 
-Alla fyra nivåerna genererar geometri i minnet. Använd inte privata projektfiler eller utdrag ur deras banor som testdata. `npm run test:sweep:vbit` väljer V-bit-fallen i L3 och L4. L4 har även ett negativt test: en plan radövergång på en sluttning ger ogiltig topologi med Ø3-kulfräs. Exact ska stoppa exporten. Detta är en känd begränsning, inte ett lyckat skär.
+Testerna använder syntetisk geometri och det incheckade demoprojektet. Använd inte privata projektfiler eller utdrag ur deras banor som testdata. `npm run test:sweep:vbit` väljer V-bit-fallen i L3 och L4. L4 har även ett negativt test: en plan radövergång på en sluttning ger ogiltig topologi med Ø3-kulfräs. Exact ska stoppa exporten. Detta är en känd begränsning, inte ett lyckat skär.
 
 **4B.2 – isolerade fel:** `npm run test:sweep:repro` kör endast de små fallen och deras kontrollfall utan lokala projektfiler. Testerna kräver korrekt geometri efter återimport, inte ett förväntat undantag.
 
