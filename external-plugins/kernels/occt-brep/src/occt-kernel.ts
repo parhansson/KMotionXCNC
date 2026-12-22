@@ -80,6 +80,47 @@ function mapSurfaceType(oc: OcctInstance, surfType: unknown): BRepSurfaceType {
   return 'freeform';
 }
 
+/** One normal per triangulation node, never shared across B-Rep faces.
+ * The adaptor already applies the face location. Zero means use the facet. */
+function surfaceNormals(
+  oc: OcctInstance, surface: OcctShape, tri: OcctShape, nodeCount: number, reversed: boolean,
+): Float32Array | undefined {
+  if (!tri.HasUVNodes()) return;
+  const result = new Float32Array(nodeCount * 3);
+  const point = new oc.gp_Pnt_1();
+  const du = new oc.gp_Vec_1();
+  const dv = new oc.gp_Vec_1();
+  try {
+    for (let i = 0; i < result.length; i += 3) {
+      const uv = tri.UVNode(i / 3 + 1);
+      try {
+        surface.D1(uv.X(), uv.Y(), point, du, dv);
+      } catch {
+        // A trimmed or non-C1 surface may not admit derivatives here.
+        continue;
+      } finally {
+        uv.delete();
+      }
+      const ux = du.X(), uy = du.Y(), uz = du.Z();
+      const vx = dv.X(), vy = dv.Y(), vz = dv.Z();
+      const x = uy * vz - uz * vy;
+      const y = uz * vx - ux * vz;
+      const z = ux * vy - uy * vx;
+      const length = Math.hypot(x, y, z);
+      if (!Number.isFinite(length) || length < 1e-12) continue;
+      const scale = (reversed ? -1 : 1) / length;
+      result[i] = x * scale;
+      result[i + 1] = y * scale;
+      result[i + 2] = z * scale;
+    }
+    return result;
+  } finally {
+    dv.delete();
+    du.delete();
+    point.delete();
+  }
+}
+
 function tessellateShapeWithFaces(
   oc: OcctInstance,
   shape: OcctShape,
@@ -143,19 +184,21 @@ function tessellateShapeWithFaces(
             axis = { x: dir.X(), y: dir.Y(), z: dir.Z() };
             center = { x: loc.X(), y: loc.Y(), z: loc.Z() };
             radius = cyl.Radius();
+            loc.delete();
+            dir.delete();
+            ax.delete();
             cyl.delete();
           } else if (surfaceType === 'sphere') {
             const sph = adaptor.Sphere();
             const loc = sph.Location();
             center = { x: loc.X(), y: loc.Y(), z: loc.Z() };
             radius = sph.Radius();
+            loc.delete();
             sph.delete();
           }
         } catch {
           // Keep basic surfaceType if analytic accessor throws
         }
-        adaptor.delete();
-
         if (triHandle && !triHandle.IsNull()) {
           const tri = triHandle.get();
           const nbNodes = tri.NbNodes();
@@ -163,12 +206,27 @@ function tessellateShapeWithFaces(
           const trsf = location.Transformation();
 
           const localVerts = new Float32Array(nbNodes * 3);
+          const sphereCenter = surfaceType === 'sphere' ? center : undefined;
+          const smooth = sphereCenter ? new Float32Array(nbNodes * 3) :
+            surfaceType === 'plane' ? undefined : surfaceNormals(oc, adaptor, tri, nbNodes, isReversed);
           for (let i = 1; i <= nbNodes; i++) {
             const p = tri.Node(i);
             const pt = p.Transformed(trsf);
             const x = pt.X();
             const y = pt.Y();
             const z = pt.Z();
+            if (sphereCenter && smooth) {
+              // Radial normals are defined even at UV poles. Subtract before
+              // rounding the located coordinates to Float32 for rendering.
+              const dx = x - sphereCenter.x, dy = y - sphereCenter.y, dz = z - sphereCenter.z;
+              const len = Math.hypot(dx, dy, dz);
+              if (Number.isFinite(len) && len > 1e-12) {
+                const scale = (isReversed ? -1 : 1) / len;
+                smooth[(i - 1) * 3] = dx * scale;
+                smooth[(i - 1) * 3 + 1] = dy * scale;
+                smooth[(i - 1) * 3 + 2] = dz * scale;
+              }
+            }
             localVerts[(i - 1) * 3 + 0] = x;
             localVerts[(i - 1) * 3 + 1] = y;
             localVerts[(i - 1) * 3 + 2] = z;
@@ -188,7 +246,21 @@ function tessellateShapeWithFaces(
             p.delete();
           }
 
-          // Emit per-triangle vertices with crisp face-group normals so planar/cylindrical edges stay sharp
+          const appendNormal = (node: number, nx: number, ny: number, nz: number, validFacet: boolean) => {
+            const i = node * 3;
+            if (smooth) {
+              const x = smooth[i]!, y = smooth[i + 1]!, z = smooth[i + 2]!;
+              if (x || y || z) {
+                // Never let an arbitrary fallback axis at a degenerate triangle flip a pole.
+                const sign = validFacet && x * nx + y * ny + z * nz < 0 ? -1 : 1;
+                normals.push(sign * x, sign * y, sign * z);
+                return;
+              }
+            }
+            normals.push(nx, ny, nz);
+          };
+
+          // Keep the triangle stream and face IDs identical for picking and 3D CAM.
           for (let t = 1; t <= nbTris; t++) {
             const polyTri = tri.Triangle(t);
             const i1 = polyTri.Value(1) - 1;
@@ -231,13 +303,16 @@ function tessellateShapeWithFaces(
 
             const baseVertex = positions.length / 3;
             positions.push(x1, y1, z1, x2, y2, z2, x3, y3, z3);
-            normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+            appendNormal(i1, nx, ny, nz, nLen > 1e-12);
+            appendNormal(i2, nx, ny, nz, nLen > 1e-12);
+            appendNormal(i3, nx, ny, nz, nLen > 1e-12);
             indices.push(baseVertex, baseVertex + 1, baseVertex + 2);
             faceIds.push(faceId);
           }
 
           trsf.delete();
         }
+        adaptor.delete();
         triHandle?.delete();
         location.delete();
         face.delete();

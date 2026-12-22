@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computeMeshBounds, extractFaceSubmesh, pickReferenceMeshFace } from './face-picking';
 import type { MeshGeometryData } from './types';
+import { transformMeshGeometry } from './model-setup-transform';
 
 describe('face-picking utilities', () => {
   // Two stacked triangles: face 1 at z=0, face 2 at z=10
@@ -47,5 +48,18 @@ describe('face-picking utilities', () => {
       min: { x: 0, y: 0, z: 0 },
       max: { x: 10, y: 10, z: 10 },
     });
+  });
+
+  it('rotates smooth corner normals once and preserves them in the selection overlay', () => {
+    const normals = mesh.normals.slice();
+    normals.set([1, 0, 0, 0.6, 0.8, 0, 0, 1, 0], 9);
+    const placed = transformMeshGeometry({ ...mesh, normals }, {
+      rot: [0, -1, 0, 1, 0, 0, 0, 0, 1], trans: { x: 10, y: 20, z: 30 },
+    });
+    expect(placed.indices).toEqual(mesh.indices);
+    expect(placed.faceIds).toEqual(mesh.faceIds);
+    const sub = extractFaceSubmesh(placed, 2)!;
+    expect(sub.positions.slice(0, 3)).toEqual(new Float32Array([10, 20, 40]));
+    expect(sub.normals).toEqual(new Float32Array([0, 1, 0, -0.8, 0.6, 0, -1, 0, 0]));
   });
 });

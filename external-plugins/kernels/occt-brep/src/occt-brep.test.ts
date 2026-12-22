@@ -11,6 +11,48 @@ const wasmPath = path.join(
 );
 
 describe('occt-brep CadKernelService', () => {
+  it('shades a ball-ended bore inward down to its pole, without rounding the rim', async () => {
+    const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
+    const stock = await kernel.createStockSolid!({
+      type: 'box', min: { x: 0, y: 0, z: -16 }, max: { x: 40, y: 30, z: 0 },
+    });
+    const handles = [stock];
+    try {
+      const id = await kernel.booleanSubtract!(stock, [{
+        toolType: 'ball', radiusMm: 5, lengthMm: 25,
+        p0: { x: 17, y: 12, z: 1 }, p1: { x: 17, y: 12, z: -10 },
+      }], { strict: true });
+      handles.push(id);
+      const solid = await kernel.importStep(new Uint8Array(await kernel.exportStep(id)).buffer);
+      handles.push(solid.solidId);
+      const { positions: p, normals: n, faceIds, indices } = solid.mesh;
+      const seen = new Set<string>();
+      let error = 0;
+      for (let t = 0; t < faceIds!.length; t++) {
+        const face = solid.faces[faceIds![t]!]!;
+        for (let j = 0; j < 3; j++) {
+          const i = indices![3 * t + j]! * 3;
+          const x = p[i]!, y = p[i + 1]!, z = p[i + 2]!;
+          const nx = n[i]!, ny = n[i + 1]!, nz = n[i + 2]!;
+          error = Math.max(error, Math.abs(Math.hypot(nx, ny, nz) - 1));
+          if (face.surfaceType === 'sphere' || face.surfaceType === 'cylinder') {
+            seen.add(face.surfaceType);
+            if (z < -9.999) seen.add('pole');
+            const dz = face.surfaceType === 'sphere' ? -5 - z : 0;
+            error = Math.max(error, Math.hypot(nx - (17 - x) / 5, ny - (12 - y) / 5, nz - dz / 5));
+          } else if (face.normal?.z === 1 && Math.abs(Math.hypot(x - 17, y - 12) - 5) < 1e-4) {
+            seen.add('rim');
+            error = Math.max(error, Math.abs(1 - nz));
+          }
+        }
+      }
+      expect(seen).toEqual(new Set(['sphere', 'cylinder', 'pole', 'rim']));
+      expect(error).toBeLessThan(1e-5);
+    } finally {
+      for (const id of handles) kernel.disposeSolid(id);
+    }
+  }, 30000);
+
   it('distinguishes an already cleared ball pass from material left inside the sweep', async () => {
     const kernel = createOcctCadKernelService({ wasmUrl: wasmPath });
     const stock = await kernel.createStockSolid!({
