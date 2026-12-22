@@ -258,13 +258,13 @@ async function verifyUndercuts(device, engine) {
     await engine.simulateGpuVolume(device, late, { ...options, detectCollisions: false });
     for (const progress of [1, 0.25, 0.5, 1]) {
       const result = await engine.simulateGpuVolume(device, late, { ...options, progress });
-      if (!result.collisions.some(c => c.detail?.includes('T2 neck')))
+      if (!result.collisions.some(c => c.moveIndex === 0 && c.detail?.includes('T2 neck')))
         throw new Error(`${type}: later pilot hid neck collision at ${progress}`);
     }
     const retract = { ...head, kind: 'rapid', start: head.end, end: { ...head.end, z: 5 } };
     const trapped = { ...doc, layers: [{ ...doc.layers[0], segments: [cut, head, retract] }] };
     const exit = await engine.simulateGpuVolume(device, trapped, options);
-    if (!exit.collisions.some(c => c.kind === 'rapid-crash'))
+    if (!exit.collisions.some(c => c.kind === 'rapid-crash' && c.moveIndex === 2 && c.detail?.includes('head')))
       throw new Error(`${type}: missed final retract through roof`);
     const { positions } = await engine.extractMesh(device, cleared, options);
     // At 4 mm off center the cavity must have both a floor and a roof.

@@ -1177,10 +1177,11 @@ export function detectFixtureCollisionsWithMesh(
         );
         if (dSq <= r * r) {
           const kind = zone.isHolder ? 'holder-collision' : 'fixture-collision';
-          const key = `${kind}:${box.part}:${source?.line ?? moveIdx ?? 0}`;
+          const key = `${kind}:${box.part}:${moveIdx ?? source?.line ?? 0}`;
           if (!seen.has(key)) {
             seen.add(key);
             collisions.push({
+              moveIndex: moveIdx,
               kind,
               source,
               toolNumber: tool.number,
@@ -1242,10 +1243,11 @@ export function detectFixtureCollisionsWithMesh(
         if (!seg2dIntersectsPolygonWithinRadius(p0.x, p0.y, p1.x, p1.y, r, pr)) continue;
 
         const kind = zone.isHolder ? 'holder-collision' : 'fixture-collision';
-        const key = `${kind}:ext:${pr.id}:${source?.line ?? moveIdx ?? 0}`;
+        const key = `${kind}:ext:${pr.id}:${moveIdx ?? source?.line ?? 0}`;
         if (!seen.has(key)) {
           seen.add(key);
           collisions.push({
+            moveIndex: moveIdx,
             kind,
             source,
             toolNumber: tool.number,

@@ -43,7 +43,7 @@ import {
   type PostParamField,
   type PostProcessorParams,
 } from '@kmxcnc/cam-engine';
-import { parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
+import { generatedOperationLookup, parseGcodeToIgm } from '@kmxcnc/dialect-rs274';
 import {
   analyzePreflight,
   computeBounds,
@@ -413,6 +413,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     initialUiPrefs.viewportMode ?? '3d',
   );
   const [showCodePreview, setShowCodePreview] = useState(initialUiPrefs.showCodePreview ?? false);
+  const [previewLine, setPreviewLine] = useState<number>();
+  const lineMarker = useRef<HTMLElement>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
   // Sync sidebar & parametric tool when switching between top-level CAD and CAM views
@@ -1291,6 +1293,32 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     camMirrorX,
     camMirrorY,
   ]);
+
+  useEffect(() => setPreviewLine(undefined), [generatedCode]);
+  const operationAtLine = useMemo(() => {
+    if (workingIgm.executable || selectedPost?.dialect !== 'rs274' || !generatedCode) return;
+    return generatedOperationLookup(generatedCode, optimizedIgm.layers
+      .filter(layer => layer.visible && layer.role !== 'reference' &&
+        (layer.segments.length || ('semanticCycle' in layer && layer.semanticCycle)))
+      .map(layer => layer.name || layer.id));
+  }, [workingIgm.executable, selectedPost, generatedCode, optimizedIgm]);
+  // Keep the large NC buffer as text, not a DOM node for every line.
+  const markedCode = useMemo(() => {
+    if (!previewLine || !showCodePreview || !generatedCode) return null;
+    let start = 0;
+    for (let i = 1; i < previewLine; i++) {
+      start = generatedCode.indexOf('\n', start) + 1;
+      if (!start) return null;
+    }
+    const newline = generatedCode.indexOf('\n', start);
+    const end = newline < 0 ? generatedCode.length : newline;
+    return <>{generatedCode.slice(0, start)}<mark ref={lineMarker}>
+      {generatedCode.slice(start, end)}
+    </mark>{generatedCode.slice(end)}</>;
+  }, [generatedCode, previewLine, showCodePreview]);
+  useEffect(() => {
+    lineMarker.current?.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }, [markedCode]);
 
   const activeOutputDialect = useMemo(() => {
     const dialectId =
@@ -2400,6 +2428,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             <Viewer3DPanel
               mode="cam"
               igm={previewIgm}
+              operationAtLine={operationAtLine}
               rawIgm={previewRawIgm}
               hasRadiusComp={previewHasRadiusComp}
               compWarnings={previewCompWarnings}
@@ -2408,6 +2437,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               coordinateSystem={coordinateSystem}
               toolPosition={{ x: 0, y: 0, z: 0 }}
               highlight={null}
+              onSelectSource={source => {
+                setPreviewLine(source?.line);
+                if (source?.line) setShowCodePreview(true);
+              }}
               theme={theme}
               rotary4thAxis={false}
               stockSupport={activeOutputDialect?.stockSupport}
@@ -2459,7 +2492,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 </button>
               </div>
               <pre className="min-h-0 flex-1 overflow-auto bg-[var(--bg-input)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-primary)] select-text">
-                {generatedCode || '; No code generated yet'}
+                {markedCode ?? (generatedCode || '; No code generated yet')}
               </pre>
             </div>
           )}

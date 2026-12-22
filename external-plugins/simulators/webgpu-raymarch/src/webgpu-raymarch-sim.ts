@@ -95,6 +95,7 @@ interface EncodedSeg {
 }
 
 interface CollisionCandidate {
+  moveIndex: number;
   p0: Vec3;
   p1: Vec3;
   axis: Vec3;
@@ -858,7 +859,7 @@ export function collectSimulationWork(
       for (const zone of geometry.undercutBody(head)) {
         if (!tilted && (Math.min(p0.z, p1.z) + zone.z0 >= stock.maxZ ||
             !overlapsStockXY(p0, p1, zone.radius, stock))) continue;
-        checks.push({
+        checks.push({ moveIndex,
           p0, p1, axis, radius: zone.radius, axialStart: zone.z0, axialEnd: zone.z1,
           detail: `T${tool.number} ${zone.role} → stock`, checkKind: 2, source, toolNumber: tool.number,
         });
@@ -877,7 +878,7 @@ export function collectSimulationWork(
         Math.hypot(p1.x - lastShankCheckPos.x, p1.y - lastShankCheckPos.y) >= minShankStepXY ||
         Math.abs(p1.z - lastShankCheckPos.z) >= 0.5;
       if (tilted || shankMoved) {
-        checks.push({
+        checks.push({ moveIndex,
           p0,
           p1,
           axis,
@@ -911,7 +912,7 @@ export function collectSimulationWork(
           const { height: hLen, radius: hRad } = holderEnvelope(hSeg);
           const hBotZ = Math.min(p0.z, p1.z) + curZ * Math.max(0.1, axis.z);
           if (tilted || (hBotZ < stock.maxZ - (head ? 0 : 0.25) && overlapsStockXY(p0, p1, hRad, stock))) {
-            checks.push({
+            checks.push({ moveIndex,
               p0,
               p1,
               axis,
@@ -959,7 +960,9 @@ export function collectSimulationWork(
   let partialRequiresReplay = false;
   let tailStart: number | undefined;
   let cutsSeen = 0;
+  let moveIndex = -1;
   for (const move of visibleMoves) {
+    moveIndex++;
     if (cutsSeen >= cutLimit && progress < 1) break;
 
     const mappedTool = move.toolNumber !== undefined ? toolMap.get(move.toolNumber) : undefined;
@@ -999,13 +1002,14 @@ export function collectSimulationWork(
         const rapidRadius = Math.max(0.05, radius * 0.82);
         const rapidStart = tool.type === 'drill' || tool.type === 'ball' || tool.type === 'vbit' ? radius * 0.5 : 0;
         for (const zone of body) {
-          checks.push({
+          checks.push({ moveIndex,
             p0, p1, axis, radius: zone.radius, axialStart: zone.z0, axialEnd: zone.z1,
             detail: `G0 T${tool.number} ${zone.role} → stock`,
             checkKind: 1, source: move.sourceRef, toolNumber: tool.number,
           });
         }
-        checks.push({
+        checks.push({ moveIndex,
+          ...(head ? { detail: `G0 T${tool.number} head → stock` } : {}),
           p0, p1, axis, radius: head?.radius ?? rapidRadius, topRadius: head?.topRadius,
           axialStart: rapidStart, axialEnd: head?.height ?? fluteLen + 25,
           checkKind: 1, source: move.sourceRef, toolNumber: tool.number,
@@ -1666,10 +1670,11 @@ async function simulateWebGpuRaymarchVolumeInner(
         const c = checks[i]!;
         const kind =
           flag === 1 ? 'rapid-crash' : c.isHolder ? 'holder-collision' : 'shank-collision';
-        const dedupKey = `${kind}:${c.toolNumber}:${c.detail}:${c.source?.line ?? i}`;
+        const dedupKey = `${kind}:${c.toolNumber}:${c.detail}:${c.moveIndex}`;
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
         collisions.push({
+          moveIndex: c.moveIndex,
           kind,
           source: c.source,
           toolNumber: c.toolNumber,

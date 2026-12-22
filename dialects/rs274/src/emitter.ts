@@ -1195,3 +1195,26 @@ export function compileProgramToRs274(
     warnings: Array.from(new Set(emitted.warnings)),
   };
 }
+
+/** Resolve only a complete, ordered series of generated CAM operation comments.
+ * Never infer operation boundaries from tool changes or motion geometry. */
+export function generatedOperationLookup(code: string, names: string[]) {
+  const expected = names.map(name => `(${name.replace(/[()]/g, ' ').trim()})`);
+  const known = new Set(expected);
+  const markers: number[] = [];
+  let line = 0;
+  for (const text of code.split('\n')) {
+    line++;
+    const comment = text.trim();
+    if (!known.has(comment)) continue;
+    if (expected[markers.length] !== comment) return undefined;
+    markers.push(line);
+  }
+  if (!markers.length || markers.length !== expected.length) return undefined;
+  return (sourceLine: number) => {
+    for (let i = markers.length - 1; i >= 0; i--) {
+      if (markers[i]! < sourceLine) return names[i];
+    }
+    return undefined;
+  };
+}

@@ -1202,11 +1202,13 @@ export function simulateVoxelStockRemoval(
   };
 
   let completed = 0;
+  let moveIndex = -1;
   layers: for (const layer of doc.layers) {
     if (!layer.visible) continue;
     for (const seg of layer.segments) {
       if (completed >= cutLimit && progress < 1) break layers;
       const rapid = seg.kind === 'rapid';
+      if (rapid || seg.kind === 'cut') moveIndex++;
       if (seg.kind !== 'cut' && !(rapid && collisions)) continue;
       const segFraction = !rapid && completed === index ? fraction : 1;
       if (!rapid) completed++;
@@ -1242,6 +1244,7 @@ export function simulateVoxelStockRemoval(
         reported.add(role);
         const toolNumber = seg.toolNumber ?? tool.number;
         collisions!.push({
+          moveIndex,
           kind: role === 'head' ? 'rapid-crash' : role === 'holder' ? 'holder-collision' : 'shank-collision',
           source: seg.sourceRef, toolNumber, position, detail: `T${toolNumber} ${role} → stock`,
         });

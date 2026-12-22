@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { collisionReview } from '../../lib/collision-review';
 import { cutProgress, cylindricalPose, evaluateMotion, prepareMotion, preparePreviewArc } from '@kmxcnc/machining-geometry/motion';
 import { centerPlungeWarning, simulationTools, usesUndercut } from '@kmxcnc/machining-geometry/tools';
 import { KinematicsDialog } from '../kinematics/KinematicsDialog';
@@ -100,6 +101,7 @@ export interface Viewer3DPanelProps {
   /** 'run' shows a streamlined operator toolbar for CNC Control; 'cam' shows full Stock, Cut Sim & 3D Model tools. */
   mode?: 'run' | 'cam';
   igm: IgmDocument | null;
+  operationAtLine?: (line: number) => string | undefined;
   rawIgm?: IgmDocument | null;
   hasRadiusComp?: boolean;
   compWarnings?: string[];
@@ -149,6 +151,7 @@ function sourceRefMatches(a: SourceRef | undefined, b: SourceRef): boolean {
 export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   mode = 'cam',
   igm,
+  operationAtLine,
   rawIgm = null,
   hasRadiusComp = false,
   compWarnings = [],
@@ -213,6 +216,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
   const [simQuality, setSimQuality] = useState<SimQuality>(initialPrefs.simQuality ?? 'high');
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [simProgress, setSimProgress] = useState(1);
+  const [review, setReview] = useState<{
+    entries: ReturnType<typeof collisionReview>; index: number;
+  } | null>(null);
   const [clipAxis, setClipAxis] = useState<'off' | 'X' | 'Y' | 'Z'>(initialPrefs.clipAxis ?? 'off');
   const [clipFraction, setClipFraction] = useState(initialPrefs.clipFraction ?? 0.5);
   const [clipFlip, setClipFlip] = useState(initialPrefs.clipFlip ?? false);
@@ -438,8 +444,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     };
   }, [igm, isRunning, activeExecSource]);
 
+  const reviewing = !isRunning && cutSimEnabled ? review : null;
+  const selectedHit = reviewing?.entries[reviewing.index];
   const effectiveProgress =
-    isRunning && liveProgressInfo ? liveProgressInfo.fraction : simProgress;
+    isRunning && liveProgressInfo ? liveProgressInfo.fraction : selectedHit?.progress ?? simProgress;
 
   const { controller, pluginRegistry } = useCncRuntime();
   const models = useKinematicsModels(pluginRegistry);
@@ -933,8 +941,8 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
 
   // Highlighted sourceRef (active execution line or selected line)
   useEffect(() => {
-    rendererRef.current?.setHighlight(highlight);
-  }, [highlight, rendererEpoch]);
+    rendererRef.current?.setHighlight(selectedHit?.hit.source ?? highlight);
+  }, [highlight, selectedHit, rendererEpoch]);
 
   const [stepMenuOpen, setStepMenuOpen] = useState(false);
 
@@ -945,8 +953,6 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     simProgressPct,
     simMesh,
     simCollisions,
-    simCollisionIdx,
-    setSimCollisionIdx,
     simToolLegend,
     exportingStl,
     handleExportCutSimStl,
@@ -1002,10 +1008,20 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     unsupportedFrame: rotary4thAxis || rotary.length > 0,
   });
 
-  const allCollisions = useMemo(
-    () => [...simCollisions, ...fixtureCollisions],
-    [simCollisions, fixtureCollisions],
-  );
+  // Keep the checked list while a shorter prefix is being recomputed.
+  // Live execution always owns the highlight and position.
+  useEffect(() => setReview(null), [igm, effectiveStock, activeTool, resolvedSimEngine.id,
+    simQuality, isRunning, cutSimEnabled, viseConfig, viseEnabled, camModel, rotary4thAxis, rotaryRadiusMm]);
+  const entries = useMemo(() => reviewing?.entries ??
+    collisionReview(igm, [...simCollisions, ...fixtureCollisions], simProgress, operationAtLine),
+    [reviewing, igm, simCollisions, fixtureCollisions, simProgress, operationAtLine]);
+  const selectHit = (index: number) => {
+    if (isRunning || !entries.length) return;
+    const next = (index + entries.length) % entries.length;
+    setReview({ entries, index: next });
+    const source = entries[next]?.hit.source;
+    onSelectSource?.(source ?? null);
+  };
 
   // Sync stock / carved billet to ToolpathRenderer (reference model uses dedicated channel when supported)
   useEffect(() => {
@@ -1900,11 +1916,11 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               step={1}
               value={Math.round(effectiveProgress * 100)}
               disabled={isRunning}
-              onPointerDown={() => setIsScrubbing(true)}
+              onPointerDown={() => { setReview(null); setIsScrubbing(true); }}
               onPointerUp={() => setIsScrubbing(false)}
               onPointerCancel={() => setIsScrubbing(false)}
               onBlur={() => setIsScrubbing(false)}
-              onChange={(e) => setSimProgress(Number(e.target.value) / 100)}
+              onChange={(e) => { setReview(null); setSimProgress(Number(e.target.value) / 100); }}
               className="h-1.5 flex-1 cursor-pointer accent-emerald-400 disabled:cursor-default"
             />
             <span className="w-9 shrink-0 text-right font-mono-tabular font-bold text-emerald-400">
@@ -1949,39 +1965,23 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               </div>
             )}
 
-          {allCollisions.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                const col = allCollisions[simCollisionIdx % allCollisions.length];
-                setSimCollisionIdx((i) => (i + 1) % allCollisions.length);
-                if (col?.source) {
-                  onSelectSource?.(col.source);
-                }
-              }}
-              title="Click to jump to colliding G-code line (red highlight on stock / vise)"
-              className="inline-flex items-center gap-1 rounded border border-red-500/70 bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300 transition hover:bg-red-500/30"
-            >
+          {entries.length > 0 && (
+            <div className="inline-flex flex-wrap items-center gap-2 rounded border border-red-500/70 bg-red-500/20 px-2 py-1 text-[10px] font-bold text-red-300">
               <AlertTriangle className="h-3 w-3 shrink-0" />
-              <span>
-                {allCollisions.length} {allCollisions.length === 1 ? 'Collision' : 'Collisions'}
-                {(() => {
-                  const cur = allCollisions[simCollisionIdx % allCollisions.length];
-                  if (!cur) return '';
-                  const tag =
-                    cur.detail ??
-                    (cur.kind === 'rapid-crash'
-                      ? 'G0'
-                      : cur.kind === 'holder-collision'
-                        ? 'Holder'
-                        : cur.kind === 'fixture-collision'
-                          ? 'Vise'
-                          : 'Shank');
-                  const line = cur.source?.line ? ` L${cur.source.line}` : '';
-                  return ` (${tag}${line})`;
-                })()}
+              <span role="status" title="Move number and cut progress, not elapsed time or exact contact point">
+                {reviewing && `${reviewing.index + 1}/`}{entries.length} {entries.length === 1 ? 'collision' : 'collisions'}
+                {' · '}{(selectedHit ?? entries[0])?.label}
               </span>
-            </button>
+              {!isRunning && (reviewing ? <>
+                {entries.length > 1 && <>
+                  <button type="button" onClick={() => selectHit(reviewing.index - 1)}>Previous</button>
+                  <button type="button" onClick={() => selectHit(reviewing.index + 1)}>Next</button>
+                </>}
+                <button type="button" onClick={() => setReview(null)}>Return to {Math.round(simProgress * 100)}%</button>
+              </> : <button type="button" disabled={simulating || isScrubbing} onClick={() => selectHit(0)}>
+                Review collisions
+              </button>)}
+            </div>
           )}
 
           {typeof rendererRef.current?.setClipPlane === 'function' && (

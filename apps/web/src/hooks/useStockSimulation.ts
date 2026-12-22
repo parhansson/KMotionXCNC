@@ -118,7 +118,6 @@ export function useStockSimulation({
   const [simProgressPct, setSimProgressPct] = useState<number | null>(null);
   const [simMesh, setSimMesh] = useState<MeshGeometryData | null>(null);
   const [simCollisions, setSimCollisions] = useState<StockSimCollision[]>([]);
-  const [simCollisionIdx, setSimCollisionIdx] = useState(0);
   const [simToolLegend, setSimToolLegend] = useState<
     Array<{ slot: number; toolNumber: number; name?: string }>
   >([]);
@@ -164,7 +163,6 @@ export function useStockSimulation({
     setSimError(undefined);
     // Neither a scrub preview nor the previous job's results attest to this prefix.
     setSimCollisions([]);
-    setSimCollisionIdx(0);
     if (!cutSimEnabled || !igm || !hasCutSegments) {
       setSimProgressPct(null);
       setSimMesh(null);
@@ -283,7 +281,6 @@ export function useStockSimulation({
             setSimToolLegend(vol?.toolLegend ?? []);
             if (!isScrubbing) {
               setSimCollisions(vol?.collisions ?? []);
-              setSimCollisionIdx(0);
             }
             setSimulating(false);
             setSimProgressPct(null);
@@ -583,8 +580,6 @@ export function useStockSimulation({
     simProgressPct,
     simMesh,
     simCollisions,
-    simCollisionIdx,
-    setSimCollisionIdx,
     simToolLegend,
     exportingStl,
     handleExportCutSimStl,

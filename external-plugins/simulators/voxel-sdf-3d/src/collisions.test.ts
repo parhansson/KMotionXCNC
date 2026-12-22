@@ -27,7 +27,7 @@ function run(segments: IgmSegment[], progress = 1, tool = cutter, detectCollisio
 it('only a prior slot clears the neck; later removal cannot erase evidence', () => {
   expect(run([slot, groove]).collisions).toEqual([]);
   expect(run([groove, slot]).collisions).toMatchObject([{
-    kind: 'shank-collision', detail: 'T4 neck → stock', toolNumber: 4,
+    moveIndex: 0, kind: 'shank-collision', detail: 'T4 neck → stock', toolNumber: 4,
     source: groove.sourceRef, position: { x: expect.any(Number) },
   }]);
   expect(run([groove], 0.1).collisions).toEqual([]);
