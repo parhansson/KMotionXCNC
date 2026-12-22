@@ -894,7 +894,37 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                         />
                       </label>
                     ))}
-                    <p>Diameter is measured at the tip. The neck is non-cutting. Save as a project tool for contour or pocket CAM. Verify head and neck clearance on entry, linking moves and exit.</p>
+                    <label className="flex items-center justify-between gap-2">
+                      Center cutting
+                      <select
+                        value={String(selectedTool.centerCutting ?? 'unknown')}
+                        onChange={e => updateToolAt(safeIdx, {
+                          centerCutting: e.target.value === 'unknown' ? undefined : e.target.value === 'true',
+                        })}
+                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1"
+                      >
+                        <option value="unknown">Unknown</option>
+                        <option value="false">No</option>
+                        <option value="true">Yes</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={selectedTool.neckLength !== undefined}
+                        onChange={e => updateToolAt(safeIdx, e.target.checked ? {
+                          neckLength: ((selectedTool.holder?.stickoutMm ?? selectedTool.length) - selectedTool.headHeight!) / 2,
+                          shankDiameter: selectedTool.diameter,
+                        } : { neckLength: undefined, shankDiameter: undefined })} />
+                      Exposed shank above neck
+                    </label>
+                    {selectedTool.neckLength !== undefined && (['neckLength', 'shankDiameter'] as const).map(field => (
+                      <label key={`${field}-${editRevision}`} className="flex items-center justify-between gap-2">
+                        {field === 'neckLength' ? 'Neck length' : 'Shank diameter'} (mm)
+                        <NumberInput min={0} step="any" value={selectedTool[field] ?? ''}
+                          onChange={v => updateToolAt(safeIdx, { [field]: v })}
+                          className="w-24 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular" />
+                      </label>
+                    ))}
+                    <p>Only the head removes stock. Check the dimensions and center-cutting capability against the tool data sheet. Without a separate shank, the neck extends to the holder.</p>
                   </>
                 )}
                 {selectedTool.type === 'bullnose' && (

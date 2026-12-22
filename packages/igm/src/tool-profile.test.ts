@@ -1,8 +1,32 @@
 import { expect, it } from 'vitest';
-import { buildToolProfile } from './tool-profile';
+import { buildToolProfile, centerPlungeWarning } from './tool-profile';
 import type { IgmTool } from './types';
 
 const tool: IgmTool = { number: 1, type: 'bullnose', diameter: 6, length: 20, cornerRadius: 1 };
+
+it('distinguishes unknown and non-cutting centres without changing the swept head', () => {
+  const cutter: IgmTool = { ...tool, type: 'tslot', headHeight: 2, neckDiameter: 3,
+    neckLength: 4, shankDiameter: 8, holder: { stickoutMm: 15,
+      segments: [{ bottomDiameter: 12, topDiameter: 16, height: 5 }] } };
+  const parts = buildToolProfile(cutter, 2);
+  expect(parts.map(p => p.role)).toEqual(['cutting', 'neck', 'shank', 'holder']);
+  expect(parts[0]!.surfaces).toEqual({ peripheral: true, center: 'unknown' });
+  expect(parts[1]!.edges[1]!.to).toEqual({ r: 1.5, z: 6 });
+  expect(parts[2]!.edges[1]!.to).toEqual({ r: 4, z: 15 });
+  for (const centerCutting of [false, true]) {
+    const [head] = buildToolProfile({ ...cutter, centerCutting }, 2);
+    expect(head!.surfaces?.center).toBe(centerCutting ? 'cutting' : 'non-cutting');
+    expect(head!.edges).toEqual(parts[0]!.edges);
+  }
+  const move = { type: 'line', kind: 'cut', layer: 'path',
+    start: { x: 0, y: 0, z: 2 }, end: { x: 0, y: 0, z: -6 } } as const;
+  expect(centerPlungeWarning(cutter, move)).toMatch(/unknown/);
+  expect(centerPlungeWarning({ ...cutter, centerCutting: false }, move)).toMatch(/not center-cutting/);
+  expect(centerPlungeWarning({ ...cutter, centerCutting: true }, move)).toBeUndefined();
+  expect(centerPlungeWarning(cutter, { ...move, kind: 'rapid' })).toBeUndefined();
+  expect(centerPlungeWarning(cutter, move, { type: 'box',
+    min: { x: 5, y: -5, z: -10 }, max: { x: 20, y: 5, z: 0 } })).toBeUndefined();
+});
 
 it.each(['tslot', 'dovetail'] as const)('keeps the %s neck separate from the cutting head', type => {
   const cutter = { ...tool, type, headHeight: 2, neckDiameter: 3 };

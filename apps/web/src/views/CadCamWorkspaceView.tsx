@@ -117,7 +117,6 @@ import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
 import { ProgramToolsCard } from '../components/cam/ProgramToolsCard';
 import { isUndercut, syncHeadAssignments } from '../lib/undercut-tools';
-import { createUndercutDemo } from '../lib/undercut-demo';
 import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
 import {
   loadCuttingPresets,
@@ -1567,25 +1566,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             />
           </div>
 
-          {workspaceMode === 'cam' && (
-            <button
-              type="button"
-              disabled={!autosaveHydrated}
-              className="btn-workshop !min-h-7 !px-2 !text-[11px]"
-              onClick={() => {
-                if (!window.confirm(
-                  'Replace the current project, undo history and local autosave? Cancel and save a project file first to keep your work.\n\n' +
-                  'Simulation only — never run on a machine. The last operation is disabled; enable it to test a neck collision.',
-                )) return;
-                setCamMirrorX(false);
-                setCamMirrorY(false);
-                setPreserveExecutableZ(true);
-                applyOpenedProject(createUndercutDemo());
-              }}
-            >
-              Open undercut demo · Simulation only
-            </button>
-          )}
           {autosaveStatus !== 'idle' && (
             <div className="flex items-center justify-between px-0.5 text-[10px] text-[var(--text-muted)]">
               <span>

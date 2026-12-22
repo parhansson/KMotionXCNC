@@ -1,5 +1,6 @@
 import {
   computeBounds,
+  centerPlungeWarning,
   ensureSegmentIds,
   undercutHead,
   type CamOperation,
@@ -230,8 +231,7 @@ export function compileCamOperations(
           }
           undercuts.set(op.id, selected);
           pushWarning(op.id, op.name || op.id,
-            `T${selected.number} ${selected.type}: check entry, neck clearance and exit in Cut Sim. ` +
-            'Plunging capability is not verified.');
+            `T${selected.number} ${selected.type}: check entry, neck clearance and exit in Cut Sim.`);
         } catch (error) {
           if (!(error instanceof RangeError)) throw error;
           incompatibleTool = true;
@@ -708,6 +708,18 @@ export function compileCamOperations(
       activeUsedNums.add(num);
       const t = resolvedToolsMap.get(num) ?? tableByNum.get(num);
       if (t) resolvedToolsByOpId[op.id] = t;
+    }
+  }
+
+  for (const layer of outLayers) {
+    const tool = undercuts.get(layer.id);
+    if (!tool) continue;
+    for (const move of layer.segments) {
+      const warning = centerPlungeWarning(tool, move, doc.stock);
+      if (warning) {
+        pushWarning(layer.id, layer.name || layer.id, warning);
+        break;
+      }
     }
   }
 

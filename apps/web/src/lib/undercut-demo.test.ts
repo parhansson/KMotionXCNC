@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { parseIgmProject, serializeIgmProject } from '@kmxcnc/igm';
-import { createUndercutDemo } from './undercut-demo';
+import sample from '../../../../doc/samples/undercut-demo.igm.json?raw';
 
 it('round-trips editable side-entry lanes with only the oversized neck disabled', () => {
-  const demo = createUndercutDemo();
+  const demo = parseIgmProject(sample);
   const { document, cam } = parseIgmProject(serializeIgmProject(demo));
   expect(document.executable).toBe(false);
   expect(document.tools).toEqual(demo.document.tools);

@@ -113,6 +113,15 @@ function sanitizeTool(raw: unknown): IgmTool | null {
     tool.length = obj.length;
     tool.headHeight = obj.headHeight;
     tool.neckDiameter = obj.neckDiameter;
+    for (const field of ['neckLength', 'shankDiameter'] as const) {
+      if (obj[field] === undefined) continue;
+      if (typeof obj[field] !== 'number') return null;
+      tool[field] = obj[field];
+    }
+    if (obj.centerCutting !== undefined) {
+      if (typeof obj.centerCutting !== 'boolean') return null;
+      tool.centerCutting = obj.centerCutting;
+    }
     if (obj.holder !== undefined) {
       const holder = obj.holder as IgmTool['holder'];
       if (!Array.isArray(holder?.segments) || !holder.segments.every((s) =>

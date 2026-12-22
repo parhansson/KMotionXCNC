@@ -30,6 +30,7 @@ export const undercutOptions = [
 /** Initialise only on explicit type changes. Never guess dimensions on import. */
 export function editLibraryTool(tool: IgmTool, patch: Partial<IgmTool>): IgmTool {
   const next = { ...tool, ...patch };
+  if (next.type !== tool.type) delete next.centerCutting;
   if (isUndercut(next.type) && !isUndercut(tool.type)) {
     delete next.shapeFile;
     delete next.shapeTransform;
@@ -37,6 +38,8 @@ export function editLibraryTool(tool: IgmTool, patch: Partial<IgmTool>): IgmTool
     next.headHeight = Math.min(next.diameter, next.length, next.holder?.stickoutMm ?? next.length) / 2;
   } else if (!isUndercut(next.type) && isUndercut(tool.type)) {
     delete next.neckDiameter;
+    delete next.neckLength;
+    delete next.shankDiameter;
     delete next.headHeight;
   }
   undercutHead(next);

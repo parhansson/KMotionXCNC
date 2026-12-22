@@ -158,6 +158,11 @@ export interface IgmTool {
   /** Cutting head height and non-cutting neck diameter (mm), required for undercuts. */
   headHeight?: number;
   neckDiameter?: number;
+  /** Optional exposed neck length and following shank diameter (mm). Supply both or neither. */
+  neckLength?: number;
+  shankDiameter?: number;
+  /** Manufacturer's centre-cutting capability. Omitted means unknown, not yes. */
+  centerCutting?: boolean;
   tipAngleDeg?: number;
   /** Optional laser Pulses-Per-Inch (`M100 P<ppi>`) for `type: 'laser'` tools. */
   laserPpi?: number;

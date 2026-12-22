@@ -138,7 +138,9 @@ function buildToolBodyParts(
     }
     if (!head) return [];
     const { radius: r, height, topRadius, neckRadius } = head;
-    const stickout = tool.holder?.stickoutMm ?? tool.length;
+    const body: [number, number][] = [[neckRadius, height], [neckRadius, head.neckEnd]];
+    if (head.shankRadius !== undefined) body.push([head.shankRadius, head.neckEnd], [head.shankRadius, head.stickout]);
+    body.push([0, head.stickout]);
     return [
       {
         role: 'tip',
@@ -146,7 +148,7 @@ function buildToolBodyParts(
       },
       {
         role: 'shank',
-        mesh: buildRevolvedMesh([[neckRadius, height], [neckRadius, stickout], [0, stickout]]),
+        mesh: buildRevolvedMesh(body),
       },
     ];
   }

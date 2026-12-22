@@ -836,10 +836,20 @@ export function collectSimulationWork(
 
     // Check non-cutting shank above fluteLen (up to holderStartZ if a holder is mounted, else +25mm).
     // Spatially thin checks on dense 3D toolpaths so we don't dispatch thousands of redundant checks.
-    const shankTopZ = head || hasHolder ? holderStartZ : fluteLen + 25.0;
+    if (head) {
+      for (const zone of geometry.undercutBody(head)) {
+        if (!tilted && (Math.min(p0.z, p1.z) + zone.z0 >= stock.maxZ ||
+            !overlapsStockXY(p0, p1, zone.radius, stock))) continue;
+        deferredShankChecks.push({
+          p0, p1, axis, radius: zone.radius, axialStart: zone.z0, axialEnd: zone.z1,
+          detail: `T${tool.number} ${zone.role} → stock`, checkKind: 2, source, toolNumber: tool.number,
+        });
+      }
+    }
+    const shankTopZ = hasHolder ? holderStartZ : fluteLen + 25.0;
     const shankBotZ = Math.min(p0.z, p1.z) + fluteLen * Math.max(0.1, axis.z);
     if (
-      shankTopZ > fluteLen + 0.75 &&
+      !head && shankTopZ > fluteLen + 0.75 &&
       (tilted || (shankBotZ < stock.maxZ - 0.25 &&
       overlapsStockXY(p0, p1, radius, stock)))
     ) {
@@ -848,15 +858,14 @@ export function collectSimulationWork(
         !lastShankCheckPos ||
         Math.hypot(p1.x - lastShankCheckPos.x, p1.y - lastShankCheckPos.y) >= minShankStepXY ||
         Math.abs(p1.z - lastShankCheckPos.z) >= 0.5;
-      if (head || tilted || shankMoved) {
+      if (tilted || shankMoved) {
         deferredShankChecks.push({
           p0,
           p1,
           axis,
-          radius: head?.neckRadius ?? Math.max(0.05, radius * 0.88),
-          axialStart: head?.height ?? fluteLen + 0.5,
+          radius: Math.max(0.05, radius * 0.88),
+          axialStart: fluteLen + 0.5,
           axialEnd: shankTopZ,
-          ...(head ? { detail: `T${tool.number} neck → stock` } : {}),
           checkKind: 2,
           source,
           toolNumber: tool.number,
@@ -939,7 +948,9 @@ export function collectSimulationWork(
       if (cutsSeen < startCutIdx) continue;
       if (move.type !== 'line') continue;
       const head = geometry.undercutHead(tool);
-      const { radius, fluteLength: fluteLen, stickout } = toolDimensions(tool);
+      const { radius, fluteLength: fluteLen } = toolDimensions(tool);
+      const body = head ? geometry.undercutBody(head) : [];
+      const bodyRadius = Math.max(radius, head?.shankRadius ?? 0);
       const count = pieces(move.start, move.end);
       const checkStart = checks.length;
       const chronological = chronoSplits < MAX_CHRONO_EPOCHS;
@@ -950,7 +961,7 @@ export function collectSimulationWork(
         const tilted = evaluate && (ax0.z < 0.999999 || ax1.z < 0.999999);
         const retract = Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1e-3 && p1.z > p0.z;
         if (!tilted && ((retract && !head) || Math.min(p0.z, p1.z) >= stock.maxZ - 0.1 ||
-            !overlapsStockXY(p0, p1, radius, stock))) continue;
+            !overlapsStockXY(p0, p1, bodyRadius, stock))) continue;
         const axMid = { x: ax0.x + ax1.x, y: ax0.y + ax1.y, z: ax0.z + ax1.z };
         const len = Math.hypot(axMid.x, axMid.y, axMid.z) || 1;
         const axis = { x: axMid.x / len, y: axMid.y / len, z: axMid.z / len };
@@ -958,9 +969,10 @@ export function collectSimulationWork(
         const rapidRadius = Math.max(0.05, radius * 0.82);
         const rapidStart = tool.type === 'drill' || tool.type === 'ball' || tool.type === 'vbit' ? radius * 0.5 : 0;
         const candidates = chronological ? checks : deferredShankChecks;
-        if (head && stickout > head.height) {
+        for (const zone of body) {
           candidates.push({
-            p0, p1, axis, radius: head.neckRadius, axialStart: head.height, axialEnd: stickout,
+            p0, p1, axis, radius: zone.radius, axialStart: zone.z0, axialEnd: zone.z1,
+            detail: `G0 T${tool.number} ${zone.role} → stock`,
             checkKind: 1, source: move.sourceRef, toolNumber: tool.number,
           });
         }

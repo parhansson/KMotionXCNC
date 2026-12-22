@@ -122,7 +122,9 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
               : !selected || !validHeads.includes(selected) || selected.type !== toolType ||
                   (toolDiameter !== undefined && toolDiameter !== selected.diameter)
                 ? 'Select a matching project tool with valid head and neck dimensions in Tools.'
-                : 'Verify entry, links and exit through cleared stock. Plunging or retracting through material can trap the head. Check neck clearance.'}
+                : `Verify entry, links and exit through cleared stock. Center cutting: ${
+                    selected.centerCutting === undefined ? 'unknown' : selected.centerCutting ? 'yes' : 'no'
+                  }. Check neck and shank clearance.`}
           </p>
         )}
         <label className="flex flex-col gap-0.5">

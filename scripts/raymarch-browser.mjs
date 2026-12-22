@@ -268,6 +268,14 @@ async function verifyUndercuts(device, engine) {
     const traverse = { ...doc, layers: [{ ...doc.layers[0], segments: [cut, head, back, head] }] };
     const replay = await engine.simulateGpuVolume(device, traverse, options);
     if (replay.collisions.length) throw new Error(`${type}: rapid hit in cleared slot`);
+    // The thin neck fits the pilot, but the wider shank starts below the stock top.
+    const stepped = { ...cleared, tools: cleared.tools.map(tool => tool.number === 2
+      ? { ...tool, neckLength: 2, shankDiameter: 9 } : tool) };
+    const hit = await engine.simulateGpuVolume(device, stepped, options);
+    if (!hit.collisions.some(c => c.detail?.includes('T2 shank')) ||
+        hit.collisions.some(c => c.detail?.includes('T2 neck'))) {
+      throw new Error(`${type}: wrong collision zone for exposed shank`);
+    }
   }
 }
 

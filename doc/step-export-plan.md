@@ -113,11 +113,11 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 |---|---|
 | Grund | Infört: bibliotek, huvud och hals, Voxel och Raymarch. Exact för raka horisontella och vertikala XYZ-rörelser med < 0,01 mm avvikelse vid återimport. Inte ramper, bågar eller roterande axlar. |
 | 4C.1 | Infört: välj projektverktyg i Contour och Pocket. [Återläsningstestet](../packages/cam-engine/src/undercut.test.ts) kopplar NC-numret till projektets profil. CAM varnar utan att ta bort instick eller retraktion. Fristående RS274 beskriver inte hela verktyget. |
-| 4C.2 | Nästa: skilj skärande ytor, inklusive förmåga att skära i centrum, från hals, skaft och hållare. Dela definitionen mellan motorerna. |
-| 4C.3 | Kontrollera mot materialet vid rörelsen, även vid delsteg och återspolning. Jämför Voxel och Raymarch med och utan förfräst spår. I dag kontrollerar bara Raymarch hals mot råämne. |
+| 4C.2 | Infört för T-spår och laxstjärt: [gemensam profil](../packages/igm/src/tool-profile.ts) med skärhuvud, hals, valfritt exponerat skaft och hållare. Centrumskärning anges som ja, nej eller okänd. Varningen vid vertikala instick gäller banan, inte en konstaterad kollision. |
+| 4C.3 | Nästa: kontrollera mot materialet vid rörelsen, även vid delsteg och återspolning. Jämför Voxel och Raymarch med och utan förfräst spår. I dag kontrollerar bara Raymarch hals och skaft mot råämne. |
 | 4C.4 | Visa tidpunkt, verktygsdel, operation och NC-källa. Föregående/nästa träff, markering i 3D och val att pausa eller fortsätta. |
 | 4C.5 | Utöka Contour med valbar startpunkt, sidoingång, utgång och returväg. Ändra inte användarens bana automatiskt vid varning. |
-| 4C.6 | Öppna [testprojektet](./samples/undercut-demo.igm.json) med mappikonen eller CAM → Open undercut demo. Spara pågående arbete först. Kör Cut Sim med Raymarch till slutet, aktivera sedan sista operationen och jämför. Utöka med felaktigt instick, G0 och retraktion när respektive kontroll finns. |
+| 4C.6 | Öppna [testprojektet](./samples/undercut-demo.igm.json) med mappikonen i CAD/CAM. Spara pågående arbete först. Kör Cut Sim med Raymarch till slutet, aktivera sedan sista operationen och jämför. Utöka med felaktigt instick, G0 och retraktion när respektive kontroll finns. |
 
 **Kontroll av exemplet:** Med fräsposten, återläst RS274 och WebGPU vid 224³ gav T2 och T3 inga kollisioner. Med sista operationen aktiverad rapporterades en halskollision för T4 (Ø8 i Ø6-spåret). GUI:t varnar om motorn saknar `neck-collisions`. Frånvaro av träff är inte en garanti för frigång.
 

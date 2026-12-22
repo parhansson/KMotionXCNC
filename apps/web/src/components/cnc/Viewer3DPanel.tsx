@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { cutProgress, cylindricalPose, evaluateMotion, prepareMotion, preparePreviewArc } from '@kmxcnc/machining-geometry/motion';
-import { simulationTools, usesUndercut } from '@kmxcnc/machining-geometry/tools';
+import { centerPlungeWarning, simulationTools, usesUndercut } from '@kmxcnc/machining-geometry/tools';
 import { KinematicsDialog } from '../kinematics/KinematicsDialog';
 import { resolveCamModel } from '../kinematics/cam-model';
 import { useKinematicsModels } from '../kinematics/useKinematicsModels';
@@ -811,8 +811,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
     if (seg.type === 'point') return { tool: segTool, position: seg.start };
     const motion = seg.type === 'arc' ? preparePreviewArc(seg) : prepareMotion(seg);
     const position = evaluateMotion(motion, frac);
-    return { tool: segTool, position };
-  }, [igm, visibleCutSegments, cutSimEnabled, isRunning, effectiveProgress, activeTool]);
+    const plungeWarning = cartesian && !rotary4thAxis && frac > 0
+      ? centerPlungeWarning(segTool, seg, effectiveStock) : undefined;
+    return { tool: segTool, position, plungeWarning };
+  }, [igm, visibleCutSegments, cutSimEnabled, isRunning, effectiveProgress, activeTool, cartesian, rotary4thAxis, effectiveStock]);
 
   const displayedTool = scrubToolState.tool;
   const scrubPose = useMemo(() => {
@@ -2046,6 +2048,9 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           )}
 
           {cutSimEnabled && (blocked || simError) && <span role="alert" className="text-xs text-amber-400">{blocked || simError}</span>}
+          {scrubToolState.plungeWarning && <span role="status" className="text-xs text-amber-400">
+            {scrubToolState.plungeWarning}
+          </span>}
           {cutSimEnabled && !blocked && undercuts && !resolvedSimEngine.capabilities.includes('neck-collisions') &&
             <span role="status" className="text-xs text-amber-400">
               {resolvedSimEngine.shortLabel}: material removal only. Neck collisions with stock are not checked.

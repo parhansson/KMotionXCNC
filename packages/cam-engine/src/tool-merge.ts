@@ -42,6 +42,9 @@ export function mergeToolTables(options: MergeToolTablesOptions): IgmTool[] {
         ...(prev?.tipAngleDeg !== undefined ? { tipAngleDeg: prev.tipAngleDeg } : {}),
         ...(prev?.headHeight !== undefined ? { headHeight: prev.headHeight } : {}),
         ...(prev?.neckDiameter !== undefined ? { neckDiameter: prev.neckDiameter } : {}),
+        ...(prev?.neckLength !== undefined ? { neckLength: prev.neckLength } : {}),
+        ...(prev?.shankDiameter !== undefined ? { shankDiameter: prev.shankDiameter } : {}),
+        ...(prev?.centerCutting !== undefined ? { centerCutting: prev.centerCutting } : {}),
         ...tool,
         // Heidenhain TOOL DEF only specifies L & R (never cutter shape), so keep non-flat
         // cutter type from compiled/machine tool when the parsed TOOL DEF defaulted to 'flat'.
@@ -83,7 +86,9 @@ export function extractDocumentTools(
         ...(machineMatch?.holder ? { holder: machineMatch.holder } : {}),
         ...tool,
         ...(tool.type === 'flat' && (machineMatch?.type === 'tslot' || machineMatch?.type === 'dovetail')
-          ? { type: machineMatch.type, neckDiameter: machineMatch.neckDiameter, headHeight: machineMatch.headHeight } : {}),
+          ? { type: machineMatch.type, neckDiameter: machineMatch.neckDiameter, headHeight: machineMatch.headHeight,
+              neckLength: machineMatch.neckLength, shankDiameter: machineMatch.shankDiameter,
+              centerCutting: machineMatch.centerCutting } : {}),
         number: num,
         diameter: tool.diameter > 0 ? tool.diameter : (machineMatch?.diameter ?? 6),
         length: tool.length > 0 ? tool.length : (machineMatch?.length ?? 40),

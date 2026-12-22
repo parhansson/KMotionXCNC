@@ -3,7 +3,7 @@ export * from './parametric';
 export * from './mesh';
 export * from './mesh-profile';
 export * from './normalize';
-export { coneRise, toolCornerRadius, undercutHead } from '@kmxcnc/igm';
+export { centerPlungeWarning, coneRise, toolCornerRadius, undercutHead, undercutBody } from '@kmxcnc/igm';
 
 import { undercutHead, type IgmDocument, type IgmTool } from '@kmxcnc/igm';
 

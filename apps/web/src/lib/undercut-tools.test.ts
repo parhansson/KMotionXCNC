@@ -31,7 +31,9 @@ describe('undercut tool library', () => {
   });
 
   it.each([{ neckDiameter: 12 }, { headHeight: 25 }, { headHeight: 0 }, { length: 0 },
-    { neckDiameter: undefined }, { diameter: NaN }, { shapeFile: 'mesh.stl' }])(
+    { neckDiameter: undefined }, { diameter: NaN }, { shapeFile: 'mesh.stl' },
+    { neckLength: 3 }, { shankDiameter: 8 }, { neckLength: 21, shankDiameter: 8 },
+    { neckLength: 4, shankDiameter: -1 }])(
     'rejects invalid edits and imports: %o', (patch) => {
       expect(() => editLibraryTool(slot, patch)).toThrow();
       const bad = { ...slot, ...patch };
@@ -41,7 +43,7 @@ describe('undercut tool library', () => {
   );
 
   it.each(['tslot', 'dovetail'] as const)('round-trips %s and renders its head, neck and holder', (type) => {
-    const tool = { ...slot, type };
+    const tool = { ...slot, type, neckLength: 5, shankDiameter: 10, centerCutting: false };
     const tools = parseToolLibraryFile(serializeToolLibraryJson([tool]), 'tools.json');
     expect(tools).toEqual([tool]);
     const parts = buildToolRenderParts(tools[0]!);
@@ -57,7 +59,9 @@ describe('undercut tool library', () => {
     expect(radii(0, 0)).toBeCloseTo(6);
     expect(radii(0, 4)).toBeCloseTo(type === 'tslot' ? 6 : 3);
     expect(radii(1, 4)).toBeCloseTo(3);
-    expect(radii(1, 25)).toBeCloseTo(3);
+    expect(radii(1, 9)).toBeCloseTo(5);
+    expect(radii(1, 25)).toBeCloseTo(5);
     expect(radii(2, 25)).toBeCloseTo(10);
+    expect(editLibraryTool(tool, { type: 'flat' }).centerCutting).toBeUndefined();
   });
 });
