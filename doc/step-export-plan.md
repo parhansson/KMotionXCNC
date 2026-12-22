@@ -158,7 +158,9 @@ Mätningen skiljer på konstruktion, `Cut.Build` och kontroller av godkända res
 
 Exact slår nu ihop sammanhängande linjer med samma riktning och lutning för plan- och hörnradiefräs. För planfräsen bildar den lägre ändens bottenskiva och den svepta främre halvcirkeln rampens undersida. Hela svepet sys till en kontrollerad solid före subtraktion. Tidigare krävde fyra raka rampsegment 16 subtraktioner utan gruppering och fyra med gruppering. Diagonala ramper i båda riktningarna provas även utan mätläge. Fast och Standard är oförändrade.
 
-**Hörnradiefräs, ej godkänt försök:** `KMX_SEWN_CORE=1 npm run test:sweep:acceptance -- --silent=false` provar en sydd kärna för en ensam ramp före samma offset. Tre interna sammanslagningar försvann och konstruktionstiden i ett prov sjönk från 92 till 7 ms (inte total exporttid). I två hela körningar föll efterföljande `valley bullnose` på lagergränskontrollen vid snitt 4/4 trots att det fallet använde den äldre kärnan. Orsaken är inte fastställd. Kör hela serien, inte bara rampen. Normal Exact-export behåller den sammanslagna kärnan.
+**Hörnradiefräs, experiment:** `KMX_SEWN_CORE=1 npm run test:sweep:acceptance -- --silent=false` provar en sydd kärna för en ensam ramp före samma offset. Tre interna sammanslagningar försvann och konstruktionstiden i ett prov sjönk från 92 till 7 ms (inte total exporttid). Normal Exact-export behåller den sammanslagna kärnan.
+
+Kör hela serien. Enbart ramp och dal passerade, men efter hela föregående sekvensen gav `valley bullnose` vid snitt 4/4 två solider med hörnpunkter upp till Z=22 mm trots ämnets topp vid Z=0. Orsaken till ordningsberoendet är inte fastställd. När OCCT lämnar geometri utanför ämnet trots ordinarie försök bygger Exact om den linjära hörnradierampen en gång i motsatt riktning från senast giltiga ämne. Samma kontroller gäller. Två hela experimentkörningar krävde vardera en ombyggnad (`reversedRamps`), med största uppmätta höjdfel 0,00389 mm i det fallet.
 
 ### References
 

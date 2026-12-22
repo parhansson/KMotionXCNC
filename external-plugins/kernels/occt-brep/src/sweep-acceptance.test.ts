@@ -48,7 +48,7 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
     expect(cuts).toHaveLength(4);
     for (const rowSize of [1, 2, 4]) {
       const experimentSewnCore = process.env.KMX_SEWN_CORE === '1';
-      const sweepProbe = { rowSize, buildMs: 0, booleanMs: 0, checkMs: 0, attempts: 0, coreFuses: 0, wasmBytes: 0, experimentSewnCore };
+      const sweepProbe = { rowSize, buildMs: 0, booleanMs: 0, checkMs: 0, attempts: 0, coreFuses: 0, reversedRamps: 0, wasmBytes: 0, experimentSewnCore };
       const service = createOcctCadKernelService({ wasmUrl, sweepProbe });
       const ids = [await service.createStockSolid!(box)];
       try {
@@ -59,11 +59,11 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
         ids.push(solid.solidId);
         const rows = Math.max(4 / rowSize, name === 'level' || name === 'ramp' ? 1 : 2);
         const fused = type === 'bullnose' && (!experimentSewnCore || rows > 1) && (name === 'ramp' || name === 'valley');
-        expect(sweepProbe.coreFuses).toBe(fused ? 3 * rows : 0);
+        expect(sweepProbe.coreFuses).toBe((fused ? 3 * rows : 0) + 3 * sweepProbe.reversedRamps);
         if (name === 'valley' && type === 'ball') {
           // A ball row can include changes of slope in one continuous envelope.
           expect(sweepProbe.attempts).toBe(4 / rowSize);
-        } else expect(sweepProbe.attempts).toBe(rows);
+        } else expect(sweepProbe.attempts).toBe(rows + 2 * sweepProbe.reversedRamps);
         let maxError = 0;
         for (const x of [4.5, 6, 10.9, 11, 11.1, 14.5, 15.9, 16, 16.1, 17.5, 18.5, 21, 26, 27.5]) {
           for (const y of [10.5, 12, 12.75, 13.25, 13.75, 14.5, 15.9, 16.1, 20, 21.5]) {

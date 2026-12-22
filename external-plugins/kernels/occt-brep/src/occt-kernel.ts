@@ -32,6 +32,7 @@ export interface OcctKernelOptions {
     checkMs: number;
     attempts: number;
     coreFuses: number;
+    reversedRamps: number;
     experimentSewnCore?: boolean;
     wasmBytes: number;
   };
@@ -1997,6 +1998,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           check.delete();
         }
       };
+      class OutsideStockError extends Error {}
       const cutTools = (base: OcctShape, parts: readonly OcctShape[], verify?: (shape: OcctShape) => void): OcctShape => {
         const inputs = new oc.TopTools_ListOfShape_1();
         const tools = new oc.TopTools_ListOfShape_1();
@@ -2015,6 +2017,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           const attempts = strict ? [0, 1e-6] : [0, 1e-6, 1e-5];
           const failures: string[] = [];
           let clearanceFailed = false;
+          let outsideStock = false;
           for (const tolerance of attempts) {
             const progress = new oc.Message_ProgressRange_1();
             const cut = new oc.BRepAlgoAPI_Cut_1();
@@ -2043,7 +2046,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               if (!(volume > 0) || !Number.isFinite(volume)) {
                 throw new Error(`Invalid remaining volume (${volume} mm³)`);
               }
-              if (!withinStock(result)) throw new Error('Cut result extends outside the original stock');
+              if (!withinStock(result)) throw new OutsideStockError('Cut result extends outside the original stock');
               // Retry from the last valid stock, not from a broken intermediate.
               if ((strict || tolerance) && !isValid(result)) {
                 throw new Error(`Invalid solid after cut (tolerance ${tolerance} mm)`);
@@ -2057,13 +2060,14 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
             } catch (error) {
               result?.delete();
               if (error instanceof SweepClearanceError) clearanceFailed = true;
+              if (error instanceof OutsideStockError) outsideStock = true;
               failures.push(error instanceof Error ? error.message : `OCCT exception ${String(error)}`);
             } finally {
               cut.delete();
               progress.delete();
             }
           }
-          const Failure = clearanceFailed ? SweepClearanceError : Error;
+          const Failure = clearanceFailed ? SweepClearanceError : outsideStock ? OutsideStockError : Error;
           throw new Failure(`Boolean subtraction failed after ${attempts.length} attempts: ${[...new Set(failures)].join('; ')}`);
         } finally {
           tools.delete();
@@ -2190,21 +2194,32 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
             try {
               nextShape = cutTools(currentShape, group, verify);
             } catch (error) {
-              if (!verify || vol.toolType !== 'vbit') throw error;
-              // Split at an existing pose, without changing slope or radius.
-              const { p0, p1 } = vol;
-              const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2, z: (p0.z + p1.z) / 2 };
-              const low = p0.z < p1.z ? p0 : p1, high = low === p0 ? p1 : p0;
-              const first = makeProfileSweep(oc, { ...vol, p0: low, p1: mid });
-              builtShapes.push(first);
-              const second = makeProfileSweep(oc, { ...vol, p0: mid, p1: high });
-              builtShapes.push(second);
-              const intermediate = cutTools(currentShape, [first]);
-              try {
-                nextShape = cutTools(intermediate, [second], verify);
-              } finally {
-                intermediate.delete();
-              }
+              // OCCT may include the cutter itself in a nominally successful
+              // difference. Rebuild only a single linear bullnose ramp, with
+              // the same envelope and the same checks, on the unchanged stock.
+              if (strict && error instanceof OutsideStockError && vol.toolType === 'bullnose' &&
+                  !vol.arc && !vol.region2d && xyLength(vol) >= 1e-4 &&
+                  Math.abs(vol.p1.z - vol.p0.z) >= 1e-8 && groups.length === 1) {
+                if (probe) probe.reversedRamps++;
+                const reversed = buildVolumeShapes({ ...vol, p0: vol.p1, p1: vol.p0 });
+                builtShapes.push(...reversed);
+                nextShape = cutTools(currentShape, reversed, verify);
+              } else if (verify && vol.toolType === 'vbit') {
+                // Split at an existing pose, without changing slope or radius.
+                const { p0, p1 } = vol;
+                const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2, z: (p0.z + p1.z) / 2 };
+                const low = p0.z < p1.z ? p0 : p1, high = low === p0 ? p1 : p0;
+                const first = makeProfileSweep(oc, { ...vol, p0: low, p1: mid });
+                builtShapes.push(first);
+                const second = makeProfileSweep(oc, { ...vol, p0: mid, p1: high });
+                builtShapes.push(second);
+                const intermediate = cutTools(currentShape, [first]);
+                try {
+                  nextShape = cutTools(intermediate, [second], verify);
+                } finally {
+                  intermediate.delete();
+                }
+              } else throw error;
             }
             if (ownsCurrent) currentShape.delete();
             currentShape = nextShape;
