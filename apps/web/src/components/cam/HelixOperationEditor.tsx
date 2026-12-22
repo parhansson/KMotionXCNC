@@ -1,7 +1,6 @@
-import React from 'react';
 import type { CamOperation, IgmTool } from '@kmxcnc/igm';
 import { NumberInput } from '../ui/NumberInput';
-import { CamSection } from './CamToolSection';
+import { CamSection, CamToolSection } from './CamToolSection';
 
 type Params = NonNullable<CamOperation['helix']>;
 
@@ -19,7 +18,10 @@ const fields = [
 
 const inputClass = 'min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]';
 
-export function HelixOperationEditor({ params, toolTable, onChange, linked }: {
+export function HelixOperationEditor({ params, toolTable, onChange, linked, defaultDiameter, resolvedTool, onSaveAutoTool }: {
+  defaultDiameter: number;
+  resolvedTool?: IgmTool;
+  onSaveAutoTool?: (tool: IgmTool) => void;
   linked: boolean;
   params: Params;
   toolTable: readonly IgmTool[];
@@ -27,8 +29,25 @@ export function HelixOperationEditor({ params, toolTable, onChange, linked }: {
 }) {
   const turns = params.sweepDeg / 360;
   const pitch = Math.abs(params.endZ - params.startZ) / turns;
-  const toolsId = React.useId();
+  const selected = toolTable.find(t => t.number === params.toolNumber);
   return (
+    <>
+    <CamToolSection
+      toolTable={toolTable}
+      resolvedTool={resolvedTool}
+      defaultDiameter={defaultDiameter}
+      toolNumber={params.toolNumber}
+      toolDiameter={params.toolDiameter ?? selected?.diameter}
+      toolType={params.toolType ?? selected?.type ?? resolvedTool?.type ?? 'flat'}
+      allowedTypes={['flat', 'ball', 'bullnose', 'vbit']}
+      allowClearDiameter
+      onSelectTool={(toolNumber, tool) => onChange({ toolNumber,
+        ...(tool ? { toolType: tool.type, toolDiameter: tool.diameter } : {}) })}
+      onChangeDiameter={(toolDiameter, toolNumber) => onChange({ toolDiameter, toolNumber })}
+      onClearDiameter={() => onChange({ toolDiameter: undefined })}
+      onChangeType={(toolType, toolNumber) => onChange({ toolType, toolNumber })}
+      onSaveAutoTool={onSaveAutoTool}
+    />
     <CamSection title="Helix · Absolute CAM coordinates">
       <div className="grid grid-cols-2 gap-1.5">
         {fields.filter(([key]) => !linked || !['centerX', 'centerY', 'radius'].includes(key)).map(([key, label, step]) => (
@@ -42,26 +61,6 @@ export function HelixOperationEditor({ params, toolTable, onChange, linked }: {
             />
           </label>
         ))}
-        <label className="flex flex-col gap-0.5">
-          <span className="text-[var(--text-muted)]">Tool number</span>
-          <NumberInput
-            className={inputClass}
-            list={toolsId}
-            placeholder="Optional"
-            integer
-            min={1}
-            value={params.toolNumber}
-            onChange={(toolNumber) => onChange({ toolNumber })}
-            onClear={() => onChange({ toolNumber: undefined })}
-          />
-          <datalist id={toolsId}>
-            {toolTable.map((tool) => (
-              <option key={tool.number} value={tool.number}>
-                T{tool.number} · {tool.name || tool.type} Ø{tool.diameter} mm
-              </option>
-            ))}
-          </datalist>
-        </label>
         <label className="col-span-2 flex flex-col gap-0.5">
           <span className="text-[var(--text-muted)]">Direction</span>
           <select
@@ -80,5 +79,6 @@ export function HelixOperationEditor({ params, toolTable, onChange, linked }: {
           : 'Enter a positive total sweep.'}
       </div>
     </CamSection>
+    </>
   );
 }

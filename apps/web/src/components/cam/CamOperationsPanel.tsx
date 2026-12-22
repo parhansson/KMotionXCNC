@@ -242,16 +242,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     : op.kind === 'contour'
                       ? op.contour?.toolNumber
                       : op.helix?.toolNumber;
-            const toolDia =
-              op.kind === 'pocket'
-                ? op.pocket?.toolDiameter
-                : op.kind === 'drill'
-                  ? op.drill?.toolDiameter
-                  : op.kind === 'surface3d'
-                    ? op.surface3d?.toolDiameter
-                    : op.kind === 'contour'
-                      ? op.contour?.toolDiameter
-                      : undefined;
+            const toolDia = op.kind === 'move' ? undefined : op[op.kind]?.toolDiameter;
             const movePts = op.move?.waypoints ?? [];
             const depthBadge =
               op.kind === 'move'
@@ -527,6 +518,9 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               <HelixOperationEditor
                 key={op.id}
                 params={op.helix}
+                defaultDiameter={defaultToolDia}
+                resolvedTool={resolvedToolsByOpId?.[op.id]}
+                onSaveAutoTool={onSaveProjectTool}
                 linked={op.target.type !== 'segments' || op.target.segmentIds.length > 0}
                 toolTable={toolTable}
                 onChange={(patch) =>

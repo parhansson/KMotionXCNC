@@ -82,10 +82,19 @@ Round-trippar den faktiska emitterade NC-koden tillbaka till ett verifierbart 3D
 
 `compileCamOperations(doc, operations, jobDefaults, toolTable)` producerar exakt ett `CompiledCamLayer` per aktiverad operation i strikt exekveringsordning och sätter `document.executable = true` så snart någon operation genererar exekverbar 3D-bana.
 
+#### Kontrakt för CAM-operationer
+
+`CamOperation` är ett gemensamt dataformat, inte en basklass. Använd samma byggstenar som övriga operationer:
+
+- **Gemensamt:** identitet, namn, aktivering, ordning, mål och relevanta inställningar för spindel, kylning och skärdata. Lägg bara strategispecifika fält i operationens egen sektion. Återanvänd `CamFeedsSection` för gemensamma skärdata när fälten passar.
+- **Verktyg:** använd `CamToolSection` i `apps/web/src/components/cam/`, inte en egen nummerlista. Koppla verktygstabell, Auto, T-nummer, typ, diameter, upplöst verktyg och sparande till projektet. Begränsa valen till stödda typer. `Move` är en förflyttning utan eget verktyg.
+- **Kompilering:** `op[op.kind]` ska exponera `toolNumber` och `toolDiameter` för verktygsbärande operationer. Kontrollera typ, explicit val och Auto i `resolvedToolsByOpId`, simuleringsbanan och genererad NC. Testa också sparande/återläsning och att saknade mål ger en tydlig varning.
+- **Helix:** en vald XY-cirkel eller båge äger centrum och banradie. Utan mål anges de i operationen. Verktygsdiametern är inte banans diameter. CAM äger startvinkel, svep, riktning, start- och slut-Z samt clearance. En entydig helix kan rekonstrueras till en enda CAD-båge (under ett varv) eller cirkel (minst ett varv).
+
 #### Per-operation verktygsupplösning
 Före operationsloopen genomför kompilatorn en tvåpass-upplösning av verktyg mot `doc.tools` och `toolTable` (där `toolTable` har högre prioritet per verktygsnummer):
 1. **Pass 1 (explicita `toolNumber`)**: Registrerar använda verktygsnummer och kontrollerar diameterkonflikter. Om två operationer anger samma `T<n>` med diametrar som skiljer sig mer än `0.01 mm` emitteras en varning på den konflikterande operationen.
-2. **Pass 2 (automatisk tilldelning)**: För operationer utan explicit `toolNumber` men med giltig `toolDiameter` tilldelas automatiskt nästa lediga verktygsnummer (`T1`, `T2`, ...) grupperat per diameter (`dia.toFixed(3)`) när antingen **flera distinkta diametrar** förekommer i jobbet (`distinctDiaKeys.size >= 2`) eller operationen använder **Controller CRC** (`compMode === 'controller'` och `cutSide !== 'on'`).
+2. **Pass 2 (automatisk tilldelning)**: Utan explicit `toolNumber` men med giltig `toolDiameter` grupperas verktygen per typ och diameter (tre decimaler). Kompilatorn söker ett ledigt matchande verktyg i tabellen och tilldelar annars ett ledigt nummer.
 
 ### Headless operations-CRUD & presets (`cam-operations.ts`, `mill-presets.ts`)
 

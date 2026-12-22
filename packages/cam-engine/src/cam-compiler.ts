@@ -292,6 +292,8 @@ export function compileCamOperations(
   const distinctToolKeys = new Set<string>();
 
   const inferOpToolType = (op: CamOperation): IgmTool['type'] => {
+    if (op.kind === 'helix') return op.helix?.toolType ??
+      (op.helix?.toolNumber ? tableByNum.get(op.helix.toolNumber)?.type : undefined) ?? 'flat';
     if (op.kind === 'drill') return op.drill?.toolType ?? 'drill';
     if (op.kind === 'pocket') return op.pocket?.toolType ?? 'flat';
     if (op.kind === 'contour') return op.contour?.toolType ?? 'flat';
@@ -301,22 +303,8 @@ export function compileCamOperations(
 
   for (const op of operations) {
     if (!op.enabled || op.kind === 'move') continue;
-    const rawNum =
-      op.kind === 'pocket'
-        ? op.pocket?.toolNumber
-        : op.kind === 'drill'
-          ? op.drill?.toolNumber
-          : op.kind === 'surface3d'
-            ? op.surface3d?.toolNumber
-            : op.kind === 'helix' ? op.helix?.toolNumber : op.contour?.toolNumber;
-    const rawDia =
-      op.kind === 'pocket'
-        ? op.pocket?.toolDiameter
-        : op.kind === 'drill'
-          ? op.drill?.toolDiameter
-          : op.kind === 'surface3d'
-            ? op.surface3d?.toolDiameter
-            : op.contour?.toolDiameter;
+    const rawNum = op[op.kind]?.toolNumber;
+    const rawDia = op[op.kind]?.toolDiameter;
     const explicitNum =
       rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
         ? Math.floor(rawNum)
@@ -376,28 +364,14 @@ export function compileCamOperations(
 
   for (const op of operations) {
     if (!op.enabled || op.kind === 'move') continue;
-    const rawNum =
-      op.kind === 'pocket'
-        ? op.pocket?.toolNumber
-        : op.kind === 'drill'
-          ? op.drill?.toolNumber
-          : op.kind === 'surface3d'
-            ? op.surface3d?.toolNumber
-            : op.kind === 'helix' ? op.helix?.toolNumber : op.contour?.toolNumber;
+    const rawNum = op[op.kind]?.toolNumber;
     const explicitNum =
       rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
         ? Math.floor(rawNum)
         : undefined;
     if (explicitNum !== undefined) continue;
 
-    const rawDia =
-      op.kind === 'pocket'
-        ? op.pocket?.toolDiameter
-        : op.kind === 'drill'
-          ? op.drill?.toolDiameter
-          : op.kind === 'surface3d'
-            ? op.surface3d?.toolDiameter
-            : op.contour?.toolDiameter;
+    const rawDia = op[op.kind]?.toolDiameter;
     const opDia =
       rawDia !== undefined && Number.isFinite(rawDia) && rawDia > 0 ? rawDia : undefined;
     const isControllerComp =
@@ -448,7 +422,7 @@ export function compileCamOperations(
     };
 
     if (op.kind === 'helix' && op.helix) {
-      const h = helices.get(op.id)!;
+      const h = { ...helices.get(op.id)!, toolNumber: op.helix.toolNumber ?? resolvedToolNumByOpId.get(op.id) };
       const segments = helixSegments(op.id, h, jobDefaults?.plungeFeedRate ?? 100);
       const layer: CompiledCamLayer = { id: op.id, name: opName, visible: true,
         segments, semanticHelix: h, ...opLayerMeta };
@@ -714,14 +688,7 @@ export function compileCamOperations(
   const activeUsedNums = new Set<number>();
   for (const op of operations) {
     if (!op.enabled || op.kind === 'move') continue;
-    const rawNum =
-      op.kind === 'pocket'
-        ? op.pocket?.toolNumber
-        : op.kind === 'drill'
-          ? op.drill?.toolNumber
-          : op.kind === 'surface3d'
-            ? op.surface3d?.toolNumber
-            : op.kind === 'helix' ? op.helix?.toolNumber : op.contour?.toolNumber;
+    const rawNum = op[op.kind]?.toolNumber;
     const num =
       (rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
         ? Math.floor(rawNum)

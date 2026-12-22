@@ -182,6 +182,8 @@ export interface CamOperationSurface3dParams {
 }
 
 export interface CamOperationHelixParams {
+  toolDiameter?: number;
+  toolType?: IgmToolType;
   /** Only for standalone operations without a CAD target. */
   centerX?: number;
   centerY?: number;
