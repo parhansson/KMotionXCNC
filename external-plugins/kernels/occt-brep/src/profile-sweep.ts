@@ -5,17 +5,18 @@ import type { BRepToolVolumeSpec, Vec3 } from '@kmxcnc/plugin-sdk';
 type OcctObject = any;
 
 /**
- * Sweep a vertical bullnose or pointed cutter. At constant Z the
+ * Sweep a vertical bullnose, pointed cutter or flat ramp. At constant Z the
  * envelope consists of the two longitudinal sides and the exposed half of
  * the tool at each endpoint. Sweep open wires so there are no internal faces.
  */
 export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec) {
   const { arc, radiusMm: radius, toolType } = move;
   const conical = toolType === 'drill' || toolType === 'vbit';
-  const corner = move.cornerRadiusMm ?? 0;
-  if (!conical && !(corner > 0 && corner < radius)) throw new Error('Invalid bullnose corner radius');
+  const flatRamp = toolType === 'flat' && !arc && move.p0.z !== move.p1.z;
+  const corner = flatRamp ? 0 : move.cornerRadiusMm ?? 0;
+  if (!flatRamp && !conical && !(corner > 0 && corner < radius)) throw new Error('Invalid bullnose corner radius');
   // Traverse circular moves counterclockwise, so right always means outside.
-  const reverse = arc?.clockwise || (conical && move.p1.z < move.p0.z);
+  const reverse = arc?.clockwise || ((conical || flatRamp) && move.p1.z < move.p0.z);
   const a = reverse ? move.p1 : move.p0;
   const b = reverse ? move.p0 : move.p1;
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -72,12 +73,14 @@ export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec) {
     const revolve = (wire: OcctObject, center: Vec3, angle: number) =>
       addSweep(new oc.BRepPrimAPI_MakeRevol_1(wire, axis(center), angle, true));
 
-    if (toolType === 'vbit' && distance > 0 && b.z > a.z) {
+    if ((toolType === 'vbit' || flatRamp) && distance > 0 && b.z > a.z) {
       // Traverse uphill. Tangency to the cone requires cos(theta) = path
       // slope / cone rise. On steeper paths only the lower cone and the
       // translating shoulder contribute to the bottom envelope.
       const dz = b.z - a.z;
-      const theta = Math.acos(Math.min(1, dz * radius / (distance * tipHeight)));
+      // Flat tool: the low disk and its uphill-facing semicircle swept along
+      // the ramp form the entire bottom. No internal caps or cone tangents.
+      const theta = flatRamp ? 0 : Math.acos(Math.min(1, dz * radius / (distance * tipHeight)));
       const heading = Math.atan2(dy, dx);
       const half = Math.PI / 2;
       const point = (p: Vec3, angle: number, height: number, r = radius) =>

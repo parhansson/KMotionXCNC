@@ -150,11 +150,13 @@ Kör `npm run test:sweep:acceptance -- -t 'positive sweep' --silent=false`. Fyra
 | Boolean-anrop, enskilt / parvis / längsta möjliga rad | Plan | Kula | Hörnradie |
 |---|---|---|---|
 | Konstant Z | 4/2/1 | 4/2/1 | 4/2/1 |
-| Rak ramp | 16/8/4 | 4/2/1 | 4/2/1 |
-| Nedför och uppför | 16/8/8 | 4/2/1 | 4/2/2 |
+| Rak ramp | 4/2/1 | 4/2/1 | 4/2/1 |
+| Nedför och uppför | 4/2/2 | 4/2/1 | 4/2/2 |
 | 90° hörn eller separata överlappande pass | 4/2/2 | 4/2/2 | 4/2/2 |
 
-Mätningen skiljer på konstruktion, `Cut.Build` och kontroller av godkända resultat. `wasmBytes` är delad minneskapacitet efter Boolean, inte allokerade byte per svep. Körordning och uppvärmning påverkar tiderna. Bara mätläget slår ihop ramper för plan- och hörnradiefräs. Det kräver sammanhängande rörelser med samma riktning och lutning. Granska resultatet innan produktionsläget ändras.
+Mätningen skiljer på konstruktion, `Cut.Build` och kontroller av godkända resultat. `wasmBytes` är delad minneskapacitet efter Boolean, inte allokerade byte per svep. Körordning och uppvärmning påverkar tiderna.
+
+Exact slår nu ihop sammanhängande linjer med samma riktning och lutning för plan- och hörnradiefräs. För planfräsen bildar den lägre ändens bottenskiva och den svepta främre halvcirkeln rampens undersida. Hela svepet sys till en kontrollerad solid före subtraktion. Tidigare krävde fyra raka rampsegment 16 subtraktioner utan gruppering och fyra med gruppering. Diagonala ramper i båda riktningarna provas även utan mätläge. Fast och Standard är oförändrade.
 
 ### References
 

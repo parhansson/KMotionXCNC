@@ -57,11 +57,10 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
         const solid = await service.importStep(new Uint8Array(bytes).buffer, { linearDeflectionMm: 0.002 });
         ids.push(solid.solidId);
         const rows = Math.max(4 / rowSize, name === 'level' || name === 'ramp' ? 1 : 2);
-        const parts = type === 'flat' && (name === 'ramp' || name === 'valley') ? 4 : 1;
         if (name === 'valley' && type === 'ball') {
           // A ball row can include changes of slope in one continuous envelope.
           expect(sweepProbe.attempts).toBe(4 / rowSize);
-        } else expect(sweepProbe.attempts).toBe(rows * parts);
+        } else expect(sweepProbe.attempts).toBe(rows);
         let maxError = 0;
         for (const x of [4.5, 6, 10.9, 11, 11.1, 14.5, 15.9, 16, 16.1, 17.5, 18.5, 21, 26, 27.5]) {
           for (const y of [10.5, 12, 12.75, 13.25, 13.75, 14.5, 15.9, 16.1, 20, 21.5]) {

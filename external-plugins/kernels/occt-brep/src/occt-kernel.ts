@@ -1890,6 +1890,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           return [stadium];
         }
 
+        if (strict && vol.toolType === 'flat') return [makeProfileSweep(oc, vol)];
         if (strict) return makeRamp(vol, bullnoseR);
         // Fast and Standard limit the number of expensive booleans per ramp.
         warning = 'Sloped sweep requires stepped approximation';
@@ -2151,10 +2152,9 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               builtShapes.push(makeCylinder(p.x, p.y, p.z + r, r, vol.lengthMm));
             }
           } else {
-            // Only the experiment extends level merging to constant-slope ramps.
             // Exact cross products avoid smoothing a crest or a change of grade.
             if (strict && (vol.toolType === 'flat' || vol.toolType === 'bullnose') &&
-                !vol.arc && !vol.region2d && (probe || vol.p0.z === vol.p1.z) && xyLength(vol) >= 1e-4) {
+                !vol.arc && !vol.region2d && xyLength(vol) >= 1e-4) {
               const first = vol;
               const dz = first.p1.z - first.p0.z;
               while (i < limit) {

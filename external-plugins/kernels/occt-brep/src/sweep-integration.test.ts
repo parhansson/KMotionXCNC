@@ -59,6 +59,28 @@ async function strictStepRoundTrip(
 
 describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('OCCT sweep integration (strict STEP roundtrip)', () => {
   describe('isolated-sweep', () => {
+    it.each(['flat', 'bullnose'] as const)('diagonal ramps in both directions: %s', async toolType => {
+      // Exercise the normal kernel without a measurement probe. The two
+      // unequal segments lie on the same line in XYZ, not only in XY.
+      const poses = [{ x: 8, y: 8, z: -6 }, { x: 11, y: 12, z: -5 }, { x: 17, y: 20, z: -3 }];
+      for (const path of [poses, [...poses].reverse()]) {
+        const cuts = path.slice(1).map((p1, i) => ({
+          p0: path[i]!, p1, toolType, radiusMm: 2, lengthMm: 25,
+          cornerRadiusMm: toolType === 'bullnose' ? 1 : undefined,
+        }));
+        const { solid, dispose } = await strictStepRoundTrip(cuts);
+        try {
+          for (const t of [-1, 0, 4.9, 5, 5.1, 10, 15, 16]) {
+            for (const offset of [-1.25, 0, 1.25, 2.25]) {
+              const x = 8 + 0.6 * t - 0.8 * offset;
+              const y = 8 + 0.8 * t + 0.6 * offset;
+              const expected = Math.min(0, ...cuts.map(c => referenceCutZ(c, x, y)));
+              expect(Math.abs(sampleSolidTopZ(solid, x, y) - expected), `${t},${offset}`).toBeLessThan(0.01);
+            }
+          }
+        } finally { dispose(); }
+      }
+    });
     it.each(['flat', 'ball', 'bullnose', 'vbit', 'drill'] as const)('parallel slots: %s', async toolType => {
       const cuts = [ball(32, 13, -5, 28, -5), ball(28, 17, -6, 32, -6)]
         .map(m => ({ ...m, toolType, cornerRadiusMm: toolType === 'bullnose' ? 1 : undefined }));
