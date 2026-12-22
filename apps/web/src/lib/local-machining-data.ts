@@ -80,6 +80,7 @@ async function list(kind: MachiningDataKind, signal?: AbortSignal) {
 export const localMachiningDataPlugin: KmxPlugin = {
   id: 'local-machining-data',
   name: 'Local machining data',
+  description: 'Offline materials, machine profiles, tools and cutting recipes. Select in CAM → Job Setup.',
   version: '1.0.0',
   machiningDataProviders: [{
     id: 'local',

@@ -309,6 +309,11 @@ export class PluginRegistry {
     return this.plugins.has(pluginId);
   }
 
+  /** Inventory without executing lazy loaders. */
+  listPluginDescriptors(): readonly (KmxPlugin | KmxPluginManifest)[] {
+    return [...this.plugins.values(), ...Array.from(this.lazyPlugins.values(), entry => entry.manifest)];
+  }
+
   listPlugins(filter?: PluginFilterOptions): KmxPlugin[] {
     const all = Array.from(this.plugins.values());
     if (!filter) {

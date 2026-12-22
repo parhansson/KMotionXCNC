@@ -17,6 +17,7 @@ it('discovers metadata only and loads the qualified provider once', async () => 
   const registry = new PluginRegistry();
   const loader = vi.fn(async () => loaded);
   registry.registerLazyPlugin(manifest, loader);
+  expect(registry.listPluginDescriptors()).toEqual([manifest]);
   const expected = [{ ...data, pluginId: plugin.id }];
   expect(registry.getMachiningDataManifests()).toStrictEqual(expected);
   expect(await registry.loadMachiningDataProvider({ ...ref, id: 'missing' })).toBeUndefined();
@@ -32,6 +33,7 @@ it('discovers metadata only and loads the qualified provider once', async () => 
   expect(await registry.loadMachiningDataProvider(ref, { enabledPluginIds: [] })).toBeUndefined();
   const other = { ...provider };
   registry.register({ ...plugin, id: 'other', machiningDataProviders: [other] });
+  expect(registry.listPluginDescriptors().map(p => p.id)).toEqual(['shop', 'other']);
   expect(registry.getMachiningDataManifests()).toHaveLength(2);
   expect(await registry.loadMachiningDataProvider({ ...ref, pluginId: 'other' })).toBe(other);
 });

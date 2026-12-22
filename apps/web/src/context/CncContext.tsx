@@ -110,6 +110,7 @@ export type ExternalPluginKind =
   | 'exporter'
   | 'simulator'
   | 'kinematics'
+  | 'machiningData'
   | 'renderer';
 
 export interface ExternalPluginEntry {
@@ -118,7 +119,7 @@ export interface ExternalPluginEntry {
   name?: string;
   version?: string;
   description?: string;
-  source?: 'discovered' | 'user';
+  source?: 'discovered' | 'user' | 'builtin';
   kinds?: readonly ExternalPluginKind[];
   categories?: readonly string[];
 }
@@ -131,6 +132,7 @@ function extractManifestKinds(manifest: {
   exporters?: readonly unknown[];
   stockSimEngines?: readonly unknown[];
   kinematicsModels?: readonly unknown[];
+  machiningDataProviders?: readonly unknown[];
   renderers?: readonly unknown[];
 }): ExternalPluginKind[] {
   const kinds: ExternalPluginKind[] = [];
@@ -141,6 +143,7 @@ function extractManifestKinds(manifest: {
   if (manifest.exporters?.length) kinds.push('exporter');
   if (manifest.stockSimEngines?.length) kinds.push('simulator');
   if (manifest.kinematicsModels?.length) kinds.push('kinematics');
+  if (manifest.machiningDataProviders?.length) kinds.push('machiningData');
   if (manifest.renderers?.length) kinds.push('renderer');
   return kinds;
 }
@@ -159,6 +162,7 @@ function extractManifestCategories(manifest: {
 export interface CncRuntimeContextValue {
   controller: CncController;
   pluginRegistry: PluginRegistry;
+  builtinPlugins: readonly ExternalPluginEntry[];
   connectionSettings: ConnectionSettings;
   applyConnection: (settings: ConnectionSettings) => Promise<void>;
   discoveredExternalPlugins: ExternalPluginEntry[];
@@ -255,13 +259,18 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [],
   );
 
-  const pluginRegistry = useMemo(() => {
+  const { pluginRegistry, builtinPlugins } = useMemo(() => {
     const reg = new PluginRegistry();
     reg.register(rs274Plugin);
     reg.register(kflopPlugin);
     reg.register(localMachiningDataPlugin);
     registerBuiltinLazyPlugins(reg);
-    return reg;
+    const builtinPlugins = reg.listPluginDescriptors().map(plugin => ({
+      source: 'builtin' as const, id: plugin.id, name: plugin.name, version: plugin.version,
+      url: `builtin:${plugin.id}`, kinds: extractManifestKinds(plugin),
+      description: plugin.description,
+    }));
+    return { pluginRegistry: reg, builtinPlugins };
   }, []);
 
   const persistExternalPluginUrls = (entries: ExternalPluginEntry[]) => {
@@ -620,6 +629,7 @@ export const CncProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => ({
       controller,
       pluginRegistry,
+      builtinPlugins,
       connectionSettings,
       applyConnection,
       discoveredExternalPlugins,

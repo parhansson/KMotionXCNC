@@ -40,7 +40,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   onResetLayout,
   onClose,
 }) => {
-  const { pluginRegistry, discoveredExternalPlugins, externalPlugins } = useCncRuntime();
+  const { pluginRegistry, builtinPlugins, discoveredExternalPlugins, externalPlugins } = useCncRuntime();
   const [tab, setTab] = useState<AppSettingsTab>(initialTab);
   const [pluginRev, setPluginRev] = useState(0);
   const webGpuSupported = isWebGpuSupported();
@@ -101,7 +101,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, pluginRegistry, pluginRev, discoveredExternalPlugins.length, externalPlugins.length]);
 
-  const totalPluginCount = discoveredExternalPlugins.length + externalPlugins.length;
+  const totalPluginCount = builtinPlugins.length + discoveredExternalPlugins.length + externalPlugins.length;
 
   if (!open) return null;
 

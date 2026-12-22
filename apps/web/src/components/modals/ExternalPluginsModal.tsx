@@ -19,15 +19,17 @@ const KIND_LABELS: Record<ExternalPluginKind, string> = {
   exporter: 'Exporter',
   simulator: 'Simulator',
   kinematics: 'Kinematics',
+  machiningData: 'Machining Data',
   renderer: 'Renderer',
 };
 
-type PluginSectionId = 'dialects' | 'formats' | 'generators' | 'simulators' | 'renderers' | 'other';
+type PluginSectionId = 'dialects' | 'formats' | 'generators' | 'simulators' | 'renderers' | 'machiningData' | 'other';
 
 const SECTION_META: readonly { id: PluginSectionId; label: string }[] = [
   { id: 'dialects', label: 'Dialects' },
   { id: 'formats', label: 'Formats' },
   { id: 'generators', label: 'Generators' },
+  { id: 'machiningData', label: 'Machining Data' },
   { id: 'simulators', label: 'Simulators' },
   { id: 'renderers', label: 'Renderers' },
   { id: 'other', label: 'Other' },
@@ -35,6 +37,7 @@ const SECTION_META: readonly { id: PluginSectionId; label: string }[] = [
 
 function classifyPluginSection(entry: ExternalPluginEntry): PluginSectionId {
   const kinds = entry.kinds ?? [];
+  if (kinds.includes('machiningData')) return 'machiningData';
   if (kinds.includes('dialect') || kinds.includes('postProcessor')) return 'dialects';
   if (kinds.includes('importer') || kinds.includes('exporter')) return 'formats';
   if (kinds.includes('generator')) return 'generators';
@@ -69,6 +72,7 @@ const PluginRow: React.FC<{
           {loaded ? <CheckCircle2 className="h-2.5 w-2.5" /> : <Clock className="h-2.5 w-2.5" />}
           {loaded ? 'Loaded' : 'Lazy'}
         </span>
+        {entry.source === 'builtin' && <span className="text-[10px] text-[var(--text-secondary)]">Built-in</span>}
         {entry.source === 'user' && (
           <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
             Custom URL
@@ -109,6 +113,7 @@ const PluginRow: React.FC<{
 export const ExternalPluginsPanel: React.FC = () => {
   const {
     pluginRegistry,
+    builtinPlugins,
     discoveredExternalPlugins,
     externalPlugins,
     addExternalPluginUrl,
@@ -125,6 +130,7 @@ export const ExternalPluginsPanel: React.FC = () => {
 
   const groupedSections = useMemo(() => {
     const allEntries: ExternalPluginEntry[] = [
+      ...builtinPlugins,
       ...discoveredExternalPlugins.map((e) => ({ ...e, source: 'discovered' as const })),
       ...externalPlugins.map((e) => ({ ...e, source: 'user' as const })),
     ];
@@ -133,6 +139,7 @@ export const ExternalPluginsPanel: React.FC = () => {
       dialects: [],
       formats: [],
       generators: [],
+      machiningData: [],
       simulators: [],
       renderers: [],
       other: [],
@@ -164,7 +171,7 @@ export const ExternalPluginsPanel: React.FC = () => {
       }
       return { ...meta, total: items.length, subGroups };
     }).filter((s) => s.total > 0);
-  }, [discoveredExternalPlugins, externalPlugins]);
+  }, [builtinPlugins, discoveredExternalPlugins, externalPlugins]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -288,7 +295,7 @@ export const ExternalPluginsModal: React.FC<ExternalPluginsModalProps> = ({ open
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
             <Plug className="h-4 w-4 text-[var(--accent-primary)]" />
-            External Plugins
+            Plugins
           </div>
           <button
             type="button"
