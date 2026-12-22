@@ -9,7 +9,7 @@ type OcctObject = any;
  * envelope consists of the two longitudinal sides and the exposed half of
  * the tool at each endpoint. Sweep open wires so there are no internal faces.
  */
-export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec) {
+export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec, continuousRim = false) {
   const { arc, radiusMm: radius, toolType } = move;
   const conical = toolType === 'drill' || toolType === 'vbit';
   const flatRamp = toolType === 'flat' && !arc && move.p0.z !== move.p1.z;
@@ -103,10 +103,12 @@ export function makeProfileSweep(oc: OcctObject, move: BRepToolVolumeSpec) {
         points.forEach((p, i) => wire.Add_1(edge(p, points[(i + 1) % points.length])));
         sew.Add(keep(keep(new oc.BRepBuilderAPI_MakeFace_15(keep(wire.Wire()), true)).Face()));
       };
+      // Avoid a seam through the middle of a core that will be offset.
+      if (continuousRim && flatRamp) prism(keep(keep(new oc.BRepBuilderAPI_MakeEdge_9(rim, -half, half)).Edge()));
       for (const sign of [-1, 1]) {
         const angle = sign * half;
         const p = sign > 0 ? a : b;
-        prism(keep(keep(new oc.BRepBuilderAPI_MakeEdge_9(rim,
+        if (!continuousRim || !flatRamp) prism(keep(keep(new oc.BRepBuilderAPI_MakeEdge_9(rim,
           sign > 0 ? theta : -half, sign > 0 ? half : -theta)).Edge()));
         const high = point(p, angle, top);
         if (p.z + tipHeight < top) revolve(edge(point(p, angle, p.z + tipHeight), high), p, Math.PI);

@@ -31,6 +31,8 @@ export interface OcctKernelOptions {
     booleanMs: number;
     checkMs: number;
     attempts: number;
+    coreFuses: number;
+    experimentSewnCore?: boolean;
     wasmBytes: number;
   };
   /** Resolved URL or filesystem path to `replicad_single.wasm`. */
@@ -1716,7 +1718,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
       // Sweep a vertical cutter along a sloping line. Its flat core is the union
       // of the swept bottom disk, swept vertical diameter and endpoint cylinders.
       // A bullnose is that same core expanded by a sphere of the corner radius.
-      const makeRamp = (vol: BRepToolVolumeSpec, corner: number): OcctShape[] => {
+      const makeRamp = (vol: BRepToolVolumeSpec, corner: number, isolated: boolean): OcctShape[] => {
         const { p0, p1, radiusMm: r, lengthMm: h } = vol;
         const dx = p1.x - p0.x, dy = p1.y - p0.y, dz = p1.z - p0.z;
         const length = Math.hypot(dx, dy);
@@ -1736,7 +1738,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           return prism.Shape();
         };
         const result: OcctShape[] = [];
-        try {
+        const fusedCore = () => {
           const axis = keep(new oc.gp_Ax2_3(point(0, 0, 0), keep(new oc.gp_Dir_4(0, 0, 1))));
           const circle = keep(new oc.gp_Circ_2(axis, core));
           const diskEdge = keep(new oc.BRepBuilderAPI_MakeEdge_8(circle));
@@ -1753,31 +1755,35 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
           for (const p of [p0, p1]) {
             result.push(makeCylinder(p.x, p.y, p.z + corner, core, top + p0.z - p.z));
           }
-          if (corner) {
-            // Offset once, after fusing the core, so no coincident rounded
-            // surfaces from separate offsets enter the stock subtraction.
-            owned.push(...result);
-            let body = result[0];
-            for (const part of result.slice(1)) {
-              const fuse = keep(new oc.BRepAlgoAPI_Fuse_3(body, part, keep(new oc.Message_ProgressRange_1())));
-              if (!fuse.IsDone()) throw new Error('Cannot fuse swept bullnose core');
-              body = keep(fuse.Shape());
-            }
-            const unify = keep(new oc.ShapeUpgrade_UnifySameDomain_2(body, true, true, false));
-            unify.Build();
-            const offset = keep(new oc.BRepOffsetAPI_MakeOffsetShape());
-            offset.PerformByJoin(keep(unify.Shape()), corner, 1e-7, oc.BRepOffset_Mode.BRepOffset_Skin,
-              false, false, oc.GeomAbs_JoinType.GeomAbs_Arc, true, keep(new oc.Message_ProgressRange_1()));
-            if (!offset.IsDone()) throw new Error('Cannot offset swept bullnose core');
-            const tool = keep(offset.Shape());
-            if (tool.ShapeType() === oc.TopAbs_ShapeEnum.TopAbs_SHELL) {
-              const shell = keep(oc.TopoDS.Shell_1(tool));
-              const solid = keep(new oc.BRepBuilderAPI_MakeSolid_3(shell));
-              return [solid.Solid()];
-            }
-            return [offset.Shape()];
+          owned.push(...result);
+          let body = result[0];
+          for (const part of result.slice(1)) {
+            if (probe) probe.coreFuses++;
+            const fuse = keep(new oc.BRepAlgoAPI_Fuse_3(body, part, keep(new oc.Message_ProgressRange_1())));
+            if (!fuse.IsDone()) throw new Error('Cannot fuse swept bullnose core');
+            body = keep(fuse.Shape());
           }
-          return result;
+          return body;
+        };
+        try {
+          // Experimental only: also check the next job on the shared WASM instance.
+          const body = isolated && probe?.experimentSewnCore ? keep(makeProfileSweep(oc, {
+            toolType: 'flat', radiusMm: core, lengthMm: h,
+            p0: { ...p0, z: p0.z + corner }, p1: { ...p1, z: p1.z + corner },
+          }, true)) : fusedCore();
+          const unify = keep(new oc.ShapeUpgrade_UnifySameDomain_2(body, true, true, false));
+          unify.Build();
+          const offset = keep(new oc.BRepOffsetAPI_MakeOffsetShape());
+          offset.PerformByJoin(keep(unify.Shape()), corner, 1e-7, oc.BRepOffset_Mode.BRepOffset_Skin,
+            false, false, oc.GeomAbs_JoinType.GeomAbs_Arc, true, keep(new oc.Message_ProgressRange_1()));
+          if (!offset.IsDone()) throw new Error('Cannot offset swept bullnose core');
+          const tool = keep(offset.Shape());
+          if (tool.ShapeType() === oc.TopAbs_ShapeEnum.TopAbs_SHELL) {
+            const shell = keep(oc.TopoDS.Shell_1(tool));
+            const solid = keep(new oc.BRepBuilderAPI_MakeSolid_3(shell));
+            return [solid.Solid()];
+          }
+          return [offset.Shape()];
         } catch (error) {
           for (const shape of result) if (!owned.includes(shape)) shape.delete();
           throw error;
@@ -1786,7 +1792,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         }
       };
 
-      const buildVolumeShapes = (vol: BRepToolVolumeSpec): OcctShape[] => {
+      const buildVolumeShapes = (vol: BRepToolVolumeSpec, isolated = false): OcctShape[] => {
         if (vol.toolType === 'vbit' || vol.toolType === 'drill') {
           if (vol.region2d) throw new Error('Unsupported conical region sweep');
           return [makeProfileSweep(oc, vol)];
@@ -1891,7 +1897,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
         }
 
         if (strict && vol.toolType === 'flat') return [makeProfileSweep(oc, vol)];
-        if (strict) return makeRamp(vol, bullnoseR);
+        if (strict) return makeRamp(vol, bullnoseR, isolated);
         // Fast and Standard limit the number of expensive booleans per ramp.
         warning = 'Sloped sweep requires stepped approximation';
         const stepZ = Math.max(0.5, r * 0.75);
@@ -2169,7 +2175,7 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
                 i++;
               }
             }
-            builtShapes.push(...buildVolumeShapes(vol));
+            builtShapes.push(...buildVolumeShapes(vol, start === 0 && i === total - 1));
             if (vol.toolType === 'vbit' && xyLength(vol) > 0) {
               verify = shape => checkClearance(shape, i, i, vol);
             }
