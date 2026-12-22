@@ -10,14 +10,27 @@ export function searchOptions(options: Option[], query: string) {
   });
 }
 
-export function LibrarySelect({ label, options, value, choose }: {
+export function LibraryTextSelect({ label, suggestions, value, choose, optional }: {
+  label: string; suggestions: string[]; value: string; choose: (value: string) => void; optional?: string;
+}) {
+  const options = [...new Set([...suggestions, value].filter(Boolean))].sort().map(name => ({ value: name, label: name }));
+  if (optional) options.unshift({ value: '', label: optional });
+  return <LibrarySelect label={label} options={options} value={value} choose={choose} allowCustom />;
+}
+
+export function LibrarySelect({ label, options, value, choose, allowCustom }: {
   label: string; options: Option[]; value: string; choose: (value: string) => void;
+  allowCustom?: boolean;
 }) {
   const id = useId();
   const [query, setQuery] = useState<string | null>(null);
   const [index, setIndex] = useState(-1);
   const open = query !== null;
   const rows = searchOptions(options, query ?? '');
+  const custom = query?.trim();
+  if (allowCustom && custom && !options.some(o => o.value.toLowerCase() === custom.toLowerCase())) {
+    rows.push({ value: custom, label: `Use “${custom}”` });
+  }
   const current = options.find(o => o.value === value)?.label ?? '';
   function reset(next: string | null) { setQuery(next); setIndex(-1); }
   function pick(row: Option) {
@@ -33,7 +46,7 @@ export function LibrarySelect({ label, options, value, choose }: {
       className="w-full min-w-0 truncate rounded border border-[var(--border-default)] bg-[var(--bg-input)] p-1.5 pr-5"
       value={query ?? current} placeholder={open ? 'Type to filter…' : 'Select…'}
       onFocus={() => reset('')} onClick={() => { if (!open) reset(''); }}
-      onBlur={() => reset(null)} onChange={e => reset(e.target.value)}
+      onBlur={() => reset(null)} onChange={e => { e.stopPropagation(); reset(e.target.value); }}
       onKeyDown={e => {
         if (e.key === 'Escape' && open) { e.stopPropagation(); reset(null); e.currentTarget.select(); }
         if (!open && e.key.length === 1) e.currentTarget.select();

@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LibraryTextSelect } from '../cam/LibrarySelect';
 import { cuttingPresetSchema, DEFAULT_MILL_PRESETS, type CuttingPreset, type CuttingPresetProcessType } from '@kmxcnc/cam-engine';
 import { useCncRuntime } from '../../context/CncContext';
 import { loadJobLibrary } from '../cam/JobLibraryPicker';
@@ -117,7 +118,6 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
 
   const materials = useLibraryOptions('material');
   const machines = useLibraryOptions('machine');
-  const listId = useId();
   const laser = recipe?.processType === 'laser';
   const suggestions = [...new Set(materials.flatMap(row =>
     recipe?.materialGroup ? (row.group ? [row.group] : []) : [row.name]))].sort();
@@ -310,12 +310,12 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
           </select>
         </LibraryRow>
         <LibraryRow label={recipe.materialGroup ? 'Material group' : 'Material grade'}>
-          <RecipeText required list={listId+'materials'} value={recipe.material} onValue={material => update({ material })} />
-          <datalist id={listId+'materials'}>{suggestions.map(name => <option key={name} value={name} />)}</datalist>
+          <LibraryTextSelect label={recipe.materialGroup ? 'Material group' : 'Material grade'}
+            suggestions={suggestions} value={recipe.material} choose={material => update({ material })} />
         </LibraryRow>
         <LibraryRow label="Machine">
-          <RecipeText list={listId+'machines'} placeholder="Any machine" value={recipe.machineName ?? ''} onValue={machineName => update({ machineName })} />
-          <datalist id={listId+'machines'}>{[...new Set(machines.map(row => row.name))].sort().map(name => <option key={name} value={name} />)}</datalist>
+          <LibraryTextSelect label="Machine" optional="Any machine" suggestions={machines.map(row => row.name)}
+            value={recipe.machineName ?? ''} choose={machineName => update({ machineName: machineName || undefined })} />
         </LibraryRow>
         {recipe.processType === 'mill' && choice('operation', 'Operation', ['contour','pocket','helix','drill','surface3d'])}
       </fieldset>

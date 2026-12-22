@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { LibraryTextSelect } from '../cam/LibrarySelect';
 import { ZodError } from 'zod';
 import { parseMachiningRecord } from '@kmxcnc/cam-engine';
 import type { MachiningRecord } from '@kmxcnc/igm';
@@ -236,7 +237,7 @@ function Profiles({ registry, kind, pluginId, id, sourcePicker }: {
         {kind === 'material' ? <>
           <LibraryRow label="Group"><input className={field} name="group" required defaultValue={material?.group} /></LibraryRow>
           <LibraryRow label="Grade"><input className={field} name="grade" defaultValue={material?.grade} /></LibraryRow>
-        </> : kind === 'recommendation' ? <RecommendationFields materials={materials}
+        </> : kind === 'recommendation' ? <RecommendationFields materials={materials} change={change}
           data={current && 'vc' in current.data ? current.data : undefined} /> : <>
           {([
             ['minRpm', 'Minimum RPM', false], ['maxRpm', 'Maximum RPM', true],
@@ -259,12 +260,14 @@ function Profiles({ registry, kind, pluginId, id, sourcePicker }: {
   </LibraryLayout>;
 }
 
-function RecommendationFields({ data, materials }: {
+function RecommendationFields({ data, materials, change }: {
+  change: (form: FormData) => void;
   data?: MachiningRecord<'recommendation'>['data'];
   materials: MachiningRecord<'material'>[];
 }) {
   const [group, setGroup] = useState(!!data?.materialGroup);
-  const list = useId();
+  const [material, setMaterial] = useState(data?.material ?? '');
+  const input = useRef<HTMLInputElement>(null);
   const suggestions = new Set(materials.map(row => group ? row.data.group : row.name));
   return <>
     <LibraryRow label="Match material group">
@@ -272,9 +275,15 @@ function RecommendationFields({ data, materials }: {
         onChange={event => setGroup(event.target.checked)} />
     </LibraryRow>
     <LibraryRow label={group ? 'Material group' : 'Material grade'}>
-      <input className={field} name="material" list={list} required defaultValue={data?.material} />
+      <LibraryTextSelect label={group ? 'Material group' : 'Material grade'} suggestions={[...suggestions]}
+        value={material} choose={next => {
+          setMaterial(next);
+          const form = new FormData(input.current!.form!);
+          form.set('material', next);
+          change(form);
+        }} />
+      <input type="hidden" name="material" ref={input} value={material} />
     </LibraryRow>
-    <datalist id={list}>{[...suggestions].sort().map(value => <option key={value} value={value} />)}</datalist>
     {([
       ['toolType', 'Tool type', ['flat', 'ball', 'bullnose', 'vbit', 'drill', 'laser', 'custom', 'tslot', 'dovetail']],
       ['cutterMaterial', 'Cutter material', ['carbide', 'hss', 'ceramic', 'pcd', 'other']],
