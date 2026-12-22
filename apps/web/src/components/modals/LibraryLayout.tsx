@@ -14,6 +14,10 @@ export function LibraryLayout({ items, selectedId, onSelect, actions, children, 
   children: React.ReactNode;
 }) {
   const [search, setSearch] = useState('');
+  const selected = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    selected.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [selectedId]);
   const query = search.trim().toLowerCase();
   const visible = items.filter(item => item.name.toLowerCase().includes(query));
   return (
@@ -32,6 +36,7 @@ export function LibraryLayout({ items, selectedId, onSelect, actions, children, 
             {visible.map(item => (
               <div key={item.id} className="flex items-center gap-1">
                 <button type="button" aria-pressed={selectedId === item.id}
+                  ref={selectedId === item.id ? selected : undefined}
                   onClick={() => onSelect(item.id)}
                   className="min-w-0 flex-1 break-words rounded p-2 text-left hover:bg-[var(--bg-elevated)] aria-pressed:bg-[var(--accent-primary)] aria-pressed:text-slate-950">
                   {item.name}

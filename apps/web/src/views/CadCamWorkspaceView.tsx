@@ -122,6 +122,7 @@ import { DEFAULT_JOB_DEFAULTS, JobSetupDialog } from '../components/cam/JobSetup
 import { ProgramToolsCard } from '../components/cam/ProgramToolsCard';
 import { isUndercut, syncHeadAssignments } from '../lib/undercut-tools';
 import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
+import { withoutDeletedTool, type LibraryTarget } from '../lib/library-target';
 import {
   loadCuttingPresets,
   withRecipeExamples,
@@ -481,8 +482,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     [],
   );
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [toolLibraryOpen, setToolLibraryOpen] = useState(false);
-  const [libraryTab, setLibraryTab] = useState<React.ComponentProps<typeof ToolLibraryModal>['initialTab']>('tools');
+  const [libraryRequest, setLibraryRequest] = useState<Pick<React.ComponentProps<typeof ToolLibraryModal>, 'initialTab' | 'target'>>();
+  const toolLibraryOpen = !!libraryRequest;
+  const openLibrary = (initialTab: React.ComponentProps<typeof ToolLibraryModal>['initialTab'], target?: LibraryTarget) =>
+    setLibraryRequest({ initialTab, target });
   const [parseError, setParseError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -1872,7 +1875,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 }}
                 millPresets={millPresets}
                 library={{ registry: pluginRegistry, paused: toolLibraryOpen,
-                  manage: kind => { setLibraryTab(kind); setToolLibraryOpen(true); } }}
+                  manage: openLibrary }}
                 postProcessType={selectedPost?.processType}
                 jobDefaults={jobDefaults}
                 onSelectOp={(id) => {
@@ -1911,7 +1914,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               projectTools={projectTools}
               programTools={optimizedIgm.tools ?? []}
               usedToolNumbers={usedToolNumbers}
-              onOpenLibrary={() => { setLibraryTab('tools'); setToolLibraryOpen(true); }}
+              onOpenLibrary={() => openLibrary('tools')}
               onUpsertProjectTool={(tool) => {
                 const next = [...projectTools.filter((t) => t.number !== tool.number), tool].sort(
                   (a, b) => a.number - b.number,
@@ -2391,7 +2394,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       {jobDefaultsOpen && <JobSetupDialog
         value={{ job: jobInput, workOrigin, joinAdjacent, shortestPath, mirrorX: camMirrorX, mirrorY: camMirrorY }}
         registry={pluginRegistry} projectTools={projectTools} paused={toolLibraryOpen}
-        manage={kind => { setLibraryTab(kind === 'tool' ? 'tools' : kind); setToolLibraryOpen(true); }}
+        manage={(kind, target) => openLibrary(kind === 'tool' ? 'tools' : kind, target)}
         close={() => setJobDefaultsOpen(false)}
         onChange={next => {
           setJobDefaults(next.job);
@@ -2401,10 +2404,13 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           setCamMirrorX(next.mirrorX);
           setCamMirrorY(next.mirrorY);
         }} />}
-      <ToolLibraryModal
-        initialTab={libraryTab}
-        open={toolLibraryOpen}
-        onClose={() => setToolLibraryOpen(false)}
+      {libraryRequest && <ToolLibraryModal
+        {...libraryRequest}
+        onClose={() => setLibraryRequest(undefined)}
+        onDeleteTool={(scope, number) => setJobDefaults(job => {
+          const setup = withoutDeletedTool(job.setup, scope, number);
+          return setup === job.setup ? job : { ...job, setup };
+        })}
         theme={theme}
         storage={controller.getStorage()}
         projectTools={projectTools}
@@ -2419,7 +2425,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         cuttingPresets={millPresets}
         postDefaultPresets={selectedPost?.defaultPresets}
         onChangeCuttingPresets={updateCuttingPresets}
-      />
+      />}
     </div>
   );
 };

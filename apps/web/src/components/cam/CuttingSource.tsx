@@ -23,7 +23,7 @@ export function SourceMode({ mode, operation, calculated, change }: {
 
 export function MillingCalculator({ registry, setup = {}, tool, saved, paused = false, manage, choose }: {
   registry: PluginRegistry; setup?: MachiningSetup; tool?: IgmTool; saved?: MillingCalculation;
-  paused?: boolean; manage?: () => void; choose: (value: MillingCalculation) => void;
+  paused?: boolean; manage?: (target?: MillingCalculation['recommendation']) => void; choose: (value: MillingCalculation) => void;
 }) {
   const { rows, error, sourcePicker } = useLibraryRows(registry, 'recommendation', paused, saved?.recommendation);
   const [selection, select] = useState<MillingCalculation['recommendation']>();
@@ -49,7 +49,7 @@ export function MillingCalculator({ registry, setup = {}, tool, saved, paused = 
             value: String(i), label: row.name + (conflicts.length ? ` · Check: ${conflicts.join(', ')}` : ''),
             keywords: `${row.data.material} ${row.data.cutterMaterial} ${row.data.toolType}`,
           })) : [{ value: '-1', label: selected?.name ?? 'No cutting data', disabled: true }]} />
-        {manage && <button type="button" aria-label="Manage cutting data" onClick={manage}><Settings size={16} /></button>}
+        {manage && <button type="button" aria-label="Manage cutting data" onClick={() => manage(selected)}><Settings size={16} /></button>}
       </span>
     </LibraryRow>
     {selected && <>

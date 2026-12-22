@@ -69,7 +69,7 @@ export function JobSetupDialog({ value, onChange, close, ...library }: Props) {
           onChange={setup => onChange({ ...value, job: changeSetup(job, setup) })} />
         {mode === 'calculated' && <MillingCalculator registry={library.registry} setup={job.setup}
           tool={job.setup?.tool?.data} saved={job.calculation} paused={library.paused}
-          manage={() => library.manage('recommendation')}
+          manage={target => library.manage('recommendation', target)}
           choose={calculation => update({ setup: withoutRecipe, calculation, feedRate: undefined,
             spindleSpeed: undefined, plungeFeedRate: current.plungeFeedRate,
             coolant: calculation.recommendation.data.coolant ? undefined : current.coolant })} />}

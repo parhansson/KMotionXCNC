@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Settings } from 'lucide-react';
 import { LibrarySelect } from '../ui/LibrarySelect';
+import { toolScope, toolTarget, type LibraryTarget } from '../../lib/library-target';
 import { parseMachiningRecord, recipeConflicts } from '@kmxcnc/cam-engine';
 import type { IgmTool, MachiningDataKind, MachiningSetup, MachiningSnapshot } from '@kmxcnc/igm';
 import type { PluginRegistry } from '@kmxcnc/plugin-sdk';
@@ -29,7 +30,7 @@ interface Props {
   setup: MachiningSetup;
   projectTools: readonly IgmTool[];
   onChange: (setup: MachiningSetup) => void;
-  manage: (kind: MachiningDataKind) => void;
+  manage: (kind: MachiningDataKind, target?: LibraryTarget) => void;
   paused: boolean;
   showRecipe?: boolean;
 }
@@ -42,19 +43,21 @@ export function useLibraryRows<K extends MachiningDataKind>(registry: PluginRegi
     : sources.find(s => s.pluginId === saved?.pluginId && s.id === saved.providerId) ??
       sources.find(s => s.offline) ?? sources[0];
   const [rows, setRows] = useState<MachiningSnapshot<K>[]>([]);
+  const [loaded, setLoaded] = useState<string>();
   const [error, setError] = useState('');
   useEffect(() => {
     if (paused) return;
+    setLoaded(undefined);
     setRows([]);
     setError('');
     if (!source) return;
     const request = new AbortController();
     void loadJobLibrary(registry, source, kind, request.signal).then(result => {
-      if (!request.signal.aborted) setRows(result);
+      if (!request.signal.aborted) { setRows(result); setLoaded(sourceKey(source)); }
     }).catch(err => { if (!request.signal.aborted) setError(String(err)); });
     return () => request.abort();
   }, [registry, kind, source?.pluginId, source?.id, paused]);
-  return { rows, error, sourcePicker: sources.length > 1 && <LibraryRow label="Library">
+  return { rows, error, loaded, sourcePicker: sources.length > 1 && <LibraryRow label="Library">
     <select className={field} value={source ? sourceKey(source) : ''} onChange={e => setChoice(e.target.value)}>
       {sources.map(s => <option key={sourceKey(s)} value={sourceKey(s)}>{s.name}</option>)}
     </select>
@@ -63,20 +66,24 @@ export function useLibraryRows<K extends MachiningDataKind>(registry: PluginRegi
 
 function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChange, manage, paused, projectTools }: Props & { kind: K }) {
   const saved = setup[kind];
-  const { rows, error, sourcePicker } = useLibraryRows(registry, kind, paused, saved);
+  const { rows, error, loaded, sourcePicker } = useLibraryRows(registry, kind, paused, saved);
   const choices: MachiningSnapshot<MachiningDataKind>[] = [...rows];
   if (kind === 'tool') {
-    for (const data of projectTools) choices.unshift({ id: String(data.number), name: data.name || `T${data.number}`,
-      pluginId: 'project', providerId: 'tools', revision: 'snapshot', data: structuredClone(data) });
+    for (const data of projectTools) choices.unshift({ ...toolTarget('project', data.number), name: data.name || `T${data.number}`,
+      revision: 'snapshot', data: structuredClone(data) });
   }
   const visible = choices.filter(row => {
     if (saved && row.pluginId === saved.pluginId && row.providerId === saved.providerId &&
         row.id === saved.id && row.revision === saved.revision && JSON.stringify(row.data) === JSON.stringify(saved.data)) return false;
     return true;
   });
+  const live = saved && choices.find(row => row.pluginId === saved.pluginId &&
+    row.providerId === saved.providerId && row.id === saved.id);
+  const missing = saved && !live && (toolScope(saved) === 'project' ||
+    loaded === JSON.stringify([saved.pluginId, saved.providerId]));
   function display(row: MachiningSnapshot<MachiningDataKind>) {
     const d = row.data;
-    if ('diameter' in d) return `T${d.number} · ${row.name} · Ø${d.diameter} ${d.cutterMaterial ?? d.type}${row.pluginId === 'project' ? ' (project)' : ''}`;
+    if ('diameter' in d) return `${toolScope(row) ?? row.providerId} · T${d.number} · ${row.name} · Ø${d.diameter} ${d.cutterMaterial ?? d.type}`;
     if ('maxRpm' in d) return `${row.name} · ${d.maxRpm} rpm max`;
     if ('processType' in d) {
       const conflicts = recipeConflicts(d, setup, setup.tool?.data);
@@ -101,9 +108,11 @@ function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChang
           else Object.assign(next, { [kind]: visible[Number(key)] });
           onChange(next);
         }} />
-        <button type="button" aria-label={`Manage ${labels[kind]}`} onClick={() => manage(kind)}><Settings size={16} /></button>
+        <button type="button" aria-label={`Manage ${labels[kind]}`} onClick={() => manage(kind, saved)}><Settings size={16} /></button>
       </span>
     </LibraryRow>
+    {missing && <p className="text-amber-500">Not in library. Using saved project copy.</p>}
+    {live && visible.includes(live) && <p className="text-amber-500">Library entry changed. Select the new version to use it.</p>}
     {error && <p role="alert" className="text-amber-500">{error}</p>}
   </>;
 }

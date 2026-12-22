@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LibraryTextSelect } from '../ui/LibrarySelect';
+import type { LibraryTarget } from '../../lib/library-target';
 import { ZodError } from 'zod';
 import { parseMachiningRecord } from '@kmxcnc/cam-engine';
 import type { MachiningRecord } from '@kmxcnc/igm';
@@ -35,13 +36,15 @@ export function profileFromForm(kind: Kind, form: FormData, original?: Pick<Prof
   });
 }
 
-export function ProfileLibraryTab({ kind }: { kind: Kind }) {
+export function ProfileLibraryTab({ kind, target }: { kind: Kind; target?: LibraryTarget }) {
   const { pluginRegistry } = useCncRuntime();
   const [choices, setChoices] = useState<Partial<Record<Kind, string>>>({});
   const sources = pluginRegistry.getMachiningDataManifests().filter(s => s.kinds.includes(kind));
-  const source = sources.find(s => keyOf(s) === choices[kind]) ?? sources[0];
+  const requested = sources.find(s => s.pluginId === target?.pluginId && s.id === target.providerId);
+  const source = sources.find(s => keyOf(s) === choices[kind]) ?? (target ? requested : sources[0]);
   if (!source) return <p className="p-4 text-sm">No {kind} library available.</p>;
   return <Profiles key={kind + keyOf(source)} registry={pluginRegistry} kind={kind}
+    initialId={requested === source ? target?.id : undefined}
     pluginId={source.pluginId} id={source.id}
     sourcePicker={sources.length > 1 && (
       <label>Source <select className={field} value={keyOf(source)}
@@ -78,12 +81,13 @@ export function profileWriter(key: string) {
   };
 }
 
-function Profiles({ registry, kind, pluginId, id, sourcePicker }: {
+function Profiles({ registry, kind, pluginId, id, sourcePicker, initialId }: {
+  initialId?: string;
   registry: PluginRegistry; kind: Kind; pluginId: string; id: string; sourcePicker: React.ReactNode;
 }) {
   const [provider, setProvider] = useState<PluginMachiningDataProvider>();
   const [rows, setRows] = useState<Profile[]>([]);
-  const [selectedId, select] = useState<string>();
+  const [selectedId, select] = useState<string | undefined>(initialId);
   const [newId, setNewId] = useState<string>();
   const [writer] = useState(() => profileWriter(JSON.stringify([pluginId, id, kind])));
   const [saving, setSaving] = useState(false);
@@ -94,7 +98,7 @@ function Profiles({ registry, kind, pluginId, id, sourcePicker }: {
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
-  const selected = rows.find(row => row.id === selectedId) ?? rows[0];
+  const selected = selectedId ? rows.find(row => row.id === selectedId) : rows[0];
   const current = newId ? rows.find(row => row.id === newId) : selected;
   const material = current && 'group' in current.data ? current.data : undefined;
   const machine = current && 'maxFeed' in current.data ? current.data : undefined;
@@ -213,6 +217,7 @@ function Profiles({ registry, kind, pluginId, id, sourcePicker }: {
       void writer.flush().then(() => {
         setRows(old => old.filter(item => item.id !== id));
         if (id === current?.id) {
+          select(undefined);
           failed.current = undefined;
           setError('');
         }
@@ -226,6 +231,7 @@ function Profiles({ registry, kind, pluginId, id, sourcePicker }: {
       {failed.current && <button type="button" className={button} onClick={() => save(failed.current!)}>Retry</button>}
     </>}>
     {error && <p role="alert" className="break-words text-red-400">{error}</p>}
+    {selectedId && !current && !busy && !newId && <p>Saved entry not found in this library.</p>}
     {(current || newId) && <form key={newId ?? current?.id} onChange={event => change(new FormData(event.currentTarget))} onSubmit={event => {
       event.preventDefault();
       event.stopPropagation();

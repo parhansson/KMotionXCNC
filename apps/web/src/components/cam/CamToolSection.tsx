@@ -278,7 +278,7 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
         }
       }} />}
       {canCalculate && mode === 'calculated' && <MillingCalculator registry={library.registry}
-        paused={library.paused} manage={() => library.manage('recommendation')}
+        paused={library.paused} manage={target => library.manage('recommendation', target)}
         setup={jobDefaults.setup} tool={tool} saved={cutting.calculation}
         choose={calculation => onUpdateOperation(op.id, cur => ({ ...cur, presetId: undefined,
           cutting: { calculation, overrides: { plungeFeedRate: values.plungeFeedRate },
@@ -300,7 +300,8 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
               return { value: pr.id, disabled: !!conflicts.length, keywords: `${pr.material} ${pr.cutterMaterial ?? ''}`,
                 label: label + (conflicts.length ? ` · Check: ${conflicts.join(', ')}` : '') };
             })]} />}
-          {library && <button type="button" aria-label="Manage recipes" onClick={() => library.manage('recipe')}>
+          {library && <button type="button" aria-label="Manage recipes" onClick={() => library.manage('recipe',
+            op.presetId ? { pluginId: 'local-machining-data', providerId: 'local', id: op.presetId } : undefined)}>
             <Settings size={14} />
           </button>}
           <button

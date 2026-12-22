@@ -1,5 +1,7 @@
 # Machining Data
 
+Kugghjulet öppnar vald post via plugin, bibliotek och post-ID. Projektets T2 och det globala bibliotekets T2 är olika verktyg. Om du själv raderar det valda verktyget i Machining Library rensas jobbets verktygsval. Operationer med jobbverktyg behöver då ett nytt val. En otillgänglig källa eller en ändrad bibliotekspost ersätter däremot aldrig projektets sparade kopia automatiskt.
+
 Job Setup använder bibliotek för att **välja** data. För att **köra om beräkningen** behövs bara projektet. Ett biblioteksbyte, en ny revision eller en frånkopplad server får aldrig ändra verktygsbanan.
 
 Öppna **CAM → Machining Library** för att redigera Tools, Materials, Cutting Data, Recipes och Machines. Cutting Data innehåller rekommendationer för skärhastighet och tandmatning. Recipes innehåller sparade inställningar, inklusive laser. Se [sex räkneexempel för HSS och hårdmetall](machining-data-examples.md).

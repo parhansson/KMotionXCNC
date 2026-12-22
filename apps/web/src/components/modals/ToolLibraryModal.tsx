@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LibraryTextSelect } from '../ui/LibrarySelect';
+import { toolScope, type LibraryScope, type LibraryTarget } from '../../lib/library-target';
 import { editLibraryTool, isUndercut, undercutOptions } from '../../lib/undercut-tools';
 import {
   ArrowLeftRight,
@@ -50,7 +51,8 @@ import {
 
 export interface ToolLibraryModalProps {
   initialTab?: 'tools' | 'material' | 'recommendation' | 'recipe' | 'machine';
-  open: boolean;
+  target?: LibraryTarget;
+  onDeleteTool: (scope: LibraryScope, number: number) => void;
   onClose: () => void;
   theme: 'dark' | 'light';
   storage: FileStorage;
@@ -65,7 +67,6 @@ export interface ToolLibraryModalProps {
   onChangeCuttingPresets: (next: CuttingPreset[]) => void;
 }
 
-type LibraryScope = 'project' | 'global';
 const tabs = [
   ['tools', 'Tools'], ['material', 'Materials'], ['recommendation', 'Cutting Data'], ['recipe', 'Recipes'], ['machine', 'Machines'],
 ] as const;
@@ -100,7 +101,8 @@ function nextAvailableToolNumber(list: readonly IgmTool[], preferredStart = 1): 
 
 export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   initialTab = 'tools',
-  open,
+  target,
+  onDeleteTool,
   onClose,
   theme,
   storage,
@@ -114,13 +116,12 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   postDefaultPresets,
   onChangeCuttingPresets,
 }) => {
-  const [scope, setScope] = useState<LibraryScope>('project');
+  const toolRef = initialTab === 'tools' ? target : undefined;
+  const [scope, setScope] = useState<LibraryScope>((toolRef && toolScope(toolRef)) ?? 'project');
   const [tab, setTab] = useState(initialTab);
-  useEffect(() => {
-    if (open) setTab(initialTab);
-  }, [open, initialTab]);
+  const focus = tab === initialTab ? target : undefined;
   const [globalTools, setGlobalTools] = useState<IgmTool[]>([]);
-  const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const [selectedIdx, setSelectedIdx] = useState<number>();
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [editRevision, setEditRevision] = useState(0);
@@ -138,8 +139,13 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   const meshInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeTools = scope === 'project' ? projectTools : globalTools;
-  const safeIdx =
-    activeTools.length === 0 ? -1 : Math.min(Math.max(0, selectedIdx), activeTools.length - 1);
+  const safeIdx = selectedIdx === undefined && toolRef
+    ? activeTools.findIndex(t => scope === toolScope(toolRef) && String(t.number) === toolRef.id)
+    : Math.min(selectedIdx ?? 0, activeTools.length - 1);
+  const selectedRow = useRef<HTMLTableRowElement>(null);
+  useEffect(() => {
+    if (tab === 'tools') selectedRow.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab, scope, safeIdx]);
   const selectedTool = safeIdx >= 0 ? activeTools[safeIdx] ?? null : null;
 
   const allMeshNames = useMemo(() => {
@@ -154,7 +160,6 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
 
   // Load global tool library + 3D mesh catalogs when modal opens
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
     void loadGlobalToolLibrary().then((loaded) => {
       if (!cancelled) setGlobalTools(loaded);
@@ -168,11 +173,11 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, storage]);
+  }, [storage]);
 
   // Mount Three.js ToolPreviewRenderer while modal is open on a tool tab
   useEffect(() => {
-    if (!open || tab !== 'tools') return;
+    if (tab !== 'tools') return;
     const host = previewHostRef.current;
     if (!host) return;
     let renderer: ToolPreviewRenderer | null = null;
@@ -198,7 +203,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
       renderer?.unmount();
       rendererRef.current = null;
     };
-  }, [open, theme, scope, tab]);
+  }, [theme, scope, tab]);
 
   const normalizedMesh = useMemo(
     () => (loadedMesh ? normalizeToolMesh(loadedMesh, selectedTool) : null),
@@ -216,14 +221,13 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   }, [normalizedMesh, showRevolvedProfile, selectedTool?.shapeTransform?.fluteLengthMm]);
 
   useEffect(() => {
-    if (!open || tab !== 'tools') return;
+    if (tab !== 'tools') return;
     rendererRef.current?.setTool(selectedTool, previewMesh);
-  }, [open, scope, selectedTool, previewMesh, tab]);
+  }, [scope, selectedTool, previewMesh, tab]);
 
   const selectedShapeFile =
     selectedTool?.type === 'custom' ? (selectedTool.shapeFile?.trim() ?? '') : '';
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
     if (!selectedShapeFile || !isSupportedToolMeshFile(selectedShapeFile)) {
       setLoadedMesh(null);
@@ -249,17 +253,18 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, storage, selectedShapeFile]);
+  }, [storage, selectedShapeFile]);
 
-  if (!open) return null;
-
-  const commitActiveTools = (next: IgmTool[]) => {
+  const commitActiveTools = (next: IgmTool[], deleted?: number) => {
     const sorted = [...next].sort((a, b) => a.number - b.number);
     if (scope === 'project') {
       onChangeProjectTools(sorted);
+      if (deleted !== undefined) onDeleteTool(scope, deleted);
     } else {
       setGlobalTools(sorted);
-      void saveGlobalToolLibrary(sorted).catch((err) => {
+      void saveGlobalToolLibrary(sorted).then(() => {
+        if (deleted !== undefined) onDeleteTool(scope, deleted);
+      }).catch((err) => {
         setErrorMsg(err instanceof Error ? err.message : String(err));
       });
     }
@@ -325,8 +330,8 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
 
   const handleDeleteTool = (idx: number) => {
     const next = activeTools.filter((_, i) => i !== idx);
-    commitActiveTools(next);
-    setSelectedIdx(Math.max(0, Math.min(idx, next.length - 1)));
+    commitActiveTools(next, activeTools[idx]!.number);
+    setSelectedIdx(Math.max(0, Math.min(safeIdx - Number(idx < safeIdx), next.length - 1)));
   };
 
   const handleCopyBetweenScopes = (tool: IgmTool) => {
@@ -604,10 +609,13 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
         )}
 
         {/* Body */}
-        {tab === 'material' || tab === 'machine' || tab === 'recommendation' ? (
-          <ProfileLibraryTab kind={tab} />
+        {focus && ((tab === 'recipe' && toolScope(focus) !== 'global') || (tab === 'tools' && !toolScope(focus))) ? (
+          <p className="p-4">This source cannot be edited in the local library.</p>
+        ) : tab === 'material' || tab === 'machine' || tab === 'recommendation' ? (
+          <ProfileLibraryTab kind={tab} target={focus} />
         ) : tab === 'recipe' ? (
           <CuttingPresetsTab
+            initialId={focus?.id}
             presets={cuttingPresets}
             postName={postName}
             postProcessType={postProcessType}
@@ -650,6 +658,8 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                     const isSelected = idx === safeIdx;
                     return (
                       <tr
+                        ref={isSelected ? selectedRow : undefined}
+                        aria-selected={isSelected}
                         key={`${scope}-${tool.number}-${idx}-${editRevision}`}
                         onClick={() => setSelectedIdx(idx)}
                         className={`cursor-pointer border-b border-[var(--border-subtle)]/60 transition ${

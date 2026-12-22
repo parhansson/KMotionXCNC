@@ -11,6 +11,7 @@ import {
 import { NumberInput } from '../ui/NumberInput';
 
 export interface CuttingPresetsTabProps {
+  initialId?: string;
   presets: readonly CuttingPreset[];
   postName?: string;
   postProcessType?: CuttingPresetProcessType;
@@ -82,6 +83,7 @@ export function validateRecipe(recipe: CuttingPreset) {
 }
 
 export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
+  initialId,
   presets,
   postName,
   postProcessType,
@@ -92,7 +94,7 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
 }) => {
   const [filter, setFilter] = useState<'all' | CuttingPresetProcessType>('all');
   const [selectedId, setSelectedId] = useState<string | null>(() =>
-    presets.find(p => p.processType === postProcessType)?.id ?? presets[0]?.id ?? null);
+    initialId ?? presets.find(p => p.processType === postProcessType)?.id ?? presets[0]?.id ?? null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const visiblePresets = useMemo(
@@ -102,8 +104,9 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
 
   const recipe = useMemo(() => {
     if (visiblePresets.length === 0) return null;
-    return visiblePresets.find((p) => p.id === selectedId) ?? visiblePresets[0] ?? null;
-  }, [visiblePresets, selectedId]);
+    return visiblePresets.find((p) => p.id === selectedId) ??
+      (initialId && initialId === selectedId && filter === 'all' ? null : visiblePresets[0] ?? null);
+  }, [visiblePresets, selectedId, initialId, filter]);
 
   const suggestedDefaults = useMemo(() => {
     const src =
