@@ -31,7 +31,6 @@ export interface ExtractCamFromIgmOptions {
 export interface ExtractedCamProject {
   /** Original executable path when reconstruction would discard motion. */
   preservedPath?: boolean;
-  helixCandidate?: CamOperation;
   /** Clean 2D layers on successful extraction; otherwise the unmodified source. */
   document: IgmDocument;
   /** Reconstructed CAM operations referencing the extracted CAD layers in execution order. */
@@ -446,9 +445,25 @@ export function extractCamFromIgm(
   // operations with a partial raw path: the compiler would omit the latter.
   if (allSegs.some(s => s.kind === 'cut' && s.type === 'arc' &&
       ((s.plane ?? 'XY') !== 'XY' || s.start.z !== s.end.z))) {
+    const op = programCycleOps.length ? undefined : suggestHelix(allSegs, clearanceZ, options.program);
+    const cuts = allSegs.filter(s => s.kind === 'cut');
+    const first = cuts[0];
+    if (op?.helix && first?.type === 'arc') {
+      const start = { x: first.start.x, y: first.start.y, z: 0 };
+      const last = cuts.at(-1)!.end;
+      const end = op.helix.sweepDeg >= 360 - 1e-8 ? { ...start } : { x: last.x, y: last.y, z: 0 };
+      const layers: IgmLayer[] = [{ id: 'helix', name: 'Helix', visible: true, segments: [{
+        id: 'helix-arc', layer: 'helix', kind: 'geometry', type: 'arc', plane: 'XY',
+        start, end, center: { x: first.center.x, y: first.center.y },
+        clockwise: first.clockwise, sourceRef: first.sourceRef,
+      }] }];
+      return { document: { ...doc, executable: false, layers, bounds: computeBounds(layers) },
+        operations: [op], warnings: [],
+        jobDefaults: { clearanceZ, cutZ: op.helix.endZ, passCount: 1, feedRate: op.helix.feed,
+          plungeFeedRate: defaultPlungeFeed } };
+    }
     return {
       preservedPath: true, document: doc, operations: [],
-      helixCandidate: programCycleOps.length ? undefined : suggestHelix(allSegs, clearanceZ, options.program),
       jobDefaults: { clearanceZ, cutZ: -1, passCount: 1, feedRate: defaultFeed, plungeFeedRate: defaultPlungeFeed },
       warnings: ['Kept the complete NC path: 2D CAM extraction cannot preserve helical or non-XY arcs.'],
     };

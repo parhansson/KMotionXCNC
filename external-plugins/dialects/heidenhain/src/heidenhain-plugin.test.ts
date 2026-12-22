@@ -71,33 +71,46 @@ it.each([-810, 810])('keeps %s degrees in one native TNC 640 CP helix block', an
     [parseGcodeToIgm(converted.gcode), parseGcodeToProgram(converted.gcode)],
   ] as const) {
     const imported = extractCamFromIgm(doc, { program: ir });
-    expect(imported.preservedPath).toBe(true);
-    expect(imported.operations).toEqual([]);
-    expect(imported.document).toBe(doc);
-    const candidate = imported.helixCandidate!;
+    expect(imported.operations).toHaveLength(1);
+    const circle = imported.document.layers[0]!.segments[0]!;
+    expect(imported.document.layers[0]!.segments).toHaveLength(1);
+    expect(circle.end).toEqual(circle.start);
+    const candidate = imported.operations[0]!;
     expect(candidate?.helix).toMatchObject({ sweepDeg: 810, clockwise: angle < 0,
-      radius: 5, startZ: 2, endZ: -2.5, originalProgram: ir });
-    const compiled = compileCamOperations(doc, [candidate]);
-    const regenerated = compiledDocumentToProgram(compiled.document);
+      startZ: 2, endZ: -2.5, originalProgram: ir });
+    expect(candidate.helix?.radius).toBeUndefined();
+    const compiled = compileCamOperations(imported.document, [candidate]);
+    const regenerated = compiledDocumentToProgram(compiled.document, imported.jobDefaults);
     expect(emitHeidenhainFromProgram(regenerated).code).toContain(`CP IPA${sweep} IZ-4.5 DR${dr}`);
     const roundtrip = parseGcodeToIgm(emitRs274FromProgram(regenerated).code);
     expect(roundtrip.layers.flatMap(l => l.segments.filter(s => s.type === 'arc')
       .map(s => s.end.z))).toEqual([0, -2, -2.5]);
     const edited = { ...candidate, helix: { ...candidate.helix!, sweepDeg: 540, endZ: -1 } };
-    const editedProgram = compiledDocumentToProgram(compileCamOperations(doc, [edited]).document);
+    const editedProgram = compiledDocumentToProgram(compileCamOperations(imported.document, [edited]).document);
     expect(editedProgram.main.filter(op => op.type === 'polar_arc')).toMatchObject([
       { angle: { value: { value: Math.sign(angle) * 540 } }, z: { value: { value: -3 } } },
     ]);
-    edited.helix.radius = 0;
-    expect(compileCamOperations(doc, [candidate, edited]).document.layers).toHaveLength(0);
-    expect(extractCamFromIgm(roundtrip).helixCandidate?.helix?.sweepDeg).toBeCloseTo(810);
+    expect(compileCamOperations(doc, [candidate]).document.layers).toHaveLength(0);
+    expect(extractCamFromIgm(roundtrip).operations[0]?.helix?.sweepDeg).toBeCloseTo(810);
+    circle.start.x = circle.end.x = 17;
+    const resized = compileCamOperations(imported.document, [candidate]);
+    expect(resized.document.layers[0]!.segments.find(s => s.type === 'arc')?.start.x).toBeCloseTo(17);
     const mixed = parseGcodeToIgm(converted.gcode.replace(/G3 |G2 /, m => `G1 Z1 F120\n${m}`));
-    expect(extractCamFromIgm(mixed).helixCandidate).toBeUndefined();
-    const posted = emitRs274FromProgram(compiledDocumentToProgram(imported.document));
+    expect(extractCamFromIgm(mixed).preservedPath).toBe(true);
+    const posted = emitRs274FromProgram(compiledDocumentToProgram(doc));
     const back = parseGcodeToIgm(posted.code).layers.flatMap(l => l.segments.filter(s => s.type === 'arc'));
     expect(back.map(s => s.end.z)).toEqual([0, -2, -2.5]);
     expect(back.at(-1)?.end.y).toBeCloseTo(angle < 0 ? 5 : 15);
   }
+});
+
+it('keeps a sub-turn ramp as one planar CAD arc and a Helix operation', () => {
+  const doc = parseGcodeToIgm('G90 G0 X15 Y10 Z2\nG3 X10 Y15 I-5 J0 Z-1 F250');
+  const result = extractCamFromIgm(doc);
+  expect(result.operations[0]?.helix?.sweepDeg).toBeCloseTo(90);
+  expect(result.document.layers[0]?.segments).toMatchObject([
+    { type: 'arc', start: { x: 15, z: 0 }, end: { x: 10, y: 15, z: 0 } },
+  ]);
 });
 
 it('splits above the TNC 640 post limit without repeating the full Z increment', () => {

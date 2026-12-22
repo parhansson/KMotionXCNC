@@ -182,9 +182,10 @@ export interface CamOperationSurface3dParams {
 }
 
 export interface CamOperationHelixParams {
-  centerX: number;
-  centerY: number;
-  radius: number;
+  /** Only for standalone operations without a CAD target. */
+  centerX?: number;
+  centerY?: number;
+  radius?: number;
   startAngleDeg: number;
   sweepDeg: number;
   clockwise: boolean;

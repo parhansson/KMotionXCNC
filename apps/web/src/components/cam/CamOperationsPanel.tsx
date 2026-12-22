@@ -202,7 +202,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
           <button
             type="button"
             onClick={() => onAddOperation('helix')}
-            title="Add a standalone helix in absolute CAM coordinates"
+            title="Use a selected CAD circle or arc, or add a standalone helix"
             className="btn-workshop !min-h-6 !px-1.5 !text-[10px] !border-sky-500/40 !text-sky-300"
           >
             <Plus className="h-3 w-3" />
@@ -467,7 +467,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             </div>
 
             {/* Target Geometry (2D operations only) */}
-            {op.kind !== 'move' && op.kind !== 'surface3d' && op.kind !== 'helix' && (
+            {op.kind !== 'move' && op.kind !== 'surface3d' && (
               <div className="flex items-end gap-1.5">
                 <label className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">
@@ -527,6 +527,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
               <HelixOperationEditor
                 key={op.id}
                 params={op.helix}
+                linked={op.target.type !== 'segments' || op.target.segmentIds.length > 0}
                 toolTable={toolTable}
                 onChange={(patch) =>
                   onUpdateOperation(op.id, (cur) =>

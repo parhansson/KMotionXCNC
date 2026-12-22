@@ -60,8 +60,9 @@ export function createCamOperation(options: CreateCamOperationOptions): CamOpera
 
   if (kind === 'helix') {
     return { id, name: label || 'Helix', enabled: true, kind,
-      target: { type: 'segments', segmentIds: [] },
-      helix: { centerX: 0, centerY: 0, radius: 5, startAngleDeg: 0, sweepDeg: 360,
+      target,
+      helix: { ...(target.type === 'segments' && !target.segmentIds.length
+        ? { centerX: 0, centerY: 0, radius: 5 } : {}), startAngleDeg: 0, sweepDeg: 360,
         clockwise: false, startZ: 0, endZ: jobDefaults.cutZ, clearanceZ: jobDefaults.clearanceZ,
         feed: jobDefaults.feedRate } };
   }
@@ -189,6 +190,10 @@ export function updateCamOperationTarget(
   op: CamOperation,
   target: CamOperationTarget,
 ): CamOperation {
+  if (op.kind === 'helix' && op.helix) {
+    const { centerX, centerY, radius, ...motion } = op.helix;
+    return { ...op, target, helix: motion };
+  }
   if (!op.contour) return { ...op, target };
   const { startHint: _s, approachPoint: _a, exitPoint: _e, ...restContour } = op.contour;
   if (restContour.leadOut?.mode === 'manual-exit') delete restContour.leadOut;

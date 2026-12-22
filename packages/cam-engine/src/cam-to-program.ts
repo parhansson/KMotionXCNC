@@ -18,7 +18,7 @@ import {
  * Pure CAD `IgmLayer`s in `@kmxcnc/igm` do NOT carry these fields.
  */
 export interface CompiledCamLayer extends IgmLayer {
-  semanticHelix?: import('@kmxcnc/igm').CamOperationHelixParams;
+  semanticHelix?: import('./helix').Helix;
   cutZ?: number;
   clearanceZ?: number;
   passCount?: number;

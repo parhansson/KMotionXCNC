@@ -19,7 +19,8 @@ const fields = [
 
 const inputClass = 'min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]';
 
-export function HelixOperationEditor({ params, toolTable, onChange }: {
+export function HelixOperationEditor({ params, toolTable, onChange, linked }: {
+  linked: boolean;
   params: Params;
   toolTable: readonly IgmTool[];
   onChange: (patch: Partial<Params>) => void;
@@ -30,12 +31,12 @@ export function HelixOperationEditor({ params, toolTable, onChange }: {
   return (
     <CamSection title="Helix · Absolute CAM coordinates">
       <div className="grid grid-cols-2 gap-1.5">
-        {fields.map(([key, label, step]) => (
+        {fields.filter(([key]) => !linked || !['centerX', 'centerY', 'radius'].includes(key)).map(([key, label, step]) => (
           <label key={key} className="flex flex-col gap-0.5">
             <span className="text-[var(--text-muted)]">{label}</span>
             <NumberInput
               className={inputClass}
-              value={params[key]}
+              value={params[key] ?? 0}
               step={step}
               onChange={(value) => onChange({ [key]: value })}
             />

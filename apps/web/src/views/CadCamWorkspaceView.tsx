@@ -843,23 +843,11 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       const extracted = extractCamFromIgm(doc, {
         ...(options.program ? { program: options.program } : {}),
       });
-      const candidate = extracted.helixCandidate;
-      const useHelix = candidate && window.confirm(
-        'Convert the imported helix to an editable CAM operation?\n\n' +
-        'CAM will regenerate the approach and retract moves. The original path will be kept as reference geometry.\n\n' +
-        'Choose Cancel to keep the original NC path unchanged.',
-      );
-      if (extracted.preservedPath && !useHelix) {
+      if (extracted.preservedPath) {
         pathNotice = extracted.warnings[0] ?? 'Kept the original NC path';
-      } else if (useHelix || extracted.operations.length > 0) {
-        const importedOps = useHelix && candidate ? [candidate] : extracted.operations;
-        const importedDoc: IgmDocument = useHelix
-          ? {
-              ...doc,
-              executable: false,
-              layers: doc.layers.map((layer) => ({ ...layer, role: 'reference' as const })),
-            }
-          : extracted.document;
+      } else if (extracted.operations.length > 0) {
+        const importedOps = extracted.operations;
+        const importedDoc = extracted.document;
         const extractedTools = extractDocumentTools(doc, machineToolTable);
         commitDoc({
           ...importedDoc,
@@ -881,8 +869,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           plungeFeedRate: extracted.jobDefaults.plungeFeedRate,
         }));
         flashNotice(
-          useHelix
-            ? 'Created editable Helix. Original NC path retained as reference geometry.'
+          importedOps[0]?.kind === 'helix'
+            ? 'Created editable Helix linked to CAD geometry.'
             : `Extracted ${importedDoc.layers.length} CAD layer(s) & ${importedOps.length} CAM operation(s) from ${sourceFilename}`,
         );
         return;
@@ -1093,7 +1081,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const handleAddOperation = (kind: Parameters<typeof createCamOperation>[0]['kind']) => {
     const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const { target, label } =
-      kind === 'move' || kind === 'helix'
+      kind === 'move' || (kind === 'helix' && !selectedIds.size)
         ? { target: { type: 'segments' as const, segmentIds: [] }, label: '' }
         : buildTargetFromSelectionOrLayer();
     const newOp = createCamOperation({

@@ -14,7 +14,7 @@ import {
   type IgmTool,
 } from '@kmxcnc/igm';
 import type { CompiledCamLayer } from './cam-to-program';
-import { helixError, helixSegments } from './helix';
+import { helixError, helixSegments, resolveHelix, type Helix } from './helix';
 import type { ContourLeadPreview } from './contour-lead';
 import { applyContourLayerOp } from './contour-op';
 import { generateDrillToolpath } from './drill-op';
@@ -220,10 +220,13 @@ export function compileCamOperations(
   // profile. Do not emit a partial job or relabel the physical tool.
   let incompatibleTool = false;
   const undercuts = new Map<string, IgmTool>();
+  const helices = new Map<string, Helix>();
   for (const op of operations) {
     if (!op.enabled || op.kind === 'move') continue;
     if (op.kind === 'helix') {
-      const error = helixError(op.helix);
+      const h = resolveHelix(op, resolveOperationSegments(doc, op.target));
+      const error = h ? helixError(h) : 'Select one visible XY circle or arc for Helix.';
+      if (h) helices.set(op.id, h);
       if (error) {
         incompatibleTool = true;
         pushWarning(op.id, op.name, `CAM stopped: ${error}`);
@@ -445,9 +448,10 @@ export function compileCamOperations(
     };
 
     if (op.kind === 'helix' && op.helix) {
-      const segments = helixSegments(op.id, op.helix, jobDefaults?.plungeFeedRate ?? 100);
+      const h = helices.get(op.id)!;
+      const segments = helixSegments(op.id, h, jobDefaults?.plungeFeedRate ?? 100);
       const layer: CompiledCamLayer = { id: op.id, name: opName, visible: true,
-        segments, semanticHelix: op.helix, ...opLayerMeta };
+        segments, semanticHelix: h, ...opLayerMeta };
       outLayers.push(layer);
       trackLastPos(segments);
       anyExecutable = true;

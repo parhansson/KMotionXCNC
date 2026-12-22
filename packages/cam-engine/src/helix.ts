@@ -1,7 +1,22 @@
-import { getArcGeometry, type CamOperation, type CamOperationHelixParams as Helix,
+import { getArcGeometry, type CamOperation, type CamOperationHelixParams as Params,
   type IgmProgram, type IgmSegment } from '@kmxcnc/igm';
 
 const deg = Math.PI / 180;
+export type Helix = Params & { centerX: number; centerY: number; radius: number };
+
+export function resolveHelix(op: CamOperation, segments: IgmSegment[]): Helix | undefined {
+  const h = op.helix;
+  if (!h) return;
+  if (op.target.type === 'segments' && !op.target.segmentIds.length) {
+    const { centerX, centerY, radius } = h;
+    if (centerX === undefined || centerY === undefined || radius === undefined) return;
+    return { ...h, centerX, centerY, radius };
+  }
+  const arc = segments[0];
+  if (segments.length !== 1 || arc?.type !== 'arc' || arc.plane !== 'XY') return;
+  const { cu, cv, radius } = getArcGeometry(arc);
+  return { ...h, centerX: cu, centerY: cv, radius };
+}
 
 export function helixError(h?: Helix): string | undefined {
   if (!h || ![h.centerX, h.centerY, h.radius, h.startAngleDeg, h.sweepDeg,
@@ -44,6 +59,16 @@ export function suggestHelix(path: IgmSegment[], clearance: number, program?: Ig
   const first = cuts[0];
   if (first?.type !== 'arc' || !first.feedRate || !cuts.length) return;
   const offset = path.indexOf(first);
+  // Only simple positioning and an optional vertical retract can be regenerated.
+  const approach = path.slice(0, offset);
+  const exit = path.slice(offset + cuts.length);
+  if (approach.length > 2 || exit.length > 1 || [...approach, ...exit].some(s =>
+    s.type !== 'line' || s.end.a || s.end.b || s.end.c || (s.comp && s.comp !== 'none'))) return;
+  if (approach.length === 2 && (approach[0]!.end.x !== approach[0]!.start.x ||
+      approach[0]!.end.y !== approach[0]!.start.y || approach[0]!.end.z !== first.start.z)) return;
+  if (exit.some(s => s.start.x !== s.end.x || s.start.y !== s.end.y ||
+      s.end.z < s.start.z || s.end.z !== clearance)) return;
+  if (first.start.z < clearance - 1e-6 && approach.length) return;
   const g = getArcGeometry(first);
   const lead = (first.end.z - first.start.z) / Math.abs(g.sweep);
   let prev = first.start;
@@ -65,6 +90,8 @@ export function suggestHelix(path: IgmSegment[], clearance: number, program?: Ig
     startZ: first.start.z, endZ: prev.z, clearanceZ: Math.max(clearance, first.start.z, prev.z),
     feed: first.feedRate, toolNumber: first.toolNumber || undefined,
     sourceRef: first.sourceRef, originalProgram: program };
-  if (!helixError(helix)) return { id: 'helix-1', name: 'Helix 1', kind: 'helix', enabled: true,
-    target: { type: 'segments', segmentIds: [] }, helix };
+  if (helixError(helix)) return;
+  const { centerX, centerY, radius, ...motion } = helix;
+  return { id: 'helix-1', name: 'Helix 1', kind: 'helix', enabled: true,
+    target: { type: 'segments', segmentIds: ['helix-arc'] }, helix: motion };
 }
