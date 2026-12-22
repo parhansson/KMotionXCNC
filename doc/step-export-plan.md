@@ -145,9 +145,16 @@ Efter återimport jämför testet ändpunkter, mittpunkter och sidopunkter med e
 
 ### 4B.4 – första jämförelsen av positiva svep
 
-Kör `npm run test:sweep:acceptance -- -t 'positive sweep' --silent=false`. Fyra raka G1 i samma riktning på konstant Z byggs som fyra enskilda svep, två par eller ett sammanhängande svep. För planfräs, kulfräs och hörnradiefräs krävdes 4, 2 respektive 1 Boolean-anrop. Efter STEP-återläsning avvek ingen av de 36 höjdkontrollerna per fall med 0,01 mm eller mer från grundprofilen.
+Kör `npm run test:sweep:acceptance -- -t 'positive sweep' --silent=false`. Fyra G1 per bana, tre verktyg och tre gruppstorlekar ger 45 STEP-återläsningar. Maximal uppmätt höjdavvikelse vid 140 punkter per fall var 0,00738 mm (hörnradiefräs på ramp). Stickproven gäller den triangulerade återläsningen, inte en global toleransgaranti.
 
-Mätningen skiljer på konstruktion, `Cut.Build` och kontroller av godkända resultat. `wasmBytes` är delad minneskapacitet efter Boolean, inte allokerade byte per svep. Körordning och uppvärmning påverkar tiderna. Testet begränsar bara radlängden, inte exportens normala strategi. Jämför även ramper, riktningsbyten och överlapp innan metodval.
+| Boolean-anrop, enskilt / parvis / längsta möjliga rad | Plan | Kula | Hörnradie |
+|---|---|---|---|
+| Konstant Z | 4/2/1 | 4/2/1 | 4/2/1 |
+| Rak ramp | 16/8/4 | 4/2/1 | 4/2/1 |
+| Nedför och uppför | 16/8/8 | 4/2/1 | 4/2/2 |
+| 90° hörn eller separata överlappande pass | 4/2/2 | 4/2/2 | 4/2/2 |
+
+Mätningen skiljer på konstruktion, `Cut.Build` och kontroller av godkända resultat. `wasmBytes` är delad minneskapacitet efter Boolean, inte allokerade byte per svep. Körordning och uppvärmning påverkar tiderna. Bara mätläget slår ihop ramper för plan- och hörnradiefräs. Det kräver sammanhängande rörelser med samma riktning och lutning. Granska resultatet innan produktionsläget ändras.
 
 ### References
 

@@ -22,16 +22,27 @@ const jobs = [
   { toolShape: 'vbit', diameter: 8 },
 ] as const;
 
+const point = (x: number, y = 12, z = -4) => ({ x, y, z });
+const paths = [
+  { name: 'level', points: [6, 11, 16, 21, 26].map(x => point(x)) },
+  { name: 'ramp', points: [6, 11, 16, 21, 26].map((x, i) => point(x, 12, -2 - i)) },
+  { name: 'valley', points: [6, 11, 16, 21, 26].map((x, i) => point(x, 12, -4 + Math.abs(i - 2))) },
+  { name: 'corner', points: [point(6), point(11), point(16), point(16, 16), point(16, 20)] },
+  // Two independent passes. Never sweep the uncut gap between their endpoints.
+  { name: 'overlap', points: [point(6), point(11), point(16), point(21, 14.5), point(16, 14.5), point(11, 14.5)] },
+];
+
 describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → STEP', () => {
-  it.each(['flat', 'ball', 'bullnose'] as const)('positive sweep: %s, sequential vs pairs vs full row', async type => {
+  const profiles = ['flat', 'ball', 'bullnose'] as const;
+  it.each(paths.flatMap(path => profiles.map(type => ({ ...path, type }))))(
+    'positive sweep: $name $type, sequential vs pairs vs full row', async ({ name, points, type }) => {
     const doc = createEmptyDocument(true);
     const tool = { type, number: 1, diameter: 4, length: 20, cornerRadius: 1 };
     doc.stock = box;
     doc.tools = [tool];
-    const at = (x: number) => ({ x, y: 12, z: -4 });
     doc.layers.push({ id: 'ops', name: 'Ops', visible: true,
-      segments: [6, 11, 16, 21].map(x => ({
-        type: 'line', kind: 'cut', layer: 'ops', toolNumber: 1, start: at(x), end: at(x + 5),
+      segments: (name === 'overlap' ? [0, 1, 3, 4] : [0, 1, 2, 3]).map(i => ({
+        type: 'line', kind: 'cut', layer: 'ops', toolNumber: 1, start: points[i]!, end: points[i + 1]!,
       })) });
     const { cuts } = extractBRepToolVolumesFromIgm(doc, { strict: true });
     expect(cuts).toHaveLength(4);
@@ -45,16 +56,25 @@ describe.skipIf(process.env.KMX_SWEEP_INTEGRATION !== '1')('Synthetic CAM → ST
         const bytes = await service.exportStep(id);
         const solid = await service.importStep(new Uint8Array(bytes).buffer, { linearDeflectionMm: 0.002 });
         ids.push(solid.solidId);
-        expect(sweepProbe.attempts).toBeGreaterThanOrEqual(4 / rowSize);
-        for (const x of [4.5, 6, 10.9, 11, 11.1, 16, 21, 26, 27.5]) {
-          for (const y of [12, 12.75, 13.25, 13.75]) {
+        const rows = Math.max(4 / rowSize, name === 'level' || name === 'ramp' ? 1 : 2);
+        const parts = type === 'flat' && (name === 'ramp' || name === 'valley') ? 4 : 1;
+        if (name === 'valley' && type === 'ball') {
+          // A ball row can include changes of slope in one continuous envelope.
+          expect(sweepProbe.attempts).toBe(4 / rowSize);
+        } else expect(sweepProbe.attempts).toBe(rows * parts);
+        let maxError = 0;
+        for (const x of [4.5, 6, 10.9, 11, 11.1, 14.5, 15.9, 16, 16.1, 17.5, 18.5, 21, 26, 27.5]) {
+          for (const y of [10.5, 12, 12.75, 13.25, 13.75, 14.5, 15.9, 16.1, 20, 21.5]) {
             const r = Math.hypot(Math.max(6 - x, 0, x - 26), y - 12);
-            const expected = r > 2 ? 0 : -4 + evaluateToolProfileZ(tool, r);
-            expect(Math.abs(sampleSolidTopZ(solid, x, y) - expected), `${x},${y}`).toBeLessThan(0.01);
+            const expected = name === 'level' ? (r > 2 ? 0 : -4 + evaluateToolProfileZ(tool, r))
+              : Math.min(0, ...cuts.map(c => referenceCutZ(c, x, y)));
+            const error = Math.abs(sampleSolidTopZ(solid, x, y) - expected);
+            expect(error, `${name} ${type} row=${rowSize} ${x},${y}`).toBeLessThan(0.01);
+            maxError = Math.max(maxError, error);
           }
         }
+        console.info('positive sweep', name, type, JSON.stringify({ ...sweepProbe, maxError }));
       } finally {
-        console.info('positive sweep', type, JSON.stringify(sweepProbe));
         for (const id of ids.reverse()) service.disposeSolid(id);
       }
     }

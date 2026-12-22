@@ -2151,15 +2151,20 @@ export function createOcctCadKernelService(options: OcctKernelOptions = {}): Cad
               builtShapes.push(makeCylinder(p.x, p.y, p.z + r, r, vol.lengthMm));
             }
           } else {
-            // A straight, level run has only two exposed ends. Avoid internal
-            // tangent caps at G1 boundaries, without bridging gaps or corners.
+            // Only the experiment extends level merging to constant-slope ramps.
+            // Exact cross products avoid smoothing a crest or a change of grade.
             if (strict && (vol.toolType === 'flat' || vol.toolType === 'bullnose') &&
-                !vol.arc && !vol.region2d && vol.p0.z === vol.p1.z && xyLength(vol) >= 1e-4) {
+                !vol.arc && !vol.region2d && (probe || vol.p0.z === vol.p1.z) && xyLength(vol) >= 1e-4) {
               const first = vol;
+              const dz = first.p1.z - first.p0.z;
               while (i < limit) {
                 const next = toolVolumes[i + 1]!;
-                if (!connects(vol, next) || next.p1.z !== first.p0.z ||
+                if (!connects(vol, next) ||
                     xyLength(next) < 1e-4 || !continuesRow(first, next)) break;
+                const nz = next.p1.z - next.p0.z;
+                if (dz === 0 ? nz !== 0 :
+                    dz * (next.p1.x - next.p0.x) !== nz * (first.p1.x - first.p0.x) ||
+                    dz * (next.p1.y - next.p0.y) !== nz * (first.p1.y - first.p0.y)) break;
                 vol = { ...first, p1: next.p1 };
                 i++;
               }
