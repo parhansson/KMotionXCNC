@@ -2,7 +2,7 @@
 
 **In short:** Exportera antingen den konstruerade detaljen eller materialet som verktygsbanorna lämnar kvar. Använd aldrig CAD-modellen för att dölja avvikelser i bearbetningen.
 
-**Status:** Etapp 4C pågår. Prova T-spår och laxstjärt i Cut Sim. En genererad bana eller godkänd STEP-export är inget körgodkännande.
+**Status:** 4C.1–4C.6 finns i kod. Nästa kontroll är återimport av demoprojektets bearbetade solid (4C.7). [CAD-visning](#cad-visning-och-beräkningsgeometri) kan utvecklas parallellt. Visningskvalitet får inte ändra bearbetningen. En genererad bana eller godkänd STEP-export är inget körgodkännande.
 
 | Etapp | Resultat |
 |---|---|
@@ -94,6 +94,24 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 - Ska CAD-exporten senare även erbjuda aktuell uppspänning? Hur hanteras flera solider?
 - Vilka svep klarar den distribuerade OCCT/WASM-versionen med fast verktygsaxel, särskilt helixar, snäva bågar och partiella rörelser?
 
+### CAD-visning och beräkningsgeometri
+
+**Beslut för planeringen:** Dela B-Rep-källa, ytidentitet och uppspänning. Håll visningstolerans, CAM-underlag, simuleringsupplösning och STEP-exportens noggrannhet oberoende. Inför ingen andra mesh förrän trianguleringen faktiskt behöver skilja sig. Varken kanter eller nya renderingslägen är krav för 4D.
+
+| Verifierat vid `4ecbd04` | Konsekvens |
+|---|---|
+| [Modelladdaren](../apps/web/src/hooks/use3dModelLoader.ts) importerar vid 0,1 mm. [Viewer3DPanel](../apps/web/src/components/cnc/Viewer3DPanel.tsx) skickar samma transformerade `loadedModel.geometry` till renderaren, aktiv CAM-mesh och direktvalen Rough/Finish. [Surface3D](../packages/cam-engine/src/surface-3d.ts) använder positioner, index och `faceIds`, inte vertexnormaler. | Ändra bara normaler i V1. Ny tessellering kan ändra såväl fräsbanan som [transformerade ytgränser](../packages/viewer-3d/src/model-setup-transform.ts) och Auto-Stock. Skydda samtliga dessa vägar innan visningskvalitet blir valbar. |
+| `BRepFaceInfo.normal` styr bland annat uppriktning och [CAM-klassning](../packages/cam-engine/src/step-to-cam.ts). [Ytmarkering](../packages/viewer-3d/src/face-picking.ts) kopierar däremot meshens hörnnormaler i båda renderarna. | Ersätt aldrig ytmetadata med skuggningsnormaler. Behåll kopplingen triangel → yta → konturextraktion även efter Setup. |
+| [IgmSolidRef](../packages/igm/src/types.ts) refererar till källfil och transform. Laddaren återimporterar blobben, inte en sparad STEP-tessellering. [Cut Sim och Exact](../apps/web/src/hooks/useStockSimulation.ts) utgår från program, verktyg och råämne. Exact bygger en solid och frigör den efter export. | Ingen projektmigrering för V1. Ingen CAD-kantdata i voxelmeshar, GPU-brickor eller verktygsbanor. Om visningsmesh senare cachas: nyckla på källrevision, tesselleringsparametrar och formatversion. Spara inte sessionsbundna `solidId` som beständiga nycklar. |
+
+**Separat visningsspår, i denna ordning:**
+
+1. **V1 – mjuk skuggning.** I [OCCT-workern](../external-plugins/kernels/occt-brep/src/occt-kernel.ts), beräkna per yta och nod, skriv till befintlig normalbuffer. Behåll positioner, triangelordning, `faceIds` och toleranser. I lokal `replicad_single.wasm` finns `Poly_Triangulation.HasUVNodes/UVNode` och `BRepAdaptor_Surface.D1` vid körning. Det verifierar API:t, inte numeriken. Prova UV-derivator, rätt koordinatsystem utan dubbel transform och orientering mot triangelns lindning. Testa omvända ytor, sfärpoler, sömmar och degenererade trianglar. Använd giltig reservnormal inom samma yta, aldrig global utjämning. Kontrollera även markerade ytor och skarpa hörn i båda renderarna.
+2. **V2 – topologiska kanter.** Lägg till valfri kantdata bredvid `mesh` i ett publikt B-Rep-visningsresultat, inte i [SDK:ns generella simuleringsmesh](../packages/plugin-sdk/src/types.ts). Förslag: packade XYZ-polylinjer med offsetar, angränsande `faceIds` och klass (rand, skarp, tangentiell, okänd). Verifiera `BRep_Tool.PolygonOnTriangulation_1`, `IsClosed_2`, `Degenerated` och kontinuitet på riktiga provytor. Dela kanter efter topologisk identitet, filtrera sömmar och degenererade kanter. Rita inte triangelsidor som CAD-kanter. Överför buffertarna i [workerprotokollet](../external-plugins/kernels/occt-brep/src/occt-brep.worker.ts), transformera dem med modellen och använd samma data för markeringskontur, klippning och djup i WebGPU/WebGL. Gemensam stil i `viewer-3d/theme`. Förval **Shaded with Edges** när stöd finns, annars **Shaded**.
+3. **V3 – visningslägen och silhuett.** Skilj topologisk **Wireframe** från diagnostisk **Mesh**. Spara visningsval i `ui-preferences.ts`. Innan toleransen ändras: behåll ett stabilt beräkningsunderlag och låt endast renderare och picking byta visningsmesh. Prova en valfri kernelmetod för visningsdata från `solidId`, även för genererade solider före `disposeSolid`. Kontrollera OCCT:s återanvändning av triangulering så att omtessellering inte ändrar originalets beräkningsdata. Yt-ID:n ska matcha inom samma solidrevision, inte antas överleva Boolean eller STEP-återimport.
+
+**Regressionsprov:** Använd samma källsolid och Setup i två visningskvaliteter. Jämför ytval, Auto-Stock, CAM-banor, NC, kollisionsutfall och återimporterad STEP-geometri vid samma bearbetningssteg. Bara bilden får skilja sig. Återanvänd 4C.7:s solider för visuella prov, inte skärmbilder eller visningsmesh som geometriskt facit.
+
 ### How to continue
 
 **STEP är en konsument av [bearbetningsgeometrin](./machining-geometry-architecture.md).** Vid [NC-rekonstruktion](./nc-to-cam-reconstruction.md) kan vi jämföra originalets och den nya banans återstående material. Jämför samma råämne, koordinatsystem, verktyg och bearbetningsstadium. CAD-originalet är en separat referens. Likvärdigt material bevisar inte likvärdig maskinrörelse.
@@ -104,6 +122,7 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 | 4B.4 | Anslut grundprofilerna till samma rörelseunderlag. Jämför sekventiell subtraktion, direktbyggda positiva svep och lokala grupper. Mät konstruktion, Boolean, kontroller, minne och fel separat innan metodval. |
 | 4B.5 | Gemensam rörelseutvärdering, verktygsmått och modellval införda. Behåll GPU-jämförelsen vid ändringar. |
 | 4C | T-spår och laxstjärt: verifiera både kvarvarande tak och kollisioner enligt delplanen nedan. Enkelprofilgängfräs kräver också helixdelen av 4D. |
+| 4C.7 | Verifiera [demoprojektet](./samples/undercut-demo.igm.json) med felproven avstängda, både vid delskär och slutläge. Jämför återimporterad Exact-solid med oberoende profilmått för tak, halsöppning, kulfräs och bullnose (avvikelse < 0,01 mm). Mät på B-Rep, inte på visningstrianglarna. |
 | 4D | Utöka **avverkningen**, inte CAD:s segmenttyper. Verifiera bågar, flera varv, delskär, fast lutning och därefter varierande orientering. |
 | 4E | Jämför mot referensjobben. Testa även reglaget mitt i en rörelse, avbrott och tidig avvisning av geometri som motorn inte stöder. |
 
