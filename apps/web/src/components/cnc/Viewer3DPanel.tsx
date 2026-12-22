@@ -1905,23 +1905,31 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
       {/* Cut Progress Scrubber (shown when Cut Sim is active or running) */}
       {(cutSimEnabled || isRunning) && segmentCount > 0 && (
         <div className="pointer-events-auto absolute bottom-10 left-2 right-2 z-10 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)]/90 px-3 py-1.5 text-[11px] shadow backdrop-blur-sm">
-          <div className="flex min-w-[200px] flex-1 items-center gap-2">
+          {/* Anchor the slider to the bottom, independent of wrapping controls and warnings. */}
+          <div className="order-last flex min-w-0 basis-full items-center gap-2">
             <span className="shrink-0 font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
               {isRunning ? 'Live Cut' : 'Cut Progress'}
             </span>
             <input
               type="range"
+              aria-label="Cut progress"
               min={0}
               max={100}
               step={1}
               value={Math.round(effectiveProgress * 100)}
               disabled={isRunning}
-              onPointerDown={() => { setReview(null); setIsScrubbing(true); }}
+              onPointerDown={() => {
+                if (reviewing) {
+                  setSimProgress(effectiveProgress);
+                  setReview(null);
+                }
+                setIsScrubbing(true);
+              }}
               onPointerUp={() => setIsScrubbing(false)}
               onPointerCancel={() => setIsScrubbing(false)}
               onBlur={() => setIsScrubbing(false)}
               onChange={(e) => { setReview(null); setSimProgress(Number(e.target.value) / 100); }}
-              className="h-1.5 flex-1 cursor-pointer accent-emerald-400 disabled:cursor-default"
+              className="h-1.5 min-w-0 flex-1 cursor-pointer accent-emerald-400 disabled:cursor-default"
             />
             <span className="w-9 shrink-0 text-right font-mono-tabular font-bold text-emerald-400">
               {Math.round(effectiveProgress * 100)}%
@@ -1965,8 +1973,14 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
               </div>
             )}
 
+          {entries.length === 0 && cutSimEnabled && !isRunning && !blocked && !simError &&
+            (isScrubbing || simulating) && (
+              <div role="status" className="pointer-events-none absolute bottom-full left-0 mb-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]">
+                {isScrubbing ? 'Preview · Release to update simulation' : 'Updating simulation…'}
+              </div>
+            )}
           {entries.length > 0 && (
-            <div className="inline-flex flex-wrap items-center gap-2 rounded border border-red-500/70 bg-red-500/20 px-2 py-1 text-[10px] font-bold text-red-300">
+            <div className="absolute bottom-full left-0 mb-1 flex max-w-full flex-wrap items-center gap-2 rounded border border-red-500/70 bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-bold text-red-300">
               <AlertTriangle className="h-3 w-3 shrink-0" />
               <span role="status" title="Move number and cut progress, not elapsed time or exact contact point">
                 {reviewing && `${reviewing.index + 1}/`}{entries.length} {entries.length === 1 ? 'collision' : 'collisions'}
