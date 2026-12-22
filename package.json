@@ -11,6 +11,7 @@
   ],
   "scripts": {
     "build:plugins": "node scripts/build-smart.mjs --plugins-only",
+    "bench:raymarch": "npm run build:plugins && node scripts/bench-raymarch.mjs",
     "dev": "npm run build:plugins && npm run dev --workspace=@kmxcnc/web",
     "build": "node scripts/build-smart.mjs",
     "pretest": "npm run build:plugins",

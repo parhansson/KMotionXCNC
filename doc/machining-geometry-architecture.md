@@ -76,6 +76,15 @@ Vilka modeller återger kontrollerns interpolation och rotationscentrum tillräc
 
 **Prestandakrav före migrering av Raymarch:** Kör samma syntetiska banor med samma GPU, webbläsare, upplösning och verktyg före och efter ändringen. Mät efter uppvärmning: CPU-förberedelse, GPU-tid där den kan mätas, totaltid, buffertstorlekar, segmentantal, svarstid vid förflyttning av reglaget och bildfrekvens. Jämför upprepade körningar och geometriskt resultat. Utred reproducerbara försämringar före byte. Behåll WGSL, buffertlayout och rumslig uppdelning i pluginen. Vanliga enhetstester är inte GPU-mätningar.
 
+**4B.3f – första GPU-referens, 2026-12-22.** Kör `npm run bench:raymarch` med Node 24 och Chrome (`CHROME_BIN` utanför macOS). [Mätprogrammet](../scripts/raymarch-browser.mjs) kör 128 syntetiska snitt, plan Ø4 mm, upplösning 128, utan kollisionskontroll. Apple M4 Pro, Metal 3, Headless Chrome 159. Tre separata körningar, vardera tre uppvärmningar och nio fulla omberäkningar. Tabellen anger spannet mellan körningarnas medianer i ms. Förberedelse är väggtid fram till första uppladdning. GPU är summan av tidsstämplade beräkningspass. Totaltiden slutar när GPU-kön är klar.
+
+| Bana | Förberedelse | GPU | Total | Reglage¹ | Packade segment | Uppladdade byte |
+|---|---:|---:|---:|---:|---:|---:|
+| Linjer | 0,2–0,3 | 1,90–2,03 | 2,4–2,6 | 1,0–1,2 | 1 024 | 49 760 |
+| Helixbågar | 0,7–0,8 | 1,64–4,46 | 3,2–6,1 | 0,8–1,5 | 1 936 | 93 792 |
+
+¹ Nio lägesändringar framåt och bakåt utan React-fördröjning eller rendering. Separat uppspelning av helixbanan med den inbyggda WebGPU-renderaren, 800 × 600, gav 59,99–60,08 bilder/s under 20 mätbilder efter 20 uppvärmningsbilder. Detta är inte ett mått på maximal bildfrekvens. Indirektionstabell och brickpool upptog totalt 1 360 476 byte. Positioner och index hade identiska SHA-256-värden mellan körningarna för respektive bana (65 668 respektive 67 440 trianglar). Jämför med samma pluginbygge före ändring, SHA-256 `3e01712ba7de17bf1840769e320f067e430ed68f0134d9bffa41689bf2e81b26`. Mät fler upplösningar och rotationsbanor separat innan dessa migreras.
+
 1. **4B.3e, explicit modell:** Auto väljer en CPU-motor med `tool-pose`. [Workern](../packages/viewer-3d/src/stock-sim.worker.ts) får leverantör, modell-ID och registerupplöst moduladress, inte funktionsobjekt eller maskinparametrar. Den laddar modellen med standardparametrar per jobb. Voxel använder den även mellan segmentändar. Okänd modell, inkompatibel motor och samtidig cylindrisk projektion ska stoppa körningen. [Testerna](../packages/viewer-3d/src/stock-sim-engines.test.ts) använder byggda moduler via klientens Node-reservväg.
 2. Voxel har inte längre någon egen tolkning av maskinklasser eller ABC-rotationer. [Jämförelseprovet](../packages/viewer-3d/src/stock-sim-engines.test.ts) kontrollerar sex femaxliga modellpar mot CNC-kärnans referens i testkod. Cylindrisk A-projektion flyttar även spetsen och är fortfarande separat.
 3. Anslut befintliga svep till samma underlag. Mät tid, minne, antal subtraktioner och geometri enligt [STEP-planen](./step-export-plan.md). CAM-användaren granskar resultatet före nästa etapp.
