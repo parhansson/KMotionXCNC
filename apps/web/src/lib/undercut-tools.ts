@@ -1,4 +1,22 @@
-import { undercutHead, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
+import { undercutHead, type CamOperation, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
+
+/** Only promote an Auto slot on an explicit inline edit, never because a
+ * newly imported project tool happens to share a temporary tool number. */
+export function syncHeadAssignments(
+  operations: CamOperation[], tools: readonly IgmTool[],
+  resolved: Record<string, IgmTool>, editedNumber?: number,
+) {
+  return operations.map(op => {
+    const params = op.kind === 'contour' ? op.contour : op.kind === 'pocket' ? op.pocket : undefined;
+    if (!params) return op;
+    const number = params.toolNumber ?? (resolved[op.id]?.number === editedNumber ? editedNumber : undefined);
+    const tool = tools.find(t => t.number === number);
+    if (!tool || !(isUndercut(tool.type) || isUndercut(params.toolType ?? 'flat'))) return op;
+    const spec = { toolType: tool.type, toolDiameter: tool.diameter, toolNumber: tool.number };
+    if (op.kind === 'pocket' && op.pocket) return { ...op, pocket: { ...op.pocket, ...spec } };
+    return { ...op, contour: { ...op.contour, ...spec } };
+  });
+}
 
 export function isUndercut(type: IgmToolType) {
   return type === 'tslot' || type === 'dovetail';

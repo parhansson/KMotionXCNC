@@ -352,7 +352,9 @@ export function evaluateCamPreview(
   const effective = compRes.document;
 
   // For Cut-Sim default tool when a single-tool CAM-offset job has no T<n> on segments
-  let defaultPreviewTool: IgmTool | null = mergedTools[0] ?? null;
+  const singleNumber = optimizedIgm.tools?.length === 1 ? optimizedIgm.tools[0]?.number : undefined;
+  let defaultPreviewTool: IgmTool | null =
+    mergedTools.find(tool => tool.number === singleNumber) ?? mergedTools[0] ?? null;
   if (!defaultPreviewTool) {
     const enabledDias = new Set<number>();
     for (const op of operations) {

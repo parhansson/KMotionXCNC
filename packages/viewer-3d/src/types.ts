@@ -276,7 +276,7 @@ export type StockSimEngineId =
   | 'auto'
   | (string & {});
 
-export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts' | 'gpu-volume' | 'tool-pose';
+export type StockSimCapability = '3axis' | '4axis' | '5axis' | 'undercuts' | 'gpu-volume' | 'tool-pose' | 'neck-collisions';
 
 export interface StockSimQualityPresets {
   scrub: number;

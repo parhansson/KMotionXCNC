@@ -146,14 +146,19 @@ export const ProgramToolsCard: React.FC<ProgramToolsCardProps> = ({
                   className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 text-[10px] text-[var(--text-primary)]"
                 >
                   {TOOL_TYPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value} disabled={inUse && isUndercut(opt.value)}>
-                      {opt.label}{isUndercut(opt.value) ? ' (NC only)' : ''}
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
                 <span className="font-mono-tabular text-[var(--text-primary)]">
                   Ø{Number(tool.diameter.toFixed(2))}
-                  {isUndercut(tool.type) && ` · H${tool.headHeight} · neck Ø${tool.neckDiameter}`}
+                  {isUndercut(tool.type) && (
+                    <span className="block text-amber-300">
+                      H{tool.headHeight ?? '—'} · neck Ø{tool.neckDiameter ?? '—'} mm.
+                      Verify dimensions in Manage… and check entry and exit clearance.
+                    </span>
+                  )}
                 </span>
                 {tool.holder?.preset && tool.holder.preset !== 'none' && (
                   <span className="rounded bg-slate-700/60 px-1 py-0.5 font-mono-tabular text-[9px] uppercase text-slate-300">

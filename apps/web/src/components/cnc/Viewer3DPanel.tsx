@@ -2046,6 +2046,10 @@ export const Viewer3DPanel: React.FC<Viewer3DPanelProps> = ({
           )}
 
           {cutSimEnabled && (blocked || simError) && <span role="alert" className="text-xs text-amber-400">{blocked || simError}</span>}
+          {cutSimEnabled && !blocked && undercuts && !resolvedSimEngine.capabilities.includes('neck-collisions') &&
+            <span role="status" className="text-xs text-amber-400">
+              {resolvedSimEngine.shortLabel}: material removal only. Neck collisions with stock are not checked.
+            </span>}
           {fixtureError && <span role="alert" className="text-xs text-amber-400">Fixture checks unavailable: {fixtureError}</span>}
           {cutSimEnabled && fixtureChecksUnavailable && <span role="status" className="text-xs text-amber-400">
             Fixture checks require fixed XYZ. Rotary fixture collisions are not checked.

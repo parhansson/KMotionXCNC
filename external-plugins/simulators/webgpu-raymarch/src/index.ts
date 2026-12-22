@@ -15,7 +15,7 @@ export function createWebGpuRaymarchEngine(deps?: WebGpuRaymarchDeps): StockSimE
     shortLabel: 'Raymarch 3D',
     description:
       'Sparse 8×8×8 Brick-Grid GPU Raymarching SDF up to 512³ on the shared WebGPU device — 0 triangles, 0 CPU readback, razor-sharp outer stock walls, smooth holes & undercuts.',
-    capabilities: ['3axis', '4axis', '5axis', 'undercuts', 'gpu-volume', 'tool-pose'],
+    capabilities: ['3axis', '4axis', '5axis', 'undercuts', 'gpu-volume', 'tool-pose', 'neck-collisions'],
     qualityResolutions: {
       scrub: 128,
       fast: 224,

@@ -116,7 +116,8 @@ import {
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
 import { ProgramToolsCard } from '../components/cam/ProgramToolsCard';
-import { isUndercut } from '../lib/undercut-tools';
+import { isUndercut, syncHeadAssignments } from '../lib/undercut-tools';
+import { createUndercutDemo } from '../lib/undercut-demo';
 import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
 import {
   loadCuttingPresets,
@@ -1566,6 +1567,25 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
             />
           </div>
 
+          {workspaceMode === 'cam' && (
+            <button
+              type="button"
+              disabled={!autosaveHydrated}
+              className="btn-workshop !min-h-7 !px-2 !text-[11px]"
+              onClick={() => {
+                if (!window.confirm(
+                  'Replace the current project, undo history and local autosave? Cancel and save a project file first to keep your work.\n\n' +
+                  'Simulation only — never run on a machine. The last operation is disabled; enable it to test a neck collision.',
+                )) return;
+                setCamMirrorX(false);
+                setCamMirrorY(false);
+                setPreserveExecutableZ(true);
+                applyOpenedProject(createUndercutDemo());
+              }}
+            >
+              Open undercut demo · Simulation only
+            </button>
+          )}
           {autosaveStatus !== 'idle' && (
             <div className="flex items-center justify-between px-0.5 text-[10px] text-[var(--text-muted)]">
               <span>
@@ -1887,6 +1907,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                 const next = [...projectTools.filter((t) => t.number !== tool.number), tool].sort(
                   (a, b) => a.number - b.number,
                 );
+                setOperations(prev => syncHeadAssignments(prev, next, resolvedToolsByOpId, tool.number));
                 commitDoc({ ...workingIgm, tools: next });
               }}
             />
@@ -2490,12 +2511,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         postName={selectedPost?.name}
         postProcessType={selectedPost?.processType}
         postDefaultTools={selectedPost?.defaultTools}
-        onChangeProjectTools={(nextTools) =>
-          commitDoc({
-            ...workingIgm,
-            tools: nextTools,
-          })
-        }
+        onChangeProjectTools={(nextTools) => {
+          setOperations(prev => syncHeadAssignments(prev, nextTools, resolvedToolsByOpId));
+          commitDoc({ ...workingIgm, tools: nextTools });
+        }}
         cuttingPresets={millPresets}
         postDefaultPresets={selectedPost?.defaultPresets}
         onChangeCuttingPresets={updateCuttingPresets}

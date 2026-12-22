@@ -1,6 +1,7 @@
 import {
   computeBounds,
   ensureSegmentIds,
+  undercutHead,
   type CamOperation,
   type CamOperationContourParams,
   type CamOperationDrillParams,
@@ -216,15 +217,26 @@ export function compileCamOperations(
   // Older projects could select a V-bit while retaining the previous ball
   // profile. Do not emit a partial job or relabel the physical tool.
   let incompatibleTool = false;
+  const undercuts = new Map<string, IgmTool>();
   for (const op of operations) {
     if (!op.enabled || op.kind === 'move') continue;
     if (op.kind !== 'surface3d') {
       const spec = op.kind === 'pocket' ? op.pocket : op.kind === 'drill' ? op.drill : op.contour;
       const selected = spec?.toolNumber ? tableByNum.get(spec.toolNumber) : undefined;
       if ([spec?.toolType, selected?.type].some(type => type === 'tslot' || type === 'dovetail')) {
-        incompatibleTool = true;
-        pushWarning(op.id, op.name || op.id,
-          'CAM stopped: undercut tools need a verified entry and exit. Use an existing NC path for simulation.');
+        try {
+          if (!selected || !Number.isInteger(selected.number) || selected.number <= 0 || !undercutHead(selected)) {
+            throw new RangeError('Select a project T-slot or dovetail tool with head and neck dimensions.');
+          }
+          undercuts.set(op.id, selected);
+          pushWarning(op.id, op.name || op.id,
+            `T${selected.number} ${selected.type}: check entry, neck clearance and exit in Cut Sim. ` +
+            'Plunging capability is not verified.');
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          incompatibleTool = true;
+          pushWarning(op.id, op.name || op.id, `CAM stopped: ${error.message}`);
+        }
       }
       continue;
     }
@@ -248,6 +260,19 @@ export function compileCamOperations(
       warnings, warningsByOpId, previewsByOpId, resolvedToolsByOpId: {}, usedToolNumbers: [],
     };
   }
+
+  // A project-tool edit can leave a stale diameter/type on an operation.
+  // Use one physical head for offsets, emitted tool definitions and preview,
+  // without rewriting persisted operations or inferring a head from diameter.
+  if (undercuts.size) operations = operations.map(op => {
+    const tool = undercuts.get(op.id);
+    if (!tool) return op;
+    const spec = { toolType: tool.type, toolDiameter: tool.diameter };
+    if (op.kind === 'pocket' && op.pocket) return { ...op, pocket: { ...op.pocket, ...spec } };
+    if (op.kind === 'contour' && op.contour) return { ...op, contour: { ...op.contour, ...spec } };
+    if (op.kind === 'drill' && op.drill) return { ...op, drill: { ...op.drill, ...spec } };
+    return op;
+  });
 
   const resolvedToolsMap = new Map<number, IgmTool>();
   const usedToolNums = new Set<number>();

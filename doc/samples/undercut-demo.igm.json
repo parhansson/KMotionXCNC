@@ -1,0 +1,285 @@
+{
+  "format": "kmxcnc-igm-project",
+  "version": 1,
+  "name": "SIMULATION ONLY - undercuts",
+  "savedAt": "2026-12-22T10:48:36.212Z",
+  "document": {
+    "version": 1,
+    "units": "mm",
+    "executable": false,
+    "layers": [
+      {
+        "id": "t-slot",
+        "name": "Side-entry T-slot",
+        "visible": true,
+        "segments": [
+          {
+            "type": "line",
+            "kind": "geometry",
+            "layer": "t-slot",
+            "start": {
+              "x": -10,
+              "y": 10,
+              "z": 0
+            },
+            "end": {
+              "x": 70,
+              "y": 10,
+              "z": 0
+            },
+            "id": "seg_mxykzalw_1"
+          }
+        ]
+      },
+      {
+        "id": "dovetail",
+        "name": "Side-entry dovetail",
+        "visible": true,
+        "segments": [
+          {
+            "type": "line",
+            "kind": "geometry",
+            "layer": "dovetail",
+            "start": {
+              "x": -10,
+              "y": 30,
+              "z": 0
+            },
+            "end": {
+              "x": 70,
+              "y": 30,
+              "z": 0
+            },
+            "id": "seg_mxykzalw_2"
+          }
+        ]
+      },
+      {
+        "id": "collision",
+        "name": "INVALID: Ø8 neck hits Ø6 slot",
+        "visible": true,
+        "segments": [
+          {
+            "type": "line",
+            "kind": "geometry",
+            "layer": "collision",
+            "start": {
+              "x": -10,
+              "y": 50,
+              "z": 0
+            },
+            "end": {
+              "x": 70,
+              "y": 50,
+              "z": 0
+            },
+            "id": "seg_mxykzalw_3"
+          }
+        ]
+      }
+    ],
+    "bounds": {
+      "min": {
+        "x": -10,
+        "y": 10,
+        "z": 0
+      },
+      "max": {
+        "x": 70,
+        "y": 50,
+        "z": 0
+      },
+      "empty": false
+    },
+    "stock": {
+      "type": "box",
+      "min": {
+        "x": 0,
+        "y": 0,
+        "z": -12
+      },
+      "max": {
+        "x": 60,
+        "y": 60,
+        "z": 0
+      }
+    },
+    "tools": [
+      {
+        "number": 1,
+        "type": "flat",
+        "diameter": 6,
+        "length": 30
+      },
+      {
+        "number": 2,
+        "type": "tslot",
+        "diameter": 12,
+        "length": 30,
+        "headHeight": 3,
+        "neckDiameter": 4
+      },
+      {
+        "number": 3,
+        "type": "dovetail",
+        "diameter": 12,
+        "length": 30,
+        "headHeight": 3,
+        "neckDiameter": 4
+      },
+      {
+        "number": 4,
+        "type": "tslot",
+        "diameter": 12,
+        "length": 30,
+        "headHeight": 3,
+        "neckDiameter": 8
+      }
+    ]
+  },
+  "cam": {
+    "operations": [
+      {
+        "id": "t-slot-1",
+        "kind": "contour",
+        "enabled": true,
+        "name": "Pre-slot Ø6 · Y10",
+        "target": {
+          "type": "layer",
+          "layerId": "t-slot"
+        },
+        "contour": {
+          "toolNumber": 1,
+          "toolType": "flat",
+          "toolDiameter": 6,
+          "cutSide": "on",
+          "compMode": "cam",
+          "topZ": 0,
+          "cutZ": -8,
+          "retractZ": 2,
+          "clearanceZ": 5,
+          "passCount": 2
+        }
+      },
+      {
+        "id": "t-slot-2",
+        "kind": "contour",
+        "enabled": true,
+        "name": "Side-entry T-slot",
+        "target": {
+          "type": "layer",
+          "layerId": "t-slot"
+        },
+        "contour": {
+          "toolNumber": 2,
+          "toolType": "tslot",
+          "toolDiameter": 12,
+          "cutSide": "on",
+          "compMode": "cam",
+          "topZ": 0,
+          "cutZ": -8,
+          "retractZ": 2,
+          "clearanceZ": 5,
+          "passCount": 1
+        }
+      },
+      {
+        "id": "dovetail-1",
+        "kind": "contour",
+        "enabled": true,
+        "name": "Pre-slot Ø6 · Y30",
+        "target": {
+          "type": "layer",
+          "layerId": "dovetail"
+        },
+        "contour": {
+          "toolNumber": 1,
+          "toolType": "flat",
+          "toolDiameter": 6,
+          "cutSide": "on",
+          "compMode": "cam",
+          "topZ": 0,
+          "cutZ": -8,
+          "retractZ": 2,
+          "clearanceZ": 5,
+          "passCount": 2
+        }
+      },
+      {
+        "id": "dovetail-3",
+        "kind": "contour",
+        "enabled": true,
+        "name": "Side-entry dovetail",
+        "target": {
+          "type": "layer",
+          "layerId": "dovetail"
+        },
+        "contour": {
+          "toolNumber": 3,
+          "toolType": "dovetail",
+          "toolDiameter": 12,
+          "cutSide": "on",
+          "compMode": "cam",
+          "topZ": 0,
+          "cutZ": -8,
+          "retractZ": 2,
+          "clearanceZ": 5,
+          "passCount": 1
+        }
+      },
+      {
+        "id": "collision-1",
+        "kind": "contour",
+        "enabled": true,
+        "name": "Pre-slot Ø6 · Y50",
+        "target": {
+          "type": "layer",
+          "layerId": "collision"
+        },
+        "contour": {
+          "toolNumber": 1,
+          "toolType": "flat",
+          "toolDiameter": 6,
+          "cutSide": "on",
+          "compMode": "cam",
+          "topZ": 0,
+          "cutZ": -8,
+          "retractZ": 2,
+          "clearanceZ": 5,
+          "passCount": 2
+        }
+      },
+      {
+        "id": "collision-4",
+        "kind": "contour",
+        "enabled": false,
+        "name": "INVALID: Ø8 neck hits Ø6 slot",
+        "target": {
+          "type": "layer",
+          "layerId": "collision"
+        },
+        "contour": {
+          "toolNumber": 4,
+          "toolType": "tslot",
+          "toolDiameter": 12,
+          "cutSide": "on",
+          "compMode": "cam",
+          "topZ": 0,
+          "cutZ": -8,
+          "retractZ": 2,
+          "clearanceZ": 5,
+          "passCount": 1
+        }
+      }
+    ],
+    "selectedPostId": "mill",
+    "jobDefaults": {},
+    "postParamsById": {},
+    "layerPresetIds": {},
+    "optimize": {
+      "workOrigin": "cad",
+      "joinAdjacent": false,
+      "shortestPath": false
+    }
+  }
+}

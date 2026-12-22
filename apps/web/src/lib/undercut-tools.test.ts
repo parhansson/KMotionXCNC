@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { IgmTool } from '@kmxcnc/igm';
 import { buildToolRenderParts } from '@kmxcnc/viewer-3d/theme';
 import { parseToolLibraryFile, serializeToolLibraryJson } from './global-tool-library-storage';
-import { editLibraryTool } from './undercut-tools';
+import { editLibraryTool, syncHeadAssignments } from './undercut-tools';
 
 const slot: IgmTool = {
   number: 7, type: 'tslot', diameter: 12, length: 40, headHeight: 4, neckDiameter: 6,
@@ -10,6 +10,16 @@ const slot: IgmTool = {
 };
 
 describe('undercut tool library', () => {
+  it('binds an inline-edited Auto slot and keeps subsequent library edits in sync', () => {
+    const op = { id: 'a', name: 'slot', kind: 'contour' as const, enabled: true,
+      target: { type: 'layer' as const, layerId: 'p' }, contour: { toolDiameter: 6, cutZ: -5 } };
+    const resolved = { a: { ...slot, type: 'flat' as const } };
+    expect(syncHeadAssignments([op], [slot], resolved)[0]).toBe(op);
+    const bound = syncHeadAssignments([op], [slot], resolved, 7);
+    expect(bound[0]?.contour).toMatchObject({ toolNumber: 7, toolType: 'tslot', toolDiameter: 12, cutZ: -5 });
+    expect(syncHeadAssignments(bound, [{ ...slot, type: 'flat', diameter: 10 }], {})[0]?.contour)
+      .toMatchObject({ toolNumber: 7, toolType: 'flat', toolDiameter: 10, cutZ: -5 });
+  });
   it('initializes dimensions on conversion and preserves them between head shapes', () => {
     const flat: IgmTool = { number: 1, type: 'flat', diameter: 8, length: 30 };
     const tool = editLibraryTool({ ...flat, shapeFile: 'old.wrl' }, { type: 'tslot' });

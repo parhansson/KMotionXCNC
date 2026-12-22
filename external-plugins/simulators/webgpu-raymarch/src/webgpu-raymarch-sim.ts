@@ -856,6 +856,7 @@ export function collectSimulationWork(
           radius: head?.neckRadius ?? Math.max(0.05, radius * 0.88),
           axialStart: head?.height ?? fluteLen + 0.5,
           axialEnd: shankTopZ,
+          ...(head ? { detail: `T${tool.number} neck → stock` } : {}),
           checkKind: 2,
           source,
           toolNumber: tool.number,

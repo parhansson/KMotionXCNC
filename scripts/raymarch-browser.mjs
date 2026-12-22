@@ -247,7 +247,8 @@ async function verifyUndercuts(device, engine) {
     // A buried head without a pilot slot must hit stock with its neck.
     doc.layers[0].segments = [head];
     const blocked = await engine.simulateGpuVolume(device, doc, options);
-    if (!blocked.collisions.some(c => c.kind === 'shank-collision'))
+    if (!blocked.collisions.some(c => c.kind === 'shank-collision' &&
+        (!engine.capabilities.includes('neck-collisions') || c.detail?.includes('T2 neck'))))
       throw new Error(`${type}: missed neck collision`);
 
     const cleared = { ...doc, layers: [{ ...doc.layers[0], segments: [cut, head] }] };

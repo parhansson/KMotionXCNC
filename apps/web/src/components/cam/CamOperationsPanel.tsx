@@ -1364,7 +1364,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                   toolDiameter={p.toolDiameter}
                   defaultDiameter={defaultToolDia}
                   toolType={effectiveToolType}
-                  allowedTypes={['flat', 'bullnose', 'ball']}
+                  allowedTypes={['flat', 'bullnose', 'ball', 'tslot', 'dovetail']}
                   toolTable={toolTable}
                   resolvedTool={resolvedOpTool}
                   onSelectTool={(num, found) =>

@@ -20,7 +20,7 @@ Alla stock-simulatorer följer kontraktet `StockSimEngine` i [`packages/viewer-3
 
 ## 2. Snabb jämförelsetabell
 
-**T-spår och laxstjärt:** Ange huvudets största diameter, huvudhöjd och halsdiameter i verktygsbiblioteket. Laxstjärten smalnar av linjärt upp till halsen. Bara huvudet avverkar. Använd en befintlig NC-bana med kontrollerad in- och utgång. Vanliga CAM-operationer får inte generera instick med dessa fräsar.
+**T-spår och laxstjärt:** Ange huvudets största diameter, huvudhöjd och halsdiameter i verktygsbiblioteket. Laxstjärten smalnar av linjärt upp till halsen. Bara huvudet avverkar. Välj projektverktyget i Contour eller Pocket. CAM varnar men genererar även olämpliga banor. Skärförmåga vid instick kontrolleras ännu inte. Se [delplan 4C](./step-export-plan.md#how-to-continue).
 
 Välj **Auto** för att använda en volymmotor med `undercuts`. Höjdkarta och cylindrisk projektion kan inte bevara material ovanför snittet. Raymarch kan kontrollera halsen mot kvarvarande material; Voxel visar avverkning men kontrollerar inte halsen mot råämnet. STEP stöder raka horisontella och vertikala rörelser i fast XYZ, inte ramper, bågar eller roterande axlar.
 

@@ -2,14 +2,14 @@
 
 **In short:** Exportera antingen den konstruerade detaljen eller materialet som verktygsbanorna lämnar kvar. Använd aldrig CAD-modellen för att dölja avvikelser i bearbetningen.
 
-**Status:** Etapp 4B pågår. Automatiska tester använder enbart syntetiska detaljer. Stora jobb behöver fortfarande separat prestandaverifiering.
+**Status:** Etapp 4C pågår. Prova T-spår och laxstjärt i Cut Sim. En genererad bana eller godkänd STEP-export är inget körgodkännande.
 
 | Etapp | Resultat |
 |---|---|
 | 1. Två exporttyper | CAD-vyn sparar originalet. Cut Sim sparar slutresultatet eller materialet vid reglagets position. |
 | 2. Verktygsprofiler | Prototyp för bullnose. Gemensam profilmodell finns från 4A. |
 | 3. Sammanhängande banor | Tre kulfräsjobb klarar återimport i Exact. Kontrollera även aktuellt och slutligt material i appen. |
-| 4. Införande | Gemensamma profiler finns. Nästa steg är att jämföra avverkningsmetoder med samma banor och verktyg. |
+| 4. Införande | CAM ska kunna skapa även olämpliga banor. Simulera dem och granska varningarna innan du ändrar banan. |
 | Utökning | Prioritera T-spår, laxstjärt och enkelprofilgängfräs före Lollipop. |
 | Senare, valfritt | Visa kvarvarande material och överskärning mot CAD-modellen. |
 
@@ -102,9 +102,24 @@ En höjdkarta med ett Z-värde per XY-position kan inte visa underskär. Kräv d
 |---|---|
 | 4A–4B.3 | Behåll dagens [profilmodell](../packages/igm/src/tool-profile.ts), analytiska specialfall och verifierade jobb som referens. Lokala reservmetoder är inte en färdig generell svepmotor. |
 | 4B.4 | Anslut grundprofilerna till samma rörelseunderlag. Jämför sekventiell subtraktion, direktbyggda positiva svep och lokala grupper. Mät konstruktion, Boolean, kontroller, minne och fel separat innan metodval. |
-| 4C | T-spår och laxstjärt kräver kvarvarande material ovanför snittet. Enkelprofilgängfräs kräver också helixdelen av 4D. |
+| 4B.5 | Gemensam rörelseutvärdering, verktygsmått och modellval införda. Behåll GPU-jämförelsen vid ändringar. |
+| 4C | T-spår och laxstjärt: verifiera både kvarvarande tak och kollisioner enligt delplanen nedan. Enkelprofilgängfräs kräver också helixdelen av 4D. |
 | 4D | Utöka **avverkningen**, inte CAD:s segmenttyper. Verifiera bågar, flera varv, delskär, fast lutning och därefter varierande orientering. |
 | 4E | Jämför mot referensjobben. Testa även reglaget mitt i en rörelse, avbrott och tidig avvisning av geometri som motorn inte stöder. |
+
+**Delplan 4C – underskär.** CAM beskriver begärd rörelse, simuleringen visar följderna. Skilj på en ogiltig verktygsdefinition (stoppa), en riskabel bana (generera med varning) och geometri som en viss motor inte kan återge (välj kompatibel motor eller avvisa just den beräkningen). Ändra aldrig importerad NC i tysthet.
+
+| Steg | Status och verifierbart mål |
+|---|---|
+| Grund | Infört: bibliotek, huvud och hals, Voxel och Raymarch. Exact för raka horisontella och vertikala XYZ-rörelser med < 0,01 mm avvikelse vid återimport. Inte ramper, bågar eller roterande axlar. |
+| 4C.1 | Infört: välj projektverktyg i Contour och Pocket. [Återläsningstestet](../packages/cam-engine/src/undercut.test.ts) kopplar NC-numret till projektets profil. CAM varnar utan att ta bort instick eller retraktion. Fristående RS274 beskriver inte hela verktyget. |
+| 4C.2 | Nästa: skilj skärande ytor, inklusive förmåga att skära i centrum, från hals, skaft och hållare. Dela definitionen mellan motorerna. |
+| 4C.3 | Kontrollera mot materialet vid rörelsen, även vid delsteg och återspolning. Jämför Voxel och Raymarch med och utan förfräst spår. I dag kontrollerar bara Raymarch hals mot råämne. |
+| 4C.4 | Visa tidpunkt, verktygsdel, operation och NC-källa. Föregående/nästa träff, markering i 3D och val att pausa eller fortsätta. |
+| 4C.5 | Utöka Contour med valbar startpunkt, sidoingång, utgång och returväg. Ändra inte användarens bana automatiskt vid varning. |
+| 4C.6 | Öppna [testprojektet](./samples/undercut-demo.igm.json) med mappikonen eller CAM → Open undercut demo. Spara pågående arbete först. Kör Cut Sim med Raymarch till slutet, aktivera sedan sista operationen och jämför. Utöka med felaktigt instick, G0 och retraktion när respektive kontroll finns. |
+
+**Kontroll av exemplet:** Med fräsposten, återläst RS274 och WebGPU vid 224³ gav T2 och T3 inga kollisioner. Med sista operationen aktiverad rapporterades en halskollision för T4 (Ø8 i Ø6-spåret). GUI:t varnar om motorn saknar `neck-collisions`. Frånvaro av träff är inte en garanti för frigång.
 
 **Teststrategi 4B.1:** Kör den minsta nivå som kan påvisa felet. Tiderna är mål för lokal utveckling, inte gränser i CI.
 

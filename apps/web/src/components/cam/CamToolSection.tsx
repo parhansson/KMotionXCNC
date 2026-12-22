@@ -1,6 +1,6 @@
 import React from 'react';
 import { Save, Trash2 } from 'lucide-react';
-import type { CamCoolantMode, IgmTool, IgmToolType } from '@kmxcnc/igm';
+import { undercutHead, type CamCoolantMode, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
 import {
   resolveToolNumberForSpec,
   type CuttingPreset,
@@ -13,6 +13,7 @@ const ALL_TOOL_TYPES: ReadonlyArray<{ value: IgmToolType; label: string }> = [
   { value: 'flat', label: 'Flat' },
   { value: 'ball', label: 'Ball' },
   { value: 'bullnose', label: 'Bullnose' },
+  ...undercutOptions,
   { value: 'drill', label: 'Drill' },
   { value: 'vbit', label: 'V-Bit' },
   { value: 'laser', label: 'Laser' },
@@ -70,8 +71,19 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
   const typeOptions = allowedTypes
     ? ALL_TOOL_TYPES.filter((o) => allowedTypes.includes(o.value))
     : ALL_TOOL_TYPES;
-  const selected = toolTable.find((t) => t.number === toolNumber) ?? resolvedTool;
-  const unsupported = isUndercut(toolType) || (selected && isUndercut(selected.type));
+  const selected = toolTable.find((t) => t.number === toolNumber);
+  const undercut = isUndercut(toolType) || isUndercut(selected?.type ?? resolvedTool?.type ?? toolType);
+  const validHeads = toolTable.filter((tool) => {
+    try {
+      return !!undercutHead(tool);
+    } catch {
+      return false;
+    }
+  });
+  const supported = (type: IgmToolType) => !allowedTypes || allowedTypes.includes(type);
+  const matchingHead = (type: IgmToolType) =>
+    validHeads.find((t) => t.type === type && t.diameter === (toolDiameter ?? defaultDiameter)) ??
+    validHeads.find((t) => t.type === type);
 
   return (
     <CamSection title="Tool">
@@ -88,23 +100,29 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
               }}
               className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
             >
-              <option value="">
-                {resolvedTool ? `Auto (T${resolvedTool.number})` : 'Auto'}
+              <option value="" disabled={undercut}>
+                {undercut ? 'Select project tool' : resolvedTool ? `Auto (T${resolvedTool.number})` : 'Auto'}
               </option>
               {toolTable.map((t) => (
-                <option key={t.number} value={t.number} disabled={isUndercut(t.type) || (allowedTypes && !allowedTypes.includes(t.type))}>
+                <option key={t.number} value={t.number} disabled={!supported(t.type) || (isUndercut(t.type) && !validHeads.includes(t))}>
                   T{t.number} · {t.type} Ø{Number(t.diameter.toFixed(2))} mm{' '}
                   {t.name ? `(${t.name})` : ''}
-                  {isUndercut(t.type) ? ' (NC only)' : ''}
+                  {isUndercut(t.type) && (validHeads.includes(t)
+                    ? ` · H${t.headHeight} · neck Ø${t.neckDiameter}` : ' (invalid dimensions)')}
                 </option>
               ))}
             </select>
           </label>
         )}
 
-        {unsupported && (
+        {undercut && (
           <p role="alert" className="col-span-2 text-amber-300">
-            Undercut tools require a clear entry path. Choose another tool for automatic CAM.
+            {!supported(selected?.type ?? toolType) || !supported(toolType)
+              ? 'Undercut tools are unsupported for this operation. Choose another tool.'
+              : !selected || !validHeads.includes(selected) || selected.type !== toolType ||
+                  (toolDiameter !== undefined && toolDiameter !== selected.diameter)
+                ? 'Select a matching project tool with valid head and neck dimensions in Tools.'
+                : 'Verify entry, links and exit through cleared stock. Plunging or retracting through material can trap the head. Check neck clearance.'}
           </p>
         )}
         <label className="flex flex-col gap-0.5">
@@ -113,6 +131,11 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
             value={toolType}
             onChange={(e) => {
               const nextType = e.target.value as IgmToolType;
+              if (isUndercut(nextType)) {
+                const tool = matchingHead(nextType);
+                if (tool) onSelectTool(tool.number, tool);
+                return;
+              }
               const dia = toolDiameter ?? defaultDiameter;
               onChangeType(
                 nextType,
@@ -121,12 +144,13 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
             }}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
           >
-            {isUndercut(toolType) && (
-              <option disabled value={toolType}>{undercutOptions.find((o) => o.value === toolType)?.label} (NC only)</option>
+            {isUndercut(toolType) && !supported(toolType) && (
+              <option disabled value={toolType}>{toolType} (unsupported)</option>
             )}
             {typeOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
+              <option key={opt.value} value={opt.value} disabled={isUndercut(opt.value) && !matchingHead(opt.value)}>
                 {opt.label}
+                {isUndercut(opt.value) && !matchingHead(opt.value) && ' (add in Tools)'}
               </option>
             ))}
           </select>
@@ -134,7 +158,7 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
 
         <label className="flex flex-col gap-0.5">
           <span className="text-[var(--text-muted)]">Diameter (mm)</span>
-          <NumberInput
+          {undercut ? <output>{selected?.diameter ?? '—'}</output> : <NumberInput
             step={0.5}
             min={minDiameter}
             placeholder={String(defaultDiameter)}
@@ -144,7 +168,7 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
             }
             onClear={allowClearDiameter ? onClearDiameter : undefined}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-          />
+          />}
         </label>
 
         {toolType === 'bullnose' && onCornerRadiusChange && (
@@ -161,7 +185,7 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
           </label>
         )}
 
-        {!unsupported && toolNumber === undefined && resolvedTool && onSaveAutoTool && (
+        {!undercut && toolNumber === undefined && resolvedTool && onSaveAutoTool && (
           <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px]">
             <span className="font-mono-tabular text-amber-200">
               Auto → T{resolvedTool.number} ({resolvedTool.type} Ø

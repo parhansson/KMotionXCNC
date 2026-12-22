@@ -894,7 +894,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                         />
                       </label>
                     ))}
-                    <p>Diameter is measured at the tip. The neck is non-cutting. For NC preview only; automatic CAM entry is unsupported.</p>
+                    <p>Diameter is measured at the tip. The neck is non-cutting. Save as a project tool for contour or pocket CAM. Verify head and neck clearance on entry, linking moves and exit.</p>
                   </>
                 )}
                 {selectedTool.type === 'bullnose' && (
