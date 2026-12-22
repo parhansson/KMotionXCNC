@@ -96,9 +96,9 @@ export interface CadCanvas2DProps {
   /** Optional CAM execution-order badges (1, 2, 3...) and rapid transfer lines in CAM 2D mode. */
   camOrderOverlay?: CamOrderOverlay;
   /** Interactive CAM point-picking mode in `mode="cam"`. */
-  camPickMode?: 'none' | 'start' | 'approach';
+  camPickMode?: 'none' | 'start' | 'approach' | 'exit';
   /** Called when the user clicks a point in CAM pick mode. */
-  onCamPickPoint?: (mode: 'start' | 'approach', point: Point2D) => void;
+  onCamPickPoint?: (mode: 'start' | 'approach' | 'exit', point: Point2D) => void;
   /** Called when the user presses Esc to cancel CAM pick mode. */
   onCancelCamPick?: () => void;
   /** Optional interactive 2-point CAD action (Move 2-Pt or Mirror across line). */
@@ -2174,7 +2174,15 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
         }
         // Lead-out segments (rose)
         for (const seg of prev.leadOutSegments) {
-          drawSegment(seg, '#fb7185', 2, null, prev.entryPlane === 'above-part');
+          drawSegment(seg, '#fb7185', 2, null, (prev.exitPlane ?? prev.entryPlane) === 'above-part');
+        }
+        if (prev.leadOutSegments.length) {
+          const exit = worldToScreen(prev.exitPoint);
+          ctx.save();
+          ctx.strokeStyle = '#fb7185';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(exit.x - 6, exit.y - 6, 12, 12);
+          ctx.restore();
         }
 
         // Start point marker & cut direction arrow
@@ -2285,6 +2293,8 @@ export const CadCanvas2D: React.FC<CadCanvas2DProps> = ({
   const toolHint =
     isCamMode && camPickMode === 'start'
       ? 'Click on the contour to set Start Point · Esc to cancel'
+      : isCamMode && camPickMode === 'exit'
+        ? 'Click in XY to set Exit Point at cutting depth · Esc to cancel'
       : isCamMode && camPickMode === 'approach'
         ? 'Click anywhere in XY to set Approach Point (P_pre) · Esc to cancel'
         : activeParametricTool

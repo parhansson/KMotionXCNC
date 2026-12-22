@@ -71,8 +71,8 @@ export interface CamOperationsPanelProps {
   onSavePresetFromOp: (opId: string) => void;
   onDeletePreset: (presetId: string) => void;
   onAssignSelectionAsTarget: (opId: string) => void;
-  camPickMode?: 'none' | 'start' | 'approach';
-  onStartCamPick?: (mode: 'start' | 'approach') => void;
+  camPickMode?: 'none' | 'start' | 'approach' | 'exit';
+  onStartCamPick?: (mode: 'start' | 'approach' | 'exit') => void;
   /** Declarative arc output format options supported by the active postprocessor (derived from its `paramsSchema`). */
   arcFormatOptions?: readonly { value: string; label: string }[];
 }
@@ -902,7 +902,6 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                       </label>
 
                       {effectiveLeadIn !== 'none' && (
-                        <>
                           <label className="flex flex-col gap-0.5">
                             <span className="text-[var(--text-muted)]">Lead Len (mm)</span>
                             <NumberInput
@@ -931,6 +930,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                               className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
                             />
                           </label>
+                      )}
 
                           <label className="flex flex-col gap-0.5">
                             <span className="text-[var(--text-muted)]">Lead-Out</span>
@@ -951,6 +951,9 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                               className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
                             >
                               <option value="same">Same as Lead-In</option>
+                              <option value="reverse-path">Reverse path</option>
+                              <option value="return-to-approach">Return to approach</option>
+                              {c.exitPoint && <option value="manual-exit">Picked exit</option>}
                               <option value="none">None</option>
                               <option value="tangent-line">Tangent Line</option>
                               <option value="normal-line">Normal Line</option>
@@ -958,6 +961,14 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             </select>
                           </label>
 
+                          {['reverse-path', 'return-to-approach', 'manual-exit'].includes(effectiveLeadOut) && (
+                            <p className="col-span-2 text-[10px] text-[var(--text-muted)]">
+                              {effectiveLeadOut === 'reverse-path'
+                                ? 'Retrace the cut before lifting. Only Cut Plane includes the lead-in in the return.'
+                                : 'Straight feed at cut depth before lifting. Check clearance in Cut Sim.'}
+                              {isCtrl && ' Controller compensation can change this path. Use CAM offset for retracing.'}
+                            </p>
+                          )}
                           {effectiveEntryPlane === 'cut-plane' && effectiveLeadIn === 'arc' && (
                             <label className="flex flex-col gap-0.5">
                               <span className="text-[var(--text-muted)]">Lead Arc R (mm)</span>
@@ -1138,7 +1149,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                             )}
                           </div>
 
-                          {/* Interactive Start & Approach Point picking in 2D Target Picker */}
+                          {/* Interactive contour points share the 2D Target Picker. */}
                           {onStartCamPick && (
                             <div className="col-span-2 flex flex-wrap items-center gap-1 pt-0.5">
                               <button
@@ -1171,6 +1182,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                                 </button>
                               )}
 
+                              {effectiveLeadIn !== 'none' || effectiveLeadOut === 'return-to-approach' || c.approachPoint ? <>
                               <button
                                 type="button"
                                 onClick={() => onStartCamPick('approach')}
@@ -1200,10 +1212,21 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                                   ×
                                 </button>
                               )}
+                              </> : null}
+                              <button type="button" onClick={() => onStartCamPick('exit')}
+                                title="Pick a straight exit at cutting depth before retracting"
+                                className={`btn-workshop !min-h-6 !px-1.5 !text-[10px] ${camPickMode === 'exit' ? '!border-amber-400 !bg-amber-500/20 !text-amber-200' : ''}`}>
+                                {c.exitPoint ? `Exit (${c.exitPoint.x.toFixed(1)}, ${c.exitPoint.y.toFixed(1)})` : 'Pick Exit'}
+                              </button>
+                              {c.exitPoint && (
+                                <button type="button" title="Clear picked exit"
+                                  onClick={() => onUpdateOperation(op.id, cur => ({
+                                    ...cur, contour: { ...c, exitPoint: undefined,
+                                      leadOut: effectiveLeadOut === 'manual-exit' ? undefined : c.leadOut },
+                                  }))} className="px-1 text-[10px] hover:text-red-400">×</button>
+                              )}
                             </div>
                           )}
-                        </>
-                      )}
                       </div>
                     </details>
                   );

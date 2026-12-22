@@ -54,6 +54,8 @@ describe('headless CAM pipeline & operation helpers', () => {
         toolDiameter: 5,
         startHint: { x: -131, y: 157 },
         approachPoint: { x: -116, y: 146 },
+        exitPoint: { x: -110, y: 145 },
+        leadOut: { mode: 'manual-exit' },
       },
     };
 
@@ -61,6 +63,8 @@ describe('headless CAM pipeline & operation helpers', () => {
     expect(updated.target).toEqual({ type: 'shapes', shapeIds: ['new-shape'] });
     expect(updated.contour?.startHint).toBeUndefined();
     expect(updated.contour?.approachPoint).toBeUndefined();
+    expect(updated.contour?.exitPoint).toBeUndefined();
+    expect(updated.contour?.leadOut).toBeUndefined();
     expect(updated.contour?.toolDiameter).toBe(5);
   });
 

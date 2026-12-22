@@ -555,7 +555,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     },
   ]);
   const [selectedOpId, setSelectedOpId] = useState<string | null>(null);
-  const [camPickMode, setCamPickMode] = useState<'none' | 'start' | 'approach'>('none');
+  const [camPickMode, setCamPickMode] = useState<'none' | 'start' | 'approach' | 'exit'>('none');
   const [cadInteractiveAction, setCadInteractiveAction] = useState<
     { kind: 'move-2pt' } | { kind: 'mirror-line'; keepOriginal: boolean } | null
   >(null);
@@ -1900,6 +1900,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   flashNotice(
                     mode === 'start'
                       ? 'Click on the contour in 2D Target Picker to set Start Point'
+                      : mode === 'exit' ? 'Click in 2D Target Picker to set Exit Point at cutting depth'
                       : 'Click in 2D Target Picker to set Approach Point (P_pre)',
                   );
                 }}
@@ -2326,12 +2327,14 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
                   ...cur,
                   contour: {
                     ...cur.contour,
-                    ...(mode === 'start' ? { startHint: rounded } : { approachPoint: rounded }),
+                    ...(mode === 'start' ? { startHint: rounded } : mode === 'exit'
+                      ? { exitPoint: rounded, leadOut: { ...cur.contour?.leadOut, mode: 'manual-exit' as const } }
+                      : { approachPoint: rounded }),
                   },
                 }));
                 setCamPickMode('none');
                 flashNotice(
-                  `${mode === 'start' ? 'Start' : 'Approach'} point set to (${rounded.x}, ${rounded.y})`,
+                  `${mode === 'start' ? 'Start' : mode === 'exit' ? 'Exit' : 'Approach'} point set to (${rounded.x}, ${rounded.y})`,
                 );
               }}
               onCancelCamPick={() => setCamPickMode('none')}

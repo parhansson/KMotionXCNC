@@ -174,7 +174,7 @@ export function duplicateCamOperation(
 
 /**
  * Updates an operation's target geometry and automatically clears stale geometry-dependent
- * contour overrides (`startHint` and `approachPoint`) so switching targets cannot leave
+ * contour overrides (`startHint`, `approachPoint` and `exitPoint`) so switching targets cannot leave
  * far-away manual approach points behind.
  */
 export function updateCamOperationTarget(
@@ -182,7 +182,8 @@ export function updateCamOperationTarget(
   target: CamOperationTarget,
 ): CamOperation {
   if (!op.contour) return { ...op, target };
-  const { startHint: _s, approachPoint: _a, ...restContour } = op.contour;
+  const { startHint: _s, approachPoint: _a, exitPoint: _e, ...restContour } = op.contour;
+  if (restContour.leadOut?.mode === 'manual-exit') delete restContour.leadOut;
   return { ...op, target, contour: restContour };
 }
 

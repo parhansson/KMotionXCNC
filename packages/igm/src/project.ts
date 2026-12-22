@@ -18,7 +18,7 @@ export type CamOperationTarget =
 
 export type ContourEntryPlane = 'above-part' | 'cut-plane';
 export type ContourLeadMode = 'none' | 'tangent-line' | 'normal-line' | 'arc';
-export type ContourLeadOutMode = 'same' | ContourLeadMode;
+export type ContourLeadOutMode = 'same' | ContourLeadMode | 'reverse-path' | 'return-to-approach' | 'manual-exit';
 
 export interface ContourLeadParams {
   mode: ContourLeadMode;
@@ -70,6 +70,8 @@ export interface CamOperationContourParams {
   startHint?: { x: number; y: number };
   /** Optional manual pre-positioning point P_pre in XY. */
   approachPoint?: { x: number; y: number };
+  /** Absolute XY destination before retract for a manual lead-out, in mm. */
+  exitPoint?: { x: number; y: number };
   /** Optional holding tabs (bridges) raised above `cutZ` on deep/final passes. */
   tabs?: {
     count: number;

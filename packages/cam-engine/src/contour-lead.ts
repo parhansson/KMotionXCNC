@@ -3,6 +3,7 @@ import {
   type CamOperationContourParams,
   type ContourEntryPlane,
   type ContourLeadMode,
+  type ContourLeadOutMode,
   type IgmSegment,
   type LineSegment,
   type RadiusCompMode,
@@ -31,7 +32,7 @@ export interface ContourZStack {
 export interface EffectiveLeadConfig {
   entryPlane: ContourEntryPlane;
   leadInMode: ContourLeadMode;
-  leadOutMode: ContourLeadMode;
+  leadOutMode: Exclude<ContourLeadOutMode, 'same'>;
   leadInLengthMm: number;
   leadOutLengthMm: number;
   leadInArcRadiusMm: number;
@@ -49,6 +50,7 @@ export interface ContourLeadPreview {
   startPoint: Pt2;
   endPoint: Pt2;
   exitPoint: Pt2;
+  exitPlane?: ContourEntryPlane;
   startTangent: Pt2;
   endTangent: Pt2;
   toolDiameterMm: number;
@@ -518,7 +520,7 @@ export function resolveEffectiveLeadConfig(
   const leadInMode: ContourLeadMode =
     contour.leadIn?.mode ?? (isControllerComp ? 'tangent-line' : 'none');
   const rawLeadOut = contour.leadOut?.mode ?? 'same';
-  const leadOutMode: ContourLeadMode = rawLeadOut === 'same' ? leadInMode : rawLeadOut;
+  const leadOutMode = rawLeadOut === 'same' ? leadInMode : rawLeadOut;
 
   const leadInLengthMm =
     contour.leadIn?.lengthMm !== undefined && contour.leadIn.lengthMm > 0
@@ -895,7 +897,18 @@ export function buildContour3DToolpath(
   }
 
   const chains = chainContourSegments(inputSegments);
-  const out: IgmSegment[] = [];
+  const out: Array<LineSegment | ArcSegment> = [];
+  const depthExit = cfg.leadOutMode === 'reverse-path' || cfg.leadOutMode === 'return-to-approach' ||
+    cfg.leadOutMode === 'manual-exit';
+  if (depthExit && activeComp !== 'none') {
+    warnings.push('Controller compensation may change the return path or reject a reversal. Use CAM offset to retrace the tool centre.');
+  }
+  if (cfg.leadOutMode === 'manual-exit' && !contour.exitPoint) {
+    warnings.push('Missing exit point. Pick Exit before using this path; the tool retracts at the contour end.');
+  }
+  if (cfg.leadOutMode === 'return-to-approach' || cfg.leadOutMode === 'manual-exit') {
+    warnings.push('Straight exit at cutting depth may cross uncut stock. Check the return in Cut Sim.');
+  }
   const previews: ContourLeadPreview[] = [];
 
   let curPos: { x: number; y: number; z: number } | null = options.initialPos
@@ -1067,6 +1080,27 @@ export function buildContour3DToolpath(
     const previewLeadInSegs: Array<LineSegment | ArcSegment> = [];
     const previewLeadOutSegs: Array<LineSegment | ArcSegment> = [];
     let pExit: Pt2 = { ...pEnd };
+
+    // Retrace emitted moves, including at-depth lead, tabs and overlap,
+    // but never reverse the plunge or a rapid.
+    const emitDepthExit = (first: number, preview: boolean) => {
+      const append = (move: LineSegment | ArcSegment) => {
+        out.push(move);
+        if (preview) previewLeadOutSegs.push(move);
+        curPos = { ...move.end };
+      };
+      if (cfg.leadOutMode === 'reverse-path') {
+        for (let i = out.length - 1; i >= first; i--) {
+          append({ ...reverseLinearOrArc(out[i]!), comp: 'none' });
+        }
+      } else {
+        const target = cfg.leadOutMode === 'manual-exit' ? contour.exitPoint : manualApproach ?? pPre;
+        if (target && dist2(curPos!, target) > EPS) {
+          append(makeMoveLine(curPos!, { ...target, z: curPos!.z }, 'cut', layerId, 'none', cutFeed, toolNumber));
+        }
+      }
+      pExit = { x: curPos!.x, y: curPos!.y };
+    };
 
     const buildLeadOutAt = (
       fromPt: Pt2,
@@ -1253,6 +1287,7 @@ export function buildContour3DToolpath(
         let currentEndPt: Pt2 = { ...pEnd };
         let currentEndTan: Pt2 = { ...tEnd };
         let currentEndNorm: Pt2 = { ...nEnd };
+        let lastPassStart = 0;
 
         for (let passIdx = 0; passIdx < zStack.passDepths.length; passIdx++) {
           const passZ = zStack.passDepths[passIdx]!;
@@ -1270,6 +1305,7 @@ export function buildContour3DToolpath(
           );
           curPos = { x: pStart.x, y: pStart.y, z: passZ };
 
+          lastPassStart = out.length;
           emitContourPassAtZ(orderedSegs, passZ);
 
           const isLastPass = passIdx === zStack.passDepths.length - 1;
@@ -1294,20 +1330,24 @@ export function buildContour3DToolpath(
         }
 
         // Lift vertically to retractZ while keeping compensation active, then deactivate on XY move
+        if (depthExit) {
+          emitDepthExit(lastPassStart, true);
+          currentEndPt = pExit;
+        }
         out.push(
           makeMoveLine(
             curPos!,
             { x: currentEndPt.x, y: currentEndPt.y, z: zStack.retractZ },
             'cut',
             layerId,
-            activeComp,
+            depthExit ? 'none' : activeComp,
             cutFeed,
             toolNumber,
           ),
         );
         curPos = { x: currentEndPt.x, y: currentEndPt.y, z: zStack.retractZ };
 
-        const exitSegs = buildLeadOutAt(
+        const exitSegs = depthExit ? [] : buildLeadOutAt(
           currentEndPt,
           zStack.retractZ,
           currentEndTan,
@@ -1354,23 +1394,26 @@ export function buildContour3DToolpath(
           );
           curPos = { x: pStart.x, y: pStart.y, z: passZ };
 
+          const passStart = out.length;
           emitContourPassAtZ(orderedSegs, passZ);
+          if (depthExit) emitDepthExit(passStart, passIdx === 0);
+          const liftAt = depthExit ? pExit : pEnd;
 
-          // Vertical lift to retractZ with compensation still active, then deactivate on XY exit
+          // Ordinary above-part exits keep compensation until the XY move.
           out.push(
             makeMoveLine(
               curPos!,
-              { x: pEnd.x, y: pEnd.y, z: zStack.retractZ },
+              { ...liftAt, z: zStack.retractZ },
               'cut',
               layerId,
-              activeComp,
+              depthExit ? 'none' : activeComp,
               cutFeed,
               toolNumber,
             ),
           );
-          curPos = { x: pEnd.x, y: pEnd.y, z: zStack.retractZ };
+          curPos = { ...liftAt, z: zStack.retractZ };
 
-          const exitSegs = buildLeadOutAt(pEnd, zStack.retractZ, tEnd, nEnd, true);
+          const exitSegs = depthExit ? [] : buildLeadOutAt(pEnd, zStack.retractZ, tEnd, nEnd, true);
           for (const s of exitSegs) {
             out.push(s);
             if (passIdx === 0) previewLeadOutSegs.push(s);
@@ -1397,6 +1440,7 @@ export function buildContour3DToolpath(
           ),
         );
         curPos = { x: pPre.x, y: pPre.y, z: passZ };
+        const passStart = out.length;
 
         // Lead-in at passZ with activeComp
         if (cfg.leadInMode !== 'none') {
@@ -1467,7 +1511,8 @@ export function buildContour3DToolpath(
         }
 
         // Lead-out at passZ (ending with comp: 'none' on linear XY move)
-        const exitSegs = buildLeadOutAt(exitFromPt, passZ, exitFromTan, exitFromNorm, false);
+        if (depthExit) emitDepthExit(passStart, passIdx === 0);
+        const exitSegs = depthExit ? [] : buildLeadOutAt(exitFromPt, passZ, exitFromTan, exitFromNorm, false);
         for (const s of exitSegs) {
           out.push(s);
           if (passIdx === 0) previewLeadOutSegs.push(s);
@@ -1487,6 +1532,7 @@ export function buildContour3DToolpath(
       startPoint: pStart,
       endPoint: pEnd,
       exitPoint: pExit,
+      exitPlane: depthExit ? 'cut-plane' : cfg.entryPlane,
       startTangent: tStart,
       endTangent: tEnd,
       toolDiameterMm: toolDia,
