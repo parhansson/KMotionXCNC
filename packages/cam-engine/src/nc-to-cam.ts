@@ -28,7 +28,9 @@ export interface ExtractCamFromIgmOptions {
 }
 
 export interface ExtractedCamProject {
-  /** Clean 2D CAD document (`executable: false`) with one layer per extracted feature/Z-level. */
+  /** Original executable path when reconstruction would discard motion. */
+  preservedPath?: boolean;
+  /** Clean 2D layers on successful extraction; otherwise the unmodified source. */
   document: IgmDocument;
   /** Reconstructed CAM operations referencing the extracted CAD layers in execution order. */
   operations: CamOperation[];
@@ -425,9 +427,9 @@ export function extractCamFromIgm(
       }
     }
     if (seg.kind === 'cut' && seg.feedRate && seg.feedRate > 0) {
-      if (dxy <= XY_EPS && seg.end.z < seg.start.z - Z_EPS) {
+      if (seg.type === 'line' && dxy <= XY_EPS && seg.end.z < seg.start.z - Z_EPS) {
         plungeFeeds.push(seg.feedRate);
-      } else if (dxy > XY_EPS && Math.min(seg.start.z, seg.end.z) < topZ - Z_EPS) {
+      } else if ((seg.type === 'arc' || dxy > XY_EPS) && Math.min(seg.start.z, seg.end.z) < topZ - Z_EPS) {
         cutFeeds.push(seg.feedRate);
       }
     }
@@ -436,6 +438,18 @@ export function extractCamFromIgm(
   const clearanceZ = Math.round(Math.max(topZ + 2, Math.min(maxAirZ, topZ + 100)) * 100) / 100;
   const defaultFeed = cutFeeds[0] ?? 400;
   const defaultPlungeFeed = plungeFeeds[0] ?? Math.min(150, defaultFeed);
+
+  // Inspect before air filtering: the first complete turn may end at stock top.
+  // A 2D contour cannot express a continuous change of Z. Do not mix inferred
+  // operations with a partial raw path: the compiler would omit the latter.
+  if (allSegs.some(s => s.kind === 'cut' && s.type === 'arc' &&
+      ((s.plane ?? 'XY') !== 'XY' || s.start.z !== s.end.z))) {
+    return {
+      preservedPath: true, document: doc, operations: [],
+      jobDefaults: { clearanceZ, cutZ: -1, passCount: 1, feedRate: defaultFeed, plungeFeedRate: defaultPlungeFeed },
+      warnings: ['Kept the complete NC path: 2D CAM extraction cannot preserve helical or non-XY arcs.'],
+    };
+  }
 
   // Segment stream -> ordered sequence of contour runs & drill holes
   type ExtractedItem =
@@ -508,8 +522,8 @@ export function extractCamFromIgm(
       continue;
     }
 
-    // Pure vertical move
-    if (dxy <= XY_EPS) {
+    // A full circle has zero endpoint displacement, not zero XY travel.
+    if (seg.type !== 'arc' && dxy <= XY_EPS) {
       if (seg.end.z < seg.start.z - Z_EPS && seg.end.z < topZ - Z_EPS) {
         // Plunge down into material
         flushRun();

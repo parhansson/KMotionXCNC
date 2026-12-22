@@ -829,11 +829,14 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     options?: { extractCam?: boolean; program?: IgmProgram },
   ) => {
     const base = sourceFilename.replace(/\.[^.]+$/, '');
+    let pathNotice: string | undefined;
     if (mode === 'replace' && options?.extractCam && doc.executable) {
       const extracted = extractCamFromIgm(doc, {
         ...(options.program ? { program: options.program } : {}),
       });
-      if (extracted.operations.length > 0) {
+      if (extracted.preservedPath) {
+        pathNotice = extracted.warnings[0];
+      } else if (extracted.operations.length > 0) {
         const extractedTools = extractDocumentTools(doc, machineToolTable);
         commitDoc({
           ...extracted.document,
@@ -885,6 +888,16 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       // Do not auto-create contour operations on raw 2D CAD import; let the user add CAM operations explicitly
       setOperations([]);
       setSelectedOpId(null);
+      if (pathNotice) {
+        setPreserveExecutableZ(true);
+        setJoinAdjacent(false);
+        setShortestPath(false);
+        setWorkOrigin('cad');
+        setCamMirrorX(false);
+        setCamMirrorY(false);
+        flashNotice(pathNotice);
+        return;
+      }
       flashNotice(
         `Loaded ${sourceFilename} (${normalized.layers.length} layer${normalized.layers.length === 1 ? '' : 's'}) — add CAM operations or edit in CAD`,
       );

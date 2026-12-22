@@ -9,10 +9,13 @@ import {
 import { parseSvgToIgm } from '@kmxcnc/cad-importers';
 import {
   applyRadiusCompensation,
+  compiledDocumentToProgram,
+  extractCamFromIgm,
   hasRadiusCompensation,
 } from '@kmxcnc/cam-engine';
 import {
   MillPostProcessor,
+  emitRs274FromProgram,
   parseGcodeToIgm,
   parseGcodeToProgram,
   rs274Plugin,
@@ -62,6 +65,19 @@ it.each([-810, 810])('keeps %s degrees in one native TNC 640 CP helix block', an
   const convertedArcs = parseGcodeToIgm(converted.gcode).layers.flatMap(l => l.segments.filter(s => s.type === 'arc'));
   expect(convertedArcs.map(s => s.end.z)).toEqual([0, -2, -2.5]);
   expect(convertedArcs.at(-1)?.end.y).toBeCloseTo(angle < 0 ? 5 : 15);
+  for (const [doc, ir] of [
+    [parseHeidenhainToIgm(source).document, program],
+    [parseGcodeToIgm(converted.gcode), parseGcodeToProgram(converted.gcode)],
+  ] as const) {
+    const imported = extractCamFromIgm(doc, { program: ir });
+    expect(imported.preservedPath).toBe(true);
+    expect(imported.operations).toEqual([]);
+    expect(imported.document).toBe(doc);
+    const posted = emitRs274FromProgram(compiledDocumentToProgram(imported.document));
+    const back = parseGcodeToIgm(posted.code).layers.flatMap(l => l.segments.filter(s => s.type === 'arc'));
+    expect(back.map(s => s.end.z)).toEqual([0, -2, -2.5]);
+    expect(back.at(-1)?.end.y).toBeCloseTo(angle < 0 ? 5 : 15);
+  }
 });
 
 it('splits above the TNC 640 post limit without repeating the full Z increment', () => {

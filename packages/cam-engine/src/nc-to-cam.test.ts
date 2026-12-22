@@ -3,6 +3,18 @@ import { createEmptyDocument, type IgmProgram } from '@kmxcnc/igm';
 import { extractCamFromIgm } from './nc-to-cam';
 
 describe('extractCamFromIgm (NC -> 2D CAD + CAM operations)', () => {
+  it('keeps a level full circle as contour geometry, not a plunge', () => {
+    const doc = createEmptyDocument(true);
+    const p = { x: 5, y: 0, z: -2 };
+    doc.layers = [{ id: 'cut', name: 'cut', visible: true, segments: [{
+      type: 'arc', kind: 'cut', layer: 'cut', start: p, end: p,
+      center: { x: 0, y: 0 }, plane: 'XY', clockwise: false, feedRate: 250,
+    }] }];
+    const result = extractCamFromIgm(doc);
+    expect(result.operations).toMatchObject([{ kind: 'contour', contour: { feed: 250 } }]);
+    expect(result.document.layers[0]?.segments).toMatchObject([{ type: 'arc' }]);
+  });
+
   it('separates above-part air moves/RR activation from Z-16 contour and extracts controller Contour op', () => {
     const doc = createEmptyDocument(true);
     doc.stock = { type: 'box', min: { x: 0, y: -70, z: -15.2 }, max: { x: 106.86, y: 0, z: 0 } };
