@@ -309,11 +309,11 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
             <option value="group">Group</option>
           </select>
         </LibraryRow>
-        <LibraryRow label={recipe.materialGroup ? 'Material group' : 'Material grade'}>
+        <LibraryRow searchable label={recipe.materialGroup ? 'Material group' : 'Material grade'}>
           <LibraryTextSelect label={recipe.materialGroup ? 'Material group' : 'Material grade'}
             suggestions={suggestions} value={recipe.material} choose={material => update({ material })} />
         </LibraryRow>
-        <LibraryRow label="Machine">
+        <LibraryRow searchable label="Machine">
           <LibraryTextSelect label="Machine" optional="Any machine" suggestions={machines.map(row => row.name)}
             value={recipe.machineName ?? ''} choose={machineName => update({ machineName: machineName || undefined })} />
         </LibraryRow>

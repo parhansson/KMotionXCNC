@@ -86,7 +86,7 @@ function Choice<K extends keyof MachiningSetup>({ kind, registry, setup, onChang
   }
   return <>
     {sourcePicker}
-    <LibraryRow label={labels[kind]}>
+    <LibraryRow searchable label={labels[kind]}>
       <span className="flex min-w-0 items-center gap-2">
         <LibrarySelect label={labels[kind]} value={saved ? 'saved' : ''} options={[
           { value: '', label: 'None' },

@@ -274,7 +274,7 @@ function RecommendationFields({ data, materials, change }: {
       <input className="justify-self-start" type="checkbox" name="materialGroup" checked={group}
         onChange={event => setGroup(event.target.checked)} />
     </LibraryRow>
-    <LibraryRow label={group ? 'Material group' : 'Material grade'}>
+    <LibraryRow searchable label={group ? 'Material group' : 'Material grade'}>
       <LibraryTextSelect label={group ? 'Material group' : 'Material grade'} suggestions={[...suggestions]}
         value={material} choose={next => {
           setMaterial(next);

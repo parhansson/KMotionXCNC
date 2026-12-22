@@ -51,11 +51,14 @@ export function LibraryLayout({ items, selectedId, onSelect, actions, children, 
   );
 }
 
-export function LibraryRow({ label, children }: { label: string; children: React.ReactNode }) {
+export function LibraryRow({ label, children, searchable }: { label: string; children: React.ReactNode; searchable?: boolean }) {
+  // Searchable fields have their own accessible name. A wrapping label would
+  // forward outside clicks back to the input and reopen its popup after blur.
+  const Row = searchable ? 'div' : 'label';
   return (
-    <label className="grid grid-cols-[40%_1fr] items-center gap-2 border-b border-[var(--border-subtle)] py-2">
+    <Row className="grid grid-cols-[40%_1fr] items-center gap-2 border-b border-[var(--border-subtle)] py-2">
       <span className="text-[var(--text-secondary)]">{label}</span>
       {children}
-    </label>
+    </Row>
   );
 }

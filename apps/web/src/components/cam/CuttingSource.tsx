@@ -41,7 +41,7 @@ export function MillingCalculator({ registry, setup = {}, tool, saved, paused = 
   const warnings = proposal ? machineWarnings({ setup, ...proposal, coolant: selected?.data.coolant }) : [];
   return <div className="space-y-1 py-1">
     {sourcePicker}
-    <LibraryRow label="Cutting data">
+    <LibraryRow searchable label="Cutting data">
       <span className="flex min-w-0 items-center gap-1">
         <LibrarySelect label="Cutting data" value={String(candidates.findIndex(c => c.row === selected))}
           choose={key => select(candidates[Number(key)]?.row)}
