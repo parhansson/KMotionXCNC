@@ -1,8 +1,8 @@
-import { DEFAULT_MILL_PRESETS } from '@kmxcnc/cam-engine';
+import { DEFAULT_MILL_PRESETS, EXAMPLE_RECIPES, cuttingPresetSchema } from '@kmxcnc/cam-engine';
 import { PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { saveCuttingPresets, saveGlobalToolLibrary } from './global-tool-library-storage';
+import { loadCuttingPresets, saveCuttingPresets, saveGlobalToolLibrary } from './global-tool-library-storage';
 import { localMachiningDataPlugin } from './local-machining-data';
 
 const provider = localMachiningDataPlugin.machiningDataProviders![0]!;
@@ -41,6 +41,24 @@ it('seeds only materials, persists edits by id and issues fresh revisions', asyn
   expect(updated[0]).not.toMatchObject({ revision: first.revision });
   await provider.save!('machine', machine);
   expect(await provider.list('machine')).toEqual([{ ...machine, revision: expect.any(String) }]);
+  await provider.remove!('machine', machine.id);
+  expect(await provider.list('machine')).toEqual([]);
+  await expect(provider.remove!('recipe', 'a')).rejects.toThrow(/read-only/i);
+});
+
+it('upgrades a v2 library once without replacing laser settings, edits or re-adding deleted recipes', async () => {
+  const laser = cuttingPresetSchema.parse({ id: 'my-laser', name: 'Paper', processType: 'laser', material: 'Paper',
+    laserPpi: 407, laserPowerPct: 72, feedRate: 992, passes: 2 });
+  const edited = { ...EXAMPLE_RECIPES[0]!, feedRate: 123 };
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('kmxcnc-tool-library', 2);
+    request.onupgradeneeded = () => request.result.createObjectStore('presets').put([laser, edited], 'global');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => { request.result.close(); resolve(); };
+  });
+  expect(await loadCuttingPresets()).toEqual([laser, edited, ...EXAMPLE_RECIPES.slice(1)]);
+  await saveCuttingPresets([laser]);
+  expect(await loadCuttingPresets()).toEqual([laser]);
 });
 
 it('rejects invalid records, read-only writes and cancelled reads', async () => {

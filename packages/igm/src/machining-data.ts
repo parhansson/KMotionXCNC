@@ -17,6 +17,9 @@ export interface WorkpieceMaterial {
 
 /** Subset of a cutting preset that applies to a whole job, not a strategy. */
 export interface MachiningRecipe {
+  machineName?: string;
+  toolType?: IgmTool['type'];
+  operation?: Exclude<import('./project').CamOperationKind, 'move'>;
   material: string;
   processType: 'mill' | 'laser' | 'lathe' | 'plasma';
   toolDiameter: number;

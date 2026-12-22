@@ -6,21 +6,30 @@ import { loadCuttingPresets, loadGlobalToolLibrary } from './global-tool-library
 const examples = [
   { id: 'aluminum-6061', revision: '1', name: 'Aluminum 6061', data: { group: 'Aluminum', grade: '6061' } },
   { id: 'hardwood', revision: '1', name: 'Hardwood', data: { group: 'Wood' } },
+  { id: 'mild-steel', revision: '1', name: 'Mild Steel', data: { group: 'Steel' } },
+  { id: 'gray-cast-iron', revision: '1', name: 'Gray Cast Iron', data: { group: 'Cast iron' } },
+  { id: 'acrylic', revision: '1', name: 'Acrylic', data: { group: 'Plastic', grade: 'PMMA' } },
+  { id: 'plywood-mdf', revision: '1', name: 'Plywood / MDF', data: { group: 'Wood' } },
 ];
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') throw new Error('IndexedDB unavailable');
-    const request = indexedDB.open('kmxcnc-machining-data', 1);
+    const request = indexedDB.open('kmxcnc-machining-data', 2);
     let blocked = false;
     request.onblocked = () => {
       blocked = true;
       reject(new Error('Machining data upgrade blocked; close other tabs and retry'));
     };
     request.onupgradeneeded = () => {
-      const materials = request.result.createObjectStore('material', { keyPath: 'id' });
-      for (const example of examples) materials.add(example);
-      request.result.createObjectStore('machine', { keyPath: 'id' });
+      const db = request.result;
+      const materials = db.objectStoreNames.contains('material')
+        ? request.transaction!.objectStore('material') : db.createObjectStore('material', { keyPath: 'id' });
+      for (const example of examples) {
+        const existing = materials.getKey(example.id);
+        existing.onsuccess = () => { if (existing.result === undefined) materials.add(example); };
+      }
+      if (!db.objectStoreNames.contains('machine')) db.createObjectStore('machine', { keyPath: 'id' });
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
@@ -89,6 +98,10 @@ export const localMachiningDataPlugin: KmxPlugin = {
     offline: true,
     writable: ['material', 'machine'],
     list,
+    async remove(kind, id) {
+      if (kind !== 'material' && kind !== 'machine') throw new Error(`Read-only library: ${kind}`);
+      await transact(kind, 'readwrite', store => store.delete(id));
+    },
     async save(kind, record) {
       if (kind !== 'material' && kind !== 'machine') throw new Error(`Read-only library: ${kind}`);
       const parsed = parseMachiningRecord(kind, record);

@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { PluginRegistry, type PluginMachiningDataProvider } from '@kmxcnc/plugin-sdk';
 import { DEFAULT_MILL_PRESETS } from '@kmxcnc/cam-engine';
 import { JobLibraryPicker, loadJobLibrary } from './JobLibraryPicker';
+import { changeSetup, JobSetupDialog } from './JobSetupDialog';
 
 function library(list: PluginMachiningDataProvider['list'], save?: PluginMachiningDataProvider['save']) {
   const registry = new PluginRegistry();
@@ -17,15 +18,16 @@ function library(list: PluginMachiningDataProvider['list'], save?: PluginMachini
   return { registry, source: registry.getMachiningDataManifests()[0]! };
 }
 
-it('shows disconnected snapshots without listing and respects per-kind write support', () => {
+it('keeps offline snapshots, hides technical details and offers the library instead of inline CRUD', () => {
   const list = vi.fn(async () => []);
   const { registry } = library(list, vi.fn());
-  const html = renderToStaticMarkup(<JobLibraryPicker registry={registry} revision={1} onChange={vi.fn()}
+  const html = renderToStaticMarkup(<JobLibraryPicker registry={registry} paused={false} manage={vi.fn()} projectTools={[]} onChange={vi.fn()}
     setup={{ material: { pluginId: 'offline', providerId: 'old', name: 'Al', id: 'a', revision: '7', data: { group: 'N' } } }} />);
   expect(html).toContain('Al · offline/old/a · rev 7');
-  expect(html).toContain('Clear material');
-  expect(html).toContain('New machine');
-  expect(html).not.toContain('New material');
+  expect(html).toContain('<details');
+  expect(html).toContain('Manage Machine profile');
+  expect(html).not.toContain('>List<');
+  expect(html).not.toContain('New machine');
   expect(list).not.toHaveBeenCalled();
 });
 
@@ -38,18 +40,22 @@ it('qualifies only milling recipes with the actual provider', async () => {
     .toMatchObject([{ id: 'a', pluginId: 'shop', providerId: 'db' }]);
 });
 
-it('validates limits before writing and reloads the provider revision', async () => {
-  const save = vi.fn(async (_kind: string, _record: unknown) => {});
-  const { registry, source } = library(async () => [{ ...(save.mock.calls[0]![1] as object), revision: 'server' }], save);
-  const draft = new FormData();
-  for (const [key, value] of Object.entries({ name: 'Router', minRpm: '500', maxRpm: '400', maxFeed: '800', coolant: 'mist' })) {
-    draft.set(key, value);
-  }
-  const load = () => loadJobLibrary(registry, source, 'machine', new AbortController().signal, draft);
-  await expect(load()).rejects.toThrow();
-  expect(save).not.toHaveBeenCalled();
-  draft.set('maxRpm', '6000');
-  expect(await load()).toMatchObject([{ revision: 'server', data: { maxRpm: 6000, coolant: ['mist'] } }]);
+it('stages the whole setup, keeping changes separate until Apply', () => {
+  const { registry } = library(async () => []);
+  const apply = vi.fn();
+  const job = { feedRate: 123, clearanceZ: 10 };
+  const html = renderToStaticMarkup(<JobSetupDialog registry={registry} manage={vi.fn()} paused={false}
+    projectTools={[]} apply={apply} cancel={vi.fn()} initial={{ job, workOrigin: 'cad', joinAdjacent: false,
+      shortestPath: false, mirrorX: false, mirrorY: false }} />);
+  expect(html).toContain('>Apply<');
+  expect(html).toContain('>Cancel<');
+  expect(html).toContain('value="123"');
+  const next = changeSetup(job, { recipe: { id: 'a', name: 'A', revision: '1', pluginId: 'p',
+    providerId: 'lib', data: DEFAULT_MILL_PRESETS[0]! } });
+  expect(next.feedRate).toBeUndefined();
+  expect(next.clearanceZ).toBe(10);
+  expect(job.feedRate).toBe(123);
+  expect(apply).not.toHaveBeenCalled();
 });
 
 it('discards late results even if the provider ignores cancellation', async () => {

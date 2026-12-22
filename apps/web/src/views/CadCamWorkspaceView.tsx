@@ -23,7 +23,7 @@ import {
   buildCamTargetFromSelection,
   buildParametricPocketContour,
   createCamOperation,
-  type CamJobDefaults, canUseJobTool, withJobTool, resolveJobDefaults, jobWarnings, jobCuttingFields,
+  type CamJobDefaults, canUseJobTool, withJobTool, resolveJobDefaults, jobWarnings,
   createPresetFromCamOperation,
   DEFAULT_MILL_PRESETS,
   defaultPostProcessorRegistry,
@@ -118,13 +118,13 @@ import {
 } from '@kmxcnc/cad-editor';
 import type { PluginPostProcessor, PluginRegistry } from '@kmxcnc/plugin-sdk';
 import { CamOperationsPanel } from '../components/cam/CamOperationsPanel';
-import { JobLibraryPicker } from '../components/cam/JobLibraryPicker';
-import { CuttingFields } from '../components/cam/CamToolSection';
+import { DEFAULT_JOB_DEFAULTS, JobSetupDialog } from '../components/cam/JobSetupDialog';
 import { ProgramToolsCard } from '../components/cam/ProgramToolsCard';
 import { isUndercut, syncHeadAssignments } from '../lib/undercut-tools';
 import { ToolLibraryModal } from '../components/modals/ToolLibraryModal';
 import {
   loadCuttingPresets,
+  withRecipeExamples,
   saveCuttingPresets,
 } from '../lib/global-tool-library-storage';
 import {
@@ -135,7 +135,6 @@ import {
 import { CadInspectorPanel } from '../components/cad/CadInspectorPanel';
 import { CadGeneratorsPanel } from '../components/cad/CadGeneratorsPanel';
 import { CadGeometryTree } from '../components/cad/CadGeometryTree';
-import { NumberInput } from '../components/ui/NumberInput';
 import { CadImportModal } from '../components/cad/CadImportModal';
 import { resolveCoordinateSystem } from '@kmxcnc/cnc-core';
 import { Viewer3DPanel } from '../components/cnc/Viewer3DPanel';
@@ -316,21 +315,12 @@ function loadLegacyLocalStoragePresets(): CuttingPreset[] {
     const raw = window.localStorage.getItem(LEGACY_MILL_PRESETS_STORAGE_KEY);
     if (!raw) return [...DEFAULT_MILL_PRESETS];
     const parsed = millCuttingPresetListSchema.safeParse(JSON.parse(raw));
-    if (parsed.success && parsed.data.length > 0) return parsed.data;
+    if (parsed.success) return withRecipeExamples(parsed.data);
   } catch {
     // Ignore corrupt storage and fall back to defaults
   }
   return [...DEFAULT_MILL_PRESETS];
 }
-
-const DEFAULT_JOB_DEFAULTS = {
-  clearanceZ: 5,
-  cutZ: -1,
-  passCount: 1,
-  feedRate: 600,
-  plungeFeedRate: 120,
-  spindleSpeed: 0,
-};
 
 function extractLegacyJobDefaults(
   postParamsById?: Record<string, Record<string, number | string | boolean>>,
@@ -492,16 +482,16 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   );
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [toolLibraryOpen, setToolLibraryOpen] = useState(false);
+  const [libraryTab, setLibraryTab] = useState<React.ComponentProps<typeof ToolLibraryModal>['initialTab']>('tools');
   const [parseError, setParseError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // Cutting presets (IndexedDB-backed, multi-process: mill, laser, ...), CAM job defaults & operations
   const [millPresets, setMillPresets] = useState<CuttingPreset[]>(loadLegacyLocalStoragePresets);
-  const [presetsLoadedFromIdb, setPresetsLoadedFromIdb] = useState(false);
 
   const updateCuttingPresets = useCallback((next: CuttingPreset[]) => {
     setMillPresets(next);
-    void saveCuttingPresets(next);
+    void saveCuttingPresets(next).catch(err => setParseError(`Could not save cutting recipes: ${String(err)}`));
   }, []);
 
   useEffect(() => {
@@ -513,9 +503,8 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       } else {
         const seeded = loadLegacyLocalStoragePresets();
         setMillPresets(seeded);
-        void saveCuttingPresets(seeded);
+        void saveCuttingPresets(seeded).catch(err => setParseError(`Could not initialize cutting recipes: ${String(err)}`));
       }
-      setPresetsLoadedFromIdb(true);
     });
     return () => {
       cancelled = true;
@@ -1002,20 +991,6 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     });
   }, [selectedPost, pluginRegistry]);
 
-  // Auto-seed a postprocessor's defaultPresets the first time its processType has zero presets
-  useEffect(() => {
-    if (!presetsLoadedFromIdb) return;
-    const defaults = selectedPost?.defaultPresets;
-    const procType = selectedPost?.processType;
-    if (!defaults || defaults.length === 0 || !procType) return;
-    setMillPresets((prev) => {
-      if (prev.some((p) => p.processType === procType)) return prev;
-      const merged = [...prev, ...defaults.map((p) => ({ ...p }))];
-      void saveCuttingPresets(merged);
-      return merged;
-    });
-  }, [presetsLoadedFromIdb, selectedPost]);
-
   const activePostParams = useMemo(() => {
     const defaults: Record<string, number | string | boolean> = {};
     for (const field of selectedPost?.paramsSchema ?? []) {
@@ -1228,7 +1203,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       procType === 'laser'
         ? `${op.name} P${activeOpTool?.laserPpi ?? 300} Q${activeOpTool?.laserPowerPct ?? 100}`
         : `${op.name} Ø${dia}mm`;
-    const rawName = window.prompt('Save Cutting Preset as:', defaultLabel);
+    const rawName = window.prompt('Save cutting recipe as:', defaultLabel);
     const name = rawName?.trim();
     if (!name) return;
     const id = `custom-${procType}-${Date.now().toString(36)}`;
@@ -1934,7 +1909,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               projectTools={projectTools}
               programTools={optimizedIgm.tools ?? []}
               usedToolNumbers={usedToolNumbers}
-              onOpenLibrary={() => setToolLibraryOpen(true)}
+              onOpenLibrary={() => { setLibraryTab('tools'); setToolLibraryOpen(true); }}
               onUpsertProjectTool={(tool) => {
                 const next = [...projectTools.filter((t) => t.number !== tool.number), tool].sort(
                   (a, b) => a.number - b.number,
@@ -1944,136 +1919,20 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
               }}
             />
 
-            {/* Collapsible CAM Job Defaults (collapsed by default to keep Operations in focus) */}
+            {/* All job edits are staged in JobSetupDialog. */}
             <section className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setJobDefaultsOpen((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 text-left"
-              >
-                <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  {jobDefaultsOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                  )}
-                  <span>Job Setup</span>
-                </span>
-                <span className="truncate font-mono-tabular text-[10px] text-[var(--text-muted)]">
-                  Z{jobDefaults.clearanceZ >= 0 ? '+' : ''}
-                  {jobDefaults.clearanceZ}/{jobDefaults.cutZ} · F{jobDefaults.feedRate}
-                </span>
-              </button>
-              {jobDefaultsOpen && (
-                <div className="mt-2 space-y-2">
-                  <JobLibraryPicker registry={pluginRegistry} revision={pluginRev}
-                    setup={jobInput.setup ?? {}}
-                    onChange={setup => setJobDefaults(prev => {
-                      if (setup.recipe === prev.setup?.recipe) return { ...prev, setup };
-                      const { feedRate, plungeFeedRate, spindleSpeed, coolant, ...rest } = prev;
-                      return { ...rest, setup };
-                    })} />
-                  {jobWarnings(jobDefaults).map(warning =>
-                    <p className="text-xs text-amber-500" key={warning}>{warning}</p>)}
-                  <CuttingFields {...jobCuttingFields(jobInput, DEFAULT_JOB_DEFAULTS)}
-                    caps={{ feed: true, plunge: true, spindle: true, coolant: true }}
-                    update={patch => setJobDefaults(prev => {
-                      const next = { ...prev, ...patch };
-                      for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
-                        if (next[key] === undefined) delete next[key];
-                      }
-                      return next;
-                    })} />
-                  <div className="grid grid-cols-3 gap-1.5 text-[10px]">
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Clearance Z</span>
-                      <NumberInput
-                        step="any"
-                        value={jobDefaults.clearanceZ}
-                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, clearanceZ: v }))}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Cut Z</span>
-                      <NumberInput
-                        step="any"
-                        value={jobDefaults.cutZ}
-                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, cutZ: v }))}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[var(--text-muted)]">Passes</span>
-                      <NumberInput
-                        min={1}
-                        integer
-                        value={jobDefaults.passCount}
-                        onChange={(v) => setJobDefaults((prev) => ({ ...prev, passCount: v }))}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-                      />
-                    </label>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-[11px]">
-                    <label className="flex items-center gap-1">
-                      <span className="text-[10px] text-[var(--text-muted)]">Origin</span>
-                      <select
-                        value={workOrigin}
-                        onChange={(e) => setWorkOrigin(e.target.value as CamWorkOriginPreset)}
-                        title="Work Coordinate System (WCS X0 Y0) anchor relative to part bounding box"
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5 text-[10px]"
-                      >
-                        <option value="cad">CAD Origin (keep)</option>
-                        <option value="bottom-left">Bottom-Left (0,0)</option>
-                        <option value="bottom-center">Bottom-Center</option>
-                        <option value="bottom-right">Bottom-Right</option>
-                        <option value="middle-left">Middle-Left</option>
-                        <option value="center">Center</option>
-                        <option value="middle-right">Middle-Right</option>
-                        <option value="top-left">Top-Left</option>
-                        <option value="top-center">Top-Center</option>
-                        <option value="top-right">Top-Right</option>
-                      </select>
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-1">
-                      <input
-                        type="checkbox"
-                        checked={joinAdjacent}
-                        onChange={(e) => setJoinAdjacent(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      <span>Join</span>
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-1">
-                      <input
-                        type="checkbox"
-                        checked={shortestPath}
-                        onChange={(e) => setShortestPath(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      <span>Shortest Path</span>
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-1" title="CAM Mirror X (flips X on output)">
-                      <input
-                        type="checkbox"
-                        checked={camMirrorX}
-                        onChange={(e) => setCamMirrorX(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      <span>CAM Mirror X</span>
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-1" title="CAM Mirror Y (flips Y on output)">
-                      <input
-                        type="checkbox"
-                        checked={camMirrorY}
-                        onChange={(e) => setCamMirrorY(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      <span>CAM Mirror Y</span>
-                    </label>
-                  </div>
-                </div>
-              )}
+              <div className="flex items-center justify-between">
+                <strong>Job Setup</strong>
+                <button type="button" className="btn-workshop" onClick={() => setJobDefaultsOpen(true)}>Edit Job Setup…</button>
+              </div>
+              <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+                {(['machine','material','tool','recipe'] as const).map(kind =>
+                  <React.Fragment key={kind}><dt className="capitalize text-[var(--text-muted)]">{kind}</dt>
+                    <dd className="truncate" title={jobDefaults.setup?.[kind]?.name}>{jobDefaults.setup?.[kind]?.name ?? '—'}</dd>
+                  </React.Fragment>)}
+              </dl>
+              <div className="mt-2 font-mono-tabular">S{jobDefaults.spindleSpeed} · F{jobDefaults.feedRate} · Z{jobDefaults.clearanceZ}/{jobDefaults.cutZ}</div>
+              {jobWarnings(jobDefaults).map(message => <p key={message} className="text-amber-500">{message}</p>)}
             </section>
 
             {/* Collapsible Postprocessor & Export (Export / Send always 1 click away) */}
@@ -2526,7 +2385,22 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
         onError={setParseError}
       />
 
+      {jobDefaultsOpen && <JobSetupDialog
+        initial={{ job: jobInput, workOrigin, joinAdjacent, shortestPath, mirrorX: camMirrorX, mirrorY: camMirrorY }}
+        registry={pluginRegistry} projectTools={projectTools} paused={toolLibraryOpen}
+        manage={kind => { setLibraryTab(kind === 'tool' ? 'tools' : kind); setToolLibraryOpen(true); }}
+        cancel={() => setJobDefaultsOpen(false)}
+        apply={next => {
+          setJobDefaults(next.job);
+          setWorkOrigin(next.workOrigin);
+          setJoinAdjacent(next.joinAdjacent);
+          setShortestPath(next.shortestPath);
+          setCamMirrorX(next.mirrorX);
+          setCamMirrorY(next.mirrorY);
+          setJobDefaultsOpen(false);
+        }} />}
       <ToolLibraryModal
+        initialTab={libraryTab}
         open={toolLibraryOpen}
         onClose={() => setToolLibraryOpen(false)}
         theme={theme}

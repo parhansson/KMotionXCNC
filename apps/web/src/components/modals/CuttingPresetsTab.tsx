@@ -1,19 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
-import {
-  Copy,
-  FolderOpen,
-  Plus,
-  Save,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
-import {
-  DEFAULT_MILL_PRESETS,
-  type CuttingPreset,
-  type CuttingPresetCoolant,
-  type CuttingPresetEntry,
-  type CuttingPresetProcessType,
-} from '@kmxcnc/cam-engine';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { cuttingPresetSchema, DEFAULT_MILL_PRESETS, type CuttingPreset, type CuttingPresetProcessType } from '@kmxcnc/cam-engine';
+import { useCncRuntime } from '../../context/CncContext';
+import { loadJobLibrary } from '../cam/JobLibraryPicker';
+import { LibraryLayout, LibraryRow } from './LibraryLayout';
 import {
   parseCuttingPresetsFile,
   serializeCuttingPresetsJson,
@@ -45,6 +34,29 @@ function triggerDownload(filename: string, data: BlobPart, mime: string) {
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+
+const field = 'w-full min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs';
+const button = 'btn-workshop !min-h-7 !px-2 !text-xs disabled:opacity-40';
+
+function useLibraryNames(kind: 'machine' | 'material') {
+  const { pluginRegistry, externalPlugins } = useCncRuntime();
+  const [names, setNames] = useState<string[]>([]);
+  useEffect(() => {
+    const request = new AbortController();
+    const sources = pluginRegistry.getMachiningDataManifests().filter(s => s.kinds.includes(kind));
+    // loadJobLibrary validates provider records with parseMachiningRecord.
+    void Promise.allSettled(sources.map(source =>
+      loadJobLibrary(pluginRegistry, source, kind, request.signal),
+    )).then(results => {
+      if (request.signal.aborted) return;
+      const valid = results.flatMap(r => r.status === 'fulfilled' ? r.value.map(row => row.name) : []);
+      setNames([...new Set(valid)].sort());
+    });
+    return () => request.abort();
+  }, [pluginRegistry, externalPlugins, kind]);
+  return names;
 }
 
 export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
@@ -83,11 +95,32 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
     return src.filter((p) => !existingIds.has(p.id));
   }, [postDefaultPresets, postProcessType, presets]);
 
-  const updateSelected = (patch: Partial<CuttingPreset>) => {
-    if (!selectedPreset) return;
-    onChangePresets(
-      presets.map((p) => (p.id === selectedPreset.id ? { ...p, ...patch } : p)),
-    );
+  const materials = useLibraryNames('material');
+  const machines = useLibraryNames('machine');
+  const listId = useId();
+  const [draft, setDraft] = useState<CuttingPreset>();
+  const recipe = draft ?? selectedPreset;
+  const laser = recipe?.processType === 'laser';
+  const update = (patch: Partial<CuttingPreset>) => {
+    if (recipe) setDraft(current => ({ ...(current ?? recipe), ...patch }));
+  };
+  const save = () => {
+    if (!draft) return;
+    const result = cuttingPresetSchema.safeParse({ ...draft, name: draft.name.trim(),
+      material: draft.material.trim(), machineName: draft.machineName?.trim() || undefined });
+    if (!result.success) {
+      const issue = result.error.issues[0];
+      onError(issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid recipe');
+      return;
+    }
+    const saved = result.data;
+    onChangePresets(presets.some(p => p.id === saved.id)
+      ? presets.map(p => p.id === saved.id ? saved : p) : [...presets, saved]);
+    if (filter !== 'all') setFilter(saved.processType);
+    setSelectedId(saved.id);
+    setDraft(undefined);
+    onError(null);
+    onStatus(`Saved recipe "${saved.name}"`);
   };
 
   const handleAddPreset = () => {
@@ -99,7 +132,7 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
       proc === 'laser'
         ? {
             id,
-            name: 'New Laser Material',
+            name: 'New laser recipe',
             material: 'Custom',
             processType: 'laser',
             toolDiameter: 0.15,
@@ -115,7 +148,7 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
           }
         : {
             id,
-            name: 'New Mill Preset',
+            name: 'New recipe',
             material: 'Custom',
             processType: proc,
             toolDiameter: 6,
@@ -127,39 +160,36 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
             clockwise: false,
             finishAllowance: 0,
           };
-    onChangePresets([...presets, next]);
-    setSelectedId(id);
-    onStatus(`Added preset "${next.name}"`);
+    setDraft(next);
   };
 
   const handleDuplicate = (preset: CuttingPreset) => {
     const id = `custom-${preset.processType}-${Date.now().toString(36)}`;
     const clone: CuttingPreset = { ...preset, id, name: `${preset.name} Copy` };
-    onChangePresets([...presets, clone]);
-    setSelectedId(id);
-    onStatus(`Duplicated "${preset.name}"`);
+    setDraft(clone);
   };
 
   const handleDelete = (id: string) => {
     const next = presets.filter((p) => p.id !== id);
     onChangePresets(next);
-    if (selectedId === id) {
+    if (selectedPreset?.id === id) {
       setSelectedId(next[0]?.id ?? null);
     }
-    onStatus('Deleted cutting preset');
+    onStatus('Deleted recipe');
   };
 
   const handleAddDefaults = () => {
     if (suggestedDefaults.length === 0) return;
     onChangePresets([...presets, ...suggestedDefaults.map((p) => ({ ...p }))]);
+    setFilter('all');
     setSelectedId(suggestedDefaults[0]?.id ?? selectedId);
-    onStatus(`Added ${suggestedDefaults.length} default preset(s)`);
+    onStatus(`Added ${suggestedDefaults.length} default recipe(s)`);
   };
 
   const handleSaveFile = () => {
     const json = serializeCuttingPresetsJson(presets);
     triggerDownload('kmxcnc-cutting-presets.presets.json', json, 'application/json');
-    onStatus(`Saved ${presets.length} preset(s) to .presets.json`);
+    onStatus(`Saved ${presets.length} recipe(s) to .presets.json`);
   };
 
   const handleLoadFile = async (file: File) => {
@@ -168,7 +198,7 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
       const text = await file.text();
       const loaded = parseCuttingPresetsFile(text);
       if (loaded.length === 0) {
-        onError(`No valid cutting presets found in "${file.name}".`);
+        onError(`No valid recipes found in "${file.name}".`);
         return;
       }
       const byId = new Map<string, CuttingPreset>();
@@ -176,79 +206,56 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
       for (const p of loaded) byId.set(p.id, p);
       const merged = Array.from(byId.values());
       onChangePresets(merged);
+      setFilter('all');
       setSelectedId(loaded[0]?.id ?? null);
-      onStatus(`Loaded ${loaded.length} preset(s) from ${file.name}`);
+      onStatus(`Loaded ${loaded.length} recipe(s) from ${file.name}`);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Sub-toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs">
-        <div className="flex items-center gap-1">
-          {(['all', 'mill', 'laser', 'lathe', 'plasma'] as const).map((key) => {
-            const count =
-              key === 'all'
-                ? presets.length
-                : presets.filter((p) => p.processType === key).length;
-            if (key !== 'all' && key !== 'mill' && key !== 'laser' && count === 0) return null;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setFilter(key)}
-                className={`rounded px-2 py-0.5 text-[11px] font-semibold capitalize transition ${
-                  filter === key
-                    ? 'bg-[var(--accent-cyan)] text-slate-950'
-                    : 'border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {key} ({count})
-              </button>
-            );
-          })}
-        </div>
+  type NumericKey = { [K in keyof CuttingPreset]-?: NonNullable<CuttingPreset[K]> extends number ? K : never }[keyof CuttingPreset];
+  function number(key: NumericKey, label: string, min = 0, max?: number, integer = false, placeholder?: string) {
+    return <LibraryRow label={label}>
+      <NumberInput className={field} value={recipe?.[key] ?? ''} min={min} max={max}
+        integer={integer} step={integer ? 1 : 'any'} placeholder={placeholder}
+        onChange={value => update({ [key]: value })}
+        onClear={['toolNumber', 'flutes', 'laserPpi', 'laserPowerPct', 'passes', 'thickness', 'finishAllowance', 'peckDepth'].includes(key)
+          ? () => update({ [key]: undefined }) : undefined} />
+    </LibraryRow>;
+  }
+  function choice<K extends 'operation' | 'toolType' | 'cutterMaterial' | 'entry' | 'coolant'>(
+    key: K, label: string, options: readonly NonNullable<CuttingPreset[K]>[], empty = 'Any',
+  ) {
+    return <LibraryRow label={label}>
+      <select className={field} value={recipe?.[key] ?? ''} onChange={e => update({ [key]: e.target.value || undefined })}>
+        <option value="">{empty}</option>
+        {options.map(value => <option key={value} value={value}>{value}</option>)}
+      </select>
+    </LibraryRow>;
+  }
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleAddPreset}
-            className="btn-workshop !min-h-7 !px-2.5 !text-xs !bg-[var(--accent-primary)] !text-slate-950 !border-transparent font-bold"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Preset
-          </button>
-          {suggestedDefaults.length > 0 && (
-            <button
-              type="button"
-              onClick={handleAddDefaults}
-              className="btn-workshop !min-h-7 !px-2.5 !text-xs !border-amber-500/40 !bg-amber-500/10 !text-amber-300"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Add {postName ? `${postName.split(' ')[0]} ` : ''}Defaults ({suggestedDefaults.length})
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="btn-workshop !min-h-7 !px-2.5 !text-xs"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            Load File
-          </button>
-          <button
-            type="button"
-            disabled={presets.length === 0}
-            onClick={handleSaveFile}
-            className="btn-workshop !min-h-7 !px-2.5 !text-xs disabled:opacity-40"
-          >
-            <Save className="h-3.5 w-3.5" />
-            Save File
-          </button>
-        </div>
-
+  return <LibraryLayout items={visiblePresets} selectedId={recipe?.id}
+    onSelect={id => {
+      if (draft) return onError('Save or cancel the current recipe first.');
+      setSelectedId(id);
+    }}
+    actions={<>
+      <strong>Cutting Data</strong>
+      <fieldset disabled={!!draft} className="flex flex-wrap items-center gap-1">
+        <select aria-label="Filter by process" className={`${field} !w-auto`} value={filter}
+          onChange={e => setFilter(e.target.value as typeof filter)}>
+          <option value="all">All processes</option>
+          {PROCESS_TYPES.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
+        <button type="button" className={button} onClick={handleAddPreset}>New recipe</button>
+        <button type="button" className={button} disabled={!selectedPreset} onClick={() => selectedPreset && handleDuplicate(selectedPreset)}>Duplicate</button>
+        <button type="button" className={button} disabled={!selectedPreset} onClick={() => {
+          if (selectedPreset && window.confirm(`Delete recipe "${selectedPreset.name}"?`)) handleDelete(selectedPreset.id);
+        }}>Delete</button>
+        {!!suggestedDefaults.length && <button type="button" className={button} onClick={handleAddDefaults}>Add {postName} defaults ({suggestedDefaults.length})</button>}
+        <button type="button" className={button} onClick={() => fileInputRef.current?.click()}>Load file</button>
+        <button type="button" className={button} disabled={!presets.length} onClick={handleSaveFile}>Save file</button>
         <input
           ref={fileInputRef}
           type="file"
@@ -260,396 +267,69 @@ export const CuttingPresetsTab: React.FC<CuttingPresetsTabProps> = ({
             e.target.value = '';
           }}
         />
+      </fieldset>
+    </>}>
+    {!recipe ? <p>Select or create a recipe.</p> : <div key={recipe.id} className="space-y-3 text-xs">
+      <div className="flex items-center gap-2">
+        <strong className="mr-auto">Recipe{draft && ' • unsaved'}</strong>
+        <button type="button" className={button} disabled={!draft} onClick={save}>Save</button>
+        <button type="button" className={button} disabled={!draft} onClick={() => { setDraft(undefined); onError(null); }}>Cancel</button>
       </div>
-
-      {/* Main split */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
-        {/* Left: Presets list */}
-        <div className="flex min-h-0 flex-col overflow-auto border-b border-[var(--border-default)] lg:col-span-7 lg:border-b-0 lg:border-r">
-          {visiblePresets.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-xs text-[var(--text-muted)]">
-              <p>No cutting presets in this category yet.</p>
-              <p>Click &quot;Add Preset&quot; or load defaults / a .presets.json file.</p>
-            </div>
-          ) : (
-            <table className="w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 z-10 bg-[var(--bg-panel)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                <tr className="border-b border-[var(--border-default)]">
-                  <th className="px-3 py-2">Name</th>
-                  <th className="px-2 py-2">Material</th>
-                  <th className="px-2 py-2">Process</th>
-                  <th className="px-2 py-2">Cutting Data</th>
-                  <th className="px-2 py-2 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visiblePresets.map((pr) => {
-                  const isSel = selectedPreset?.id === pr.id;
-                  const coolantTag =
-                    pr.coolant === 'mist'
-                      ? ' · M7'
-                      : pr.coolant === 'flood'
-                        ? ' · M8'
-                        : pr.coolant === 'off'
-                          ? ' · M9'
-                          : '';
-                  const summary =
-                    pr.processType === 'laser'
-                      ? `P${pr.laserPpi ?? 0} Q${pr.laserPowerPct ?? 100}% · F${pr.feedRate}${
-                          pr.passes && pr.passes > 1 ? ` · ${pr.passes}p` : ''
-                        }${pr.thickness ? ` · ${pr.thickness}mm` : ''}${coolantTag}`
-                      : `Ø${pr.toolDiameter} · S${pr.spindleSpeed} · F${pr.feedRate} · DOC ${pr.stepDown}${coolantTag}`;
-                  return (
-                    <tr
-                      key={pr.id}
-                      onClick={() => setSelectedId(pr.id)}
-                      className={`cursor-pointer border-b border-[var(--border-subtle)] transition ${
-                        isSel
-                          ? 'bg-[var(--accent-primary)]/15 text-[var(--text-primary)]'
-                          : 'hover:bg-[var(--bg-panel)]/70'
-                      }`}
-                    >
-                      <td className="px-3 py-2 font-semibold">{pr.name}</td>
-                      <td className="px-2 py-2 text-[var(--text-secondary)]">{pr.material}</td>
-                      <td className="px-2 py-2">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                            pr.processType === 'laser'
-                              ? 'bg-amber-500/20 text-amber-300'
-                              : 'bg-cyan-500/20 text-cyan-300'
-                          }`}
-                        >
-                          {pr.processType}
-                        </span>
-                      </td>
-                      <td className="px-2 py-2 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
-                        {summary}
-                      </td>
-                      <td className="px-2 py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleDuplicate(pr)}
-                            title="Duplicate preset"
-                            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(pr.id)}
-                            title="Delete preset"
-                            className="rounded p-1 text-[var(--text-muted)] hover:bg-red-500/15 hover:text-red-400"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {/* Right: Selected preset editor */}
-        <div className="flex min-h-0 flex-col overflow-auto bg-[var(--bg-panel)]/40 p-4 text-xs lg:col-span-5">
-          {!selectedPreset ? (
-            <div className="flex flex-1 items-center justify-center text-[var(--text-muted)]">
-              Select a cutting preset to edit its parameters.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                Edit Cutting Preset
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="col-span-2 flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">Preset Name</span>
-                  <input
-                    type="text"
-                    value={selectedPreset.name}
-                    onChange={(e) => updateSelected({ name: e.target.value })}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">Material</span>
-                  <input
-                    type="text"
-                    value={selectedPreset.material}
-                    onChange={(e) => updateSelected({ material: e.target.value })}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">Process Type</span>
-                  <select
-                    value={selectedPreset.processType}
-                    onChange={(e) =>
-                      updateSelected({
-                        processType: e.target.value as CuttingPresetProcessType,
-                      })
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                  >
-                    {PROCESS_TYPES.map((pt) => (
-                      <option key={pt.value} value={pt.value}>
-                        {pt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
-                    Feed Rate (mm/min)
-                  </span>
-                  <NumberInput
-                    min={1}
-                    step="any"
-                    value={selectedPreset.feedRate}
-                    onChange={(v) => updateSelected({ feedRate: v })}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
-                    {selectedPreset.processType === 'laser'
-                      ? 'Kerf / Spot Ø (mm)'
-                      : 'Tool Diameter (mm)'}
-                  </span>
-                  <NumberInput
-                    min={0.01}
-                    step="any"
-                    value={selectedPreset.toolDiameter}
-                    onChange={(v) => updateSelected({ toolDiameter: v })}
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
-                    {selectedPreset.processType === 'laser'
-                      ? 'Air Assist / Coolant'
-                      : 'Coolant'}
-                  </span>
-                  <select
-                    value={selectedPreset.coolant ?? ''}
-                    onChange={(e) =>
-                      updateSelected({
-                        coolant: e.target.value
-                          ? (e.target.value as CuttingPresetCoolant)
-                          : undefined,
-                      })
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                  >
-                    <option value="">Unchanged</option>
-                    <option value="off">Off (M9)</option>
-                    <option value="mist">Mist / Air Assist (M7)</option>
-                    <option value="flood">Flood (M8)</option>
-                  </select>
-                </label>
-
-                {selectedPreset.processType === 'laser' ? (
-                  <>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Laser PPI (P)
-                      </span>
-                      <NumberInput
-                        min={0}
-                        step={10}
-                        value={selectedPreset.laserPpi ?? 300}
-                        onChange={(v) => updateSelected({ laserPpi: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Power % (Q)
-                      </span>
-                      <NumberInput
-                        min={0}
-                        max={100}
-                        step={5}
-                        value={selectedPreset.laserPowerPct ?? 100}
-                        onChange={(v) => updateSelected({ laserPowerPct: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">Passes</span>
-                      <NumberInput
-                        min={1}
-                        step={1}
-                        integer
-                        value={selectedPreset.passes ?? 1}
-                        onChange={(v) => updateSelected({ passes: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Thickness (mm)
-                      </span>
-                      <NumberInput
-                        min={0}
-                        step="any"
-                        value={selectedPreset.thickness ?? 0}
-                        onChange={(v) => updateSelected({ thickness: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Etch Stepover (%)
-                      </span>
-                      <NumberInput
-                        min={5}
-                        max={95}
-                        step={5}
-                        value={selectedPreset.stepOverPct}
-                        onChange={(v) => updateSelected({ stepOverPct: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Spindle (RPM)
-                      </span>
-                      <NumberInput
-                        min={0}
-                        step={500}
-                        value={selectedPreset.spindleSpeed}
-                        onChange={(v) => updateSelected({ spindleSpeed: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Plunge Feed (mm/min)
-                      </span>
-                      <NumberInput
-                        min={1}
-                        step="any"
-                        value={selectedPreset.plungeFeed}
-                        onChange={(v) => updateSelected({ plungeFeed: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Step Down / DOC (mm)
-                      </span>
-                      <NumberInput
-                        min={0.05}
-                        step="any"
-                        value={selectedPreset.stepDown}
-                        onChange={(v) => updateSelected({ stepDown: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Stepover (%)
-                      </span>
-                      <NumberInput
-                        min={5}
-                        max={95}
-                        step={5}
-                        value={selectedPreset.stepOverPct}
-                        onChange={(v) => updateSelected({ stepOverPct: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Finish Allowance (mm)
-                      </span>
-                      <NumberInput
-                        min={0}
-                        step="any"
-                        value={selectedPreset.finishAllowance ?? 0}
-                        onChange={(v) => updateSelected({ finishAllowance: v })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Pocket Entry
-                      </span>
-                      <select
-                        value={selectedPreset.entry ?? ''}
-                        onChange={(e) =>
-                          updateSelected({
-                            entry: e.target.value
-                              ? (e.target.value as CuttingPresetEntry)
-                              : undefined,
-                          })
-                        }
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                      >
-                        <option value="">Unchanged</option>
-                        <option value="plunge">Plunge</option>
-                        <option value="ramp">Ramp</option>
-                        <option value="helix">Helix</option>
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Drill Peck Depth (mm)
-                      </span>
-                      <NumberInput
-                        min={0.05}
-                        step="any"
-                        placeholder={String(selectedPreset.stepDown)}
-                        value={selectedPreset.peckDepth ?? ''}
-                        onChange={(v) => updateSelected({ peckDepth: v })}
-                        onClear={() => updateSelected({ peckDepth: undefined })}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-xs"
-                      />
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-2 pt-5">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(selectedPreset.clockwise)}
-                        onChange={(e) => updateSelected({ clockwise: e.target.checked })}
-                        className="accent-amber-500"
-                      />
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        Conventional (CW)
-                      </span>
-                    </label>
-                  </>
-                )}
-
-                <label className="col-span-2 flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">Notes</span>
-                  <input
-                    type="text"
-                    value={selectedPreset.notes ?? ''}
-                    placeholder="Optional notes (flutes, coolant, focal height...)"
-                    onChange={(e) =>
-                      updateSelected({ notes: e.target.value.trim() ? e.target.value : undefined })
-                    }
-                    className="rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-xs"
-                  />
-                </label>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
+      <fieldset>
+        <legend>Application</legend>
+        <LibraryRow label="Recipe name"><input className={field} value={recipe.name} onChange={e => update({ name: e.target.value })} /></LibraryRow>
+        <LibraryRow label="Process">
+          <select className={field} value={recipe.processType} onChange={e => update({ processType: e.target.value as CuttingPresetProcessType,
+            toolNumber: undefined, toolType: undefined, cutterMaterial: undefined, coating: undefined, flutes: undefined, operation: undefined })}>
+            {PROCESS_TYPES.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
+          </select>
+        </LibraryRow>
+        <LibraryRow label="Material">
+          <input className={field} list={listId+'materials'} value={recipe.material} onChange={e => update({ material: e.target.value })} />
+          <datalist id={listId+'materials'}>{materials.map(name => <option key={name} value={name} />)}</datalist>
+        </LibraryRow>
+        <LibraryRow label="Machine">
+          <input className={field} list={listId+'machines'} placeholder="Any machine" value={recipe.machineName ?? ''} onChange={e => update({ machineName: e.target.value || undefined })} />
+          <datalist id={listId+'machines'}>{machines.map(name => <option key={name} value={name} />)}</datalist>
+        </LibraryRow>
+        {recipe.processType === 'mill' && choice('operation', 'Operation', ['contour','pocket','helix','drill','surface3d'])}
+      </fieldset>
+      <fieldset>
+        <legend>Tool</legend>
+        {number('toolNumber', 'Tool number', 1, undefined, true, 'Generic (any number)')}
+        {number('toolDiameter', laser ? 'Kerf / spot Ø (mm)' : 'Tool diameter (mm)', 0.01)}
+        {!laser && <>
+          {choice('toolType', 'Tool type', ['flat','ball','bullnose','vbit','drill','custom','tslot','dovetail'])}
+          {choice('cutterMaterial', 'Cutter material', ['hss','carbide','ceramic','pcd','other'])}
+          {number('flutes', 'Flutes', 1, undefined, true, 'Any')}
+          <LibraryRow label="Coating"><input className={field} placeholder="Any" value={recipe.coating ?? ''} onChange={e => update({ coating: e.target.value || undefined })} /></LibraryRow>
+        </>}
+      </fieldset>
+      <fieldset>
+        <legend>{laser ? 'Laser' : 'Feeds and speeds'}</legend>
+        {number('feedRate', 'Feed rate (mm/min)', 1)}
+        {choice('coolant', laser ? 'Air assist / coolant' : 'Coolant', ['off','mist','flood'], 'Unchanged')}
+        {laser ? <>
+          {number('laserPpi', 'Laser PPI (P)')}
+          {number('laserPowerPct', 'Power % (Q)', 0, 100)}
+          {number('passes', 'Passes', 1, undefined, true)}
+          {number('thickness', 'Thickness (mm)')}
+          {number('stepOverPct', 'Etch stepover (%)', 5, 95)}
+        </> : <>
+          {number('spindleSpeed', 'Spindle (RPM)')}
+          {number('plungeFeed', 'Plunge feed (mm/min)', 1)}
+        </>}
+      </fieldset>
+      {!laser && <fieldset>
+        <legend>Cut strategy</legend>
+        {number('stepDown', 'Step down / DOC (mm)', 0.05)}
+        {number('stepOverPct', 'Stepover (%)', 5, 95)}
+        {number('finishAllowance', 'Finish allowance (mm)')}
+        {choice('entry', 'Pocket entry', ['plunge','ramp','helix'], 'Unchanged')}
+        {number('peckDepth', 'Drill peck depth (mm)', 0.05, undefined, false, String(recipe.stepDown))}
+        <LibraryRow label="Conventional (CW)"><input type="checkbox" checked={!!recipe.clockwise} onChange={e => update({ clockwise: e.target.checked })} /></LibraryRow>
+      </fieldset>}
+      <LibraryRow label="Notes"><input className={field} value={recipe.notes ?? ''} onChange={e => update({ notes: e.target.value || undefined })} /></LibraryRow>
+    </div>}
+  </LibraryLayout>;
 };

@@ -1,15 +1,21 @@
 import { undercutHead, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
 import { isUndercut } from './undercut-tools';
 import { parseToolTable } from '@kmxcnc/cnc-core';
-import { cuttingPresetSchema, type CuttingPreset } from '@kmxcnc/cam-engine';
+import { cuttingPresetSchema, EXAMPLE_RECIPES, type CuttingPreset } from '@kmxcnc/cam-engine';
 
 const DB_NAME = 'kmxcnc-tool-library';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const TOOLS_STORE = 'tools';
 const MESHES_STORE = 'meshes';
 const PRESETS_STORE = 'presets';
 const GLOBAL_TOOLS_KEY = 'global';
 const GLOBAL_PRESETS_KEY = 'global';
+
+/** Add examples once, without rewriting legacy records, collisions or deliberately empty libraries. */
+export function withRecipeExamples<T extends { id: string }>(rows: T[]) {
+  const ids = new Set(rows.map(row => row?.id));
+  return rows.length ? [...rows, ...EXAMPLE_RECIPES.filter(row => !ids.has(row.id))] : rows;
+}
 
 export const cutterMaterials: readonly NonNullable<IgmTool['cutterMaterial']>[] = [
   'hss', 'carbide', 'ceramic', 'pcd', 'other',
@@ -60,9 +66,19 @@ function openLibraryDb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(PRESETS_STORE)) {
           db.createObjectStore(PRESETS_STORE);
+        } else {
+          const store = req.transaction!.objectStore(PRESETS_STORE);
+          const prior = store.get(GLOBAL_PRESETS_KEY);
+          prior.onsuccess = () => {
+            if (Array.isArray(prior.result)) store.put(withRecipeExamples(prior.result), GLOBAL_PRESETS_KEY);
+          };
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => db.close();
+        resolve(db);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);

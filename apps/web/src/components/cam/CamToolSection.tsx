@@ -3,6 +3,7 @@ import { Save, Trash2 } from 'lucide-react';
 import { undercutHead, type CamCoolantMode, type IgmTool, type IgmToolType } from '@kmxcnc/igm';
 import {
   resolveToolNumberForSpec,
+  recipeConflicts,
   CAM_OPERATION_CAPABILITIES,
   resolveOperationCutting,
   updateOperationCutting,
@@ -221,7 +222,7 @@ export const CamToolSection: React.FC<CamToolSectionProps> = ({
   );
 };
 
-export type CamFeedsSectionProps = OperationPresetActions &
+export type CamFeedsSectionProps = OperationPresetActions & { tool?: IgmTool } &
   Pick<OperationEditorProps, 'op' | 'jobDefaults' | 'onUpdateOperation'>;
 
 function FieldSource({ source, label, reset }: { source: string; label: string; reset: () => void }) {
@@ -239,6 +240,7 @@ function FieldSource({ source, label, reset }: { source: string; label: string; 
 
 export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
   op,
+  tool,
   jobDefaults,
   onUpdateOperation,
   millPresets,
@@ -253,7 +255,8 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
   const update = (patch: Parameters<typeof updateOperationCutting>[1]) =>
     onUpdateOperation(op.id, cur => updateOperationCutting(cur, patch));
   const presets = millPresets.filter(pr => (pr.processType ?? 'mill') === postProcessType &&
-    !(pr.processType === 'laser' && (op.kind === 'helix' || op.kind === 'surface3d')));
+    (pr.processType === 'laser' ? op.kind !== 'helix' && op.kind !== 'surface3d'
+      : !recipeConflicts(pr, jobDefaults.setup, tool, op.kind).length));
   const activePreset = presets.find(pr => pr.id === op.presetId);
   return (
     <CamSection title="Feeds & Speeds">
@@ -264,10 +267,10 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
             onChange={(e) => {
               if (e.target.value) onApplyPresetToOp(op.id, e.target.value);
             }}
-            title="Apply Cutting Preset to this operation"
+            title="Apply cutting recipe to this operation"
             className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[11px]"
           >
-            <option value="">{op.cutting?.snapshot ? 'Saved project settings' : 'Cutting Preset…'}</option>
+            <option value="">{op.cutting?.snapshot ? 'Saved project settings' : 'Cutting recipe…'}</option>
             {presets.map((pr) => (
               <option key={pr.id} value={pr.id}>
                 {pr.processType === 'laser'
@@ -281,7 +284,7 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
           <button
             type="button"
             onClick={() => onSavePresetFromOp(op.id)}
-            title="Save current settings as a custom Cutting Preset"
+            title="Save current settings as a cutting recipe"
             className="btn-workshop !min-h-6 !px-1.5 !text-[10px]"
           >
             <Save className="h-3 w-3" />
@@ -304,8 +307,9 @@ export const CamFeedsSection: React.FC<CamFeedsSectionProps> = ({
   );
 };
 
-export function CuttingFields({ values, sources, coolant, coolantSource, update, caps }:
+export function CuttingFields({ values, sources, coolant, coolantSource, update, caps, rows }:
   ReturnType<typeof resolveOperationCutting> & {
+    rows?: boolean;
     update: (patch: Parameters<typeof updateOperationCutting>[1]) => void;
     caps: { feed: boolean; plunge: boolean; spindle: boolean; coolant: boolean };
   }) {
@@ -314,10 +318,12 @@ export function CuttingFields({ values, sources, coolant, coolantSource, update,
     ['plungeFeedRate', caps.plunge, 'Plunge (mm/min)', 25],
     ['spindleSpeed', caps.spindle, 'Spindle RPM', 500],
   ] as const;
-  return <div className="grid grid-cols-2 gap-1.5">
+  const layout = rows ? 'grid grid-cols-[40%_1fr] items-center gap-2 py-2 text-[var(--text-secondary)]'
+    : 'flex flex-col gap-0.5 text-[var(--text-muted)]';
+  return <div className={rows ? 'divide-y divide-[var(--border-subtle)] [&>div>div]:ml-[41%]' : 'grid grid-cols-2 gap-1.5'}>
         {fields.map(([key, enabled, label, step]) => enabled && (
           <div key={key} className="min-w-0">
-            <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
+            <label className={layout}>
               {label}
               <NumberInput
                 min={key === 'spindleSpeed' ? 0 : 1}
@@ -334,7 +340,7 @@ export function CuttingFields({ values, sources, coolant, coolantSource, update,
         ))}
         {caps.coolant && (
           <div>
-            <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
+            <label className={layout}>
               Coolant
               <select
                 value={coolant ?? 'off'}

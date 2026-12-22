@@ -479,6 +479,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             <CamFeedsSection
               key={`cutting-${op.id}`}
               op={op}
+              tool={op.useJobTool ? jobTool : resolvedToolsByOpId?.[op.id]}
               jobDefaults={jobDefaults}
               onUpdateOperation={onUpdateOperation}
               millPresets={millPresets}

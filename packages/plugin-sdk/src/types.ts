@@ -465,6 +465,7 @@ export interface PluginMachiningDataManifest {
 export interface PluginMachiningDataProvider extends PluginMachiningDataManifest {
   list(kind: MachiningDataKind, signal?: AbortSignal): Promise<readonly unknown[]>;
   save?(kind: MachiningDataKind, record: unknown): Promise<void>;
+  remove?(kind: MachiningDataKind, id: string): Promise<void>;
 }
 
 export interface KmxPluginManifest {
@@ -499,29 +500,7 @@ export interface PostProcessorAssistantContext {
   getTools: () => readonly IgmTool[];
 }
 
-export interface PluginCuttingPreset {
-  id: string;
-  name: string;
-  material: string;
-  processType: 'mill' | 'laser' | 'lathe' | 'plasma';
-  toolDiameter: number;
-  toolNumber?: number;
-  feedRate: number;
-  coolant?: 'off' | 'mist' | 'flood';
-  spindleSpeed: number;
-  plungeFeed: number;
-  stepDown: number;
-  stepOverPct: number;
-  clockwise?: boolean;
-  finishAllowance?: number;
-  entry?: 'plunge' | 'ramp' | 'helix';
-  peckDepth?: number;
-  laserPpi?: number;
-  laserPowerPct?: number;
-  passes?: number;
-  thickness?: number;
-  notes?: string;
-}
+export type PluginCuttingPreset = import('@kmxcnc/cam-engine').CuttingPreset;
 
 export interface PluginPostProcessor {
   id: string;

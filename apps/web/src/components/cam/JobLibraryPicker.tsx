@@ -1,45 +1,21 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
-import { parseMachiningRecord } from '@kmxcnc/cam-engine';
-import type { MachiningDataKind, MachiningSetup } from '@kmxcnc/igm';
+import React, { useEffect, useState } from 'react';
+import { Settings } from 'lucide-react';
+import { parseMachiningRecord, recipeConflicts } from '@kmxcnc/cam-engine';
+import type { IgmTool, MachiningDataKind, MachiningSetup, MachiningSnapshot } from '@kmxcnc/igm';
 import type { PluginRegistry } from '@kmxcnc/plugin-sdk';
-
-export interface JobLibraryPickerProps {
-  registry: PluginRegistry;
-  revision: number;
-  setup: MachiningSetup;
-  onChange: (setup: MachiningSetup) => void;
-}
+import { LibraryRow } from '../modals/LibraryLayout';
 
 type Source = ReturnType<PluginRegistry['getMachiningDataManifests']>[number];
-const sourceKey = (source: Source) => JSON.stringify([source.pluginId, source.id]);
-const field = 'min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1 py-0.5';
-const button = 'rounded border border-[var(--border-default)] px-2 disabled:opacity-50';
+const sourceKey = (s: Source) => JSON.stringify([s.pluginId, s.id]);
+const field = 'min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-input)] p-1.5';
+const labels = { machine: 'Machine profile', material: 'Workpiece material', tool: 'Default tool', recipe: 'Cutting recipe' };
 
-export async function loadJobLibrary(
-  registry: PluginRegistry, source: Source, kind: MachiningDataKind, signal: AbortSignal,
-  draft?: FormData,
-) {
+export async function loadJobLibrary<K extends MachiningDataKind>(
+  registry: PluginRegistry, source: Source, kind: K, signal: AbortSignal,
+): Promise<MachiningSnapshot<K>[]> {
   const provider = await registry.loadMachiningDataProvider(source);
   signal.throwIfAborted();
   if (!provider) throw new Error('Library unavailable');
-  if (draft) {
-    if (!provider.save || !provider.writable?.includes(kind) || (kind !== 'machine' && kind !== 'material')) {
-      throw new Error('Read-only library');
-    }
-    const text = (key: string) => String(draft.get(key) ?? '').trim();
-    const data = kind === 'material'
-      ? { group: text('group'), grade: text('grade') || undefined }
-      : {
-          minRpm: Number(text('minRpm')), maxRpm: Number(text('maxRpm')),
-          maxFeed: Number(text('maxFeed')), coolant: draft.getAll('coolant'),
-          powerKw: text('powerKw') ? Number(text('powerKw')) : undefined,
-        };
-    await provider.save(kind, parseMachiningRecord(kind, {
-      id: crypto.randomUUID(), revision: '1', name: text('name'), data,
-    }));
-    signal.throwIfAborted();
-  }
-  // Providers can assign their own revision on save. Only offer persisted records.
   const rows = await provider.list(kind, signal);
   signal.throwIfAborted();
   return rows.map(raw => ({
@@ -47,119 +23,88 @@ export async function loadJobLibrary(
   })).filter(row => kind !== 'recipe' || ('processType' in row.data && row.data.processType === 'mill'));
 }
 
-function LibraryActions({ registry, source, kind, select }: {
+interface Props {
   registry: PluginRegistry;
-  source: Source;
-  kind: MachiningDataKind;
-  select: (row: Awaited<ReturnType<typeof loadJobLibrary>>[number]) => void;
-}) {
-  const request = useRef<AbortController | null>(null);
-  const [rows, setRows] = useState<Awaited<ReturnType<typeof loadJobLibrary>>>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [creating, setCreating] = useState(false);
-  useLayoutEffect(() => () => request.current?.abort(), [registry]);
-
-  async function load(draft?: FormData) {
-    request.current?.abort();
-    const { signal } = request.current = new AbortController();
-    setBusy(true);
-    setError('');
-    setRows(undefined);
-    try {
-      const result = await loadJobLibrary(registry, source, kind, signal, draft);
-      if (!signal.aborted) {
-        setRows(result);
-        setCreating(false);
-      }
-    } catch (e) {
-      if (!signal.aborted) setError(String(e));
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
-  }
-
-  return <>
-    <button type="button" className={button} disabled={busy || creating} onClick={() => load()}>
-      {busy ? 'Loading…' : 'List'}
-    </button>
-    {(kind === 'material' || kind === 'machine') && source.writable?.includes(kind) &&
-      <button type="button" className={button} disabled={busy} onClick={() => setCreating(!creating)}>
-        {creating ? 'Cancel' : `New ${kind}`}
-      </button>}
-    {creating && <form className="grid w-full gap-1" onSubmit={event => {
-      event.preventDefault();
-      event.stopPropagation();
-      void load(new FormData(event.currentTarget));
-    }}>
-      <label>Name <input className={field} name="name" required /></label>
-      {kind === 'material' ? <>
-        <label>Group <input className={field} name="group" required /></label>
-        <label>Grade <input className={field} name="grade" /></label>
-      </> : <>
-        <label>Min rpm <input className={field} type="number" name="minRpm" min="0" required /></label>
-        <label>Max rpm <input className={field} type="number" name="maxRpm" min="1" required /></label>
-        <label>Max feed (mm/min) <input className={field} type="number" name="maxFeed" min="0" step="any" required /></label>
-        <label>Power (kW) <input className={field} type="number" name="powerKw" min="0" step="any" /></label>
-        <fieldset className="flex gap-2">
-          <legend>Supported coolant</legend>
-          {['off', 'mist', 'flood'].map(mode => <label key={mode}>
-            <input type="checkbox" name="coolant" value={mode} defaultChecked={mode === 'off'} /> {mode}
-          </label>)}
-        </fieldset>
-      </>}
-      <button className={button} disabled={busy}>Save to library</button>
-    </form>}
-    {error && <span role="alert" className="w-full break-words">{error}</span>}
-    {!creating && rows && (rows.length
-      ? <select className={`${field} w-full`} aria-label={`Choose ${kind}`} value=""
-          onChange={event => {
-            const row = rows[Number(event.target.value)];
-            if (row) select(row);
-          }}>
-          <option value="" disabled>Choose {kind}…</option>
-          {rows.map((row, i) => <option key={i} value={i}>{row.name} · rev {row.revision}</option>)}
-        </select>
-      : <span>No matching records</span>)}
-  </>;
+  setup: MachiningSetup;
+  projectTools: readonly IgmTool[];
+  onChange: (setup: MachiningSetup) => void;
+  manage: (kind: MachiningDataKind) => void;
+  paused: boolean;
 }
 
-function KindPicker({ registry, setup, onChange, kind }: JobLibraryPickerProps & { kind: MachiningDataKind }) {
+function Choice<K extends MachiningDataKind>({ kind, registry, setup, onChange, manage, paused, projectTools }: Props & { kind: K }) {
   const saved = setup[kind];
   const sources = registry.getMachiningDataManifests().filter(s => s.kinds.includes(kind));
   const [choice, setChoice] = useState<string>();
-  const source = choice === undefined
-    ? sources.find(s => s.pluginId === saved?.pluginId && s.id === saved.providerId) ?? sources[0]
-    : sources.find(s => sourceKey(s) === choice);
-  return <fieldset className="flex min-w-0 flex-wrap gap-1">
-    <legend className="font-bold capitalize">{kind}</legend>
-    {saved && <div className="flex w-full items-center gap-1">
-      <span className="min-w-0 flex-1 break-all">
-        {saved.name}
-        {kind === 'tool' && setup.tool && ` · T${setup.tool.data.number} ${setup.tool.data.type} Ø${setup.tool.data.diameter} mm ${setup.tool.data.cutterMaterial ?? ''}`}
-        {kind === 'machine' && setup.machine && ` · ${setup.machine.data.maxRpm} rpm · ${setup.machine.data.maxFeed} mm/min max`}
-        {kind === 'recipe' && setup.recipe && ` · ${setup.recipe.data.material} Ø${setup.recipe.data.toolDiameter} mm`}
-        {' · '}{saved.pluginId}/{saved.providerId}/{saved.id} · rev {saved.revision}
+  const source = choice ? sources.find(s => sourceKey(s) === choice)
+    : sources.find(s => s.pluginId === saved?.pluginId && s.id === saved.providerId) ??
+      sources.find(s => s.offline) ?? sources[0];
+  const [rows, setRows] = useState<MachiningSnapshot<K>[]>([]);
+  const [error, setError] = useState('');
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    if (paused) return;
+    setRows([]);
+    setError('');
+    if (!source) return;
+    const request = new AbortController();
+    void loadJobLibrary(registry, source, kind, request.signal).then(result => {
+      if (!request.signal.aborted) setRows(result);
+    }).catch(err => { if (!request.signal.aborted) setError(String(err)); });
+    return () => request.abort();
+  }, [registry, kind, source?.pluginId, source?.id, paused]);
+  const choices: MachiningSnapshot<MachiningDataKind>[] = [...rows];
+  if (kind === 'tool') {
+    for (const data of projectTools) choices.unshift({ id: String(data.number), name: data.name || `T${data.number}`,
+      pluginId: 'project', providerId: 'tools', revision: 'snapshot', data: structuredClone(data) });
+  }
+  const visible = choices.filter(row => {
+    if (saved && row.pluginId === saved.pluginId && row.providerId === saved.providerId &&
+        row.id === saved.id && row.revision === saved.revision && JSON.stringify(row.data) === JSON.stringify(saved.data)) return false;
+    return all || !('processType' in row.data) || !recipeConflicts(row.data, setup, setup.tool?.data).length;
+  });
+  function display(row: MachiningSnapshot<MachiningDataKind>) {
+    const d = row.data;
+    if ('diameter' in d) return `T${d.number} · ${row.name} · Ø${d.diameter} ${d.cutterMaterial ?? d.type}${row.pluginId === 'project' ? ' (project)' : ''}`;
+    if ('maxRpm' in d) return `${row.name} · ${d.maxRpm} rpm max`;
+    return row.name;
+  }
+  return <>
+    {sources.length > 1 && <LibraryRow label={`${labels[kind]} library`}>
+      <select className={field} value={source ? sourceKey(source) : ''} onChange={e => setChoice(e.target.value)}>
+        {sources.map(s => <option key={sourceKey(s)} value={sourceKey(s)}>{s.name}</option>)}
+      </select>
+    </LibraryRow>}
+    <LibraryRow label={labels[kind]}>
+      <span className="flex min-w-0 items-center gap-2">
+        <select className={field} value={saved ? 'saved' : ''} onChange={e => {
+          if (e.target.value === 'saved') return;
+          const next = { ...setup };
+          if (e.target.value === '') delete next[kind];
+          else Object.assign(next, { [kind]: visible[Number(e.target.value)] });
+          onChange(next);
+        }}>
+          <option value="">None</option>
+          {saved && <option value="saved">{display(saved)}</option>}
+          {visible.map((row, i) => <option key={i} value={i}>{display(row)}</option>)}
+        </select>
+        <button type="button" aria-label={`Manage ${labels[kind]}`} onClick={() => manage(kind)}><Settings size={16} /></button>
       </span>
-      <button type="button" className={button} aria-label={`Clear ${kind}`} onClick={() => {
-        const next = { ...setup };
-        delete next[kind];
-        onChange(next);
-      }}>Clear</button>
-    </div>}
-    <select className={`${field} flex-1`} aria-label={`${kind} provider`} disabled={!sources.length}
-      value={source ? sourceKey(source) : ''} onChange={e => setChoice(e.target.value)}>
-      {!source && <option value="" disabled>{sources.length ? 'Choose provider' : 'No provider'}</option>}
-      {sources.map(s => <option key={sourceKey(s)} value={sourceKey(s)}>{s.name} ({s.pluginId}/{s.id})</option>)}
-    </select>
-    {source && <LibraryActions key={sourceKey(source)} registry={registry}
-      source={source} kind={kind} select={row => onChange({ ...setup, [kind]: row })} />}
-  </fieldset>;
+    </LibraryRow>
+    {kind === 'recipe' && (all || rows.some(row => 'processType' in row.data &&
+      recipeConflicts(row.data, setup, setup.tool?.data).length)) && <label className="block py-1 text-right">
+      <input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Show all milling recipes
+    </label>}
+    {error && <p role="alert" className="text-amber-500">{error}</p>}
+  </>;
 }
 
-export function JobLibraryPicker(props: JobLibraryPickerProps) {
-  return <div className="space-y-2 text-[11px]">
-    {(['material', 'machine', 'tool', 'recipe'] as const).map(kind =>
-      <KindPicker key={kind} {...props} kind={kind} />)}
-  </div>;
+export function JobLibraryPicker(props: Props) {
+  return <>
+    {(['machine','material','tool','recipe'] as const).map(kind => <Choice key={kind} kind={kind} {...props} />)}
+    {Object.values(props.setup).some(Boolean) && <details className="py-2 text-[var(--text-muted)]">
+      <summary>Source details</summary>
+      {Object.values(props.setup).map((s, i) => s && <div key={i}>{s.name} · {s.pluginId}/{s.providerId}/{s.id} · rev {s.revision}</div>)}
+    </details>}
+  </>;
 }

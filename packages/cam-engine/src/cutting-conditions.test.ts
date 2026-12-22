@@ -65,7 +65,10 @@ describe('CAM cutting contract', () => {
     expect(() => parseMachiningRecord('machine', { ...source, data: { ...data, minRpm: 7000 } })).toThrow();
     const machine = { ...source, ...parseMachiningRecord('machine', { ...source, data }) };
     const resolved = resolveJobDefaults({ setup: { ...setup, machine } });
-    expect(jobWarnings(resolved)).toHaveLength(3);
+    expect(jobWarnings(resolved)).toEqual([
+      'Recipe mismatch: tool number.', 'RPM outside machine range.',
+      'Feed exceeds machine limit.', 'Unsupported coolant.',
+    ]);
     expect(resolveOperationCutting(helix, resolved).values.spindleSpeed).toBe(12000);
     expect(resolveOperationCutting(helix, { setup, spindleSpeed: 0 }).values.spindleSpeed).toBe(0);
   });

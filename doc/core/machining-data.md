@@ -8,6 +8,7 @@ Registrera en eller flera `machiningDataProviders` på `KmxPlugin`. Deklarera sa
 | `loadMachiningDataProvider({pluginId,id})` | Ladda en specifik källa, inte första matchande namn |
 | `list(kind, signal?)` | Returnera poster med `id`, `name`, `revision`, `data` |
 | `save(kind, record)` | Endast deklarerade skrivbara typer. Läs tillbaka tilldelad revision. |
+| `remove(kind, id)` | Valfri borttagning, endast när typen också är skrivbar. |
 
 Extern plugin använder värdens SDK vid körning. Leverantörens **data** är aldrig exekverbar kod.
 
@@ -19,6 +20,10 @@ Typer: `packages/igm/src/machining-data.ts`, `packages/plugin-sdk/src/types.ts`.
 
 `resolveJobDefaults` läser jobbets manuella värden före receptets. Ett nytt recept ersätter jobbets manuella skärdata, inte höjder, material eller verktyg. `resolveOperationCutting` läser först operationens egna värden och presetkopia, sedan jobbet. Explicit 0 rpm på jobbet får inte ersättas med ett positivt receptvärde. `CuttingFields` visar källan och kan återställa enskilda fält.
 
-`useJobTool` är uttryckligt. Nya kompatibla operationer får det förvalt om ett jobbverktyg redan finns. Äldre och rekonstruerade operationer byter inte verktyg när jobbet öppnas. `canUseJobTool` styr valbarhet, `withJobTool` beräknar parametrarna. Saknat eller inkompatibelt ärvt verktyg stoppar kompilering. En operationspreset väljer egen verktygsbindning.
+`useJobTool` är uttryckligt. Nya kompatibla operationer får det förvalt om ett jobbverktyg redan finns. Äldre och rekonstruerade operationer byter inte verktyg när jobbet öppnas. `canUseJobTool` styr valbarhet, `withJobTool` beräknar parametrarna. Saknat eller inkompatibelt ärvt verktyg stoppar kompilering. Ett generiskt fräsrecept utan verktygsnummer behåller jobbverktygsarvet. Ett uttryckligt verktygsnummer väljer egen verktygsbindning.
+
+`LibraryLayout` och `LibraryRow` delas av Materials, Cutting Data och Machines. Tools behåller verktygstabellen och 3D-förhandsvisningen. `JobSetupDialog` äger ett separat utkast för skärdata, höjder, origo, spegling och vägval. Inga direkta ändringar av jobbet i biblioteksväljare.
+
+`CuttingPreset` är fortfarande det gemensamma receptformatet för IndexedDB, `.presets.json` och SDK:n. Ingen parallell receptlagring införs. I version 3 av `kmxcnc-tool-library` läggs saknade exempel till en gång i befintliga icke-tomma bibliotek utan att ersätta ID:n. Tomma bibliotek förblir tomma. Postprocessorns egna exempel kan läggas till uttryckligen i Cutting Data; ett postbyte skriver inte längre biblioteket. Laserrecept behåller PPI, effekt, antal pass och tjocklek. Jobbvalet av recept gäller fräsning; laser väljs på operationsnivå.
 
 Vid ändring: testa lazy-laddning, felaktiga poster, avbrutna svar, offline-återläsning, verktygsbyte, kompilering och NC. Använd samma kontrakt i [CAM](cam-core.md#kontrakt-för-cam-operationer).

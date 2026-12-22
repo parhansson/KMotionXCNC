@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { CamOperation, IgmProjectJobDefaults, IgmTool, MachiningDataKind, MachiningRecord } from '@kmxcnc/igm';
-import { cuttingPresetSchema, cuttingPresetCoolantSchema } from './mill-presets';
+import type { CamOperation, IgmProjectJobDefaults, IgmTool, MachiningDataKind, MachiningRecord, MachiningRecipe, MachiningSetup } from '@kmxcnc/igm';
+import { cuttingPresetSchema, cuttingPresetCoolantSchema, recipeToolType } from './mill-presets';
 
 const text = z.string().trim().min(1).max(512);
 const positive = z.number().finite().positive();
@@ -14,7 +14,7 @@ const schemas = {
   recipe: cuttingPresetSchema.omit({ id: true, name: true }).extend({ feedRate: positive, toolDiameter: positive,
     plungeFeed: positive, spindleSpeed: z.number().finite().nonnegative() }),
   tool: z.object({
-    number: positive.int(), type: z.enum(['flat','ball','bullnose','vbit','drill','laser','custom','tslot','dovetail']),
+    number: positive.int(), type: recipeToolType,
     diameter: positive, length: z.number().finite().nonnegative(),
     ...cuttingPresetSchema.pick({ cutterMaterial: true, flutes: true, coating: true }).shape,
     id: optional, xOffset: optional, yOffset: optional, feedTime: optional, feedDist: optional,
@@ -48,16 +48,33 @@ export function withJobTool(op: CamOperation, tool?: IgmTool): CamOperation {
     ...(op.kind === 'surface3d' ? { cornerRadius: tool.cornerRadius } : { toolType: tool.type }) } };
 }
 
+/** Unknown properties are not matches or conflicts. Never select a recipe automatically. */
+export function recipeConflicts(r: MachiningRecipe, setup?: MachiningSetup, tool?: Partial<IgmTool>, kind?: CamOperation['kind']) {
+  const conflicts: string[] = [];
+  if (setup?.material && r.material !== setup.material.name) conflicts.push('material');
+  if (setup?.machine && r.machineName && r.machineName !== setup.machine.name) conflicts.push('machine');
+  if (kind && r.operation && kind !== r.operation) conflicts.push('operation');
+  if (tool) {
+    if (r.toolNumber && tool.number && tool.number !== r.toolNumber) conflicts.push('tool number');
+    if (r.toolType && tool.type && r.toolType !== tool.type) conflicts.push('tool type');
+    if (tool.diameter && Math.abs(tool.diameter - r.toolDiameter) > 0.001) conflicts.push('diameter');
+    for (const key of ['cutterMaterial','flutes','coating'] as const) {
+      if (r[key] !== undefined && tool[key] !== undefined && r[key] !== tool[key]) conflicts.push(key);
+    }
+  }
+  return conflicts;
+}
+
 export function jobWarnings(job: IgmProjectJobDefaults) {
-  const { machine, tool, recipe, material } = job.setup ?? {};
+  const { machine, tool, recipe } = job.setup ?? {};
   const t = tool?.data, r = recipe?.data, m = machine?.data;
   const warnings: string[] = [];
-  if (r && material && r.material !== material.name) warnings.push(`Recipe material: ${r.material}. Check workpiece.`);
-  if (r && (!t || r.toolDiameter !== t.diameter ||
-      ['cutterMaterial','coating','flutes'].some(key => {
-        const k = key as 'cutterMaterial' | 'coating' | 'flutes';
-        return r[k] !== undefined && r[k] !== t[k];
-      }))) warnings.push('Check recipe against tool diameter, material, coating and flutes.');
+  if (r) {
+    const conflicts = recipeConflicts(r, job.setup, t);
+    if (conflicts.length) warnings.push(`Recipe mismatch: ${conflicts.join(', ')}.`);
+    if (!t || (['cutterMaterial','coating','flutes'] as const).some(k => r[k] !== undefined && t[k] === undefined))
+      warnings.push('Verify tool data against recipe requirements.');
+  }
   if (m) {
     const rpm = job.spindleSpeed ?? 0;
     if (rpm > m.maxRpm || (rpm && rpm < (m.minRpm ?? 0))) warnings.push('RPM outside machine range.');

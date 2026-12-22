@@ -103,7 +103,7 @@ export const ProgramToolsCard: React.FC<ProgramToolsCardProps> = ({
             onClick={onOpenLibrary}
             className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-cyan)] transition hover:border-[var(--accent-cyan)]/60"
           >
-            Manage…
+            Machining Library…
           </button>
         </div>
       </div>

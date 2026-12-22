@@ -207,7 +207,9 @@ export function applyPresetToCamOperation(
   const number = overrideToolNumber ?? preset.toolNumber;
   const tool = { toolDiameter: preset.toolDiameter, ...(number !== undefined ? { toolNumber: number } : {}) };
   const milling = { clockwise: preset.clockwise ?? false, finishAllowance: preset.finishAllowance ?? 0 };
-  const apply = (next: CamOperation) => snapshotOperationPreset({ ...next, useJobTool: false }, preset);
+  const apply = (next: CamOperation) => snapshotOperationPreset({
+    ...next, useJobTool: !laser && number === undefined && !!op.useJobTool,
+  }, preset);
   switch (op.kind) {
     case 'helix':
       return op.helix ? apply({ ...op, helix: { ...op.helix, ...tool } }) : op;
@@ -413,6 +415,7 @@ export function createPresetFromCamOperation(
     material: options.material ?? 'Custom',
     processType,
     cutterMaterial: options.tool?.cutterMaterial,
+    toolType: options.tool?.type,
     coating: options.tool?.coating,
     flutes: options.tool?.flutes,
     toolDiameter: Math.max(0.1, toolDiameter),

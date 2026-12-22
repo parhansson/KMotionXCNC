@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { EXAMPLE_RECIPES } from './example-recipes';
+
+export const recipeToolType = z.enum(['flat','ball','bullnose','vbit','drill','laser','custom','tslot','dovetail']);
 
 export const cuttingPresetProcessTypeSchema = z.enum(['mill', 'laser', 'lathe', 'plasma']);
 export type CuttingPresetProcessType = z.infer<typeof cuttingPresetProcessTypeSchema>;
@@ -16,6 +19,9 @@ export const cuttingPresetSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   material: z.string().min(1),
+  machineName: z.string().trim().min(1).optional(),
+  toolType: recipeToolType.optional(),
+  operation: z.enum(['contour','pocket','helix','drill','surface3d']).optional(),
   processType: cuttingPresetProcessTypeSchema.default('mill'),
   toolDiameter: z.number().positive().default(6),
   toolNumber: z.number().int().positive().optional(),
@@ -168,4 +174,5 @@ export const DEFAULT_MILL_PRESETS: readonly CuttingPreset[] = [
     peckDepth: 1,
     notes: '4-flute TiAlN carbide, flood/mist coolant',
   },
+  ...EXAMPLE_RECIPES,
 ];

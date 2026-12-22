@@ -45,7 +45,7 @@ it.each(Object.keys(examples) as CamOperationKind[])('renders the %s editor with
   expect(html.includes('Plunge (mm/min)')).toBe(kind !== 'move');
   expect(html.includes('Spindle RPM')).toBe(kind !== 'move');
   expect(html.includes('Coolant')).toBe(kind !== 'move');
-  expect(html.includes('Apply Cutting Preset')).toBe(kind !== 'move');
+  expect(html.includes('Apply cutting recipe')).toBe(kind !== 'move');
 });
 
 const controls: CamFeedsSectionProps = {

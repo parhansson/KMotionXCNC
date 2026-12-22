@@ -29,6 +29,7 @@ import { ToolMeshSetupControls } from '../cnc/ToolMeshSetupControls';
 import { NumberInput } from '../ui/NumberInput';
 import { loadViewer3dPrefs } from '../../lib/ui-preferences';
 import { CuttingPresetsTab } from './CuttingPresetsTab';
+import { ProfileLibraryTab } from './ProfileLibraryTab';
 import {
   deleteLibraryToolMesh,
   getLibraryToolMesh,
@@ -47,6 +48,7 @@ import {
 } from '../../lib/tool-mesh-loader';
 
 export interface ToolLibraryModalProps {
+  initialTab?: 'tools' | 'material' | 'recipe' | 'machine';
   open: boolean;
   onClose: () => void;
   theme: 'dark' | 'light';
@@ -62,7 +64,10 @@ export interface ToolLibraryModalProps {
   onChangeCuttingPresets: (next: CuttingPreset[]) => void;
 }
 
-type LibraryScope = 'project' | 'global' | 'presets';
+type LibraryScope = 'project' | 'global';
+const tabs = [
+  ['tools', 'Tools'], ['material', 'Materials'], ['recipe', 'Cutting Data'], ['machine', 'Machines'],
+] as const;
 
 const TOOL_TYPES: { value: IgmToolType; label: string }[] = [
   { value: 'flat', label: 'Flat Mill' },
@@ -93,6 +98,7 @@ function nextAvailableToolNumber(list: readonly IgmTool[], preferredStart = 1): 
 }
 
 export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
+  initialTab = 'tools',
   open,
   onClose,
   theme,
@@ -108,6 +114,10 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   onChangeCuttingPresets,
 }) => {
   const [scope, setScope] = useState<LibraryScope>('project');
+  const [tab, setTab] = useState(initialTab);
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
   const [globalTools, setGlobalTools] = useState<IgmTool[]>([]);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -161,7 +171,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
 
   // Mount Three.js ToolPreviewRenderer while modal is open on a tool tab
   useEffect(() => {
-    if (!open || scope === 'presets') return;
+    if (!open || tab !== 'tools') return;
     const host = previewHostRef.current;
     if (!host) return;
     let renderer: ToolPreviewRenderer | null = null;
@@ -187,7 +197,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
       renderer?.unmount();
       rendererRef.current = null;
     };
-  }, [open, theme, scope]);
+  }, [open, theme, scope, tab]);
 
   const normalizedMesh = useMemo(
     () => (loadedMesh ? normalizeToolMesh(loadedMesh, selectedTool) : null),
@@ -205,9 +215,9 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
   }, [normalizedMesh, showRevolvedProfile, selectedTool?.shapeTransform?.fluteLengthMm]);
 
   useEffect(() => {
-    if (!open || scope === 'presets') return;
+    if (!open || tab !== 'tools') return;
     rendererRef.current?.setTool(selectedTool, previewMesh);
-  }, [open, scope, selectedTool, previewMesh]);
+  }, [open, scope, selectedTool, previewMesh, tab]);
 
   const selectedShapeFile =
     selectedTool?.type === 'custom' ? (selectedTool.shapeFile?.trim() ?? '') : '';
@@ -454,11 +464,28 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
       >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
               <Wrench className="h-4 w-4 text-[var(--accent-primary)]" />
-              Tool Library
+              Machining Library
             </div>
+            <div className="flex flex-wrap gap-1 text-xs">
+              {tabs.map(([id, label]) => (
+                <button key={id} type="button" aria-pressed={tab === id}
+                  className="rounded px-2.5 py-1 font-semibold text-[var(--text-secondary)] aria-pressed:bg-[var(--accent-primary)] aria-pressed:text-slate-950"
+                  onClick={() => { setTab(id); setStatusMsg(null); setErrorMsg(null); }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close Machining Library"
+            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {tab === 'tools' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3">
             <div className="flex rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5 text-xs">
               <button
                 type="button"
@@ -488,25 +515,8 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
               >
                 Global Library ({globalTools.length})
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setScope('presets');
-                }}
-                className={`rounded px-2.5 py-1 font-semibold transition ${
-                  scope === 'presets'
-                    ? 'bg-[var(--accent-primary)] text-slate-950'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                Cutting Presets ({cuttingPresets.length})
-              </button>
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {scope !== 'presets' && (
-              <>
+            <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleAddTool}
@@ -544,18 +554,9 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                   <Save className="h-3.5 w-3.5" />
                   Save File
                 </button>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Tool Library"
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Hidden file inputs */}
         <input
@@ -582,13 +583,13 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
         />
 
         {/* Status / Error / Post Defaults bar */}
-        {(statusMsg || errorMsg || (scope === 'project' && missingPostDefaults.length > 0)) && (
+        {(statusMsg || errorMsg || (tab === 'tools' && scope === 'project' && missingPostDefaults.length > 0)) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5 text-xs">
             <div className="flex items-center gap-2">
               {errorMsg && <span className="text-red-400">{errorMsg}</span>}
               {!errorMsg && statusMsg && <span className="text-emerald-400">{statusMsg}</span>}
             </div>
-            {scope === 'project' && missingPostDefaults.length > 0 && (
+            {tab === 'tools' && scope === 'project' && missingPostDefaults.length > 0 && (
               <button
                 type="button"
                 onClick={handleAddPostDefaults}
@@ -602,7 +603,9 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
         )}
 
         {/* Body */}
-        {scope === 'presets' ? (
+        {tab === 'material' || tab === 'machine' ? (
+          <ProfileLibraryTab kind={tab} />
+        ) : tab === 'recipe' ? (
           <CuttingPresetsTab
             presets={cuttingPresets}
             postName={postName}
