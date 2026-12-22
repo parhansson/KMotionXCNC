@@ -159,6 +159,16 @@ export function evaluateCamGeometry(
     joinAdjacent: false,
     shortestPath: false,
   });
+  const absoluteHelices = operations.filter(op => op.enabled && op.kind === 'helix');
+  if (absoluteHelices.length && (camMirrorX || camMirrorY || translateToOrigin)) {
+    return {
+      positionedIgm: positioned,
+      optimizedIgm: { ...positioned, layers: [], executable: false },
+      warningsByOpId: Object.fromEntries(absoluteHelices.map(op => [op.id,
+        ['CAM stopped: absolute Helix coordinates require CAD origin and no mirroring.']])),
+      previewsByOpId: {}, resolvedToolsByOpId: {}, usedToolNumbers: [],
+    };
+  }
   const res = compileCamOperations(
     positioned,
     operations,
@@ -213,6 +223,9 @@ export function generateCamCode(options: GenerateCamCodeOptions): string {
   if (!hasAnySeg) return '';
 
   const isLaserPost = postProcessor.processType === 'laser';
+  if (isLaserPost && optimizedIgm.layers.some(layer => 'semanticHelix' in layer)) {
+    throw new Error('Helix operations require a milling post.');
+  }
   const canNativeMirror = Boolean(postProcessor.supportsNativeMirroring);
   const params: Record<string, unknown> = {
     ...postParams,

@@ -43,7 +43,7 @@ export function resolveTargetElevationZ(
 
 export interface CreateCamOperationOptions {
   id: string;
-  kind: 'pocket' | 'contour' | 'drill' | 'move';
+  kind: 'pocket' | 'contour' | 'drill' | 'move' | 'helix';
   target: CamOperationTarget;
   label: string;
   doc: IgmDocument;
@@ -58,6 +58,13 @@ export interface CreateCamOperationOptions {
 export function createCamOperation(options: CreateCamOperationOptions): CamOperation {
   const { id, kind, target, label, doc, jobDefaults, defaultPocketConfig } = options;
 
+  if (kind === 'helix') {
+    return { id, name: label || 'Helix', enabled: true, kind,
+      target: { type: 'segments', segmentIds: [] },
+      helix: { centerX: 0, centerY: 0, radius: 5, startAngleDeg: 0, sweepDeg: 360,
+        clockwise: false, startZ: 0, endZ: jobDefaults.cutZ, clearanceZ: jobDefaults.clearanceZ,
+        feed: jobDefaults.feedRate } };
+  }
   if (kind === 'move') {
     const safeLiftZ = Math.max(jobDefaults.clearanceZ, 15);
     return {
@@ -163,6 +170,7 @@ export function duplicateCamOperation(
     ...(orig.pocket ? { pocket: { ...orig.pocket } } : {}),
     ...(orig.contour ? { contour: { ...orig.contour } } : {}),
     ...(orig.drill ? { drill: { ...orig.drill } } : {}),
+    ...(orig.helix ? { helix: { ...orig.helix } } : {}),
     ...(orig.move
       ? { move: { waypoints: orig.move.waypoints.map((wp) => ({ ...wp })) } }
       : {}),

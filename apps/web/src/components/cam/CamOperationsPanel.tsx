@@ -28,6 +28,7 @@ import type {
   IgmToolType,
 } from '@kmxcnc/igm';
 import { Surface3dOperationEditor } from './Surface3dOperationEditor';
+import { HelixOperationEditor } from './HelixOperationEditor';
 import { CamFeedsSection, CamSection, CamToolSection } from './CamToolSection';
 import { NumberInput } from '../ui/NumberInput';
 import {
@@ -62,7 +63,7 @@ export interface CamOperationsPanelProps {
     plungeFeedRate: number;
   };
   onSelectOp: (opId: string | null) => void;
-  onAddOperation: (kind: 'pocket' | 'contour' | 'drill' | 'move') => void;
+  onAddOperation: (kind: Exclude<CamOperationKind, 'surface3d'>) => void;
   onUpdateOperation: (opId: string, updater: (op: CamOperation) => CamOperation) => void;
   onMoveOperation: (opId: string, direction: 'up' | 'down') => void;
   onDuplicateOperation: (opId: string) => void;
@@ -200,6 +201,15 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => onAddOperation('helix')}
+            title="Add a standalone helix in absolute CAM coordinates"
+            className="btn-workshop !min-h-6 !px-1.5 !text-[10px] !border-sky-500/40 !text-sky-300"
+          >
+            <Plus className="h-3 w-3" />
+            Helix
+          </button>
+          <button
+            type="button"
             onClick={() => onAddOperation('move')}
             title="Add explicit Move / Safe Transfer operation (waypoints across Z planes / around fixtures)"
             className="btn-workshop !min-h-6 !px-1.5 !text-[10px] !border-emerald-500/40 !text-emerald-300"
@@ -231,7 +241,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     ? op.surface3d?.toolNumber
                     : op.kind === 'contour'
                       ? op.contour?.toolNumber
-                      : undefined;
+                      : op.helix?.toolNumber;
             const toolDia =
               op.kind === 'pocket'
                 ? op.pocket?.toolDiameter
@@ -254,6 +264,8 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                     ? `Z-${op.pocket?.depth ?? 4}`
                     : op.kind === 'drill'
                       ? `Z-${op.drill?.depth ?? 6}`
+                      : op.kind === 'helix'
+                        ? `Z${op.helix?.endZ ?? '—'}`
                       : op.contour?.cutZ !== undefined
                         ? `Z${op.contour.cutZ}`
                         : `Z${jobDefaults.cutZ}`;
@@ -303,7 +315,9 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                               ? op.surface3d?.strategy === 'waterline'
                                 ? 'bg-orange-500/20 text-orange-300'
                                 : 'bg-teal-500/20 text-teal-300'
-                              : 'bg-amber-500/20 text-amber-300'
+                              : op.kind === 'helix'
+                                ? 'bg-sky-500/20 text-sky-300'
+                                : 'bg-amber-500/20 text-amber-300'
                     }`}
                   >
                     {op.kind === 'pocket'
@@ -314,7 +328,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                           ? 'MOV'
                           : op.kind === 'surface3d'
                             ? '3D'
-                            : 'CNT'}
+                            : op.kind === 'helix' ? 'HLX' : 'CNT'}
                   </span>
                   <span
                     className={`min-w-0 flex-1 truncate ${
@@ -335,7 +349,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
                 )}
                 <span
                   className="shrink-0 font-mono-tabular text-[9px] text-[var(--text-muted)]"
-                  title={op.kind === 'move' ? 'Waypoint count' : 'Cut depth (mm)'}
+                  title={op.kind === 'move' ? 'Waypoint count' : op.kind === 'helix' ? 'End Z (mm)' : 'Cut depth (mm)'}
                 >
                   {depthBadge}
                 </span>
@@ -453,7 +467,7 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             </div>
 
             {/* Target Geometry (2D operations only) */}
-            {op.kind !== 'move' && op.kind !== 'surface3d' && (
+            {op.kind !== 'move' && op.kind !== 'surface3d' && op.kind !== 'helix' && (
               <div className="flex items-end gap-1.5">
                 <label className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="text-[10px] text-[var(--text-muted)]">
@@ -509,6 +523,19 @@ export const CamOperationsPanel: React.FC<CamOperationsPanelProps> = ({
             )}
 
             {/* Move / Safe Transfer Waypoints */}
+            {op.kind === 'helix' && op.helix && (
+              <HelixOperationEditor
+                key={op.id}
+                params={op.helix}
+                toolTable={toolTable}
+                onChange={(patch) =>
+                  onUpdateOperation(op.id, (cur) =>
+                    cur.helix ? { ...cur, helix: { ...cur.helix, ...patch } } : cur,
+                  )
+                }
+              />
+            )}
+
             {op.kind === 'move' && (() => {
               const waypoints: CamMoveWaypoint[] = op.move?.waypoints ?? [];
               const setWaypoints = (next: CamMoveWaypoint[]) =>

@@ -181,7 +181,23 @@ export interface CamOperationSurface3dParams {
   faceIds?: number[];
 }
 
-export type CamOperationKind = 'contour' | 'pocket' | 'drill' | 'move' | 'surface3d';
+export interface CamOperationHelixParams {
+  centerX: number;
+  centerY: number;
+  radius: number;
+  startAngleDeg: number;
+  sweepDeg: number;
+  clockwise: boolean;
+  startZ: number;
+  endZ: number;
+  clearanceZ: number;
+  feed: number;
+  toolNumber?: number;
+  sourceRef?: import('./types').SourceRef;
+  originalProgram?: import('./program').IgmProgram;
+}
+
+export type CamOperationKind = 'contour' | 'pocket' | 'drill' | 'move' | 'surface3d' | 'helix';
 export type CamCoolantMode = 'off' | 'flood' | 'mist';
 
 export interface CamOperation {
@@ -199,6 +215,7 @@ export interface CamOperation {
   pocket?: CamOperationPocketParams;
   drill?: CamOperationDrillParams;
   move?: CamOperationMoveParams;
+  helix?: CamOperationHelixParams;
   surface3d?: CamOperationSurface3dParams;
 }
 

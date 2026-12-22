@@ -14,6 +14,7 @@ import {
   type IgmTool,
 } from '@kmxcnc/igm';
 import type { CompiledCamLayer } from './cam-to-program';
+import { helixError, helixSegments } from './helix';
 import type { ContourLeadPreview } from './contour-lead';
 import { applyContourLayerOp } from './contour-op';
 import { generateDrillToolpath } from './drill-op';
@@ -221,6 +222,14 @@ export function compileCamOperations(
   const undercuts = new Map<string, IgmTool>();
   for (const op of operations) {
     if (!op.enabled || op.kind === 'move') continue;
+    if (op.kind === 'helix') {
+      const error = helixError(op.helix);
+      if (error) {
+        incompatibleTool = true;
+        pushWarning(op.id, op.name, `CAM stopped: ${error}`);
+      }
+      continue;
+    }
     if (op.kind !== 'surface3d') {
       const spec = op.kind === 'pocket' ? op.pocket : op.kind === 'drill' ? op.drill : op.contour;
       const selected = spec?.toolNumber ? tableByNum.get(spec.toolNumber) : undefined;
@@ -296,7 +305,7 @@ export function compileCamOperations(
           ? op.drill?.toolNumber
           : op.kind === 'surface3d'
             ? op.surface3d?.toolNumber
-            : op.contour?.toolNumber;
+            : op.kind === 'helix' ? op.helix?.toolNumber : op.contour?.toolNumber;
     const rawDia =
       op.kind === 'pocket'
         ? op.pocket?.toolDiameter
@@ -371,7 +380,7 @@ export function compileCamOperations(
           ? op.drill?.toolNumber
           : op.kind === 'surface3d'
             ? op.surface3d?.toolNumber
-            : op.contour?.toolNumber;
+            : op.kind === 'helix' ? op.helix?.toolNumber : op.contour?.toolNumber;
     const explicitNum =
       rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
         ? Math.floor(rawNum)
@@ -435,6 +444,15 @@ export function compileCamOperations(
       ...(op.coolant !== undefined ? { coolant: op.coolant } : {}),
     };
 
+    if (op.kind === 'helix' && op.helix) {
+      const segments = helixSegments(op.id, op.helix, jobDefaults?.plungeFeedRate ?? 100);
+      const layer: CompiledCamLayer = { id: op.id, name: opName, visible: true,
+        segments, semanticHelix: op.helix, ...opLayerMeta };
+      outLayers.push(layer);
+      trackLastPos(segments);
+      anyExecutable = true;
+      continue;
+    }
     // On-the-fly 3D Surface CAM (Waterline Roughing / Parallel Finishing) directly from active 3D mesh
     if (op.kind === 'surface3d' && op.surface3d && op.target.type === 'solid') {
       if (!surface3dMesh) {
@@ -699,7 +717,7 @@ export function compileCamOperations(
           ? op.drill?.toolNumber
           : op.kind === 'surface3d'
             ? op.surface3d?.toolNumber
-            : op.contour?.toolNumber;
+            : op.kind === 'helix' ? op.helix?.toolNumber : op.contour?.toolNumber;
     const num =
       (rawNum !== undefined && Number.isFinite(rawNum) && rawNum > 0
         ? Math.floor(rawNum)

@@ -822,6 +822,15 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     flashNotice(`Saved ${safeName}.igm.json`);
   };
 
+  const preserveImportedCoordinates = () => {
+    setPreserveExecutableZ(true);
+    setJoinAdjacent(false);
+    setShortestPath(false);
+    setWorkOrigin('cad');
+    setCamMirrorX(false);
+    setCamMirrorY(false);
+  };
+
   const applyImportedDoc = (
     doc: IgmDocument,
     sourceFilename: string,
@@ -834,19 +843,36 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       const extracted = extractCamFromIgm(doc, {
         ...(options.program ? { program: options.program } : {}),
       });
-      if (extracted.preservedPath) {
-        pathNotice = extracted.warnings[0];
-      } else if (extracted.operations.length > 0) {
+      const candidate = extracted.helixCandidate;
+      const useHelix = candidate && window.confirm(
+        'Convert the imported helix to an editable CAM operation?\n\n' +
+        'CAM will regenerate the approach and retract moves. The original path will be kept as reference geometry.\n\n' +
+        'Choose Cancel to keep the original NC path unchanged.',
+      );
+      if (extracted.preservedPath && !useHelix) {
+        pathNotice = extracted.warnings[0] ?? 'Kept the original NC path';
+      } else if (useHelix || extracted.operations.length > 0) {
+        const importedOps = useHelix && candidate ? [candidate] : extracted.operations;
+        const importedDoc: IgmDocument = useHelix
+          ? {
+              ...doc,
+              executable: false,
+              layers: doc.layers.map((layer) => ({ ...layer, role: 'reference' as const })),
+            }
+          : extracted.document;
         const extractedTools = extractDocumentTools(doc, machineToolTable);
         commitDoc({
-          ...extracted.document,
+          ...importedDoc,
           ...(extractedTools.length > 0 ? { tools: extractedTools } : {}),
         });
         setProjectName(base);
         setSelectedIds(new Set());
-        if (extracted.document.layers[0]) setActiveLayerId(extracted.document.layers[0].id);
-        setOperations(extracted.operations);
-        setSelectedOpId(extracted.operations[0]?.id ?? null);
+        if (importedDoc.layers[0]) setActiveLayerId(importedDoc.layers[0].id);
+        setOperations(importedOps);
+        if (importedOps.some((op) => op.kind === 'helix')) {
+          preserveImportedCoordinates();
+        }
+        setSelectedOpId(importedOps[0]?.id ?? null);
         setJobDefaults((prev) => ({
           ...prev,
           clearanceZ: extracted.jobDefaults.clearanceZ,
@@ -855,7 +881,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
           plungeFeedRate: extracted.jobDefaults.plungeFeedRate,
         }));
         flashNotice(
-          `Extracted ${extracted.document.layers.length} CAD layer(s) & ${extracted.operations.length} CAM operation(s) from ${sourceFilename}`,
+          useHelix
+            ? 'Created editable Helix. Original NC path retained as reference geometry.'
+            : `Extracted ${importedDoc.layers.length} CAD layer(s) & ${importedOps.length} CAM operation(s) from ${sourceFilename}`,
         );
         return;
       }
@@ -889,12 +917,7 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
       setOperations([]);
       setSelectedOpId(null);
       if (pathNotice) {
-        setPreserveExecutableZ(true);
-        setJoinAdjacent(false);
-        setShortestPath(false);
-        setWorkOrigin('cad');
-        setCamMirrorX(false);
-        setCamMirrorY(false);
+        preserveImportedCoordinates();
         flashNotice(pathNotice);
         return;
       }
@@ -1067,10 +1090,10 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
   const buildTargetFromSelectionOrLayer = (): { target: CamOperationTarget; label: string } =>
     buildCamTargetFromSelection(workingIgm, selectedIds, activeLayerId);
 
-  const handleAddOperation = (kind: 'pocket' | 'contour' | 'drill' | 'move') => {
+  const handleAddOperation = (kind: Parameters<typeof createCamOperation>[0]['kind']) => {
     const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const { target, label } =
-      kind === 'move'
+      kind === 'move' || kind === 'helix'
         ? { target: { type: 'segments' as const, segmentIds: [] }, label: '' }
         : buildTargetFromSelectionOrLayer();
     const newOp = createCamOperation({
@@ -1084,7 +1107,9 @@ export const CadCamWorkspaceView: React.FC<CadCamWorkspaceViewProps> = ({
     });
     setOperations((prev) => [...prev, newOp]);
     setSelectedOpId(id);
-    if (kind === 'move') {
+    if (kind === 'helix') {
+      flashNotice('Added Helix operation in absolute CAM coordinates');
+    } else if (kind === 'move') {
       const safeLiftZ = newOp.move?.waypoints[0]?.z ?? Math.max(jobDefaults.clearanceZ, 15);
       flashNotice(`Added Move / Safe Transfer operation (Z+${safeLiftZ})`);
     } else {

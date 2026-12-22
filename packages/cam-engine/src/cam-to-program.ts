@@ -18,6 +18,7 @@ import {
  * Pure CAD `IgmLayer`s in `@kmxcnc/igm` do NOT carry these fields.
  */
 export interface CompiledCamLayer extends IgmLayer {
+  semanticHelix?: import('@kmxcnc/igm').CamOperationHelixParams;
   cutZ?: number;
   clearanceZ?: number;
   passCount?: number;
@@ -430,6 +431,35 @@ export function compiledDocumentToProgram(
       layer.segments.find((s) => s.toolNumber !== undefined)?.toolNumber ??
       options.defaultToolNumber;
     syncToolSpindleCoolant(layerToolNum, layer.spindleSpeed, layer.coolant);
+
+    if (layer.semanticHelix) {
+      const h = layer.semanticHelix;
+      emitRetractToSafeZ(h.clearanceZ);
+      let emitted = false;
+      for (const seg of layer.segments) {
+        if (seg === layer.segments[0] && seg.kind === 'rapid' && curZ > h.clearanceZ) {
+          emitSegmentMotion({ ...seg, end: { ...seg.end, z: curZ } });
+        }
+        if (seg.type !== 'arc') {
+          emitSegmentMotion(seg);
+        } else if (linearizeArcs) {
+          emitSegmentMotion(seg);
+        } else if (!emitted) {
+          const sourceRef = seg.sourceRef;
+          main.push({ type: 'pole', x: axisAbs(h.centerX), y: axisAbs(h.centerY), sourceRef },
+            { type: 'polar_arc', clockwise: h.clockwise, sourceRef,
+              angle: { value: numExpr(h.clockwise ? -h.sweepDeg : h.sweepDeg), incremental: true },
+              z: { value: numExpr(h.endZ - h.startZ), incremental: true }, feed: numExpr(h.feed) });
+          emitted = true;
+        }
+        if (emitted && seg.type === 'arc') {
+          curX = seg.end.x;
+          curY = seg.end.y;
+          curZ = seg.end.z;
+        }
+      }
+      continue;
+    }
 
     // 1. Semantic Drill / Peck-Drill cycles
     if (

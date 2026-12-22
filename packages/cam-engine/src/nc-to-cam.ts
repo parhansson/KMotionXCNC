@@ -14,6 +14,7 @@ import {
 } from '@kmxcnc/igm';
 import { buildParametricPocketContour } from './pocket';
 import { evalIgmExpr } from './program-evaluator';
+import { suggestHelix } from './helix';
 
 export interface ExtractCamFromIgmOptions {
   /** Reference top-of-stock Z in mm (defaults to `doc.stock.max.z` for box stock, else `0`). */
@@ -30,6 +31,7 @@ export interface ExtractCamFromIgmOptions {
 export interface ExtractedCamProject {
   /** Original executable path when reconstruction would discard motion. */
   preservedPath?: boolean;
+  helixCandidate?: CamOperation;
   /** Clean 2D layers on successful extraction; otherwise the unmodified source. */
   document: IgmDocument;
   /** Reconstructed CAM operations referencing the extracted CAD layers in execution order. */
@@ -446,6 +448,7 @@ export function extractCamFromIgm(
       ((s.plane ?? 'XY') !== 'XY' || s.start.z !== s.end.z))) {
     return {
       preservedPath: true, document: doc, operations: [],
+      helixCandidate: programCycleOps.length ? undefined : suggestHelix(allSegs, clearanceZ, options.program),
       jobDefaults: { clearanceZ, cutZ: -1, passCount: 1, feedRate: defaultFeed, plungeFeedRate: defaultPlungeFeed },
       warnings: ['Kept the complete NC path: 2D CAM extraction cannot preserve helical or non-XY arcs.'],
     };
