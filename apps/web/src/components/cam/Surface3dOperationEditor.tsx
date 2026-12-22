@@ -1,7 +1,8 @@
+import type { OperationEditorProps } from './OperationEditorProps';
 import type { CamOperationSurface3dParams, IgmTool } from '@kmxcnc/igm';
 import { supportsSurfaceTool, surfaceToolTypes } from '@kmxcnc/cam-engine';
 import { NumberInput } from '../ui/NumberInput';
-import { CamSection, CamToolSection } from './CamToolSection';
+import { CamFeedsSection, CamSection, CamToolSection } from './CamToolSection';
 
 export interface Surface3dOperationEditorProps {
   params: CamOperationSurface3dParams;
@@ -11,7 +12,7 @@ export interface Surface3dOperationEditorProps {
   onChange: (patch: Partial<CamOperationSurface3dParams>) => void;
 }
 
-export function Surface3dOperationEditor({
+function Surface3dFields({
   params,
   toolTable,
   resolvedTool,
@@ -198,6 +199,53 @@ export function Surface3dOperationEditor({
           </label>
         )}
       </CamSection>
+    </div>
+  );
+}
+
+export function Surface3dOperationEditor({
+  op,
+  resolvedToolsByOpId,
+  toolTable,
+  onSaveProjectTool,
+  feedControls,
+  jobDefaults,
+  onUpdateOperation,
+}: OperationEditorProps) {
+  if (!op.surface3d) return null;
+  return (
+    <div className="space-y-2">
+      <Surface3dFields
+        params={op.surface3d}
+        toolTable={toolTable}
+        resolvedTool={resolvedToolsByOpId?.[op.id]}
+        onSaveAutoTool={onSaveProjectTool}
+        onChange={(patch) =>
+          onUpdateOperation(op.id, (cur) => ({
+            ...cur,
+            surface3d: cur.surface3d ? { ...cur.surface3d, ...patch } : undefined,
+          }))
+        }
+      />
+      <CamFeedsSection
+        {...feedControls}
+        feed={op.surface3d.feedRate ?? jobDefaults.feedRate}
+        onFeedChange={(v) =>
+          onUpdateOperation(op.id, (cur) => ({
+            ...cur,
+            surface3d: cur.surface3d ? { ...cur.surface3d, feedRate: v } : undefined,
+          }))
+        }
+        plungeFeed={op.surface3d.plungeFeed ?? jobDefaults.plungeFeedRate}
+        onPlungeChange={(v) =>
+          onUpdateOperation(op.id, (cur) => ({
+            ...cur,
+            surface3d: cur.surface3d
+              ? { ...cur.surface3d, plungeFeed: v }
+              : undefined,
+          }))
+        }
+      />
     </div>
   );
 }

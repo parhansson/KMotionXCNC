@@ -86,6 +86,10 @@ Round-trippar den faktiska emitterade NC-koden tillbaka till ett verifierbart 3D
 
 `CamOperation` är ett gemensamt dataformat, inte en basklass. Använd samma byggstenar som övriga operationer:
 
+1. Registrera strategins parametrar i `CamOperationParams` i `packages/igm/src/project.ts`. `CamOperationKind` härleds från nycklarna. Komponera verktygsfält med `CamTypedToolSelection` eller `CamToolSelection` när strategin har egen profiltyp som `surface3d`. Behåll obligatoriska diametrar där beräkningen kräver dem.
+2. Skapa en egen `<Namn>OperationEditor.tsx` i `apps/web/src/components/cam/` med `OperationEditorProps`. Registrera editorn i `editors` i `CamOperationsPanel.tsx`. TypeScript kontrollerar att alla operationstyper finns med. Panelen äger listan, målvalet, namn och varningar. Editorn äger strategins inställningar.
+3. Skicka `feedControls` till `CamFeedsSection` för gemensamma preset-, spindel- och kylmedelsreglage. Lägg till de matningsfält som strategin stöder. Lägg ett exempel i `CamOperationsPanel.test.tsx` och verifiera även kompileringen separat.
+
 - **Gemensamt:** identitet, namn, aktivering, ordning, mål och relevanta inställningar för spindel, kylning och skärdata. Lägg bara strategispecifika fält i operationens egen sektion. Återanvänd `CamFeedsSection` för gemensamma skärdata när fälten passar.
 - **Verktyg:** använd `CamToolSection` i `apps/web/src/components/cam/`, inte en egen nummerlista. Koppla verktygstabell, Auto, T-nummer, typ, diameter, upplöst verktyg och sparande till projektet. Begränsa valen till stödda typer. `Move` är en förflyttning utan eget verktyg.
 - **Kompilering:** `op[op.kind]` ska exponera `toolNumber` och `toolDiameter` för verktygsbärande operationer. Kontrollera typ, explicit val och Auto i `resolvedToolsByOpId`, simuleringsbanan och genererad NC. Testa också sparande/återläsning och att saknade mål ger en tydlig varning.

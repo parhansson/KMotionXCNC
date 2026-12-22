@@ -1,3 +1,4 @@
+import type { OperationEditorProps } from './OperationEditorProps';
 import type { CamOperation, IgmTool } from '@kmxcnc/igm';
 import { NumberInput } from '../ui/NumberInput';
 import { CamSection, CamToolSection } from './CamToolSection';
@@ -18,7 +19,7 @@ const fields = [
 
 const inputClass = 'min-w-0 rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono-tabular text-[11px]';
 
-export function HelixOperationEditor({ params, toolTable, onChange, linked, defaultDiameter, resolvedTool, onSaveAutoTool }: {
+function HelixFields({ params, toolTable, onChange, linked, defaultDiameter, resolvedTool, onSaveAutoTool }: {
   defaultDiameter: number;
   resolvedTool?: IgmTool;
   onSaveAutoTool?: (tool: IgmTool) => void;
@@ -80,5 +81,32 @@ export function HelixOperationEditor({ params, toolTable, onChange, linked, defa
       </div>
     </CamSection>
     </>
+  );
+}
+
+export function HelixOperationEditor({
+  op,
+  defaultToolDia,
+  resolvedToolsByOpId,
+  toolTable,
+  onSaveProjectTool,
+  onUpdateOperation,
+}: OperationEditorProps) {
+  if (!op.helix) return null;
+  return (
+    <HelixFields
+      key={op.id}
+      params={op.helix}
+      defaultDiameter={defaultToolDia}
+      resolvedTool={resolvedToolsByOpId?.[op.id]}
+      onSaveAutoTool={onSaveProjectTool}
+      linked={op.target.type !== 'segments' || op.target.segmentIds.length > 0}
+      toolTable={toolTable}
+      onChange={(patch) =>
+        onUpdateOperation(op.id, (cur) =>
+          cur.helix ? { ...cur, helix: { ...cur.helix, ...patch } } : cur,
+        )
+      }
+    />
   );
 }

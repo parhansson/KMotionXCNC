@@ -38,10 +38,16 @@ export interface ContourLeadOutParams {
   radiusMm?: number;
 }
 
-export interface CamOperationContourParams {
+export interface CamToolSelection {
   toolNumber?: number;
   toolDiameter?: number;
+}
+
+export interface CamTypedToolSelection extends CamToolSelection {
   toolType?: IgmToolType;
+}
+
+export interface CamOperationContourParams extends CamTypedToolSelection {
   feed?: number;
   plungeFeed?: number;
   clockwise?: boolean;
@@ -90,10 +96,8 @@ export interface CamOperationContourParams {
   arcFormat?: 'auto' | 'cartesian' | 'polar' | 'ijk' | 'r';
 }
 
-export interface CamOperationPocketParams {
+export interface CamOperationPocketParams extends CamTypedToolSelection {
   toolDiameter: number;
-  toolNumber?: number;
-  toolType?: IgmToolType;
   strategy?: 'offset' | 'zigzag';
   surfaceZ?: number;
   depth: number;
@@ -124,10 +128,7 @@ export interface CamOperationMoveParams {
   waypoints: CamMoveWaypoint[];
 }
 
-export interface CamOperationDrillParams {
-  toolNumber?: number;
-  toolDiameter?: number;
-  toolType?: IgmToolType;
+export interface CamOperationDrillParams extends CamTypedToolSelection {
   /** Top surface Z in mm (default: 0). */
   surfaceZ?: number;
   /** Positive total drill depth below surfaceZ in mm (e.g. 8 drills down to surfaceZ - 8). */
@@ -150,15 +151,13 @@ export interface CamOperationDrillParams {
   maxHoleDiameter?: number;
 }
 
-export interface CamOperationSurface3dParams {
+export interface CamOperationSurface3dParams extends CamToolSelection {
   /** `'waterline'` = Z-Level Pocket Roughing; `'parallel'` = 3D Parallel Drop-Cutter Finishing. */
   strategy: 'waterline' | 'parallel';
   /** Cutter tip profile used by Drop-Cutter. */
   toolShape: 'ball' | 'flat' | 'bullnose' | 'vbit';
   /** Cutter diameter in mm. */
   toolDiameter: number;
-  /** Optional tool number from the tool table. */
-  toolNumber?: number;
   /** Corner radius for `bullnose` tools (mm). */
   cornerRadius?: number;
   /** Stepover between parallel passes in mm. */
@@ -181,9 +180,7 @@ export interface CamOperationSurface3dParams {
   faceIds?: number[];
 }
 
-export interface CamOperationHelixParams {
-  toolDiameter?: number;
-  toolType?: IgmToolType;
+export interface CamOperationHelixParams extends CamTypedToolSelection {
   /** Only for standalone operations without a CAD target. */
   centerX?: number;
   centerY?: number;
@@ -195,15 +192,25 @@ export interface CamOperationHelixParams {
   endZ: number;
   clearanceZ: number;
   feed: number;
-  toolNumber?: number;
   sourceRef?: import('./types').SourceRef;
   originalProgram?: import('./program').IgmProgram;
 }
 
-export type CamOperationKind = 'contour' | 'pocket' | 'drill' | 'move' | 'surface3d' | 'helix';
+/** One source of truth for operation kinds and their persisted parameter keys. */
+export interface CamOperationParams {
+  contour: CamOperationContourParams;
+  pocket: CamOperationPocketParams;
+  drill: CamOperationDrillParams;
+  move: CamOperationMoveParams;
+  helix: CamOperationHelixParams;
+  surface3d: CamOperationSurface3dParams;
+}
+
+export type CamOperationKind = keyof CamOperationParams;
 export type CamCoolantMode = 'off' | 'flood' | 'mist';
 
-export interface CamOperation {
+/** Older projects may omit parameters; editors provide defaults where supported. */
+export interface CamOperation extends Partial<CamOperationParams> {
   id: string;
   name: string;
   enabled: boolean;
@@ -214,12 +221,6 @@ export interface CamOperation {
   spindleSpeed?: number;
   /** Optional per-operation coolant mode (`'off'`, `'flood'` M8, `'mist'` M7). */
   coolant?: CamCoolantMode;
-  contour?: CamOperationContourParams;
-  pocket?: CamOperationPocketParams;
-  drill?: CamOperationDrillParams;
-  move?: CamOperationMoveParams;
-  helix?: CamOperationHelixParams;
-  surface3d?: CamOperationSurface3dParams;
 }
 
 export interface IgmProjectJobDefaults {
